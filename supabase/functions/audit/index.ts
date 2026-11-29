@@ -731,6 +731,13 @@ Deno.serve(async (req) => {
 
     // Website & AI SEO check on its own (Website page): website from the request or the Google profile
     if (input.action === 'site') {
+      // Clients: one website check per calendar month (India time); agency unlimited
+      const month = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
+      if (!agency) {
+        const { data: b } = await admin.from('businesses').select('last_client_site_check_at').eq('id', businessId).single()
+        if (b?.last_client_site_check_at && month(new Date(b.last_client_site_check_at)) === month(new Date()))
+          return json({ error: 'You have used this month’s website check. The next one is available on the 1st of next month.' }, 429)
+      }
       const { profile } = await loadProfile(admin, businessId)
       const url = String(input.url ?? '').trim().slice(0, 300) || profile.websiteUrl
       if (!url) return json({ error: 'Add the website link first.' }, 400)
@@ -756,10 +763,10 @@ Deno.serve(async (req) => {
           hours: profile.hoursList,
           description: profile.description ?? '',
         },
-        (prompt) => groq(prompt, 600, 0.5),
+        (prompt) => groq(prompt, 1500, 0.5),
       )
       const saved = { checkedAt: new Date().toISOString(), keywords, report }
-      await admin.from('businesses').update({ site_check: saved }).eq('id', businessId)
+      await admin.from('businesses').update({ site_check: saved, ...(agency ? {} : { last_client_site_check_at: saved.checkedAt }) }).eq('id', businessId)
       return json(saved)
     }
 
@@ -819,7 +826,7 @@ Deno.serve(async (req) => {
           hours: profile.hoursList,
           description: profile.description ?? '',
         },
-        (prompt) => groq(prompt, 600, 0.5),
+        (prompt) => groq(prompt, 1500, 0.5),
       ).catch((e) => ({ url: profile.websiteUrl, finalUrl: '', reachable: false, error: e instanceof Error ? e.message : 'Website check failed', score: 0, pagesChecked: 0, rows: [], pagespeed: null }))
 
       // Keywords one after another; the grid points of each run in parallel

@@ -30,6 +30,7 @@ export interface WebsiteRow {
   current: string
   recommended: string
   code?: string
+  copy?: string
   widget?: 'faq' | 'reviews'
 }
 export interface WebsiteReport {
@@ -606,8 +607,7 @@ export function WebsiteSection({ w, business, widgetHref }: { w: WebsiteReport; 
                         <div className="space-y-2">
                           <div className="flex items-start justify-between gap-2">
                             <span className="text-ink [overflow-wrap:anywhere]">{row.recommended}</span>
-                            {['title', 'meta'].includes(row.key) && <CopyButton text={row.recommended} />}
-                            {row.key === 'h1' && row.recommended.includes('Suggested: ') && <CopyButton text={row.recommended.split('Suggested: ')[1]} />}
+                            {row.copy && <CopyButton text={row.copy} />}
                           </div>
                           {row.code && (
                             <div className="rounded-lg border border-line bg-canvas">

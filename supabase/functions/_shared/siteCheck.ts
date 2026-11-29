@@ -30,6 +30,8 @@ export interface SiteRow {
   current: string
   recommended: string
   code?: string
+  /** Exact text to paste (shown with a Copy button) */
+  copy?: string
   widget?: 'faq' | 'reviews'
 }
 export interface SiteReport {
@@ -66,9 +68,12 @@ const decode = (s: string) =>
     .replace(/&nbsp;/g, ' ')
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
 const clean = (s: string) => decode(s.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
-const attr = (tag: string, name: string) => decode(tag.match(new RegExp(`${name}\\s*=\\s*["']([^"']*)["']`, 'i'))?.[1] ?? '').trim()
+const attr = (tag: string, name: string) => {
+  const m = tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))
+  return decode(m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim()
+}
 const meta = (html: string, key: string) => {
-  const tag = [...html.matchAll(/<meta\b[^>]*>/gi)].map((m) => m[0]).find((t) => new RegExp(`(name|property)\\s*=\\s*["']${key}["']`, 'i').test(t))
+  const tag = [...html.matchAll(/<meta\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)].map((m) => m[0]).find((t) => new RegExp(`(name|property)\\s*=\\s*["']${key}["']`, 'i').test(t))
   return tag ? attr(tag, 'content') : ''
 }
 const digits = (s: string) => s.replace(/\D/g, '')
@@ -272,27 +277,48 @@ export async function checkSite(s: SiteInput, write: Writer | null): Promise<Sit
   const noindex = /noindex/i.test(robotsMeta)
 
   // ---- better title / meta / H1 (Groq)
+  // Which of title / meta / H1 need new text
+  const titleOk = !!title && title.length >= 25 && title.length <= 65 && kw.some((k) => k.title)
+  const metaOk = !!desc && desc.length >= 70 && desc.length <= 170
+  const h1Ok = h1s.length === 1 && kw.some((k) => k.h1)
+
+  // Better title / meta / H1: written by Groq; if Groq is unavailable, built from the profile so there is always real text
+  const tc = (t: string) => t.replace(/\b\w/g, (c) => c.toUpperCase())
+  const cut = (t: string, n: number) => (t.length <= n ? t : t.slice(0, n + 1).replace(/\s+\S*$/, '').replace(/[\s,|–-]+$/, ''))
+  const shortName = s.name.replace(/\s*\(.*?\)/g, '').trim()
+  const mainKw = tc(s.keywords[0] ?? s.category)
+  const where = s.city && !mainKw.toLowerCase().includes(s.city.toLowerCase()) ? ` in ${s.city}` : ''
+  const fallback = {
+    title: cut(`${mainKw}${where} | ${shortName}`, 60),
+    meta: cut(
+      `Looking for ${(s.keywords[0] ?? s.category).toLowerCase()}${where}? ${shortName}${s.rating && s.reviewCount ? ` is rated ${s.rating}★ by ${s.reviewCount}+ customers on Google` : ' is here to help'}. ${s.phone ? `Call ${s.phone} or visit us today.` : 'Call or visit us today.'}`,
+      155,
+    ),
+    h1: cut(`${mainKw}${where} – ${shortName}`, 70),
+  }
   let better: { title?: string; meta?: string; h1?: string } = {}
-  if (write) {
-    const raw = await write(`Write SEO text for the homepage of this local business. Reply with ONLY a JSON object {"title": "...", "meta": "...", "h1": "..."}.
-Business: ${s.name}
+  if (write && !(titleOk && metaOk && h1Ok)) {
+    const raw = await write(`Write SEO text for the homepage of this local business. Reply with ONLY a JSON object {"title": "...", "meta": "...", "h1": "..."} and nothing else.
+Business: ${shortName}
 Category: ${s.category}
 City / area: ${s.city || s.address}
 Target keywords: ${s.keywords.join(', ')}
 Current title: ${title || '(none)'}
 Current meta description: ${desc || '(none)'}
 Current H1: ${h1s[0] || '(none)'}
-Rules: title 50–60 characters with the main keyword and city; meta description 140–155 characters, natural, with a call to action; H1 under 70 characters. No quotes around values inside the text, no emojis, no made-up facts.`)
+Rules: title 50–60 characters with the main keyword and city; meta description 140–155 characters, natural, with a call to action; H1 under 70 characters. No emojis, no made-up facts, prices or rankings.`)
     try {
-      better = JSON.parse(raw.replace(/^[\s\S]*?\{/, '{').replace(/\}[\s\S]*$/, '}'))
+      const j = JSON.parse(raw.replace(/^[\s\S]*?\{/, '{').replace(/\}[\s\S]*$/, '}'))
+      better = { title: String(j.title ?? '').trim(), meta: String(j.meta ?? '').trim(), h1: String(j.h1 ?? '').trim() }
     } catch {
       better = {}
     }
   }
+  const newTitle = better.title && better.title.length <= 70 ? better.title : fallback.title
+  const newMeta = better.meta && better.meta.length <= 175 ? better.meta : fallback.meta
+  const newH1 = better.h1 && better.h1.length <= 80 ? better.h1 : fallback.h1
 
   const ok = (b: boolean | null): RowStatus => (b == null ? 'unknown' : b ? 'ok' : 'fail')
-  const kwMissTitle = kw.filter((k) => !k.title).map((k) => k.keyword)
-  const kwMissH1 = kw.filter((k) => !k.h1).map((k) => k.keyword)
   const kwMissBody = kw.filter((k) => !k.body).map((k) => k.keyword)
   const speed = await speedP
   const code = schemaCode(s, finalUrl)
@@ -301,26 +327,26 @@ Rules: title 50–60 characters with the main keyword and city; meta description
     {
       key: 'title',
       label: 'Page title',
-      status: !title ? 'fail' : title.length > 65 || title.length < 25 || kwMissTitle.length === kw.length ? 'warn' : 'ok',
+      status: !title ? 'fail' : titleOk ? 'ok' : 'warn',
       current: title ? `${title} (${title.length} characters)` : 'No title',
-      recommended:
-        title && title.length >= 25 && title.length <= 65 && kwMissTitle.length < kw.length
-          ? 'This is already optimized'
-          : better.title || 'Write a 50–60 character title with your main keyword and city.',
+      recommended: titleOk ? 'This is already optimized' : `${newTitle} (${newTitle.length} characters)`,
+      copy: titleOk ? undefined : newTitle,
     },
     {
       key: 'meta',
       label: 'Meta description',
-      status: !desc ? 'fail' : desc.length < 70 || desc.length > 170 ? 'warn' : 'ok',
+      status: !desc ? 'fail' : metaOk ? 'ok' : 'warn',
       current: desc ? `${desc} (${desc.length} characters)` : 'No meta description',
-      recommended: desc && desc.length >= 70 && desc.length <= 170 ? 'This is already optimized' : better.meta || 'Write a 140–155 character description with a call to action.',
+      recommended: metaOk ? 'This is already optimized' : `${newMeta} (${newMeta.length} characters)`,
+      copy: metaOk ? undefined : newMeta,
     },
     {
       key: 'h1',
       label: 'H1 heading',
-      status: h1s.length === 0 ? 'fail' : h1s.length > 1 || kwMissH1.length === kw.length ? 'warn' : 'ok',
+      status: h1s.length === 0 ? 'fail' : h1Ok ? 'ok' : 'warn',
       current: h1s.length ? `${h1s[0]}${h1s.length > 1 ? ` (+${h1s.length - 1} more H1s)` : ''}` : 'No H1 heading',
-      recommended: h1s.length === 1 && kwMissH1.length < kw.length ? 'This is already optimized' : `${h1s.length > 1 ? 'Use only one H1. ' : ''}${better.h1 ? `Suggested: ${better.h1}` : 'Add one H1 with your main keyword.'}`,
+      recommended: h1Ok ? 'This is already optimized' : `${h1s.length > 1 ? 'Use only one H1: ' : ''}${newH1}`,
+      copy: h1Ok ? undefined : newH1,
     },
     {
       key: 'keywords',

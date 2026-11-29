@@ -8,6 +8,7 @@ import { ArrowDown, ArrowUp, Check, Copy, Loader2, Pencil, Plus, RefreshCw, Save
 import { WebsiteSection, fmtDate, type WebsiteReport } from '../components/audit/AuditReport'
 import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
+import { useAuth } from '../store/AuthProvider'
 import { useToast } from '../components/ui/Toast'
 import { db, functionsBase, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
@@ -48,6 +49,7 @@ function useWidgetScript() {
 
 export default function Website() {
   const { mode, activeBusinessId, publicKey, state } = useStore()
+  const { isAgency } = useAuth()
   const toast = useToast()
   const [params, setParams] = useSearchParams()
   const tab: WidgetType = params.get('tab') === 'reviews' ? 'reviews' : 'faq'
@@ -67,6 +69,10 @@ export default function Website() {
   const [siteUrl, setSiteUrl] = useState('')
   const [check, setCheck] = useState<{ checkedAt: string; keywords: string[]; report: WebsiteReport } | null>(null)
   const [checking, setChecking] = useState(false)
+  const [lastClientCheck, setLastClientCheck] = useState<string | null>(null)
+  const monthKey = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
+  // Clients: 1 website check per calendar month; agency unlimited
+  const checkUsed = !isAgency && !!lastClientCheck && monthKey(new Date(lastClientCheck)) === monthKey(new Date())
 
   const defaults = window.LocalOctoWidget?.defaults
   const settings: Settings = { ...(defaults?.[tab] ?? {}), ...all[tab] }
@@ -79,7 +85,7 @@ export default function Website() {
     setLoading(true)
     Promise.all([
       db().from('faqs').select('id, question, answer, position').eq('business_id', activeBusinessId).order('position').order('created_at'),
-      db().from('businesses').select('widget_settings, website, site_check').eq('id', activeBusinessId).maybeSingle(),
+      db().from('businesses').select('widget_settings, website, site_check, last_client_site_check_at').eq('id', activeBusinessId).maybeSingle(),
       db().from('reviews').select('author, author_photo_url, avatar_color, rating, text, review_created_at').eq('business_id', activeBusinessId).neq('text', '').order('review_created_at', { ascending: false }).limit(60),
     ]).then(([f, b, r]) => {
       if (off) return
@@ -93,6 +99,7 @@ export default function Website() {
       setReviews(r.data ?? [])
       setSiteUrl((b.data?.website as string | undefined) ?? '')
       setCheck((b.data?.site_check as typeof check) ?? null)
+      setLastClientCheck((b.data?.last_client_site_check_at as string | null | undefined) ?? null)
     })
     return () => {
       off = true
@@ -123,6 +130,7 @@ export default function Website() {
       await db().from('businesses').update({ website: url }).eq('id', activeBusinessId)
       const r = await invokeFn<{ checkedAt: string; keywords: string[]; report: WebsiteReport }>('audit', { action: 'site', businessId: activeBusinessId, url })
       setCheck(r)
+      if (!isAgency) setLastClientCheck(r.checkedAt)
       toast(r.report.reachable ? 'Website checked' : r.report.error || 'The website could not be opened')
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Check failed')
@@ -232,7 +240,7 @@ export default function Website() {
 
       <Card className="mb-5 p-5">
         <p className="mb-1 font-medium text-ink">Website & AI SEO check</p>
-        <p className="mb-3 text-sm text-muted">Checks the homepage and key pages for Google SEO, and whether AI tools like ChatGPT, Gemini and Perplexity are allowed to read the site. Gives ready-to-paste fixes.</p>
+        <p className="mb-3 text-sm text-muted">Checks the homepage and key pages for Google SEO, and whether AI tools like ChatGPT, Gemini and Perplexity are allowed to read the site. Gives ready-to-paste fixes, including the new title and description to use.</p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
@@ -245,10 +253,17 @@ export default function Website() {
               disabled={checking}
             />
           </div>
-          <Button icon={checking ? Loader2 : check ? RefreshCw : Search} onClick={runCheck} disabled={checking}>
+          <Button icon={checking ? Loader2 : check ? RefreshCw : Search} onClick={runCheck} disabled={checking || checkUsed}>
             {checking ? 'Checking… (up to a minute)' : check ? 'Check again' : 'Check website'}
           </Button>
         </div>
+        {!isAgency && (
+          <p className="mt-2 text-sm text-muted">
+            {checkUsed
+              ? `You've used this month's website check. The next one is available on ${new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1).toLocaleDateString('en-IN', { day: 'numeric', month: 'long' })}.`
+              : 'You can run 1 website check per month.'}
+          </p>
+        )}
         {check && (
           <p className="mt-2 text-xs text-muted">
             Last checked {fmtDate(check.checkedAt)} · keywords: {check.keywords.join(', ') || '—'} (from the latest audit)
