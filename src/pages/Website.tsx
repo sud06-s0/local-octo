@@ -232,7 +232,7 @@ export default function Website() {
 
       <Card className="mb-5 p-5">
         <p className="mb-1 font-medium text-ink">Website & AI SEO check</p>
-        <p className="mb-3 text-sm text-muted">Checks the homepage and key pages for Google and AI search (ChatGPT, Gemini, Perplexity) and gives ready-to-paste fixes.</p>
+        <p className="mb-3 text-sm text-muted">Checks the homepage and key pages for Google SEO, and whether AI tools like ChatGPT, Gemini and Perplexity are allowed to read the site. Gives ready-to-paste fixes.</p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
