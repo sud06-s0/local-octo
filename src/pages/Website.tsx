@@ -1,10 +1,11 @@
 // src/pages/Website.tsx
-// Website widgets for the selected business: FAQ widget and Reviews widget.
+// Website & AI SEO check (website link + Check now) and the website widgets for the selected business: FAQ and Reviews.
 // Each has Content and Styling, a live preview (rendered by public/widget.js, same as on the client's site) and the embed code.
 
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { ArrowDown, ArrowUp, Check, Copy, Loader2, Pencil, Plus, Save, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, Copy, Loader2, Pencil, Plus, RefreshCw, Save, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { WebsiteSection, fmtDate, type WebsiteReport } from '../components/audit/AuditReport'
 import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
@@ -62,6 +63,10 @@ export default function Website() {
   const [writing, setWriting] = useState(false)
   const [editing, setEditing] = useState<{ id: string | null; question: string; answer: string } | null>(null)
   const preview = useRef<HTMLDivElement>(null)
+  // Website & AI SEO check
+  const [siteUrl, setSiteUrl] = useState('')
+  const [check, setCheck] = useState<{ checkedAt: string; keywords: string[]; report: WebsiteReport } | null>(null)
+  const [checking, setChecking] = useState(false)
 
   const defaults = window.LocalOctoWidget?.defaults
   const settings: Settings = { ...(defaults?.[tab] ?? {}), ...all[tab] }
@@ -74,7 +79,7 @@ export default function Website() {
     setLoading(true)
     Promise.all([
       db().from('faqs').select('id, question, answer, position').eq('business_id', activeBusinessId).order('position').order('created_at'),
-      db().from('businesses').select('widget_settings').eq('id', activeBusinessId).maybeSingle(),
+      db().from('businesses').select('widget_settings, website, site_check').eq('id', activeBusinessId).maybeSingle(),
       db().from('reviews').select('author, author_photo_url, avatar_color, rating, text, review_created_at').eq('business_id', activeBusinessId).neq('text', '').order('review_created_at', { ascending: false }).limit(60),
     ]).then(([f, b, r]) => {
       if (off) return
@@ -86,6 +91,8 @@ export default function Website() {
       setAll(next)
       setSavedAll(JSON.stringify(next))
       setReviews(r.data ?? [])
+      setSiteUrl((b.data?.website as string | undefined) ?? '')
+      setCheck((b.data?.site_check as typeof check) ?? null)
     })
     return () => {
       off = true
@@ -104,6 +111,25 @@ export default function Website() {
       items: tab === 'faq' ? faqs : (reviews as { rating: number }[]).filter((x) => x.rating >= minRating).slice(0, count),
     })
   })
+
+  const runCheck = async () => {
+    if (!activeBusinessId) return
+    let url = siteUrl.trim()
+    if (!url) return toast('Add the website link first')
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`
+    setSiteUrl(url)
+    setChecking(true)
+    try {
+      await db().from('businesses').update({ website: url }).eq('id', activeBusinessId)
+      const r = await invokeFn<{ checkedAt: string; keywords: string[]; report: WebsiteReport }>('audit', { action: 'site', businessId: activeBusinessId, url })
+      setCheck(r)
+      toast(r.report.reachable ? 'Website checked' : r.report.error || 'The website could not be opened')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Check failed')
+    } finally {
+      setChecking(false)
+    }
+  }
 
   const saveSettings = async () => {
     if (!activeBusinessId) return
@@ -202,7 +228,40 @@ export default function Website() {
 
   return (
     <div className="mx-auto max-w-[1100px]">
-      <PageHeader title="Website" subtitle="FAQ and Reviews widgets for your website — they help you show up in more Google and AI search results" />
+      <PageHeader title="Website" subtitle="Check the website for Google and AI search, and add FAQ and Reviews widgets" />
+
+      <Card className="mb-5 p-5">
+        <p className="mb-1 font-medium text-ink">Website & AI SEO check</p>
+        <p className="mb-3 text-sm text-muted">Checks the homepage and key pages for Google and AI search (ChatGPT, Gemini, Perplexity) and gives ready-to-paste fixes.</p>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+            <Input
+              value={siteUrl}
+              onChange={(e) => setSiteUrl(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), runCheck())}
+              placeholder="https://yourwebsite.com"
+              className="pl-9"
+              disabled={checking}
+            />
+          </div>
+          <Button icon={checking ? Loader2 : check ? RefreshCw : Search} onClick={runCheck} disabled={checking}>
+            {checking ? 'Checking… (up to a minute)' : check ? 'Check again' : 'Check website'}
+          </Button>
+        </div>
+        {check && (
+          <p className="mt-2 text-xs text-muted">
+            Last checked {fmtDate(check.checkedAt)} · keywords: {check.keywords.join(', ') || '—'} (from the latest audit)
+          </p>
+        )}
+      </Card>
+      {check && (
+        <div className={cn('mb-8', checking && 'pointer-events-none opacity-40')}>
+          <WebsiteSection w={check.report} business={state.settings.business.name} widgetHref={(w) => `/website?tab=${w}`} />
+        </div>
+      )}
+
+      <h2 className="mb-3 text-lg font-semibold text-ink">Website widgets</h2>
 
       <div className="mb-5 flex gap-2">
         {(['faq', 'reviews'] as const).map((t) => (

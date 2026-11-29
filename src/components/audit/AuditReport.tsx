@@ -557,7 +557,7 @@ function StatusIcon({ s }: { s: WebsiteRow['status'] }) {
   return <CircleDashed className="mt-0.5 size-4 shrink-0 text-muted" />
 }
 
-function WebsiteSection({ w, business, widgetHref }: { w: WebsiteReport; business: string; widgetHref?: (x: 'faq' | 'reviews') => string }) {
+export function WebsiteSection({ w, business, widgetHref }: { w: WebsiteReport; business: string; widgetHref?: (x: 'faq' | 'reviews') => string }) {
   return (
     <Section
       title="Website & AI SEO"

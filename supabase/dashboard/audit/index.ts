@@ -962,6 +962,38 @@ Deno.serve(async (req) => {
         results: (body.places ?? []).filter((x) => x.location).map((x) => ({ name: x.displayName?.text ?? "", address: x.formattedAddress ?? "", lat: x.location.latitude, lng: x.location.longitude }))
       });
     }
+    if (input.action === "site") {
+      const { profile } = await loadProfile(admin, businessId);
+      const url = String(input.url ?? "").trim().slice(0, 300) || profile.websiteUrl;
+      if (!url) return json({ error: "Add the website link first." }, 400);
+      let keywords = (input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean).slice(0, MAX_KEYWORDS);
+      if (!keywords.length) {
+        const { data: last } = await admin.from("business_audits").select("keywords").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle();
+        keywords = (last?.keywords ?? []).slice(0, MAX_KEYWORDS);
+      }
+      if (!keywords.length) keywordsFromCategories(profile).filter((k) => !k.startsWith("best ")).slice(0, MAX_KEYWORDS).forEach((k) => keywords.push(k));
+      const report = await checkSite(
+        {
+          url,
+          name: profile.name,
+          address: profile.address,
+          city: profile.city,
+          phone: profile.phoneNumber,
+          category: profile.primaryCategory,
+          keywords,
+          lat: profile.lat,
+          lng: profile.lng,
+          rating: profile.rating,
+          reviewCount: profile.reviewCount,
+          hours: profile.hoursList,
+          description: profile.description ?? ""
+        },
+        (prompt) => groq(prompt, 600, 0.5)
+      );
+      const saved = { checkedAt: (/* @__PURE__ */ new Date()).toISOString(), keywords, report };
+      await admin.from("businesses").update({ site_check: saved }).eq("id", businessId);
+      return json(saved);
+    }
     if (input.action === "faqs") {
       const { profile } = await loadProfile(admin, businessId);
       const count = Math.min(10, Math.max(1, Number(input.count) || 5));
