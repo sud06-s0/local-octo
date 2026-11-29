@@ -1,8 +1,8 @@
 // supabase/functions/_shared/email.ts
 // Review-request emails through MSG91 Email (when MSG91_EMAIL_DOMAIN + MSG91_EMAIL_FROM + MSG91_EMAIL_TEMPLATE are set)
 // or Google Workspace (Gmail SMTP, port 465 — Edge Functions block ports 25 and 587).
-// MSG91: the template (created in MSG91 → Email → Templates) uses the variables ##subject##, ##name##, ##message##,
-// ##link## and ##business##; the MSG91_AUTH_KEY already used for SMS is reused.
+// MSG91: the template (created in MSG91 → Email → Templates) has the subject "Hi ##name##, ##subject##" and uses
+// ##message##, ##link## and ##business## in the body; the MSG91_AUTH_KEY already used for SMS is reused.
 // Secrets: GMAIL_USER + GMAIL_APP_PASSWORD = the account that signs in (Google Account → Security → App passwords).
 // Optional GMAIL_FROM = a different address customers see (e.g. reviews@localocto.com). It must be added to that
 // account in Gmail → Settings → Accounts → "Send mail as" (or as a Workspace alias), otherwise Gmail uses GMAIL_USER.
@@ -85,7 +85,15 @@ export async function sendMsg91Email(
         recipients: [
           {
             to: [{ name: msg.toName || msg.to, email: msg.to }],
-            variables: { subject: msg.subject, name: msg.toName, message: msg.text, link: msg.link, business: msg.fromName },
+            // The MSG91 subject is "Hi ##name##, ##subject##" (MSG91 needs some fixed text in the subject),
+            // so the subject continues the sentence: "Hi Ravi, how was your visit to …?"
+            variables: {
+              subject: msg.subject.charAt(0).toLowerCase() + msg.subject.slice(1),
+              name: msg.toName.trim() || 'there',
+              message: msg.text,
+              link: msg.link,
+              business: msg.fromName,
+            },
           },
         ],
         from: { name: msg.fromName.replace(/["\r\n]/g, '').trim() || 'Reviews', email: cfg.from },
