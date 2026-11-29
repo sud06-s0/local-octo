@@ -109,7 +109,7 @@ async function sendMsg91Email(cfg, msg) {
         recipients: [
           {
             to: [{ name: msg.toName || msg.to, email: msg.to }],
-            // The MSG91 subject is "Hi ##name##, ##subject##" (MSG91 needs some fixed text in the subject),
+            // The MSG91 subject is "Hi {{name}}, {{subject}}" (MSG91 needs some fixed text in the subject),
             // so the subject continues the sentence: "Hi Ravi, how was your visit to …?"
             variables: {
               subject: msg.subject.charAt(0).toLowerCase() + msg.subject.slice(1),

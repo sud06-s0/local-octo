@@ -1,14 +1,14 @@
 <!-- docs/msg91-review-email-template.html
-     Paste into MSG91 → Email → Templates → Create (HTML). Subject: Hi ##name##, ##subject##
-     Variables filled by the app: ##subject## ##name## ##message## ##link## ##business## -->
+     Paste into MSG91 → Email → Templates → Create (HTML). Subject: Hi {{name}}, {{subject}}
+     Variables filled by the app: {{subject}} {{name}} {{message}} {{link}} {{business}} -->
 <!DOCTYPE html>
 <html><body style="margin:0;background:#f6f5fa;font-family:Arial,Helvetica,sans-serif;color:#1f1b2e">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f5fa;padding:24px 12px"><tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:16px;overflow:hidden">
-<tr><td style="padding:28px 28px 8px;font-size:16px;line-height:1.6;white-space:pre-line">##message##</td></tr>
+<tr><td style="padding:28px 28px 8px;font-size:16px;line-height:1.6;white-space:pre-line">{{message}}</td></tr>
 <tr><td align="center" style="padding:16px 28px 32px">
-<a href="##link##" style="display:inline-block;background:#7c3aed;color:#ffffff;text-decoration:none;font-weight:700;font-size:16px;padding:14px 32px;border-radius:10px">Leave a review</a>
+<a href="{{link}}" style="display:inline-block;background:#7c3aed;color:#ffffff;text-decoration:none;font-weight:700;font-size:16px;padding:14px 32px;border-radius:10px">Leave a review</a>
 </td></tr>
-<tr><td style="padding:0 28px 24px;font-size:12px;color:#8a8597;text-align:center">##business##</td></tr>
+<tr><td style="padding:0 28px 24px;font-size:12px;color:#8a8597;text-align:center">{{business}}</td></tr>
 </table></td></tr></table>
 </body></html>
