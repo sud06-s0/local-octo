@@ -1,0 +1,369 @@
+// src/pages/Website.tsx
+// Website widgets for the selected business: FAQ widget and Reviews widget.
+// Each has Content and Styling, a live preview (rendered by public/widget.js, same as on the client's site) and the embed code.
+
+import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router'
+import { ArrowDown, ArrowUp, Check, Copy, Loader2, Pencil, Plus, Save, Sparkles, Trash2, X } from 'lucide-react'
+import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
+import { useStore } from '../store/AppStore'
+import { useToast } from '../components/ui/Toast'
+import { db, functionsBase, invokeFn } from '../lib/supabase'
+import { cn } from '../lib/utils'
+
+type WidgetType = 'faq' | 'reviews'
+interface Faq {
+  id: string
+  question: string
+  answer: string
+  position: number
+}
+type Settings = Record<string, string | number | boolean>
+interface LoWidget {
+  render: (el: HTMLElement, type: WidgetType, data: unknown) => void
+  defaults: Record<WidgetType, Settings>
+}
+declare global {
+  interface Window {
+    LocalOctoWidget?: LoWidget
+  }
+}
+
+const SITE = typeof window !== 'undefined' ? window.location.origin : ''
+
+/** Loads public/widget.js once (it powers the live preview, same code as on the client's website). */
+function useWidgetScript() {
+  const [ready, setReady] = useState(!!window.LocalOctoWidget)
+  useEffect(() => {
+    if (window.LocalOctoWidget) return setReady(true)
+    const s = document.createElement('script')
+    s.src = '/widget.js'
+    s.async = true
+    s.onload = () => setReady(!!window.LocalOctoWidget)
+    document.head.appendChild(s)
+  }, [])
+  return ready
+}
+
+export default function Website() {
+  const { mode, activeBusinessId, publicKey, state } = useStore()
+  const toast = useToast()
+  const [params, setParams] = useSearchParams()
+  const tab: WidgetType = params.get('tab') === 'reviews' ? 'reviews' : 'faq'
+  const [sub, setSub] = useState<'content' | 'styling'>('content')
+  const ready = useWidgetScript()
+
+  const [faqs, setFaqs] = useState<Faq[]>([])
+  const [reviews, setReviews] = useState<unknown[]>([])
+  const [all, setAll] = useState<Record<WidgetType, Settings>>({ faq: {}, reviews: {} })
+  const [savedAll, setSavedAll] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [writing, setWriting] = useState(false)
+  const [editing, setEditing] = useState<{ id: string | null; question: string; answer: string } | null>(null)
+  const preview = useRef<HTMLDivElement>(null)
+
+  const defaults = window.LocalOctoWidget?.defaults
+  const settings: Settings = { ...(defaults?.[tab] ?? {}), ...all[tab] }
+  const set = (k: string, v: string | number | boolean) => setAll((cur) => ({ ...cur, [tab]: { ...cur[tab], [k]: v } }))
+  const dirty = JSON.stringify(all) !== savedAll
+
+  useEffect(() => {
+    if (mode !== 'live' || !activeBusinessId) return setLoading(false)
+    let off = false
+    setLoading(true)
+    Promise.all([
+      db().from('faqs').select('id, question, answer, position').eq('business_id', activeBusinessId).order('position').order('created_at'),
+      db().from('businesses').select('widget_settings').eq('id', activeBusinessId).maybeSingle(),
+      db().from('reviews').select('author, author_photo_url, avatar_color, rating, text, review_created_at').eq('business_id', activeBusinessId).neq('text', '').order('review_created_at', { ascending: false }).limit(60),
+    ]).then(([f, b, r]) => {
+      if (off) return
+      setLoading(false)
+      if (f.error) toast(f.error.message.includes('faqs') ? 'Run the SQL for website widgets first' : f.error.message)
+      setFaqs((f.data ?? []) as Faq[])
+      const ws = ((b.data?.widget_settings as Record<WidgetType, Settings> | undefined) ?? {}) as Record<WidgetType, Settings>
+      const next = { faq: ws.faq ?? {}, reviews: ws.reviews ?? {} }
+      setAll(next)
+      setSavedAll(JSON.stringify(next))
+      setReviews(r.data ?? [])
+    })
+    return () => {
+      off = true
+    }
+  }, [mode, activeBusinessId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Live preview, rendered by the same widget code the website uses
+  useEffect(() => {
+    if (!ready || !preview.current || !window.LocalOctoWidget) return
+    const biz = state.settings.business
+    const minRating = Number(settings.minRating) || 4
+    const count = Number(settings.count) || 6
+    window.LocalOctoWidget.render(preview.current, tab, {
+      settings,
+      business: { name: biz.name, reviewUrl: biz.reviewLink || '#', rating: biz.googleRating ?? null, reviewCount: biz.googleReviewCount ?? null },
+      items: tab === 'faq' ? faqs : (reviews as { rating: number }[]).filter((x) => x.rating >= minRating).slice(0, count),
+    })
+  })
+
+  const saveSettings = async () => {
+    if (!activeBusinessId) return
+    setSaving(true)
+    const { error } = await db().from('businesses').update({ widget_settings: all }).eq('id', activeBusinessId)
+    setSaving(false)
+    if (error) return toast(error.message)
+    setSavedAll(JSON.stringify(all))
+    toast('Saved')
+  }
+
+  const saveFaq = async () => {
+    if (!editing || !activeBusinessId) return
+    const question = editing.question.trim()
+    const answer = editing.answer.trim()
+    if (!question || !answer) return toast('Add a question and an answer')
+    if (editing.id) {
+      const { error } = await db().from('faqs').update({ question, answer }).eq('id', editing.id)
+      if (error) return toast(error.message)
+      setFaqs((cur) => cur.map((f) => (f.id === editing.id ? { ...f, question, answer } : f)))
+    } else {
+      const position = (faqs.at(-1)?.position ?? 0) + 1
+      const { data, error } = await db().from('faqs').insert({ business_id: activeBusinessId, question, answer, position }).select('id, question, answer, position').single()
+      if (error) return toast(error.message)
+      setFaqs((cur) => [...cur, data as Faq])
+    }
+    setEditing(null)
+  }
+  const removeFaq = async (id: string) => {
+    const { error } = await db().from('faqs').delete().eq('id', id)
+    if (error) return toast(error.message)
+    setFaqs((cur) => cur.filter((f) => f.id !== id))
+  }
+  const move = async (i: number, dir: -1 | 1) => {
+    const j = i + dir
+    if (j < 0 || j >= faqs.length) return
+    const next = [...faqs]
+    ;[next[i], next[j]] = [next[j], next[i]]
+    const withPos = next.map((f, n) => ({ ...f, position: n + 1 }))
+    setFaqs(withPos)
+    await Promise.all([withPos[i], withPos[j]].map((f) => db().from('faqs').update({ position: f.position }).eq('id', f.id)))
+  }
+  const writeWithAi = async () => {
+    if (!activeBusinessId) return
+    setWriting(true)
+    try {
+      const r = await invokeFn<{ faqs: { question: string; answer: string }[] }>('audit', { action: 'faqs', businessId: activeBusinessId, count: 3, existing: faqs.map((f) => f.question) })
+      const start = (faqs.at(-1)?.position ?? 0) + 1
+      const rows = r.faqs.map((f, n) => ({ business_id: activeBusinessId, question: f.question, answer: f.answer, position: start + n }))
+      const { data, error } = await db().from('faqs').insert(rows).select('id, question, answer, position')
+      if (error) throw new Error(error.message)
+      setFaqs((cur) => [...cur, ...((data ?? []) as Faq[])])
+      toast(`${rows.length} FAQs added — edit or delete any of them`)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not write FAQs')
+    } finally {
+      setWriting(false)
+    }
+  }
+
+  const embed = `<div data-localocto="${tab}" data-key="${publicKey}"></div>\n<script src="${SITE}/widget.js" data-api="${functionsBase}/widget-data" async></script>`
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(embed)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      window.prompt('Copy this code', embed)
+    }
+  }
+
+  if (mode !== 'live') {
+    return (
+      <div className="mx-auto max-w-[1100px]">
+        <PageHeader title="Website" subtitle="Works once Supabase is connected" />
+      </div>
+    )
+  }
+
+  const color = (k: string, label: string) => (
+    <label className="flex items-center justify-between gap-3 text-sm">
+      <span className="text-ink">{label}</span>
+      <span className="flex items-center gap-2">
+        <input type="color" value={String(settings[k])} onChange={(e) => set(k, e.target.value)} className="h-8 w-10 cursor-pointer rounded border border-line bg-white p-0.5" />
+        <span className="w-16 font-mono text-xs text-muted">{String(settings[k])}</span>
+      </span>
+    </label>
+  )
+  const toggle = (k: string, label: string) => (
+    <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+      <span className="text-ink">{label}</span>
+      <input type="checkbox" checked={!!settings[k]} onChange={(e) => set(k, e.target.checked)} className="size-4 accent-[var(--color-brand-700)]" />
+    </label>
+  )
+
+  return (
+    <div className="mx-auto max-w-[1100px]">
+      <PageHeader title="Website" subtitle="FAQ and Reviews widgets for your website — they help you show up in more Google and AI search results" />
+
+      <div className="mb-5 flex gap-2">
+        {(['faq', 'reviews'] as const).map((t) => (
+          <button
+            key={t}
+            onClick={() => setParams({ tab: t })}
+            className={cn('rounded-lg px-4 py-2 text-sm font-medium', tab === t ? 'bg-brand-700 text-white' : 'bg-white text-ink ring-1 ring-line hover:bg-canvas')}
+          >
+            {t === 'faq' ? 'FAQ widget' : 'Reviews widget'}
+          </button>
+        ))}
+      </div>
+
+      {loading ? (
+        <div className="flex h-40 items-center justify-center">
+          <Loader2 className="size-6 animate-spin text-brand-700" />
+        </div>
+      ) : (
+        <div className="grid gap-5 lg:grid-cols-[minmax(0,420px)_1fr]">
+          <Card className="p-5">
+            <div className="mb-4 inline-flex rounded-lg border border-line p-0.5 text-sm">
+              {(['content', 'styling'] as const).map((s) => (
+                <button key={s} onClick={() => setSub(s)} className={cn('rounded-md px-3 py-1.5 font-medium capitalize', sub === s ? 'bg-brand-50 text-brand-800' : 'text-muted hover:text-ink')}>
+                  {s}
+                </button>
+              ))}
+            </div>
+
+            {sub === 'content' && tab === 'faq' && (
+              <div>
+                <div className="mb-3 flex flex-wrap gap-2">
+                  <Button size="sm" icon={Plus} onClick={() => setEditing({ id: null, question: '', answer: '' })}>
+                    Add FAQ
+                  </Button>
+                  <Button size="sm" variant="outline" icon={writing ? Loader2 : Sparkles} onClick={writeWithAi} disabled={writing}>
+                    {writing ? 'Writing…' : 'Write 3 with AI'}
+                  </Button>
+                </div>
+                {editing && (
+                  <div className="mb-3 space-y-2 rounded-lg border border-brand-200 bg-brand-50/50 p-3">
+                    <Input value={editing.question} onChange={(e) => setEditing({ ...editing, question: e.target.value })} placeholder="Question" maxLength={300} />
+                    <textarea
+                      value={editing.answer}
+                      onChange={(e) => setEditing({ ...editing, answer: e.target.value })}
+                      placeholder="Answer"
+                      maxLength={2000}
+                      rows={4}
+                      className="w-full rounded-lg border border-line bg-white px-3 py-2 text-[15px] text-ink outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-100"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="ghost" icon={X} onClick={() => setEditing(null)}>
+                        Cancel
+                      </Button>
+                      <Button size="sm" icon={Check} onClick={saveFaq}>
+                        Save
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {faqs.length ? (
+                  <ul className="space-y-2">
+                    {faqs.map((f, i) => (
+                      <li key={f.id} className="rounded-lg border border-line p-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="font-medium text-ink">{f.question}</p>
+                          <span className="flex shrink-0 gap-0.5">
+                            <button onClick={() => move(i, -1)} disabled={i === 0} aria-label="Move up" className="rounded p-1 text-muted hover:bg-canvas hover:text-ink disabled:opacity-30">
+                              <ArrowUp className="size-4" />
+                            </button>
+                            <button onClick={() => move(i, 1)} disabled={i === faqs.length - 1} aria-label="Move down" className="rounded p-1 text-muted hover:bg-canvas hover:text-ink disabled:opacity-30">
+                              <ArrowDown className="size-4" />
+                            </button>
+                            <button onClick={() => setEditing({ id: f.id, question: f.question, answer: f.answer })} aria-label="Edit" className="rounded p-1 text-muted hover:bg-canvas hover:text-ink">
+                              <Pencil className="size-4" />
+                            </button>
+                            <button onClick={() => removeFaq(f.id)} aria-label="Delete" className="rounded p-1 text-muted hover:bg-red-50 hover:text-red-700">
+                              <Trash2 className="size-4" />
+                            </button>
+                          </span>
+                        </div>
+                        <p className="mt-1 line-clamp-3 text-sm text-muted">{f.answer}</p>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-muted">No FAQs yet. Add your own or let AI write a few from the Google profile.</p>
+                )}
+                <p className="mt-3 text-xs text-muted">FAQ changes show on the website within about 5 minutes.</p>
+              </div>
+            )}
+
+            {sub === 'content' && tab === 'reviews' && (
+              <div className="space-y-4 text-sm">
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-ink">Show reviews with</span>
+                  <select value={Number(settings.minRating)} onChange={(e) => set('minRating', Number(e.target.value))} className="rounded-lg border border-line bg-white px-2 py-1.5">
+                    <option value={5}>5 stars only</option>
+                    <option value={4}>4 stars and up</option>
+                    <option value={3}>3 stars and up</option>
+                  </select>
+                </label>
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-ink">Number of reviews</span>
+                  <select value={Number(settings.count)} onChange={(e) => set('count', Number(e.target.value))} className="rounded-lg border border-line bg-white px-2 py-1.5">
+                    {[3, 6, 9, 12].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {toggle('showButton', '"Write a review" button')}
+                <p className="text-xs text-muted">Shows your latest Google reviews with text (synced in Reviews). New reviews appear automatically.</p>
+              </div>
+            )}
+
+            {sub === 'styling' && (
+              <div className="space-y-4 text-sm">
+                {toggle('showTitle', 'Show title')}
+                {settings.showTitle && <Input value={String(settings.title)} onChange={(e) => set('title', e.target.value)} placeholder="Title" maxLength={80} />}
+                {tab === 'faq' && toggle('expandFirst', 'Open the first question')}
+                {color('textColor', 'Text colour')}
+                {color('backgroundColor', 'Background')}
+                {color('accentColor', 'Accent colour')}
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-ink">Corner roundness</span>
+                  <input type="range" min={0} max={24} value={Number(settings.borderRadius)} onChange={(e) => set('borderRadius', Number(e.target.value))} className="w-36 accent-[var(--color-brand-700)]" />
+                </label>
+              </div>
+            )}
+
+            {(sub === 'styling' || tab === 'reviews') && (
+              <div className="mt-5 flex justify-end">
+                <Button icon={saving ? Loader2 : Save} onClick={saveSettings} disabled={saving || !dirty}>
+                  {dirty ? 'Save' : 'Saved'}
+                </Button>
+              </div>
+            )}
+          </Card>
+
+          <div className="min-w-0 space-y-5">
+            <div>
+              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">Preview</p>
+              <div className="rounded-xl border border-dashed border-line bg-canvas p-4">
+                {ready ? <div ref={preview} /> : <Loader2 className="size-5 animate-spin text-muted" />}
+              </div>
+            </div>
+            <Card className="p-5">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="font-medium text-ink">Embed code</p>
+                <Button size="sm" variant="outline" icon={copied ? Check : Copy} onClick={copy}>
+                  {copied ? 'Copied' : 'Copy code'}
+                </Button>
+              </div>
+              <p className="mb-3 text-sm text-muted">Paste this where the widget should appear on the website (homepage is best). Works on WordPress, Wix, Shopify and plain HTML.</p>
+              <pre className="overflow-x-auto rounded-lg bg-canvas p-3 text-xs text-brand-900">{embed}</pre>
+              {dirty && <p className="mt-2 text-xs font-medium text-amber-700">Save your changes so the website shows them.</p>}
+            </Card>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

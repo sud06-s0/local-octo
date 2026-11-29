@@ -1,0 +1,48 @@
+// supabase/functions/widget-data/index.ts
+// Public data for the website widgets (public/widget.js): GET ?k=<business public_key>&w=faq|reviews
+// -> { business: { name, reviewUrl, rating, reviewCount }, settings, items }. No login: public_key is meant to be shared.
+
+import { adminClient } from '../_shared/supabase.ts'
+import { json, preflight } from '../_shared/http.ts'
+
+type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+
+Deno.serve(async (req) => {
+  const pre = preflight(req)
+  if (pre) return pre
+  if (req.method !== 'GET') return json({ error: 'Use GET' }, 405)
+
+  const q = new URL(req.url).searchParams
+  const key = q.get('k') ?? ''
+  const w = q.get('w') === 'reviews' ? 'reviews' : 'faq'
+  if (!/^[a-f0-9]{24}$/.test(key)) return json({ error: 'Widget not found' }, 404)
+
+  const admin = adminClient()
+  const { data: b } = await admin
+    .from('businesses')
+    .select('id, name, review_link, google_rating, google_review_count, widget_settings')
+    .eq('public_key', key)
+    .maybeSingle()
+  if (!b) return json({ error: 'Widget not found' }, 404)
+
+  const settings = ((b.widget_settings as Any) ?? {})[w] ?? {}
+  const business = { name: b.name, reviewUrl: b.review_link || '', rating: b.google_rating != null ? Number(b.google_rating) : null, reviewCount: b.google_review_count ?? null }
+  const cache = { 'Cache-Control': 'public, max-age=300' }
+
+  if (w === 'faq') {
+    const { data } = await admin.from('faqs').select('question, answer').eq('business_id', b.id).order('position').order('created_at').limit(50)
+    return json({ business, settings, items: data ?? [] }, 200, cache)
+  }
+
+  const minRating = [3, 4, 5].includes(Number(settings.minRating)) ? Number(settings.minRating) : 4
+  const count = Math.min(24, Math.max(3, Number(settings.count) || 6))
+  const { data } = await admin
+    .from('reviews')
+    .select('author, author_photo_url, avatar_color, rating, text, review_created_at')
+    .eq('business_id', b.id)
+    .gte('rating', minRating)
+    .neq('text', '')
+    .order('review_created_at', { ascending: false })
+    .limit(count)
+  return json({ business, settings, items: data ?? [] }, 200, cache)
+})

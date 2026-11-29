@@ -362,7 +362,7 @@ export default function Audit() {
         </div>
       ) : current ? (
         <div className={running ? 'pointer-events-none opacity-40 print:hidden' : ''}>
-          <AuditReport report={current.report} createdAt={current.created_at} shareToken={current.share_token} />
+          <AuditReport report={current.report} createdAt={current.created_at} shareToken={current.share_token} widgetHref={(w) => `/website?tab=${w}`} />
         </div>
       ) : running ? null : (
         <Card className="p-10 text-center text-muted print:hidden">No report yet. Pick keywords and the area, then run the audit.</Card>

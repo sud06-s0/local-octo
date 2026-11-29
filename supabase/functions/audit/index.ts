@@ -3,7 +3,9 @@
 // Body: { action: 'suggest', businessId }                  -> { keywords, source, category }  (up to 10 ideas)
 //       { action: 'center', businessId }                   -> { lat, lng, address }  (business location for the area picker)
 //       { action: 'geocode', businessId, query, center? }  -> { results: [{ name, address, lat, lng }] }
+//       { action: 'faqs', businessId, count?, existing? }  -> { faqs: [{ question, answer }] }  (FAQ widget ideas, Groq)
 //       { action: 'run', businessId, keywords[], center?, areaKm? } -> { id, createdAt, shareToken, report }  (saved in business_audits)
+// The run also checks the business website (Website & AI SEO, see _shared/siteCheck.ts).
 // Secrets: GOOGLE_PLACES_API_KEY (Places API (New)); GROQ_API_KEY (optional, writes the summary).
 // Uses the Google Business Profile connection when the business has one (services, posts, photos, service area).
 // Places calls: up to 3 keywords, each a 7 x 7 heatmap over the chosen area (48 IDs-only + 1 Enterprise per keyword).
@@ -12,6 +14,7 @@
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
+import { checkSite } from '../_shared/siteCheck.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
 const PLACES = 'https://places.googleapis.com/v1'
@@ -76,7 +79,14 @@ interface Profile {
   serviceArea: boolean | null
   posts: { summary: string; createTime: string }[] | null
   source: 'gbp' | 'places'
+  phoneNumber: string
+  websiteUrl: string
+  /** Opening hours as [day, open "HH:MM", close "HH:MM"] (day = Monday..Sunday) */
+  hoursList: [string, string, string][]
 }
+
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const hhmm = (h?: number, m?: number) => `${String(h ?? 0).padStart(2, '0')}:${String(m ?? 0).padStart(2, '0')}`
 
 const prettyId = (id: string) =>
   id
@@ -128,6 +138,13 @@ async function gbpProfile(admin: SupabaseClient, businessId: string) {
       phone: !!l.phoneNumbers?.primaryPhone,
       website: !!l.websiteUri,
       hours: !!l.regularHours?.periods?.length,
+      phoneNumber: (l.phoneNumbers?.primaryPhone ?? '') as string,
+      websiteUrl: (l.websiteUri ?? '') as string,
+      hoursList: (l.regularHours?.periods ?? []).map((x: Any) => [
+        String(x.openDay ?? '').charAt(0) + String(x.openDay ?? '').slice(1).toLowerCase(),
+        hhmm(x.openTime?.hours, x.openTime?.minutes),
+        hhmm(x.closeTime?.hours, x.closeTime?.minutes),
+      ]) as [string, string, string][],
       photos,
       serviceArea: !!(l.serviceArea?.places?.placeInfos?.length || l.serviceArea?.regionCode),
       posts,
@@ -171,6 +188,11 @@ async function loadProfile(admin: SupabaseClient, businessId: string) {
     phone: g ? g.profile.phone : !!(p.nationalPhoneNumber || b.phone),
     website: g ? g.profile.website : !!(p.websiteUri || b.website),
     hours: g ? g.profile.hours : !!p.regularOpeningHours?.periods?.length,
+    phoneNumber: g?.profile.phoneNumber || p.nationalPhoneNumber || b.phone || '',
+    websiteUrl: g?.profile.websiteUrl || p.websiteUri || b.website || '',
+    hoursList: g?.profile.hoursList?.length
+      ? g.profile.hoursList
+      : ((p.regularOpeningHours?.periods ?? []) as Any[]).map((x) => [DAYS[x.open?.day ?? 0], hhmm(x.open?.hour, x.open?.minute), hhmm(x.close?.hour, x.close?.minute)]),
     photos: g?.profile.photos ?? (p.photos ? p.photos.length : null), // Places returns at most 10
     serviceArea: g ? g.profile.serviceArea : null,
     posts: g?.profile.posts ?? null,
@@ -582,27 +604,19 @@ function buildSuggestions(
 
 /* ---------- summary (Groq) ---------- */
 
-async function writeSummary(facts: Any): Promise<string> {
+/** One Groq chat call; '' when Groq is not set up or fails. */
+async function groq(prompt: string, maxTokens = 1200, temperature = 0.6): Promise<string> {
   const key = Deno.env.get('GROQ_API_KEY')
   if (!key) return ''
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
-  const prompt = `You are Local Octo, a friendly local marketing agency. Write an audit summary for the owner of a business, based ONLY on these facts (JSON):
-${JSON.stringify(facts)}
-
-Rules:
-- Start with "Hi ${facts.business} team, I'm Local Octo and it's nice to meet you." then say you reviewed their Google Business Profile.
-- 3 to 4 short paragraphs, plain text, no headings, no bullet points, no markdown.
-- Praise what passes, then explain each failing check and what to do, using the real numbers.
-- Do not invent numbers or facts. Skip checks whose pass is null.
-- End by offering to help manage these improvements.`
   try {
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
       body: JSON.stringify({
         model,
-        temperature: 0.6,
-        max_completion_tokens: 1200,
+        temperature,
+        max_completion_tokens: maxTokens,
         ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
         messages: [{ role: 'user', content: prompt }],
       }),
@@ -613,6 +627,43 @@ Rules:
     return String(body?.choices?.[0]?.message?.content ?? '').trim()
   } catch {
     return ''
+  }
+}
+
+function writeSummary(facts: Any): Promise<string> {
+  return groq(`You are Local Octo, a friendly local marketing agency. Write an audit summary for the owner of a business, based ONLY on these facts (JSON):
+${JSON.stringify(facts)}
+
+Rules:
+- Start with "Hi ${facts.business} team, I'm Local Octo and it's nice to meet you." then say you reviewed their Google Business Profile.
+- 3 to 4 short paragraphs, plain text, no headings, no bullet points, no markdown.
+- Praise what passes, then explain each failing check and what to do, using the real numbers.
+- Do not invent numbers or facts. Skip checks whose pass is null.
+- End by offering to help manage these improvements.`)
+}
+
+/** FAQ ideas for the FAQ widget, from the profile (and the questions already on it). */
+async function writeFaqs(profile: Profile, existing: string[], count: number): Promise<{ question: string; answer: string }[]> {
+  const raw = await groq(
+    `Write ${count} new FAQs for the website of this local business. Reply with ONLY a JSON array: [{"question": "...", "answer": "..."}].
+Business: ${profile.name}
+Category: ${[profile.primaryCategory, ...profile.additionalCategories].filter(Boolean).join(', ')}
+Area: ${profile.city || profile.address}
+Services: ${(profile.services ?? []).map((s) => s.name).slice(0, 40).join(', ') || '(not listed)'}
+About: ${(profile.description ?? '').slice(0, 800) || '(no description)'}
+Already on the site (do not repeat): ${existing.join(' | ') || '(none)'}
+Rules: questions real customers ask before choosing this kind of business in this area (use the area name naturally in some); answers 2–3 sentences, helpful, factual, no prices or promises that are not in the details above (say "contact us for details" instead); no markdown.`,
+    1600,
+    0.7,
+  )
+  try {
+    const arr = JSON.parse(raw.replace(/^[\s\S]*?\[/, '[').replace(/\][\s\S]*$/, ']')) as Any[]
+    return arr
+      .map((x) => ({ question: String(x.question ?? '').trim().slice(0, 300), answer: String(x.answer ?? '').trim().slice(0, 1500) }))
+      .filter((x) => x.question && x.answer)
+      .slice(0, count)
+  } catch {
+    return []
   }
 }
 
@@ -627,7 +678,7 @@ Deno.serve(async (req) => {
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
 
-  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; keywords?: string[]; query?: string; center?: { lat?: number; lng?: number }; areaKm?: number }
+  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; keywords?: string[]; query?: string; center?: { lat?: number; lng?: number }; areaKm?: number; count?: number; existing?: string[] }
   const businessId = input.businessId
   if (!businessId) return json({ error: 'businessId is required' }, 400)
   if (!(await isMember(admin, user.id, businessId))) return json({ error: 'Not allowed' }, 403)
@@ -677,6 +728,15 @@ Deno.serve(async (req) => {
       })
     }
 
+    // FAQ ideas for the FAQ widget (Groq)
+    if (input.action === 'faqs') {
+      const { profile } = await loadProfile(admin, businessId)
+      const count = Math.min(10, Math.max(1, Number(input.count) || 5))
+      const faqs = await writeFaqs(profile, (input.existing ?? []).map(String).slice(0, 50), count)
+      if (!faqs.length) return json({ error: Deno.env.get('GROQ_API_KEY') ? 'Could not write FAQs right now. Try again.' : 'GROQ_API_KEY is not set in Supabase secrets' }, 502)
+      return json({ faqs })
+    }
+
     if (input.action === 'run') {
       // Clients: one audit per calendar month (India time); agency runs don't count
       if (!agency) {
@@ -707,9 +767,30 @@ Deno.serve(async (req) => {
       const areaKm = Math.min(MAX_AREA_KM, Math.max(1, Number(input.areaKm) || DEFAULT_AREA_KM))
       const stepKm = areaKm / (GRID - 1)
 
+      // Website & AI SEO check runs alongside the rank checks
+      const siteP = checkSite(
+        {
+          url: profile.websiteUrl,
+          name: profile.name,
+          address: profile.address,
+          city: profile.city,
+          phone: profile.phoneNumber,
+          category: profile.primaryCategory,
+          keywords,
+          lat: profile.lat,
+          lng: profile.lng,
+          rating: profile.rating,
+          reviewCount: profile.reviewCount,
+          hours: profile.hoursList,
+          description: profile.description ?? '',
+        },
+        (prompt) => groq(prompt, 600, 0.5),
+      ).catch((e) => ({ url: profile.websiteUrl, finalUrl: '', reachable: false, error: e instanceof Error ? e.message : 'Website check failed', score: 0, pagesChecked: 0, rows: [], pagespeed: null }))
+
       // Keywords one after another; the grid points of each run in parallel
       const rows: Awaited<ReturnType<typeof rankKeyword>>[] = []
       for (let i = 0; i < keywords.length; i++) rows.push(await rankKeyword(keywords[i], placeId, center.lat, center.lng, stepKm))
+      const website = await siteP
 
       // Top competitors: businesses that show up most often and highest at the business location, across all keywords
       const comp = new Map<string, Nearby & { times: number; rankSum: number }>()
@@ -763,6 +844,7 @@ Deno.serve(async (req) => {
         business: { name: profile.name, address: profile.address, rating: profile.rating, reviewCount: profile.reviewCount, category: profile.primaryCategory, lat: profile.lat, lng: profile.lng },
         center,
         areaKm,
+        website,
         source: profile.source,
         gbpNote: g ? '' : gbpError || 'Google Business Profile is not connected, so services, posts, photos and service area could not be checked.',
         searchRank,

@@ -1,6 +1,7 @@
 // src/components/layout/navItems.ts
 import {
   ClipboardCheck,
+  Globe,
   LayoutDashboard,
   MessageSquare,
   Plug,
@@ -24,4 +25,5 @@ export const navItems: NavItem[] = [
   { to: '/reviews', label: 'Reviews', icon: Star },
   { to: '/integrations', label: 'Integrations', icon: Plug },
   { to: '/audit', label: 'Audit', icon: ClipboardCheck },
+  { to: '/website', label: 'Website', icon: Globe },
 ]

@@ -2,8 +2,9 @@
 // The audit report itself — used in the app (Audit page) and on the public share page (/audit-report/<token>).
 // Handles version 1 reports (saved before the pass/fail checks) by hiding the parts they don't have.
 
-import type { ReactNode } from 'react'
-import { AlertTriangle, ArrowUp, CheckCircle2, CircleDashed, MapPin, Send, XCircle } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
+import { AlertCircle, AlertTriangle, ArrowUp, Check, CheckCircle2, CircleDashed, Copy, Globe, MapPin, Send, XCircle } from 'lucide-react'
 import { Badge, Card, Stars } from '../ui/primitives'
 import { cn } from '../../lib/utils'
 import { brand } from '../../config/brand'
@@ -22,6 +23,25 @@ export interface KeywordRow {
   points?: number
   growth?: number
 }
+export interface WebsiteRow {
+  key: string
+  label: string
+  status: 'ok' | 'warn' | 'fail' | 'unknown'
+  current: string
+  recommended: string
+  code?: string
+  widget?: 'faq' | 'reviews'
+}
+export interface WebsiteReport {
+  url: string
+  finalUrl: string
+  reachable: boolean
+  error: string
+  score: number
+  pagesChecked: number
+  rows: WebsiteRow[]
+}
+
 export interface AuditCheck {
   key: string
   label: string
@@ -60,6 +80,7 @@ export interface Report {
     response: { rate: number | null; target: number; score: number | null }
     suspensionRisk: string
   }
+  website?: WebsiteReport
   keywords: KeywordRow[]
   competitors: { name: string; address?: string; rating: number | null; reviews: number | null; keywords: number; averageRank: number; totalKeywords?: number }[]
 }
@@ -150,7 +171,18 @@ function NameList({ items }: { items: string[] }) {
   )
 }
 
-export function AuditReport({ report: r, createdAt, shareToken }: { report: Report; createdAt: string; shareToken?: string }) {
+export function AuditReport({
+  report: r,
+  createdAt,
+  shareToken,
+  widgetHref,
+}: {
+  report: Report
+  createdAt: string
+  shareToken?: string
+  /** Where "Set up widget" goes (in the app: the Website page). Without it, the row shows Get In Touch. */
+  widgetHref?: (w: 'faq' | 'reviews') => string
+}) {
   const s = r.scores
   const risk = s.suspensionRisk
   const score = r.optimizationScore ?? s.profileScore ?? 0
@@ -295,6 +327,8 @@ export function AuditReport({ report: r, createdAt, shareToken }: { report: Repo
           <p className="text-sm text-muted">No competitors found for these keywords.</p>
         )}
       </Section>
+
+      {r.website && <WebsiteSection w={r.website} business={name} widgetHref={widgetHref} />}
 
       {/* Suggestions */}
       {r.suggestions?.items ? (
@@ -490,3 +524,125 @@ export function AuditReport({ report: r, createdAt, shareToken }: { report: Repo
     </div>
   )
 }
+
+/* ---------- Website & AI SEO ---------- */
+
+function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false)
+  return (
+    <button
+      type="button"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(text)
+          setDone(true)
+          setTimeout(() => setDone(false), 1500)
+        } catch {
+          window.prompt('Copy this', text)
+        }
+      }}
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-white px-2 py-1 text-xs font-medium text-ink hover:bg-canvas print:hidden"
+    >
+      {done ? <Check className="size-3.5 text-emerald-700" /> : <Copy className="size-3.5" />} {done ? 'Copied' : label}
+    </button>
+  )
+}
+
+const OPTIMIZED = 'This is already optimized'
+
+function StatusIcon({ s }: { s: WebsiteRow['status'] }) {
+  if (s === 'ok') return <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-700" />
+  if (s === 'warn') return <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-700" />
+  if (s === 'fail') return <XCircle className="mt-0.5 size-4 shrink-0 text-red-600" />
+  return <CircleDashed className="mt-0.5 size-4 shrink-0 text-muted" />
+}
+
+function WebsiteSection({ w, business, widgetHref }: { w: WebsiteReport; business: string; widgetHref?: (x: 'faq' | 'reviews') => string }) {
+  return (
+    <Section
+      title="Website & AI SEO"
+      action={
+        w.reachable ? (
+          <span className={cn('text-2xl font-semibold', w.score >= 80 ? 'text-emerald-700' : w.score >= 50 ? 'text-amber-700' : 'text-red-600')}>{w.score}%</span>
+        ) : undefined
+      }
+    >
+      <p className="mb-4 flex flex-wrap items-center gap-x-2 text-sm text-muted">
+        <Globe className="size-4" />
+        {w.finalUrl || w.url ? (
+          <a href={w.finalUrl || w.url} target="_blank" rel="noreferrer" className="font-medium text-brand-800 hover:underline">
+            {(w.finalUrl || w.url).replace(/^https?:\/\//, '').replace(/\/$/, '')}
+          </a>
+        ) : (
+          'No website'
+        )}
+        {w.reachable && <span>· {w.pagesChecked} page{w.pagesChecked > 1 ? 's' : ''} checked · changes that help it show up in more Google and AI search results</span>}
+      </p>
+      {!w.reachable ? (
+        <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{w.error || 'The website could not be checked.'}</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-line text-left text-muted">
+                <th className="w-[24%] py-2 pr-3 font-medium">Item</th>
+                <th className="w-[36%] py-2 pr-3 font-medium">Current</th>
+                <th className="py-2 font-medium">Recommended</th>
+              </tr>
+            </thead>
+            <tbody>
+              {w.rows.map((row) => {
+                const fix = row.recommended !== OPTIMIZED
+                return (
+                  <tr key={row.key} className="break-inside-avoid border-b border-line align-top last:border-0">
+                    <td className="py-3 pr-3">
+                      <span className="flex gap-2 font-medium text-ink">
+                        <StatusIcon s={row.status} /> {row.label}
+                      </span>
+                    </td>
+                    <td className="py-3 pr-3 text-ink/85 [overflow-wrap:anywhere]">{row.current}</td>
+                    <td className="py-3">
+                      {fix ? (
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-ink [overflow-wrap:anywhere]">{row.recommended}</span>
+                            {['title', 'meta'].includes(row.key) && <CopyButton text={row.recommended} />}
+                            {row.key === 'h1' && row.recommended.includes('Suggested: ') && <CopyButton text={row.recommended.split('Suggested: ')[1]} />}
+                          </div>
+                          {row.code && (
+                            <div className="rounded-lg border border-line bg-canvas">
+                              <div className="flex items-center justify-between border-b border-line px-3 py-1.5">
+                                <span className="text-xs font-medium text-muted">Paste in the homepage &lt;head&gt;</span>
+                                <CopyButton text={row.code} label="Copy code" />
+                              </div>
+                              <pre className="max-h-48 overflow-auto p-3 text-xs text-ink print:max-h-none">{row.code}</pre>
+                            </div>
+                          )}
+                          {row.widget &&
+                            (widgetHref ? (
+                              <Link to={widgetHref(row.widget)} className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-800 print:hidden">
+                                Set up the {row.widget === 'faq' ? 'FAQ' : 'Reviews'} widget
+                              </Link>
+                            ) : (
+                              <a href={contactUrl(business)} target="_blank" rel="noreferrer" className="text-xs font-medium text-brand-800 hover:underline print:hidden">
+                                We can set this up for you →
+                              </a>
+                            ))}
+                        </div>
+                      ) : (
+                        <span className="flex items-center gap-1.5 text-emerald-700">
+                          <CheckCircle2 className="size-4" /> {OPTIMIZED}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
+  )
+}
+

@@ -15,6 +15,7 @@ const Messaging = lazyPage(() => import('./pages/Messaging'))
 const Reviews = lazyPage(() => import('./pages/Reviews'))
 const Integrations = lazyPage(() => import('./pages/Integrations'))
 const Audit = lazyPage(() => import('./pages/Audit'))
+const Website = lazyPage(() => import('./pages/Website'))
 const AuditPublic = lazyPage(() => import('./pages/AuditPublic'))
 const NotFound = lazyPage(() => import('./pages/NotFound'))
 const Login = lazyPage(() => import('./pages/Login'))
@@ -52,6 +53,7 @@ function Gate() {
         <Route path="reviews" element={<Reviews />} />
         <Route path="integrations" element={<Integrations />} />
         <Route path="audit" element={<Audit />} />
+        <Route path="website" element={<Website />} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
