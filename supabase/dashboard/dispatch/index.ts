@@ -86,6 +86,34 @@ async function sendGmail(cfg, msg) {
     }
   }
 }
+async function sendMsg91Email(cfg, msg) {
+  try {
+    const res = await fetch("https://control.msg91.com/api/v5/email/send", {
+      method: "POST",
+      headers: { authkey: cfg.authKey, accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({
+        recipients: [
+          {
+            to: [{ name: msg.toName || msg.to, email: msg.to }],
+            variables: { subject: msg.subject, name: msg.toName, message: msg.text, link: msg.link, business: msg.fromName }
+          }
+        ],
+        from: { name: msg.fromName.replace(/["\r\n]/g, "").trim() || "Reviews", email: cfg.from },
+        domain: cfg.domain,
+        template_id: cfg.template
+      }),
+      signal: AbortSignal.timeout(2e4)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body?.hasError || body?.status === "fail") {
+      const err = body?.errors ? JSON.stringify(body.errors) : body?.message ?? `HTTP ${res.status}`;
+      return { ok: false, error: `MSG91 email: ${err}` };
+    }
+    return { ok: true, id: String(body?.data?.unique_id ?? body?.data?.thread_id ?? "") };
+  } catch (e) {
+    return { ok: false, error: `MSG91 email: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
 
 // supabase/functions/_shared/send.ts
 function enabledChannels(m) {
@@ -114,7 +142,8 @@ async function loadChannels(admin, businessId) {
       version: env("WHATSAPP_API_VERSION") || "v23.0"
     } : null,
     sms: msgKey && smsInitial ? { authKey: msgKey, initial: smsInitial, followUp: pick("msg91_sms_template_followup", "MSG91_SMS_TEMPLATE_FOLLOWUP", "6b02be340483eded070eb952") } : null,
-    email: gmailUser && gmailPass ? { user: gmailUser, pass: gmailPass, from: env("GMAIL_FROM") || void 0 } : null
+    // MSG91 Email when its domain, sender and template are set; otherwise Gmail
+    email: msgKey && env("MSG91_EMAIL_DOMAIN") && env("MSG91_EMAIL_FROM") && env("MSG91_EMAIL_TEMPLATE") ? { kind: "msg91", authKey: msgKey, domain: env("MSG91_EMAIL_DOMAIN"), from: env("MSG91_EMAIL_FROM"), template: env("MSG91_EMAIL_TEMPLATE") } : gmailUser && gmailPass ? { user: gmailUser, pass: gmailPass, from: env("GMAIL_FROM") || void 0 } : null
   };
 }
 function fill(template, vars) {
@@ -276,14 +305,17 @@ async function deliver(input) {
     attempts.push({
       channel: "email",
       recipient: input.email,
-      run: () => sendGmail(em, {
-        to: input.email,
-        fromName: input.businessName,
-        subject: emailSubject(input.kind, input.messaging, input.firstName, input.businessName),
-        text,
-        // Emails never carry the photo (WhatsApp only)
-        html: reviewEmailHtml({ businessName: input.businessName, message: text, link: input.link })
-      })
+      run: () => {
+        const subject = emailSubject(input.kind, input.messaging, input.firstName, input.businessName);
+        return "kind" in em ? sendMsg91Email(em, { to: input.email, toName: input.firstName, fromName: input.businessName, subject, text, link: input.link }) : sendGmail(em, {
+          to: input.email,
+          fromName: input.businessName,
+          subject,
+          text,
+          // Emails never carry the photo (WhatsApp only)
+          html: reviewEmailHtml({ businessName: input.businessName, message: text, link: input.link })
+        });
+      }
     });
   }
   if (attempts.length === 0 && full.length) {

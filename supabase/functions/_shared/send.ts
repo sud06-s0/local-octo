@@ -1,10 +1,10 @@
 // supabase/functions/_shared/send.ts
-// Message delivery: WhatsApp (Meta Cloud API), SMS (MSG91) and email (Google Workspace / Gmail).
+// Message delivery: WhatsApp (Meta Cloud API), SMS (MSG91) and email (MSG91 Email, or Google Workspace / Gmail).
 // Every provider needs PRE-APPROVED templates — see SETUP.md for the exact template text.
 
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { approvedTemplates, defaultFollowUp, type ParamKey } from './waTemplates.ts'
-import { reviewEmailHtml, sendGmail, type GmailConfig } from './email.ts'
+import { reviewEmailHtml, sendGmail, sendMsg91Email, type GmailConfig, type Msg91EmailConfig } from './email.ts'
 
 type Kind = 'initial' | 'follow_up' | 'test'
 type Channel = 'whatsapp' | 'sms' | 'email'
@@ -53,7 +53,7 @@ interface Channels {
     version: string
   }
   sms: null | { authKey: string; initial: string; followUp: string }
-  email: null | GmailConfig
+  email: null | GmailConfig | Msg91EmailConfig
 }
 
 interface SendResult {
@@ -95,7 +95,13 @@ export async function loadChannels(admin: SupabaseClient, businessId: string): P
       msgKey && smsInitial
         ? { authKey: msgKey, initial: smsInitial, followUp: pick('msg91_sms_template_followup', 'MSG91_SMS_TEMPLATE_FOLLOWUP', '6b02be340483eded070eb952') }
         : null,
-    email: gmailUser && gmailPass ? { user: gmailUser, pass: gmailPass, from: env('GMAIL_FROM') || undefined } : null,
+    // MSG91 Email when its domain, sender and template are set; otherwise Gmail
+    email:
+      msgKey && env('MSG91_EMAIL_DOMAIN') && env('MSG91_EMAIL_FROM') && env('MSG91_EMAIL_TEMPLATE')
+        ? { kind: 'msg91', authKey: msgKey, domain: env('MSG91_EMAIL_DOMAIN'), from: env('MSG91_EMAIL_FROM'), template: env('MSG91_EMAIL_TEMPLATE') }
+        : gmailUser && gmailPass
+          ? { user: gmailUser, pass: gmailPass, from: env('GMAIL_FROM') || undefined }
+          : null,
   }
 }
 
@@ -353,15 +359,19 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
     attempts.push({
       channel: 'email',
       recipient: input.email,
-      run: () =>
-        sendGmail(em, {
-          to: input.email,
-          fromName: input.businessName,
-          subject: emailSubject(input.kind, input.messaging, input.firstName, input.businessName),
-          text,
-          // Emails never carry the photo (WhatsApp only)
-          html: reviewEmailHtml({ businessName: input.businessName, message: text, link: input.link }),
-        }),
+      run: () => {
+        const subject = emailSubject(input.kind, input.messaging, input.firstName, input.businessName)
+        return 'kind' in em
+          ? sendMsg91Email(em, { to: input.email, toName: input.firstName, fromName: input.businessName, subject, text, link: input.link })
+          : sendGmail(em, {
+              to: input.email,
+              fromName: input.businessName,
+              subject,
+              text,
+              // Emails never carry the photo (WhatsApp only)
+              html: reviewEmailHtml({ businessName: input.businessName, message: text, link: input.link }),
+            })
+      },
     })
   }
 
