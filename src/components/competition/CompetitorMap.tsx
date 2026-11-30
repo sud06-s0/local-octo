@@ -2,12 +2,12 @@
 // Where competitors are: numbered pins (by average keyword rank) and this business, on a Google map
 // (Map Tiles API, same tile session as the audit maps) or OpenStreetMap if no Google key is set.
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { cn } from '../../lib/utils'
 import { MapCredit, tileSrc, useTileSession, world } from '../audit/RankMap'
 
-const W = 1000
-const H = 420
+// Fixed height, width follows the card (measured), so the map never gets too tall on wide screens
+const HEIGHT = { phone: 240, desktop: 300 }
 
 export interface MapPin {
   lat: number
@@ -20,6 +20,16 @@ export interface MapPin {
 export function CompetitorMap({ pins }: { pins: MapPin[] }) {
   const gSession = useTileSession()
   const [hover, setHover] = useState<number | null>(null)
+  const box = useRef<HTMLDivElement>(null)
+  const [W, setW] = useState(1000)
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    const ro = new ResizeObserver(([e]) => setW(Math.max(280, Math.round(e.contentRect.width))))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const H = W < 640 ? HEIGHT.phone : HEIGHT.desktop
   if (!pins.length) return null
 
   // Fit every pin with a margin
@@ -43,7 +53,7 @@ export function CompetitorMap({ pins }: { pins: MapPin[] }) {
   const py = (v: number) => `${(v / H) * 100}%`
 
   return (
-    <div className="relative w-full overflow-hidden rounded-xl border border-line bg-[#eef0f3]" style={{ aspectRatio: `${W} / ${H}` }}>
+    <div ref={box} className="relative w-full overflow-hidden rounded-xl border border-line bg-[#eef0f3]" style={{ height: H }}>
       {gSession !== undefined &&
         tiles.map((t) => (
           <img
