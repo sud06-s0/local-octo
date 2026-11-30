@@ -155,7 +155,7 @@ function StandardTemplates({ canSubmit }: { canSubmit: boolean }) {
               {t.reason && <p className="mt-1.5 text-xs text-red-600">{t.reason}</p>}
               {t.kind === 'followup' && canSubmit && (
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-muted">Only used when no follow-up is set as default for all businesses.</p>
+                  <p className="text-xs text-muted">Only used when no follow-up is set as default for all businesses.</p>
                   {t.status === 'not_created' || t.status === 'failed' ? (
                     <button type="button" disabled={!!busy} onClick={() => run('submit_followup')} className="rounded-md px-2 py-1 text-xs font-medium text-brand-800 hover:bg-brand-50 disabled:opacity-60">
                       Submit to WhatsApp
@@ -331,7 +331,7 @@ function WhatsAppApproval({
                 <p className="mt-1.5 whitespace-pre-line text-xs leading-relaxed text-muted">{t.body}</p>
                 {t.reason && <p className={cn('mt-1.5 text-xs', t.status === 'approved' ? 'text-muted' : 'text-red-600')}>{t.reason}</p>}
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-muted">
+                  <p className="text-xs text-muted">
                     {t.name} · made in {t.businessId === activeBusinessId ? 'this business' : t.businessName || 'another business'} · {timeAgo(t.createdAt)}
                   </p>
                   <span className="flex flex-wrap items-center gap-1">
@@ -460,7 +460,7 @@ function ChannelPreview({
           </OutgoingBubble>
           {channel === 'whatsapp' && second && (
             <>
-              <p className="my-1 text-center text-[11px] text-muted">Second message · after the follow-up gap</p>
+              <p className="my-1 text-center text-xs text-muted">Second message · after the follow-up gap</p>
               <PreviewImage src={second.image} name={name} />
               <OutgoingBubble time={time}>
                 <Rendered text={second.text} />

@@ -18,10 +18,16 @@
 
   --color-success: #00c875;
   --color-canvas: #f8f8fa;
-  --color-line: #ebebf0;
-  --color-ink: #1d1d27;
-  --color-muted: #5d5d6e;
+  --color-line: #e3e3ea;
+  --color-ink: #15151d;
+  --color-muted: #47475a;
   --color-star: #fbbf24;
+
+  /* Slightly larger small text for readability */
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.25rem;
+  --text-sm: 0.90625rem;
+  --text-sm--line-height: 1.4rem;
 }
 
 html,
@@ -31,7 +37,9 @@ body,
 }
 
 body {
-  @apply bg-canvas text-ink antialiased;
+  @apply bg-canvas text-ink;
+  font-size: 15px;
+  text-rendering: optimizeLegibility;
 }
 
 /* Range slider used on Request Scheduling */

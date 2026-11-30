@@ -28,13 +28,13 @@ export function Sidebar({ onNavigate, onHelp }: { onNavigate?: () => void; onHel
               className={({ isActive }) =>
                 cn(
                   'flex items-center gap-3.5 rounded-lg px-4 py-2.5 text-[15px] transition-colors',
-                  isActive ? 'bg-brand-100 font-medium text-brand-700' : 'text-[#4a4a5a] hover:bg-canvas hover:text-ink',
+                  isActive ? 'bg-brand-100 font-medium text-brand-700' : 'text-[#33333f] hover:bg-canvas hover:text-ink',
                 )
               }
             >
               {({ isActive }) => (
                 <>
-                  <Icon className={cn('size-5 shrink-0', isActive ? 'text-brand-700' : 'text-[#6b6b7b]')} strokeWidth={2} />
+                  <Icon className={cn('size-5 shrink-0', isActive ? 'text-brand-700' : 'text-[#55556a]')} strokeWidth={2} />
                   <span className="flex-1">{label}</span>
                   {badge && <span className="rounded-md bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800 ring-1 ring-brand-100">{badge}</span>}
                 </>

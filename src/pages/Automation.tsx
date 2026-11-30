@@ -24,7 +24,7 @@ export default function Automation() {
               key={to}
               to={to}
               className={({ isActive }) =>
-                cn('flex items-center justify-between border-t border-line px-5 py-4 text-[15px] transition-colors', isActive ? 'bg-brand-700 font-medium text-white' : 'text-[#4a4a5a] hover:bg-canvas')
+                cn('flex items-center justify-between border-t border-line px-5 py-4 text-[15px] transition-colors', isActive ? 'bg-brand-700 font-medium text-white' : 'text-[#33333f] hover:bg-canvas')
               }
             >
               {label}
