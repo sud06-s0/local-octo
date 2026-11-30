@@ -34,6 +34,13 @@ function FullPageSpinner() {
   )
 }
 
+/** Pages still in testing: agency logins only. Clients are sent to the dashboard. */
+function AgencyOnly({ children }: { children: React.ReactNode }) {
+  const { isAgency, roleReady } = useAuth()
+  if (!roleReady) return <FullPageSpinner />
+  return isAgency ? <>{children}</> : <Navigate to="/dashboard" replace />
+}
+
 /** Live mode: sign-in -> create first business -> dashboard. Demo mode goes straight in. */
 function Gate() {
   const { ready, signedIn, recovering } = useAuth()
@@ -54,9 +61,9 @@ function Gate() {
         <Route path="request-scheduling" element={<Navigate to="/contacts?tab=schedule" replace />} />
         <Route path="reviews" element={<Reviews />} />
         <Route path="integrations" element={<Integrations />} />
-        <Route path="audit" element={<Audit />} />
-        <Route path="website" element={<Website />} />
-        <Route path="photos" element={<Photos />} />
+        <Route path="audit" element={<AgencyOnly><Audit /></AgencyOnly>} />
+        <Route path="website" element={<AgencyOnly><Website /></AgencyOnly>} />
+        <Route path="photos" element={<AgencyOnly><Photos /></AgencyOnly>} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

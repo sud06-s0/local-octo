@@ -25,7 +25,7 @@ export const navItems: NavItem[] = [
   { to: '/messaging', label: 'Messaging', icon: MessageSquare },
   { to: '/reviews', label: 'Reviews', icon: Star },
   { to: '/integrations', label: 'Integrations', icon: Plug },
-  { to: '/audit', label: 'Audit', icon: ClipboardCheck },
-  { to: '/website', label: 'Website', icon: Globe },
-  { to: '/photos', label: 'Photos', icon: Images },
+  { to: '/audit', label: 'Audit', icon: ClipboardCheck, agencyOnly: true },
+  { to: '/website', label: 'Website', icon: Globe, agencyOnly: true },
+  { to: '/photos', label: 'Photos', icon: Images, agencyOnly: true },
 ]

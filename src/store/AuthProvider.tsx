@@ -11,6 +11,8 @@ interface AuthState {
   recovering: boolean // user opened a password-reset link
   /** Agency accounts add businesses and submit WhatsApp templates; clients only use what they're given. */
   isAgency: boolean
+  /** true once the account type (agency / client) has loaded */
+  roleReady: boolean
   clearRecovering: () => void
   signOut: () => Promise<void>
 }
@@ -23,12 +25,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(!isLive)
   const [recovering, setRecovering] = useState(false)
   const [isAgency, setIsAgency] = useState(!isLive) // demo = agency
+  const [roleReady, setRoleReady] = useState(!isLive)
 
   // Account type from the profile (agency / client)
   const userId = session?.user?.id
   useEffect(() => {
     if (!supabase || !userId) {
       if (isLive) setIsAgency(false)
+      setRoleReady(!userId)
       return
     }
     supabase
@@ -36,7 +40,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .select('account_type, is_platform_admin')
       .eq('id', userId)
       .maybeSingle()
-      .then(({ data }) => setIsAgency(data?.account_type === 'agency' || !!data?.is_platform_admin))
+      .then(({ data }) => {
+        setIsAgency(data?.account_type === 'agency' || !!data?.is_platform_admin)
+        setRoleReady(true)
+      })
   }, [userId])
 
   useEffect(() => {
@@ -63,12 +70,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         : DEMO_USER,
       recovering,
       isAgency,
+      roleReady,
       clearRecovering: () => setRecovering(false),
       signOut: async () => {
         await supabase?.auth.signOut({ scope: 'local' }) // this device only, other PCs stay signed in
       },
     }
-  }, [ready, session, recovering, isAgency])
+  }, [ready, session, recovering, isAgency, roleReady])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
