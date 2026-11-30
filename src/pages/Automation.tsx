@@ -8,6 +8,7 @@ import { cn } from '../lib/utils'
 
 const ITEMS = [
   ['images', 'Upload Images'],
+  ['image-seo', 'Image SEO & Geotags'],
   ['posting', 'Automate Posting'],
   ['videos', 'Automate Videos'],
   ['website', 'Website & AI SEO'],

@@ -149,7 +149,8 @@ export default function Photos() {
 
   const remove = async (p: Photo) => {
     if (!window.confirm('Delete this photo?')) return
-    await db().storage.from('business-assets').remove([p.path])
+    const { data: extra } = await db().from('business_photos').select('seo_path').eq('id', p.id).maybeSingle()
+    await db().storage.from('business-assets').remove([p.path, ...(extra?.seo_path ? [extra.seo_path as string] : [])])
     const { error } = await db().from('business_photos').delete().eq('id', p.id)
     if (error) return toast(error.message, 'error')
     setPhotos((cur) => cur.filter((x) => x.id !== p.id))
