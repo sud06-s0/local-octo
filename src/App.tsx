@@ -19,6 +19,7 @@ const Website = lazyPage(() => import('./pages/Website'))
 const AuditPublic = lazyPage(() => import('./pages/AuditPublic'))
 const Photos = lazyPage(() => import('./pages/Photos'))
 const Automation = lazyPage(() => import('./pages/Automation'))
+const Posting = lazyPage(() => import('./pages/Posting'))
 const Videos = lazyPage(() => import('./pages/Videos'))
 const Reports = lazyPage(() => import('./pages/Reports'))
 const Competition = lazyPage(() => import('./pages/Competition'))
@@ -74,6 +75,7 @@ function Gate() {
         <Route path="automation" element={<AgencyOnly><Automation /></AgencyOnly>}>
           <Route index element={<Navigate to="images" replace />} />
           <Route path="images" element={<Photos />} />
+          <Route path="posting" element={<Posting />} />
           <Route path="videos" element={<Videos />} />
           <Route path="website" element={<Website />} />
         </Route>

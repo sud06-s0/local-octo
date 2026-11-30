@@ -1,10 +1,11 @@
 // src/components/photos/PostSettings.tsx
-// Google post preferences for the selected business, saved in businesses.post_settings.
-// Only the choices are saved here — no AI-generated images. Scheduling and publishing are set up elsewhere later.
+// Google post preferences for the selected business, saved in businesses.post_settings:
+// how often, post button, image source, branding (logo + call to action), approvals, review posts, social channels.
+// No AI-generated images. Read by the posts Edge Function and the branded-image maker on the Posting page.
 
 import { useEffect, useState } from 'react'
-import { Loader2, Plus, Save, X } from 'lucide-react'
-import { Button, Card, Input } from '../ui/primitives'
+import { ImagePlus, Loader2, Plus, Save, Sparkles, Trash2, X } from 'lucide-react'
+import { Button, Card, Input, Toggle } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { db } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
@@ -15,6 +16,21 @@ export interface PostSettingsValue {
   ctas: string[]
   approval: 'no' | 'branded' | 'yes'
   reviewPosts: boolean
+  frequency: 'trust' | 'custom'
+  perWeek: number
+  ctaType: 'LEARN_MORE' | 'BOOK' | 'ORDER' | 'SHOP' | 'SIGN_UP' | 'CALL'
+  ctaUrl: string
+  logoUrl: string
+  publishTo: Record<'gbp' | 'facebook' | 'instagram' | 'linkedin', boolean>
+}
+
+export const CTA_LABELS: Record<PostSettingsValue['ctaType'], string> = {
+  LEARN_MORE: 'Learn more',
+  BOOK: 'Book',
+  ORDER: 'Order online',
+  SHOP: 'Buy',
+  SIGN_UP: 'Sign up',
+  CALL: 'Call now',
 }
 
 export const POST_DEFAULTS: PostSettingsValue = {
@@ -23,6 +39,12 @@ export const POST_DEFAULTS: PostSettingsValue = {
   ctas: ['Call Us Today!'],
   approval: 'no',
   reviewPosts: true,
+  frequency: 'trust',
+  perWeek: 2,
+  ctaType: 'LEARN_MORE',
+  ctaUrl: '',
+  logoUrl: '',
+  publishTo: { gbp: true, facebook: false, instagram: false, linkedin: false },
 }
 const PRESET_CTAS = ['Call Us Today!', 'Book Online', 'Reserve Now', 'Get A Quote', 'Schedule Today!']
 
@@ -46,7 +68,7 @@ function Section({ title, question, children }: { title: string; question: strin
   )
 }
 
-export function PostSettings({ businessId }: { businessId: string }) {
+export function PostSettings({ businessId, website = '', title = 'Google post settings', subtitle }: { businessId: string; website?: string; title?: string; subtitle?: string }) {
   const toast = useToast()
   const [v, setV] = useState<PostSettingsValue>(POST_DEFAULTS)
   const [saved, setSaved] = useState(JSON.stringify(POST_DEFAULTS))
@@ -66,7 +88,8 @@ export function PostSettings({ businessId }: { businessId: string }) {
         if (off) return
         setLoading(false)
         if (error) return toast(error.message.includes('post_settings') ? 'Run the SQL for post settings first' : error.message, 'error')
-        const next = { ...POST_DEFAULTS, ...((data?.post_settings as Partial<PostSettingsValue> | undefined) ?? {}) }
+        const stored = (data?.post_settings as Partial<PostSettingsValue> | undefined) ?? {}
+        const next = { ...POST_DEFAULTS, ...stored, publishTo: { ...POST_DEFAULTS.publishTo, ...(stored.publishTo ?? {}) } }
         setV(next)
         setSaved(JSON.stringify(next))
       })
@@ -99,17 +122,69 @@ export function PostSettings({ businessId }: { businessId: string }) {
   }
 
   const customCtas = v.ctas.filter((c) => !PRESET_CTAS.includes(c))
+  const [uploading, setUploading] = useState(false)
+  const uploadLogo = async (file: File) => {
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return toast('Use a PNG, JPG or WebP logo', 'error')
+    if (file.size > 3 * 1024 * 1024) return toast('Logo must be under 3 MB', 'error')
+    setUploading(true)
+    const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg'
+    const path = `${businessId}/logo-${Date.now()}.${ext}`
+    const up = await db().storage.from('business-assets').upload(path, file, { contentType: file.type })
+    setUploading(false)
+    if (up.error) return toast(up.error.message, 'error')
+    set('logoUrl', db().storage.from('business-assets').getPublicUrl(path).data.publicUrl)
+  }
 
   return (
     <Card className="mb-6 p-5">
-      <p className="font-medium text-ink">Google post settings</p>
-      <p className="mb-4 text-sm text-muted">How these photos should be used for Google Business Profile posts. Scheduling and publishing are set up separately.</p>
+      <p className="font-medium text-ink">{title}</p>
+      <p className="mb-4 text-sm text-muted">{subtitle ?? 'How photos are used for Google Business Profile posts.'}</p>
       {loading ? (
         <div className="flex h-24 items-center justify-center">
           <Loader2 className="size-5 animate-spin text-brand-700" />
         </div>
       ) : (
         <div className="space-y-4">
+          <div className="rounded-xl bg-brand-700 p-5 text-white">
+            <p className="flex items-center gap-2 font-medium">
+              <Sparkles className="size-5" /> How often should a new post go on the profile?
+            </p>
+            <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-[15px]">
+              <input type="radio" name="freq" checked={v.frequency === 'trust'} onChange={() => set('frequency', 'trust')} className="mt-1 size-4 accent-white" />
+              <span>
+                Recommended — 2 posts a week
+                <span className="block text-sm text-white/85">A steady rhythm Google likes, without repeating photos too fast.</span>
+              </span>
+            </label>
+            <label className="mt-2 flex cursor-pointer items-center gap-2.5 text-[15px]">
+              <input type="radio" name="freq" checked={v.frequency === 'custom'} onChange={() => set('frequency', 'custom')} className="size-4 accent-white" />
+              Custom
+              {v.frequency === 'custom' && (
+                <select value={v.perWeek} onChange={(e) => set('perWeek', Number(e.target.value))} className="ml-1 rounded-md bg-white px-2 py-1 text-sm text-ink">
+                  {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                    <option key={n} value={n}>
+                      {n} post{n === 1 ? '' : 's'} a week
+                    </option>
+                  ))}
+                </select>
+              )}
+            </label>
+          </div>
+
+          <Section title="Post button" question="Which button should each post show?">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <select value={v.ctaType} onChange={(e) => set('ctaType', e.target.value as PostSettingsValue['ctaType'])} className="h-10 rounded-lg border border-line bg-white px-3 text-sm sm:w-48">
+                {Object.entries(CTA_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              {v.ctaType !== 'CALL' && <Input value={v.ctaUrl} onChange={(e) => set('ctaUrl', e.target.value.trim())} placeholder={website || 'https://your-website.com'} />}
+            </div>
+            <p className="mt-1.5 text-xs text-muted">{v.ctaType === 'CALL' ? 'Calls the phone number on the Google profile.' : `Leave empty to use the website${website ? ` (${website})` : ''}.`}</p>
+          </Section>
+
           <Section title="Image sources" question="Which images should be used for Google Business Profile posts?">
             <Radio name="src" value="uploads" current={v.imageSource} onChange={(x) => set('imageSource', x)}>
               Only use images I upload
@@ -176,6 +251,34 @@ export function PostSettings({ businessId }: { businessId: string }) {
             )}
           </Section>
 
+          {branded && (
+            <Section title="Logo for branded images" question="Shown on the call-to-action label">
+              <div className="flex items-center gap-2">
+                {v.logoUrl && <img src={v.logoUrl} alt="" className="h-12 max-w-32 rounded border border-line bg-white object-contain p-1" />}
+                <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium text-ink hover:bg-canvas">
+                  {uploading ? <Loader2 className="size-4 animate-spin" /> : <ImagePlus className="size-4" />}
+                  {v.logoUrl ? 'Change logo' : 'Upload logo'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) void uploadLogo(f)
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+                {v.logoUrl && (
+                  <button onClick={() => set('logoUrl', '')} aria-label="Remove logo" className="rounded p-1.5 text-muted hover:text-red-700">
+                    <Trash2 className="size-4" />
+                  </button>
+                )}
+              </div>
+              {!v.logoUrl && <p className="mt-1.5 text-xs text-muted">Without a logo the label shows only the text. The logo from video settings is used if this is empty.</p>}
+            </Section>
+          )}
+
           <Section title="Approvals" question="Approve posts before they're published?">
             <Radio name="appr" value="no" current={v.approval} onChange={(x) => set('approval', x)}>
               No
@@ -197,6 +300,27 @@ export function PostSettings({ businessId }: { businessId: string }) {
             <Radio name="rev" value="no" current={v.reviewPosts ? 'yes' : 'no'} onChange={(x) => set('reviewPosts', x === 'yes')}>
               No
             </Radio>
+          </Section>
+
+          <Section title="Social media" question="Where should posts be published?">
+            <div className="grid gap-2 sm:grid-cols-2">
+              {(
+                [
+                  ['gbp', 'Google Business Profile', 'Uses the Google connection in Integrations'],
+                  ['facebook', 'Facebook', 'Connection coming soon'],
+                  ['instagram', 'Instagram', 'Connection coming soon'],
+                  ['linkedin', 'LinkedIn', 'Connection coming soon'],
+                ] as const
+              ).map(([k, label, hint]) => (
+                <div key={k} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2.5 ring-1 ring-line">
+                  <span>
+                    <span className="block text-sm font-medium text-ink">{label}</span>
+                    <span className="block text-xs text-muted">{hint}</span>
+                  </span>
+                  <Toggle checked={v.publishTo[k]} onChange={(on) => set('publishTo', { ...v.publishTo, [k]: on })} label={label} />
+                </div>
+              ))}
+            </div>
           </Section>
 
           <div className="flex justify-end">

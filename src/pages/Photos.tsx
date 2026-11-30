@@ -12,7 +12,6 @@ import { useToast } from '../components/ui/Toast'
 import { db, functionsBase, supabase } from '../lib/supabase'
 import { toJpegWithSize } from '../lib/image'
 import { cn } from '../lib/utils'
-import { PostSettings } from '../components/photos/PostSettings'
 import { GbpImport } from '../components/photos/GbpImport'
 
 interface Photo {
@@ -302,7 +301,6 @@ export default function Photos() {
         )}
       </Card>
 
-      {activeBusinessId && <PostSettings key={activeBusinessId} businessId={activeBusinessId} />}
 
       <h2 className="mb-3 text-lg font-semibold text-ink">
         Photos <span className="text-base font-normal text-muted">({photos.length})</span>
