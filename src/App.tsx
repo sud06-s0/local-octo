@@ -20,6 +20,7 @@ const AuditPublic = lazyPage(() => import('./pages/AuditPublic'))
 const Photos = lazyPage(() => import('./pages/Photos'))
 const Videos = lazyPage(() => import('./pages/Videos'))
 const Reports = lazyPage(() => import('./pages/Reports'))
+const Competition = lazyPage(() => import('./pages/Competition'))
 const UploadPage = lazyPage(() => import('./pages/UploadPage'))
 const NotFound = lazyPage(() => import('./pages/NotFound'))
 const Login = lazyPage(() => import('./pages/Login'))
@@ -68,6 +69,7 @@ function Gate() {
         <Route path="photos" element={<AgencyOnly><Photos /></AgencyOnly>} />
         <Route path="videos" element={<AgencyOnly><Videos /></AgencyOnly>} />
         <Route path="reports" element={<AgencyOnly><Reports /></AgencyOnly>} />
+        <Route path="competition" element={<AgencyOnly><Competition /></AgencyOnly>} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

@@ -1,6 +1,7 @@
 // src/components/layout/navItems.ts
 import {
   ChartLine,
+  ChartColumn,
   ClipboardCheck,
   Globe,
   Images,
@@ -28,6 +29,7 @@ export const navItems: NavItem[] = [
   { to: '/reviews', label: 'Reviews', icon: Star },
   { to: '/integrations', label: 'Integrations', icon: Plug },
   { to: '/reports', label: 'Reports', icon: ChartLine, agencyOnly: true },
+  { to: '/competition', label: 'Competition', icon: ChartColumn, agencyOnly: true },
   { to: '/audit', label: 'Audit', icon: ClipboardCheck, agencyOnly: true },
   { to: '/website', label: 'Website', icon: Globe, agencyOnly: true },
   { to: '/photos', label: 'Photos', icon: Images, agencyOnly: true },
