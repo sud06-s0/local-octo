@@ -2,6 +2,7 @@
 import {
   ClipboardCheck,
   Globe,
+  Images,
   LayoutDashboard,
   MessageSquare,
   Plug,
@@ -26,4 +27,5 @@ export const navItems: NavItem[] = [
   { to: '/integrations', label: 'Integrations', icon: Plug },
   { to: '/audit', label: 'Audit', icon: ClipboardCheck },
   { to: '/website', label: 'Website', icon: Globe },
+  { to: '/photos', label: 'Photos', icon: Images },
 ]

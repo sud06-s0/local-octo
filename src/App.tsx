@@ -17,6 +17,8 @@ const Integrations = lazyPage(() => import('./pages/Integrations'))
 const Audit = lazyPage(() => import('./pages/Audit'))
 const Website = lazyPage(() => import('./pages/Website'))
 const AuditPublic = lazyPage(() => import('./pages/AuditPublic'))
+const Photos = lazyPage(() => import('./pages/Photos'))
+const UploadPage = lazyPage(() => import('./pages/UploadPage'))
 const NotFound = lazyPage(() => import('./pages/NotFound'))
 const Login = lazyPage(() => import('./pages/Login'))
 const Onboarding = lazyPage(() => import('./pages/Onboarding'))
@@ -54,6 +56,7 @@ function Gate() {
         <Route path="integrations" element={<Integrations />} />
         <Route path="audit" element={<Audit />} />
         <Route path="website" element={<Website />} />
+        <Route path="photos" element={<Photos />} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
@@ -71,6 +74,15 @@ export default function App() {
     return (
       <Suspense fallback={<FullPageSpinner />}>
         <AuditPublic token={audit[1]} />
+      </Suspense>
+    )
+  }
+  // Public photo upload link: /upload/<public_key>
+  const upload = window.location.pathname.match(/\/upload\/([a-f0-9]{24})\/?$/)
+  if (upload) {
+    return (
+      <Suspense fallback={<FullPageSpinner />}>
+        <UploadPage publicKey={upload[1]} />
       </Suspense>
     )
   }

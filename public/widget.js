@@ -1,5 +1,5 @@
 /* public/widget.js
- * Local Octo website widgets (FAQ and Reviews). Embed:
+ * Local Octo website widgets (FAQ, Reviews and Gallery). Embed:
  *   <div data-localocto="faq" data-key="BUSINESS_PUBLIC_KEY"></div>
  *   <script src="https://review.localocto.com/widget.js" data-api="https://<project>.supabase.co/functions/v1/widget-data" async></script>
  * Renders inside a Shadow DOM (the site's CSS can't break it). The FAQ widget also adds FAQPage schema to the page.
@@ -12,6 +12,7 @@
   var DEFAULTS = {
     faq: { title: 'Frequently Asked Questions', showTitle: true, textColor: '#1c1530', backgroundColor: '#ffffff', accentColor: '#8235ec', borderRadius: 12, expandFirst: true },
     reviews: { title: 'What our customers say', showTitle: true, textColor: '#1c1530', backgroundColor: '#ffffff', accentColor: '#8235ec', borderRadius: 12, minRating: 4, count: 6, showButton: true },
+    gallery: { title: 'Our photos', showTitle: true, textColor: '#1c1530', backgroundColor: '#ffffff', accentColor: '#8235ec', borderRadius: 12, columns: 3, count: 12 },
   }
 
   function esc(s) {
@@ -67,7 +68,12 @@
       '.st{font-size:16px;letter-spacing:1px}' +
       '.t{font-size:14px;margin:6px 0 0;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}' +
       '.f{margin:12px 0 0;font-size:11px;opacity:.55;text-align:right}' +
-      '.e{font-size:14px;opacity:.7}'
+      '.e{font-size:14px;opacity:.7}' +
+      '.pg{display:grid;grid-template-columns:repeat(' + (Math.min(6, Math.max(1, Number(s.columns) || 3))) + ',minmax(0,1fr));gap:8px}' +
+      '@media (max-width:560px){.pg{grid-template-columns:repeat(2,minmax(0,1fr))}}' +
+      '.pg a{display:block;overflow:hidden;border-radius:' + Math.max(0, r - 4) + 'px;background:rgba(0,0,0,.05)}' +
+      '.pg img{display:block;width:100%;aspect-ratio:1/1;object-fit:cover;transition:transform .25s}' +
+      '.pg a:hover img{transform:scale(1.04)}'
     )
   }
 
@@ -94,7 +100,7 @@
   }
 
   function render(el, type, data, opts) {
-    type = type === 'reviews' ? 'reviews' : 'faq'
+    type = type === 'reviews' || type === 'gallery' ? type : 'faq'
     data = data || {}
     var s = merge(type, data.settings)
     var items = data.items || []
@@ -108,6 +114,14 @@
         html += '<details' + (s.expandFirst && i === 0 ? ' open' : '') + '><summary>' + esc(f.question) + '</summary><div class="a">' + esc(f.answer) + '</div></details>'
       })
       if (opts && opts.key) faqSchema(opts.key, items)
+    } else if (type === 'gallery') {
+      if (s.showTitle) html += '<h2>' + esc(s.title) + '</h2>'
+      if (!items.length) html += '<p class="e">No photos yet.</p>'
+      html += '<div class="pg">'
+      items.slice(0, Math.min(48, Math.max(1, Number(s.count) || 12))).forEach(function (p) {
+        html += '<a href="' + esc(p.url) + '" target="_blank" rel="noopener"><img src="' + esc(p.url) + '" alt="' + esc((data.business && data.business.name) || '') + '" loading="lazy"></a>'
+      })
+      html += '</div>'
     } else {
       var b = data.business || {}
       html += '<div class="top">'

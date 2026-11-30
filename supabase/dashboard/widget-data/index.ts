@@ -47,7 +47,7 @@ Deno.serve(async (req) => {
   if (req.method !== "GET") return json({ error: "Use GET" }, 405);
   const q = new URL(req.url).searchParams;
   const key = q.get("k") ?? "";
-  const w = q.get("w") === "reviews" ? "reviews" : "faq";
+  const w = q.get("w") === "reviews" ? "reviews" : q.get("w") === "gallery" ? "gallery" : "faq";
   if (!/^[a-f0-9]{24}$/.test(key)) return json({ error: "Widget not found" }, 404);
   const admin = adminClient();
   const { data: b } = await admin.from("businesses").select("id, name, review_link, google_rating, google_review_count, widget_settings").eq("public_key", key).maybeSingle();
@@ -57,6 +57,11 @@ Deno.serve(async (req) => {
   const cache = { "Cache-Control": "public, max-age=300" };
   if (w === "faq") {
     const { data: data2 } = await admin.from("faqs").select("question, answer").eq("business_id", b.id).order("position").order("created_at").limit(50);
+    return json({ business, settings, items: data2 ?? [] }, 200, cache);
+  }
+  if (w === "gallery") {
+    const count2 = Math.min(48, Math.max(1, Number(settings.count) || 12));
+    const { data: data2 } = await admin.from("business_photos").select("url, width, height").eq("business_id", b.id).order("created_at", { ascending: false }).limit(count2);
     return json({ business, settings, items: data2 ?? [] }, 200, cache);
   }
   const minRating = [3, 4, 5].includes(Number(settings.minRating)) ? Number(settings.minRating) : 4;

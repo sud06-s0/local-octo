@@ -1,9 +1,9 @@
 // src/pages/Website.tsx
-// Website & AI SEO check (website link + Check now) and the website widgets for the selected business: FAQ and Reviews.
+// Website & AI SEO check (website link + Check now) and the website widgets for the selected business: FAQ, Reviews and Gallery.
 // Each has Content and Styling, a live preview (rendered by public/widget.js, same as on the client's site) and the embed code.
 
 import { useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { ArrowDown, ArrowUp, Check, Copy, Loader2, Pencil, Plus, RefreshCw, Save, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { WebsiteSection, fmtDate, type WebsiteReport } from '../components/audit/AuditReport'
 import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
@@ -13,7 +13,7 @@ import { useToast } from '../components/ui/Toast'
 import { db, functionsBase, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
 
-type WidgetType = 'faq' | 'reviews'
+type WidgetType = 'faq' | 'reviews' | 'gallery'
 interface Faq {
   id: string
   question: string
@@ -52,13 +52,15 @@ export default function Website() {
   const { isAgency } = useAuth()
   const toast = useToast()
   const [params, setParams] = useSearchParams()
-  const tab: WidgetType = params.get('tab') === 'reviews' ? 'reviews' : 'faq'
+  const tabParam = params.get('tab')
+  const tab: WidgetType = tabParam === 'reviews' || tabParam === 'gallery' ? tabParam : 'faq'
   const [sub, setSub] = useState<'content' | 'styling'>('content')
   const ready = useWidgetScript()
 
   const [faqs, setFaqs] = useState<Faq[]>([])
   const [reviews, setReviews] = useState<unknown[]>([])
-  const [all, setAll] = useState<Record<WidgetType, Settings>>({ faq: {}, reviews: {} })
+  const [photos, setPhotos] = useState<{ url: string }[]>([])
+  const [all, setAll] = useState<Record<WidgetType, Settings>>({ faq: {}, reviews: {}, gallery: {} })
   const [savedAll, setSavedAll] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -87,16 +89,18 @@ export default function Website() {
       db().from('faqs').select('id, question, answer, position').eq('business_id', activeBusinessId).order('position').order('created_at'),
       db().from('businesses').select('widget_settings, website, site_check, last_client_site_check_at').eq('id', activeBusinessId).maybeSingle(),
       db().from('reviews').select('author, author_photo_url, avatar_color, rating, text, review_created_at').eq('business_id', activeBusinessId).neq('text', '').order('review_created_at', { ascending: false }).limit(60),
-    ]).then(([f, b, r]) => {
+      db().from('business_photos').select('url').eq('business_id', activeBusinessId).order('created_at', { ascending: false }).limit(48),
+    ]).then(([f, b, r, p]) => {
       if (off) return
       setLoading(false)
       if (f.error) toast(f.error.message.includes('faqs') ? 'Run the SQL for website widgets first' : f.error.message)
       setFaqs((f.data ?? []) as Faq[])
       const ws = ((b.data?.widget_settings as Record<WidgetType, Settings> | undefined) ?? {}) as Record<WidgetType, Settings>
-      const next = { faq: ws.faq ?? {}, reviews: ws.reviews ?? {} }
+      const next = { faq: ws.faq ?? {}, reviews: ws.reviews ?? {}, gallery: ws.gallery ?? {} }
       setAll(next)
       setSavedAll(JSON.stringify(next))
       setReviews(r.data ?? [])
+      setPhotos((p.data ?? []) as { url: string }[])
       setSiteUrl((b.data?.website as string | undefined) ?? '')
       setCheck((b.data?.site_check as typeof check) ?? null)
       setLastClientCheck((b.data?.last_client_site_check_at as string | null | undefined) ?? null)
@@ -115,7 +119,7 @@ export default function Website() {
     window.LocalOctoWidget.render(preview.current, tab, {
       settings,
       business: { name: biz.name, reviewUrl: biz.reviewLink || '#', rating: biz.googleRating ?? null, reviewCount: biz.googleReviewCount ?? null },
-      items: tab === 'faq' ? faqs : (reviews as { rating: number }[]).filter((x) => x.rating >= minRating).slice(0, count),
+      items: tab === 'faq' ? faqs : tab === 'gallery' ? photos : (reviews as { rating: number }[]).filter((x) => x.rating >= minRating).slice(0, count),
     })
   })
 
@@ -236,7 +240,7 @@ export default function Website() {
 
   return (
     <div className="mx-auto max-w-[1100px]">
-      <PageHeader title="Website" subtitle="Check the website for Google and AI search, and add FAQ and Reviews widgets" />
+      <PageHeader title="Website" subtitle="Check the website for Google and AI search, and add FAQ, Reviews and Gallery widgets" />
 
       <Card className="mb-5 p-5">
         <p className="mb-1 font-medium text-ink">Website & AI SEO check</p>
@@ -279,13 +283,13 @@ export default function Website() {
       <h2 className="mb-3 text-lg font-semibold text-ink">Website widgets</h2>
 
       <div className="mb-5 flex gap-2">
-        {(['faq', 'reviews'] as const).map((t) => (
+        {(['faq', 'reviews', 'gallery'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setParams({ tab: t })}
             className={cn('rounded-lg px-4 py-2 text-sm font-medium', tab === t ? 'bg-brand-700 text-white' : 'bg-white text-ink ring-1 ring-line hover:bg-canvas')}
           >
-            {t === 'faq' ? 'FAQ widget' : 'Reviews widget'}
+            {t === 'faq' ? 'FAQ widget' : t === 'reviews' ? 'Reviews widget' : 'Gallery widget'}
           </button>
         ))}
       </div>
@@ -393,6 +397,38 @@ export default function Website() {
               </div>
             )}
 
+            {sub === 'content' && tab === 'gallery' && (
+              <div className="space-y-4 text-sm">
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-ink">Photos per row</span>
+                  <select value={Number(settings.columns)} onChange={(e) => set('columns', Number(e.target.value))} className="rounded-lg border border-line bg-white px-2 py-1.5">
+                    {[2, 3, 4, 5, 6].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center justify-between gap-3">
+                  <span className="text-ink">Number of photos</span>
+                  <select value={Number(settings.count)} onChange={(e) => set('count', Number(e.target.value))} className="rounded-lg border border-line bg-white px-2 py-1.5">
+                    {[6, 9, 12, 18, 24, 36, 48].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <p className="text-xs text-muted">
+                  Shows the latest photos from{' '}
+                  <Link to="/photos" className="font-medium text-brand-800 hover:underline">
+                    Photos
+                  </Link>
+                  . New uploads appear on the website automatically (phones show 2 per row).
+                </p>
+              </div>
+            )}
+
             {sub === 'styling' && (
               <div className="space-y-4 text-sm">
                 {toggle('showTitle', 'Show title')}
@@ -408,7 +444,7 @@ export default function Website() {
               </div>
             )}
 
-            {(sub === 'styling' || tab === 'reviews') && (
+            {(sub === 'styling' || tab !== 'faq') && (
               <div className="mt-5 flex justify-end">
                 <Button icon={saving ? Loader2 : Save} onClick={saveSettings} disabled={saving || !dirty}>
                   {dirty ? 'Save' : 'Saved'}

@@ -35,3 +35,22 @@ export async function toJpegBlob(file: Blob, max = 1600, quality = 0.85): Promis
   if (!blob) throw new Error("Couldn't read this photo. Please choose a JPG or PNG photo.")
   return blob
 }
+
+/** Same as toJpegBlob, plus the final size (for the photo library). */
+export async function toJpegWithSize(file: Blob, max = 2400, quality = 0.86): Promise<{ blob: Blob; width: number; height: number }> {
+  const { src, w, h } = await decode(file)
+  if (!w || !h) throw new Error("Couldn't read this photo. Please choose a JPG or PNG photo.")
+  const scale = Math.min(1, max / Math.max(w, h))
+  const width = Math.round(w * scale)
+  const height = Math.round(h * scale)
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')!
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, width, height)
+  ctx.drawImage(src, 0, 0, width, height)
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
+  if (!blob) throw new Error("Couldn't read this photo. Please choose a JPG or PNG photo.")
+  return { blob, width, height }
+}

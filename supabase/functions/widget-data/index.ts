@@ -1,5 +1,5 @@
 // supabase/functions/widget-data/index.ts
-// Public data for the website widgets (public/widget.js): GET ?k=<business public_key>&w=faq|reviews
+// Public data for the website widgets (public/widget.js): GET ?k=<business public_key>&w=faq|reviews|gallery
 // -> { business: { name, reviewUrl, rating, reviewCount }, settings, items }. No login: public_key is meant to be shared.
 
 import { adminClient } from '../_shared/supabase.ts'
@@ -14,7 +14,7 @@ Deno.serve(async (req) => {
 
   const q = new URL(req.url).searchParams
   const key = q.get('k') ?? ''
-  const w = q.get('w') === 'reviews' ? 'reviews' : 'faq'
+  const w = q.get('w') === 'reviews' ? 'reviews' : q.get('w') === 'gallery' ? 'gallery' : 'faq'
   if (!/^[a-f0-9]{24}$/.test(key)) return json({ error: 'Widget not found' }, 404)
 
   const admin = adminClient()
@@ -31,6 +31,12 @@ Deno.serve(async (req) => {
 
   if (w === 'faq') {
     const { data } = await admin.from('faqs').select('question, answer').eq('business_id', b.id).order('position').order('created_at').limit(50)
+    return json({ business, settings, items: data ?? [] }, 200, cache)
+  }
+
+  if (w === 'gallery') {
+    const count = Math.min(48, Math.max(1, Number(settings.count) || 12))
+    const { data } = await admin.from('business_photos').select('url, width, height').eq('business_id', b.id).order('created_at', { ascending: false }).limit(count)
     return json({ business, settings, items: data ?? [] }, 200, cache)
   }
 
