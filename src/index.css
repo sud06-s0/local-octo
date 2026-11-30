@@ -3,23 +3,24 @@
 
 /* White-label theme: change these values to rebrand the whole app. */
 @theme {
-  --font-sans: "Fira Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 
-  --color-brand-50: #f8f4ff;
-  --color-brand-100: #f1e8ff;
-  --color-brand-200: #e2d0ff;
-  --color-brand-300: #cdaeff;
-  --color-brand-400: #b583ff;
-  --color-brand-500: #a866ff;
-  --color-brand-600: #a35cff;
-  --color-brand-700: #8235ec;
-  --color-brand-800: #6c21cf;
-  --color-brand-900: #4f1a99;
+  --color-brand-50: #f7f0fe;
+  --color-brand-100: #efe1fd;
+  --color-brand-200: #e0c4fb;
+  --color-brand-300: #c99af6;
+  --color-brand-400: #b16ef0;
+  --color-brand-500: #a24ee6;
+  --color-brand-600: #a855f7;
+  --color-brand-700: #9b30d9;
+  --color-brand-800: #7e22b8;
+  --color-brand-900: #581c87;
 
-  --color-canvas: #f8f7fc;
-  --color-line: #e9e5f2;
-  --color-ink: #1c1530;
-  --color-muted: #4d4663;
+  --color-success: #00c875;
+  --color-canvas: #f8f8fa;
+  --color-line: #ebebf0;
+  --color-ink: #1d1d27;
+  --color-muted: #5d5d6e;
   --color-star: #fbbf24;
 }
 

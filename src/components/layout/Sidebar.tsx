@@ -1,166 +1,56 @@
 // src/components/layout/Sidebar.tsx
-import { useState } from 'react'
-import { NavLink } from 'react-router'
-import { Check, ChevronsUpDown, CreditCard, LogOut, Plus, RefreshCw, Settings } from 'lucide-react'
-import { navItems } from './navItems'
-import { Dropdown, MenuItem } from './Dropdown'
-import { brand } from '../../config/brand'
-import { useStore } from '../../store/AppStore'
-import { useToast } from '../ui/Toast'
-import { cn, initials } from '../../lib/utils'
-import { useAuth } from '../../store/AuthProvider'
-import { Modal } from '../ui/Modal'
-import { Button } from '../ui/primitives'
-import { BusinessDetailsForm, businessDetailsValid, type BusinessDetails } from '../BusinessDetailsForm'
-import { AccountSettings } from '../AccountSettings'
+// Left navigation: wordmark, main menu and "Get help". Business picker and account menu live in the TopBar.
 
-export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
-  const { state, mode, businesses, activeBusinessId, switchBusiness, createBusiness, resetDemo } = useStore()
-  const { user, signOut, isAgency } = useAuth()
-  const [accountOpen, setAccountOpen] = useState(false)
-  const toast = useToast()
-  const [addOpen, setAddOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [draft, setDraft] = useState<BusinessDetails>({ name: '', address: '', reviewLink: '', mapsUrl: '' })
-  const business = state.settings.business
+import { NavLink } from 'react-router'
+import { MessageSquareText } from 'lucide-react'
+import { navItems } from './navItems'
+import { Wordmark } from './Wordmark'
+import { useAuth } from '../../store/AuthProvider'
+import { cn } from '../../lib/utils'
+
+export function Sidebar({ onNavigate, onHelp }: { onNavigate?: () => void; onHelp: () => void }) {
+  const { isAgency } = useAuth()
 
   return (
-    <div className="flex h-full flex-col">
-      {/* Workspace switcher */}
-      <div className="px-3 pb-3 pt-5">
-        <Dropdown
-          trigger={() => (
-            <button className="flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left hover:bg-black/[0.03]">
-              <img src={brand.logoUrl} alt={brand.appName} className="size-10 shrink-0 object-contain" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[16px] font-semibold text-ink">{business.name}</span>
-                <span className="block text-sm text-muted">Business</span>
-              </span>
-              <ChevronsUpDown className="size-4 text-ink" />
-            </button>
-          )}
-        >
-          {(close) => (
-            <>
-              <p className="px-3 pb-1 pt-1.5 text-xs font-medium uppercase tracking-wide text-muted">Businesses</p>
-              <div className="max-h-64 overflow-y-auto">
-                {businesses.map((b) => (
-                  <MenuItem key={b.id} onClick={() => { close(); switchBusiness(b.id) }}>
-                    <span className="flex size-6 shrink-0 items-center justify-center rounded bg-brand-700 text-[10px] text-white">{initials(b.name) || brand.shortName}</span>
-                    <span className="flex-1 truncate">{b.id === activeBusinessId ? business.name : b.name}</span>
-                    {b.id === activeBusinessId && <Check className="size-4 text-brand-800" />}
-                  </MenuItem>
-                ))}
-              </div>
-              {isAgency && (
+    <div className="flex h-full flex-col bg-white">
+      <div className="flex h-16 items-center border-b border-line px-6 lg:h-[82px]">
+        <Wordmark className="text-[32px] lg:text-[38px]" />
+      </div>
+
+      <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-4" aria-label="Main">
+        {navItems
+          .filter((n) => !n.agencyOnly || isAgency)
+          .map(({ to, label, icon: Icon, badge }) => (
+            <NavLink
+              key={to}
+              to={to}
+              onClick={onNavigate}
+              className={({ isActive }) =>
+                cn(
+                  'flex items-center gap-3.5 rounded-lg px-4 py-2.5 text-[15px] transition-colors',
+                  isActive ? 'bg-brand-100 font-medium text-brand-700' : 'text-[#4a4a5a] hover:bg-canvas hover:text-ink',
+                )
+              }
+            >
+              {({ isActive }) => (
                 <>
-                  <MenuItem
-                    onClick={() => {
-                      close()
-                      if (mode === 'demo') return toast('Adding businesses works once Supabase is connected')
-                      setDraft({ name: '', address: '', reviewLink: '', mapsUrl: '' })
-                      setAddOpen(true)
-                    }}
-                  >
-                    <Plus className="size-4 text-muted" /> Add business
-                  </MenuItem>
+                  <Icon className={cn('size-5 shrink-0', isActive ? 'text-brand-700' : 'text-[#6b6b7b]')} strokeWidth={2} />
+                  <span className="flex-1">{label}</span>
+                  {badge && <span className="rounded-md bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800 ring-1 ring-brand-100">{badge}</span>}
                 </>
               )}
-            </>
-          )}
-        </Dropdown>
-      </div>
-
-
-      <nav className="mt-2 flex-1 space-y-0.5 overflow-y-auto px-3 pb-4" aria-label="Main">
-        {navItems.filter((n) => !n.agencyOnly || isAgency).map(({ to, label, icon: Icon, badge }) => (
-          <NavLink
-            key={to}
-            to={to}
-            onClick={onNavigate}
-            className={({ isActive }) =>
-              cn(
-                'flex items-center gap-3 rounded-lg px-3 py-2.5 text-[15px] transition-colors',
-                isActive ? 'bg-brand-50 font-medium text-ink ring-1 ring-brand-100' : 'text-ink hover:bg-black/[0.03]',
-              )
-            }
-          >
-            <Icon className="size-[18px] shrink-0" strokeWidth={1.75} />
-            <span className="flex-1">{label}</span>
-            {badge && <span className="rounded-md bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800 ring-1 ring-brand-100">{badge}</span>}
-          </NavLink>
-        ))}
+            </NavLink>
+          ))}
       </nav>
 
-      {/* User */}
-      <div className="border-t border-line px-3 py-3">
-        <Dropdown
-          placement="top"
-          trigger={() => (
-            <button className="flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left hover:bg-black/[0.03]">
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-black/[0.05] text-sm text-ink">{initials(user.name)}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[16px] font-semibold text-ink">{user.name}</span>
-                <span className="block truncate text-sm text-muted">{user.email}</span>
-              </span>
-              <ChevronsUpDown className="size-4 text-ink" />
-            </button>
-          )}
+      <div className="p-5">
+        <button
+          onClick={onHelp}
+          className="flex h-12 w-full items-center justify-center gap-2 rounded-lg border border-brand-600 text-[16px] font-medium text-brand-700 transition hover:bg-brand-50"
         >
-          {(close) => (
-            <>
-              <MenuItem onClick={() => { close(); setAccountOpen(true) }}>
-                <Settings className="size-4 text-muted" /> Account settings
-              </MenuItem>
-              <MenuItem onClick={() => { close(); toast('Billing is managed through Cashfree') }}>
-                <CreditCard className="size-4 text-muted" /> Billing
-              </MenuItem>
-              {mode === 'demo' && (
-                <MenuItem onClick={() => { close(); resetDemo(); toast('Sample data restored') }}>
-                  <RefreshCw className="size-4 text-muted" /> Reset sample data
-                </MenuItem>
-              )}
-              <div className="my-1 h-px bg-line" />
-              <MenuItem danger onClick={() => { close(); if (mode === 'demo') toast('Signed out (demo)'); else signOut() }}>
-                <LogOut className="size-4" /> Sign out
-              </MenuItem>
-            </>
-          )}
-        </Dropdown>
+          <MessageSquareText className="size-5" /> Get help
+        </button>
       </div>
-
-      <AccountSettings open={accountOpen} onClose={() => setAccountOpen(false)} />
-
-      <Modal
-        open={addOpen}
-        onClose={() => setAddOpen(false)}
-        title="Add business"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
-            <Button
-              disabled={!businessDetailsValid(draft) || busy}
-              onClick={async () => {
-                setBusy(true)
-                try {
-                  await createBusiness({ name: draft.name.trim(), address: draft.address.trim(), reviewLink: draft.reviewLink.trim(), mapsUrl: draft.mapsUrl.trim() })
-                  setAddOpen(false)
-                  toast(`${draft.name.trim()} created`)
-                  onNavigate?.()
-                } catch {
-                  /* error toast shown by the store */
-                } finally {
-                  setBusy(false)
-                }
-              }}
-            >
-              {busy ? 'Creating…' : 'Create'}
-            </Button>
-          </>
-        }
-      >
-        <BusinessDetailsForm value={draft} onChange={setDraft} />
-      </Modal>
     </div>
   )
 }

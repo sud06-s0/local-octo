@@ -1,8 +1,9 @@
 // src/components/layout/AppLayout.tsx
 import { Suspense, useEffect, useState } from 'react'
 import { Outlet, useLocation } from 'react-router'
-import { Mail, Menu, MessageCircle, X } from 'lucide-react'
+import { Mail, X } from 'lucide-react'
 import { Sidebar } from './Sidebar'
+import { TopBar } from './TopBar'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { GoogleConnectFlow } from '../GoogleConnectFlow'
 import { Modal } from '../ui/Modal'
@@ -21,35 +22,27 @@ export function AppLayout() {
   return (
     <div className="min-h-screen bg-canvas print:bg-white">
       {/* Desktop sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-[272px] border-r border-line bg-canvas lg:block print:hidden">
-        <Sidebar />
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-[256px] border-r border-line bg-white lg:block print:hidden">
+        <Sidebar onHelp={() => setHelp(true)} />
       </aside>
-
-      {/* Mobile top bar */}
-      <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-line bg-white/95 px-4 backdrop-blur lg:hidden print:hidden">
-        <button onClick={() => setDrawer(true)} className="-ml-1 rounded-lg p-2 hover:bg-canvas" aria-label="Open menu">
-          <Menu className="size-5" />
-        </button>
-        <img src={brand.logoUrl} alt="" className="size-8 object-contain" />
-        <span className="font-semibold">{brand.appName}</span>
-      </header>
 
       {/* Mobile drawer */}
       {drawer && (
         <div className="fixed inset-0 z-50 lg:hidden">
           <div className="absolute inset-0 bg-black/40" onClick={() => setDrawer(false)} />
-          <aside className="absolute inset-y-0 left-0 w-[86%] max-w-[300px] bg-canvas shadow-xl">
+          <aside className="absolute inset-y-0 left-0 w-[86%] max-w-[300px] bg-white shadow-xl">
             <button onClick={() => setDrawer(false)} className="absolute right-3 top-6 z-10 rounded-lg p-1.5 hover:bg-black/5" aria-label="Close menu">
               <X className="size-5" />
             </button>
-            <Sidebar onNavigate={() => setDrawer(false)} />
+            <Sidebar onNavigate={() => setDrawer(false)} onHelp={() => (setDrawer(false), setHelp(true))} />
           </aside>
         </div>
       )}
 
       <GoogleConnectFlow />
-      <main className="lg:pl-[272px] print:pl-0">
-        <div className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <main className="lg:pl-[256px] print:pl-0">
+        <TopBar onMenu={() => setDrawer(true)} />
+        <div className="mx-auto w-full max-w-[1680px] px-4 py-6 sm:px-6 lg:px-6 lg:py-8">
           <ErrorBoundary resetKey={pathname}>
             <Suspense
               fallback={
@@ -63,15 +56,6 @@ export function AppLayout() {
           </ErrorBoundary>
         </div>
       </main>
-
-      {/* Help button */}
-      <button
-        onClick={() => setHelp(true)}
-        className="fixed bottom-5 right-5 z-40 flex print:hidden size-14 items-center justify-center rounded-2xl bg-brand-700 text-white shadow-lg transition hover:bg-brand-800 sm:bottom-6 sm:right-6"
-        aria-label="Help"
-      >
-        <MessageCircle className="size-6" />
-      </button>
 
       <Modal open={help} onClose={() => setHelp(false)} title="Need help?">
         <div className="space-y-3">

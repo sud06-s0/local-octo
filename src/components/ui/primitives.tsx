@@ -5,7 +5,7 @@ import { cn } from '../../lib/utils'
 
 /* ---------- Card ---------- */
 export function Card({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={cn('rounded-xl border border-line bg-white', className)}>{children}</div>
+  return <div className={cn('rounded-xl border border-black/[0.04] bg-white shadow-[0_1px_3px_rgba(16,24,40,0.05)]', className)}>{children}</div>
 }
 
 /* ---------- Button ---------- */
@@ -219,7 +219,7 @@ export function PageHeader({
   return (
     <div className={cn('mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between', className)}>
       <div>
-        <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-ink">{title}</h1>
+        <h1 className="text-[26px] font-medium leading-tight tracking-tight text-ink">{title}</h1>
         {subtitle && <p className="mt-1 text-[16px] text-muted">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}

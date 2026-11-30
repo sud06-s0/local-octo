@@ -216,8 +216,8 @@ export default function Website() {
 
   if (mode !== 'live') {
     return (
-      <div className="mx-auto max-w-[1100px]">
-        <PageHeader title="Website" subtitle="Works once Supabase is connected" />
+      <div className="w-full">
+        <PageHeader className="[&_h1]:text-[20px]" title="Website &amp; AI SEO" subtitle="Works once Supabase is connected" />
       </div>
     )
   }
@@ -239,8 +239,8 @@ export default function Website() {
   )
 
   return (
-    <div className="mx-auto max-w-[1100px]">
-      <PageHeader title="Website" subtitle="Check the website for Google and AI search, and add FAQ, Reviews and Gallery widgets" />
+    <div className="w-full">
+      <PageHeader className="[&_h1]:text-[20px]" title="Website &amp; AI SEO" subtitle="Check the website for Google and AI search, and add FAQ, Reviews and Gallery widgets" />
 
       <Card className="mb-5 p-5">
         <p className="mb-1 font-medium text-ink">Website & AI SEO check</p>
@@ -276,7 +276,7 @@ export default function Website() {
       </Card>
       {check && (
         <div className={cn('mb-8', checking && 'pointer-events-none opacity-40')}>
-          <WebsiteSection w={check.report} business={state.settings.business.name} widgetHref={(w) => `/website?tab=${w}`} />
+          <WebsiteSection w={check.report} business={state.settings.business.name} widgetHref={(w) => `/automation/website?tab=${w}`} />
         </div>
       )}
 
@@ -421,7 +421,7 @@ export default function Website() {
                 </label>
                 <p className="text-xs text-muted">
                   Shows the latest photos from{' '}
-                  <Link to="/photos" className="font-medium text-brand-800 hover:underline">
+                  <Link to="/automation/images" className="font-medium text-brand-800 hover:underline">
                     Photos
                   </Link>
                   . New uploads appear on the website automatically (phones show 2 per row).

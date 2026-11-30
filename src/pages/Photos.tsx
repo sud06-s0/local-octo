@@ -169,8 +169,8 @@ export default function Photos() {
 
   if (mode !== 'live') {
     return (
-      <div className="mx-auto max-w-[1100px]">
-        <PageHeader title="Photos" subtitle="Works once Supabase is connected" />
+      <div className="w-full">
+        <PageHeader className="[&_h1]:text-[20px]" title="Automate Image Uploading" subtitle="Works once Supabase is connected" />
       </div>
     )
   }
@@ -178,8 +178,8 @@ export default function Photos() {
   const pwDirty = password.trim() !== savedPassword
 
   return (
-    <div className="mx-auto max-w-[1100px]">
-      <PageHeader title="Photos" subtitle="Upload photos of the business. They're kept here for Google Business Profile posts and can be shown on the website." />
+    <div className="w-full">
+      <PageHeader className="[&_h1]:text-[20px]" title="Automate Image Uploading" subtitle="Upload photos of the business. They're kept here for Google Business Profile posts and can be shown on the website." />
 
       <Card className="mb-6 p-5">
         <p className="mb-3 font-medium text-ink">Ways to upload photos</p>
@@ -216,7 +216,7 @@ export default function Photos() {
                   {copied ? 'Copied' : 'Copy'}
                 </Button>
               </div>
-              <Link to="/website?tab=gallery" className="mt-2 inline-flex items-center gap-1.5 text-sm font-medium text-brand-800 hover:underline">
+              <Link to="/automation/website?tab=gallery" className="mt-2 inline-flex items-center gap-1.5 text-sm font-medium text-brand-800 hover:underline">
                 <Code2 className="size-4" /> Embed photos on your website
               </Link>
             </div>

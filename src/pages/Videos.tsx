@@ -272,15 +272,15 @@ export default function Videos() {
 
   if (mode !== 'live') {
     return (
-      <div className="mx-auto max-w-[1100px]">
-        <PageHeader title="Videos" subtitle="Works once Supabase is connected" />
+      <div className="w-full">
+        <PageHeader className="[&_h1]:text-[20px]" title="Automate Video Creation" subtitle="Works once Supabase is connected" />
       </div>
     )
   }
 
   return (
-    <div className="mx-auto max-w-[1100px]">
-      <PageHeader title="Videos" subtitle="Short videos with voiceover made from your photos, for the Google Business Profile." />
+    <div className="w-full">
+      <PageHeader className="[&_h1]:text-[20px]" title="Automate Video Creation" subtitle="Short videos with voiceover made from your photos, for the Google Business Profile." />
 
       {activeBusinessId && <VideoSettings key={activeBusinessId} businessId={activeBusinessId} />}
 
@@ -292,7 +292,7 @@ export default function Videos() {
             {photoCount !== null && (
               <>
                 {' '}
-                <Link to="/photos" className="font-medium text-brand-800 hover:underline">
+                <Link to="/automation/images" className="font-medium text-brand-800 hover:underline">
                   {photoCount} photo{photoCount === 1 ? '' : 's'} uploaded
                 </Link>
                 .

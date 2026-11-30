@@ -138,7 +138,7 @@ export default function Reports() {
 
   if (mode !== 'live') {
     return (
-      <div className="mx-auto max-w-[1200px]">
+      <div className="w-full">
         <PageHeader title="Reports" subtitle="Works once Supabase is connected" />
       </div>
     )
@@ -149,7 +149,7 @@ export default function Reports() {
   const audit = data?.audit
 
   return (
-    <div className="mx-auto max-w-[1200px]">
+    <div className="w-full">
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <PageHeader title="Reports" subtitle="How the business is doing on Google Search and Maps." />
         <div className="flex shrink-0 gap-2 print:hidden">

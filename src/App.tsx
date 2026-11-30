@@ -18,6 +18,7 @@ const Audit = lazyPage(() => import('./pages/Audit'))
 const Website = lazyPage(() => import('./pages/Website'))
 const AuditPublic = lazyPage(() => import('./pages/AuditPublic'))
 const Photos = lazyPage(() => import('./pages/Photos'))
+const Automation = lazyPage(() => import('./pages/Automation'))
 const Videos = lazyPage(() => import('./pages/Videos'))
 const Reports = lazyPage(() => import('./pages/Reports'))
 const Competition = lazyPage(() => import('./pages/Competition'))
@@ -38,6 +39,11 @@ function FullPageSpinner() {
 }
 
 /** Pages still in testing: agency logins only. Clients are sent to the dashboard. */
+/** Old /website?tab=… links keep their tab */
+function WebsiteRedirect() {
+  return <Navigate to={`/automation/website${window.location.search}`} replace />
+}
+
 function AgencyOnly({ children }: { children: React.ReactNode }) {
   const { isAgency, roleReady } = useAuth()
   if (!roleReady) return <FullPageSpinner />
@@ -65,9 +71,15 @@ function Gate() {
         <Route path="reviews" element={<Reviews />} />
         <Route path="integrations" element={<Integrations />} />
         <Route path="audit" element={<AgencyOnly><Audit /></AgencyOnly>} />
-        <Route path="website" element={<AgencyOnly><Website /></AgencyOnly>} />
-        <Route path="photos" element={<AgencyOnly><Photos /></AgencyOnly>} />
-        <Route path="videos" element={<AgencyOnly><Videos /></AgencyOnly>} />
+        <Route path="automation" element={<AgencyOnly><Automation /></AgencyOnly>}>
+          <Route index element={<Navigate to="images" replace />} />
+          <Route path="images" element={<Photos />} />
+          <Route path="videos" element={<Videos />} />
+          <Route path="website" element={<Website />} />
+        </Route>
+        <Route path="photos" element={<Navigate to="/automation/images" replace />} />
+        <Route path="videos" element={<Navigate to="/automation/videos" replace />} />
+        <Route path="website" element={<WebsiteRedirect />} />
         <Route path="reports" element={<AgencyOnly><Reports /></AgencyOnly>} />
         <Route path="competition" element={<AgencyOnly><Competition /></AgencyOnly>} />
         <Route path="*" element={<NotFound />} />

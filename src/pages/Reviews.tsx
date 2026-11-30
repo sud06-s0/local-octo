@@ -219,7 +219,7 @@ export default function Reviews() {
   const visible = filtered.slice(current * PAGE_SIZE, current * PAGE_SIZE + PAGE_SIZE)
 
   return (
-    <div className="mx-auto max-w-[960px]">
+    <div className="w-full">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-[26px] font-semibold tracking-tight">Reviews</h1>

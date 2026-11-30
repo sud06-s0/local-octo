@@ -5,6 +5,7 @@ import { ChartColumn, Copy, ExternalLink, Mail, MapPin, MousePointerClick, Penci
 import { Button, Card, EmptyState, LabeledDivider, Stars, UnderlineHeading } from '../components/ui/primitives'
 import { GoogleG } from '../components/ui/BrandIcons'
 import { useStore } from '../store/AppStore'
+import { useAuth } from '../store/AuthProvider'
 import { Modal } from '../components/ui/Modal'
 import { BusinessDetailsForm, businessDetailsValid, type BusinessDetails } from '../components/BusinessDetailsForm'
 import { GoogleLinkBox } from '../components/GoogleConnectCard'
@@ -35,6 +36,7 @@ function StatTile({ label, value, icon: Icon }: { label: string; value: number; 
 
 export default function Dashboard() {
   const { state, updateSettings, publicKey, requestsThisMonth } = useStore()
+  const { user } = useAuth()
   // Link to share / put in the QR code: the short review link once its code is set, else the long public link
   const shareLink = state.settings.business.shortCode
     ? `${window.location.origin}/r?t=${state.settings.business.shortCode}`
@@ -93,6 +95,18 @@ export default function Dashboard() {
   const toNext = avg >= 4.9 ? null : Math.ceil((4.9 * totalReviews - ratingSum) / 0.1)
 
   return (
+    <>
+    <div className="relative mb-6 overflow-hidden rounded-xl bg-success px-6 py-7 text-white sm:px-8">
+      <p className="text-[15px] text-white/90">
+        Relax <span className="font-semibold text-white">{user.name.split(' ')[0] || 'there'}</span>
+      </p>
+      <p className="mt-1 text-[26px] font-semibold tracking-tight">We've got it covered!</p>
+      <div className="pointer-events-none absolute right-6 top-1/2 hidden -translate-y-1/2 items-center gap-1 sm:flex" aria-hidden>
+        {[0, 1, 2, 3, 4].map((i) => (
+          <Star key={i} className="size-7 fill-amber-300 text-amber-300 drop-shadow" />
+        ))}
+      </div>
+    </div>
     <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
       <div className="min-w-0 space-y-6">
         {/* Business + performance */}
@@ -305,5 +319,6 @@ export default function Dashboard() {
         </div>
       </Card>
     </div>
+    </>
   )
 }

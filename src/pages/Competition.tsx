@@ -106,7 +106,7 @@ export default function Competition() {
 
   if (mode !== 'live') {
     return (
-      <div className="mx-auto max-w-[1200px]">
+      <div className="w-full">
         <PageHeader title="Competition" subtitle="Works once Supabase is connected" />
       </div>
     )
@@ -120,7 +120,7 @@ export default function Competition() {
   const maxGain = Math.max(1, ...(data?.momentum?.rows ?? []).map((r) => r.gained))
 
   return (
-    <div className="mx-auto max-w-[1200px]">
+    <div className="w-full">
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <PageHeader
           title="Competition"

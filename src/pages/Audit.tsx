@@ -207,7 +207,7 @@ export default function Audit() {
 
   if (mode !== 'live') {
     return (
-      <div className="mx-auto max-w-[1100px]">
+      <div className="w-full">
         <PageHeader title="Audit" subtitle="Works once Supabase is connected" />
       </div>
     )
@@ -217,7 +217,7 @@ export default function Audit() {
   const chips = suggestions ?? []
 
   return (
-    <div className="mx-auto max-w-[1100px]">
+    <div className="w-full">
       <div className="print:hidden">
         <PageHeader
           title="Audit"
@@ -362,7 +362,7 @@ export default function Audit() {
         </div>
       ) : current ? (
         <div className={running ? 'pointer-events-none opacity-40 print:hidden' : ''}>
-          <AuditReport report={current.report} createdAt={current.created_at} shareToken={current.share_token} widgetHref={(w) => `/website?tab=${w}`} />
+          <AuditReport report={current.report} createdAt={current.created_at} shareToken={current.share_token} widgetHref={(w) => `/automation/website?tab=${w}`} />
         </div>
       ) : running ? null : (
         <Card className="p-10 text-center text-muted print:hidden">No report yet. Pick keywords and the area, then run the audit.</Card>
