@@ -3,6 +3,7 @@ import {
   ClipboardCheck,
   Globe,
   Images,
+  Clapperboard,
   LayoutDashboard,
   MessageSquare,
   Plug,
@@ -28,4 +29,5 @@ export const navItems: NavItem[] = [
   { to: '/audit', label: 'Audit', icon: ClipboardCheck, agencyOnly: true },
   { to: '/website', label: 'Website', icon: Globe, agencyOnly: true },
   { to: '/photos', label: 'Photos', icon: Images, agencyOnly: true },
+  { to: '/videos', label: 'Videos', icon: Clapperboard, agencyOnly: true },
 ]

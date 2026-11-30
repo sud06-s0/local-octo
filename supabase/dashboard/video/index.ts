@@ -1,0 +1,275 @@
+// supabase/dashboard/video/index.ts
+// Self-contained copy of supabase/functions/video for pasting into the Supabase dashboard editor.
+// Function name in Supabase must be exactly: video   ·   Turn OFF "Verify JWT" for this function.
+// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// supabase/functions/_shared/supabase.ts
+import { createClient } from "npm:@supabase/supabase-js@2";
+function secretKey() {
+  const raw = Deno.env.get("SUPABASE_SECRET_KEYS");
+  if (raw) {
+    try {
+      const keys = JSON.parse(raw);
+      const key = keys.default ?? Object.values(keys)[0];
+      if (key) return key;
+    } catch {
+    }
+  }
+  const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!legacy) throw new Error("No Supabase secret key in environment");
+  return legacy;
+}
+function adminClient() {
+  return createClient(Deno.env.get("SUPABASE_URL"), secretKey(), {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+}
+async function getUser(req, admin) {
+  const token = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  const { data, error } = await admin.auth.getUser(token);
+  if (error || !data.user) return null;
+  return data.user;
+}
+async function isMember(admin, userId, businessId) {
+  const [{ data: member }, { data: profile }] = await Promise.all([
+    admin.from("business_members").select("user_id").eq("business_id", businessId).eq("user_id", userId).maybeSingle(),
+    admin.from("profiles").select("is_platform_admin").eq("id", userId).maybeSingle()
+  ]);
+  return !!member || !!profile?.is_platform_admin;
+}
+async function isAgency(admin, userId) {
+  const { data } = await admin.from("profiles").select("account_type, is_platform_admin").eq("id", userId).maybeSingle();
+  return data?.account_type === "agency" || !!data?.is_platform_admin;
+}
+
+// supabase/functions/_shared/http.ts
+var corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-api-key, x-cron-secret",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+};
+function json(body, status = 200, extra = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json", ...extra }
+  });
+}
+function preflight(req) {
+  return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
+}
+
+// supabase/functions/video/index.ts
+var DESCRIBE_PER_CALL = 12;
+async function groqChat(model, content, maxTokens, temperature) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) return "";
+  try {
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model,
+        temperature,
+        max_completion_tokens: maxTokens,
+        ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+        messages: [{ role: "user", content }]
+      }),
+      signal: AbortSignal.timeout(3e4)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      console.error("groq", model, res.status, JSON.stringify(body).slice(0, 300));
+      return "";
+    }
+    return String(body?.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+  } catch (e) {
+    console.error("groq", model, String(e));
+    return "";
+  }
+}
+function parseJson(text) {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+async function context(admin, businessId) {
+  const [{ data: b }, { data: audit }, { data: reviews }] = await Promise.all([
+    admin.from("businesses").select("id, name, address, video_settings").eq("id", businessId).maybeSingle(),
+    admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    admin.from("reviews").select("text, rating").eq("business_id", businessId).gte("rating", 5).neq("text", "").order("review_created_at", { ascending: false }).limit(6)
+  ]);
+  if (!b) throw new Error("Business not found");
+  const rb = audit?.report?.business ?? {};
+  return {
+    business: b,
+    name: String(rb.name || b.name || ""),
+    address: String(rb.address || b.address || ""),
+    category: String(rb.category || ""),
+    keywords: (audit?.keywords ?? []).slice(0, 5),
+    reviews: (reviews ?? []).map((r) => String(r.text).replace(/\s+/g, " ").slice(0, 220)),
+    settings: b.video_settings ?? {}
+  };
+}
+async function describeOne(p, name, category) {
+  const model = Deno.env.get("GROQ_VISION_MODEL") || "qwen/qwen3.8-27b";
+  const prompt = `This photo was uploaded by "${name}"${category ? ` (${category})` : ""} for its Google Business Profile video.
+Reply with JSON only, no other text:
+{"caption": "one short sentence saying what is visible, concrete and factual",
+ "tags": ["up to 4 lowercase single words for the subject, e.g. building, classroom, lab, students, staff, event, sports, food, interior, exterior, team, product, award"],
+ "quality": 1-5 (5 = sharp, well lit, well framed; 1 = blurry or very dark),
+ "people": true or false,
+ "usable": false if it is blurry, a screenshot, mostly text or a document, a meme, or not suitable for a business video; otherwise true}`;
+  const text = await groqChat(model, [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: p.url } }], 400, 0.2);
+  const j = parseJson(text) ?? {};
+  return {
+    caption: String(j.caption ?? "").slice(0, 200),
+    tags: (Array.isArray(j.tags) ? j.tags : []).map((t) => String(t).toLowerCase().trim()).filter(Boolean).slice(0, 4),
+    quality: Math.min(5, Math.max(1, Number(j.quality) || 3)),
+    people: Boolean(j.people),
+    usable: j.usable !== false
+  };
+}
+async function describeNew(admin, businessId, name, category) {
+  const { data } = await admin.from("business_photos").select("id, url, notes, last_used_at, created_at").eq("business_id", businessId).is("notes", null).order("created_at", { ascending: false }).limit(DESCRIBE_PER_CALL);
+  const todo = data ?? [];
+  let done = 0;
+  for (let i = 0; i < todo.length; i += 4) {
+    await Promise.all(
+      todo.slice(i, i + 4).map(async (p) => {
+        const notes = await describeOne(p, name, category);
+        await admin.from("business_photos").update({ notes }).eq("id", p.id);
+        done++;
+      })
+    );
+  }
+  const { count } = await admin.from("business_photos").select("id", { count: "exact", head: true }).eq("business_id", businessId).is("notes", null);
+  return { described: done, remaining: count ?? 0 };
+}
+function pickPhotos(photos, count) {
+  const usable = photos.filter((p) => p.notes?.usable !== false && (p.notes?.quality ?? 3) >= 2);
+  const fresh = (p) => !p.last_used_at;
+  const order = (a, b) => Number(fresh(b)) - Number(fresh(a)) || String(a.last_used_at ?? "").localeCompare(String(b.last_used_at ?? "")) || (b.notes?.quality ?? 3) - (a.notes?.quality ?? 3);
+  const counts = /* @__PURE__ */ new Map();
+  for (const p of usable) if (fresh(p)) for (const t of p.notes?.tags ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
+  const theme = [...counts.entries()].filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  const inTheme = theme ? usable.filter((p) => p.notes?.tags.includes(theme)).sort(order) : [];
+  const picked = inTheme.slice(0, count);
+  for (const p of [...usable].sort(order)) {
+    if (picked.length >= count) break;
+    if (!picked.includes(p)) picked.push(p);
+  }
+  return { theme, picked };
+}
+async function writeScript(ctx, picked, theme) {
+  const n = picked.length;
+  const scenes = picked.map((p, i) => `${i + 1}. ${p.notes?.caption || "photo of the business"}`).join("\n");
+  const prompt = `Write the voiceover for a ${n * 6}-second photo slideshow video for a Google Business Profile.
+Business: ${ctx.name}
+Category: ${ctx.category || "local business"}
+Address: ${ctx.address}
+Search keywords to use naturally: ${ctx.keywords.join(", ") || "(none)"}
+${theme ? `Theme of these photos: ${theme}
+` : ""}What customers say: ${ctx.reviews.slice(0, 3).join(" | ") || "(no reviews)"}
+
+The video shows these photos in this order:
+${scenes}
+
+Rules:
+- Exactly ${n} voiceover lines, one per photo, in the same order. Each line 10 to 18 words and about what that photo shows.
+- Line 1 names the business and the city. The last line is a short call to action (visit, call or enquire).
+- Warm, simple Indian English that sounds natural when read aloud. No emojis, no hashtags, no prices, no facts that are not given above.
+- Title: under 70 characters, like "${ctx.name}: ${ctx.keywords[0] || ctx.category || "Highlights"}".
+- Description: 90 to 160 words for the Google video, using the keywords naturally, ending with a short "Why choose ${ctx.name}?" list of 3 to 5 lines starting with "\u2022 ".
+
+Reply with JSON only: {"title": "...", "description": "...", "lines": ["...", "..."]}`;
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  const j = parseJson(await groqChat(model, prompt, 1800, 0.6)) ?? {};
+  const lines = Array.isArray(j.lines) ? j.lines.map((l) => String(l).trim()) : [];
+  const fallback = (i) => i === 0 ? `Welcome to ${ctx.name}.` : i === n - 1 ? `Visit ${ctx.name} or call us today.` : picked[i].notes?.caption || "";
+  return {
+    title: String(j.title || `${ctx.name}: ${ctx.keywords[0] || ctx.category || "Highlights"}`).slice(0, 100),
+    description: String(j.description || "").slice(0, 1500),
+    lines: picked.map((_, i) => (lines[i] || fallback(i)).slice(0, 220))
+  };
+}
+async function sendToRenderer(admin, videoId) {
+  const url = (Deno.env.get("VIDEO_RENDER_URL") ?? "").replace(/\/+$/, "");
+  const secret = Deno.env.get("VIDEO_RENDER_SECRET") ?? "";
+  try {
+    const res = await fetch(`${url}/render`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ videoId }),
+      signal: AbortSignal.timeout(38e4)
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      await admin.from("business_videos").update({ status: "failed", error: String(body?.error ?? `Renderer returned ${res.status}`), updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", videoId).eq("status", "rendering");
+    }
+  } catch (e) {
+    await admin.from("business_videos").update({ status: "failed", error: `Renderer unreachable: ${String(e)}`.slice(0, 500), updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", videoId).eq("status", "rendering");
+  }
+}
+Deno.serve(async (req) => {
+  const pre = preflight(req);
+  if (pre) return pre;
+  if (req.method !== "POST") return json({ error: "Use POST" }, 405);
+  const admin = adminClient();
+  const user = await getUser(req, admin);
+  if (!user) return json({ error: "Sign in required" }, 401);
+  if (!await isAgency(admin, user.id)) return json({ error: "Videos are available to agency logins only for now" }, 403);
+  const input = await req.json().catch(() => ({}));
+  try {
+    if (input.action === "render") {
+      const { data: v } = await admin.from("business_videos").select("id, business_id, status").eq("id", input.videoId ?? "").maybeSingle();
+      if (!v) return json({ error: "Video not found" }, 404);
+      if (!await isMember(admin, user.id, v.business_id)) return json({ error: "Not allowed" }, 403);
+      if (v.status === "rendering" || v.status === "posted") return json({ error: `This video is ${v.status}` }, 409);
+      if (!Deno.env.get("VIDEO_RENDER_URL") || !Deno.env.get("VIDEO_RENDER_SECRET")) return json({ error: "VIDEO_RENDER_URL / VIDEO_RENDER_SECRET are not set in Supabase secrets" }, 500);
+      const { data: b } = await admin.from("businesses").select("video_settings").eq("id", v.business_id).maybeSingle();
+      await admin.from("business_videos").update({ status: "rendering", error: null, settings: b?.video_settings ?? {}, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", v.id);
+      const job = sendToRenderer(admin, v.id);
+      if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(job);
+      else await job;
+      return json({ ok: true, status: "rendering" });
+    }
+    const businessId = input.businessId ?? "";
+    if (!businessId) return json({ error: "businessId is required" }, 400);
+    if (!await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
+    const ctx = await context(admin, businessId);
+    if (input.action === "describe") return json(await describeNew(admin, businessId, ctx.name, ctx.category));
+    if (input.action === "plan") {
+      await describeNew(admin, businessId, ctx.name, ctx.category);
+      const { data } = await admin.from("business_photos").select("id, url, notes, last_used_at, created_at").eq("business_id", businessId).order("created_at", { ascending: false }).limit(400);
+      const count = Math.min(8, Math.max(3, Number(ctx.settings.photosPerVideo) || 5));
+      const { theme, picked } = pickPhotos(data ?? [], count);
+      if (picked.length < 2) return json({ error: "Upload at least 2 good photos first." }, 400);
+      const script = await writeScript(ctx, picked, theme);
+      const { data: row, error } = await admin.from("business_videos").insert({
+        business_id: businessId,
+        status: "draft",
+        theme,
+        title: script.title,
+        description: script.description,
+        scenes: picked.map((p, i) => ({ photoId: p.id, url: p.url, text: script.lines[i] })),
+        settings: ctx.settings,
+        created_by: user.id
+      }).select("*").single();
+      if (error) throw new Error(error.message);
+      await admin.from("business_photos").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", picked.map((p) => p.id));
+      return json({ video: row });
+    }
+    return json({ error: "Unknown action" }, 400);
+  } catch (e) {
+    console.error(e);
+    return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
+});
+export {
+  pickPhotos
+};
