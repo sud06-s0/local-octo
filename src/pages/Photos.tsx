@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
-import { Check, Code2, Copy, Download, Eye, EyeOff, ImagePlus, Link2, Loader2, Mail, Save, Trash2, UploadCloud } from 'lucide-react'
+import { Check, Code2, Copy, Download, Eye, EyeOff, Link2, Loader2, Mail, Save, Trash2, UploadCloud } from 'lucide-react'
 import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
@@ -296,14 +296,9 @@ export default function Photos() {
         )}
       </Card>
 
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="text-lg font-semibold text-ink">
-          Photos <span className="text-base font-normal text-muted">({photos.length})</span>
-        </h2>
-        <Button size="sm" variant="outline" icon={ImagePlus} onClick={() => (setTab('drop'), setTimeout(() => input.current?.click(), 50))}>
-          Add photos
-        </Button>
-      </div>
+      <h2 className="mb-3 text-lg font-semibold text-ink">
+        Photos <span className="text-base font-normal text-muted">({photos.length})</span>
+      </h2>
       {loading ? (
         <div className="flex h-40 items-center justify-center">
           <Loader2 className="size-6 animate-spin text-brand-700" />
