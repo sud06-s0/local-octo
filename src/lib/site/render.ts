@@ -1,0 +1,312 @@
+// src/lib/site/render.ts
+// Renders SiteContent to one self-contained, mobile-responsive HTML page (inline CSS, a little vanilla JS).
+// No DOM APIs here, so the same function can later run on the server for hosting.
+// editable = true adds section outlines + "Edit …" buttons that post { lo: 'select', section } to the parent (editor).
+
+import type { Img, SectionId, SiteContent } from './types'
+import { SECTION_LABELS } from './types'
+import { THEMES, type Theme } from './themes'
+
+const esc = (s: unknown) =>
+  String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+const url = (u: unknown) => {
+  const s = String(u ?? '').trim()
+  return /^(https?:|tel:|mailto:|#|\/)/i.test(s) ? esc(s) : ''
+}
+const tel = (p: string) => p.replace(/[^\d+]/g, '')
+const stars = (n: number) => '★★★★★'.slice(0, Math.round(n)) + '☆☆☆☆☆'.slice(0, 5 - Math.round(n))
+const initial = (s: string) => esc((s.trim()[0] ?? '?').toUpperCase())
+
+function hexToRgb(hex: string) {
+  const m = hex.replace('#', '').match(/^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i)
+  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : null
+}
+function readableOn(hex: string) {
+  const rgb = hexToRgb(hex)
+  if (!rgb) return '#ffffff'
+  const [r, g, b] = rgb.map((v) => v / 255)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 ? '#111111' : '#ffffff'
+}
+
+function img(i: Img | null | undefined, cls = '', loading: 'lazy' | 'eager' = 'lazy') {
+  if (!i?.url) return ''
+  return `<img src="${url(i.url)}" alt="${esc(i.alt)}" class="${cls}" loading="${loading}" decoding="async">`
+}
+
+function css(t: Theme, primary: string) {
+  const onP = primary === t.primary ? t.onPrimary : readableOn(primary)
+  const eyebrow = t.eyebrowCase === 'upper' ? 'text-transform:uppercase;letter-spacing:.16em;font-size:.78rem;' : 'font-size:.95rem;'
+  return `
+:root{--bg:${t.bg};--alt:${t.alt};--surface:${t.surface};--text:${t.text};--muted:${t.muted};--p:${primary};--onp:${onP};--accent:${t.accent};--line:${t.line};--r:${t.radius}px;--shadow:${t.shadow};--hf:${t.heading};--bf:${t.body};--hw:${t.headingWeight}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font-family:var(--bf);font-size:17px;line-height:1.65;-webkit-text-size-adjust:100%}
+img{max-width:100%;display:block}a{color:inherit}
+.wrap{width:min(1180px,100% - 40px);margin-inline:auto}
+h1,h2,h3{font-family:var(--hf);font-weight:var(--hw);line-height:1.15;margin:0 0 .5em;letter-spacing:${t.id === 'elegant' ? '0' : '-.01em'}}
+h1{font-size:clamp(2.1rem,5.4vw,3.6rem)}h2{font-size:clamp(1.7rem,3.6vw,2.5rem)}h3{font-size:1.2rem}
+p{margin:0 0 1em}.muted{color:var(--muted)}
+.eyebrow{display:inline-flex;align-items:center;gap:.5em;color:var(--p);font-weight:700;margin-bottom:.9em;${eyebrow}}
+${t.dark ? '' : `.eyebrow{color:${t.id === 'elegant' ? t.accent : 'var(--p)'}}`}
+section{padding:clamp(56px,8vw,96px) 0;position:relative}section.alt{background:var(--alt)}
+.head{max-width:720px;margin-bottom:clamp(28px,4vw,44px)}${t.heroLayout === 'centered' || t.id === 'elegant' ? '.head{margin-inline:auto;text-align:center}' : ''}
+.btn{display:inline-flex;align-items:center;gap:.55em;background:var(--p);color:var(--onp);text-decoration:none;font-weight:700;padding:.85em 1.5em;border-radius:${t.radius >= 20 ? '999px' : 'calc(var(--r) / 1.5)'};border:2px solid var(--p);transition:transform .15s,opacity .15s;font-family:var(--bf);font-size:1rem;cursor:pointer}
+.btn:hover{transform:translateY(-1px);opacity:.92}.btn.ghost{background:transparent;color:var(--p)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
+/* header */
+.hdr{position:sticky;top:0;z-index:50;background:${t.headerStyle === 'dark' ? 'rgba(15,17,21,.92)' : `color-mix(in srgb, ${t.bg} 92%, transparent)`};backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.hdr .wrap{display:flex;align-items:center;gap:20px;min-height:76px}
+.brand{display:flex;align-items:center;gap:12px;text-decoration:none;min-width:0}
+.brand img{height:48px;width:auto;max-width:120px;object-fit:contain;border-radius:10px;background:#fff;padding:3px}
+.brand b{font-family:var(--hf);font-size:1.15rem;line-height:1.2;font-weight:var(--hw)}
+.nav{display:flex;flex-wrap:wrap;gap:4px 20px;margin-left:auto;align-items:center}
+.nav a{text-decoration:none;font-weight:500;font-size:.98rem;opacity:.85}.nav a:hover{opacity:1;color:var(--p)}
+.hdr .btn{padding:.65em 1.2em;white-space:nowrap}.nav a{white-space:nowrap}
+.burger{display:none;margin-left:auto;background:none;border:1px solid var(--line);border-radius:10px;padding:8px 10px;color:var(--text);font-size:1.2rem;cursor:pointer}
+@media(max-width:1120px){.nav{display:none;position:absolute;left:0;right:0;top:100%;flex-direction:column;align-items:stretch;gap:0;background:var(--surface);border-bottom:1px solid var(--line);padding:8px 20px 16px}
+.nav.open{display:flex}.nav a{padding:12px 0;border-bottom:1px solid var(--line)}.burger{display:block;margin-left:0}.hdr .btn.call{margin-left:auto}}
+@media(max-width:640px){.hdr .btn.call{display:none}.burger{margin-left:auto}}
+/* hero */
+.hero{padding-top:clamp(40px,6vw,80px)}
+.hero .grid{display:grid;grid-template-columns:1.05fr 1fr;gap:clamp(28px,5vw,64px);align-items:center}
+.hero p.lead{font-size:1.12rem;color:var(--muted);max-width:560px}
+.badges{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px;padding:0;list-style:none}
+.badges li{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:.4em .9em;font-size:.88rem;font-weight:600}
+.badges li::before{content:"✓ ";color:var(--p)}
+.hero-img img{width:100%;aspect-ratio:4/4.3;object-fit:cover;border-radius:${t.id === 'warm' ? '120px 22px 120px 22px' : 'var(--r)'};box-shadow:var(--shadow)}
+.hero.overlay{padding:0;min-height:clamp(520px,82vh,760px);display:flex;align-items:center;color:#fff}
+.hero.overlay .bgimg{position:absolute;inset:0}.hero.overlay .bgimg img{width:100%;height:100%;object-fit:cover}
+.hero.overlay .bgimg::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(0,0,0,.82),rgba(0,0,0,.35))}
+.hero.overlay .wrap{position:relative;z-index:1;padding:90px 0}.hero.overlay p.lead{color:#e8e8ea}.hero.overlay .badges li{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.2)}
+.hero.centered{text-align:center}.hero.centered p.lead{margin-inline:auto}.hero.centered .badges{justify-content:center}
+.hero.centered .hero-img{margin-top:40px}.hero.centered .hero-img img{aspect-ratio:16/7;border-radius:var(--r)}
+.hero.stacked .hero-img img{aspect-ratio:16/6.5;border-radius:0}.hero.stacked .txt{text-align:center;max-width:820px;margin:40px auto 0}.hero.stacked p.lead{margin-inline:auto}.hero.stacked .badges{justify-content:center}
+@media(max-width:860px){.hero .grid{grid-template-columns:1fr}.hero-img img{aspect-ratio:4/3;border-radius:var(--r)}.hero.centered .hero-img img,.hero.stacked .hero-img img{aspect-ratio:4/3}}
+/* about */
+.two{display:grid;grid-template-columns:1fr 1.4fr;gap:clamp(28px,5vw,72px);align-items:start}
+.two .pic img{border-radius:var(--r);aspect-ratio:4/5;object-fit:cover;width:100%}
+@media(max-width:860px){.two{grid-template-columns:1fr}}
+/* cards grid */
+.grid3{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:24px}
+.svc img{width:100%;aspect-ratio:16/10;object-fit:cover}.svc .body{padding:22px}.svc p{color:var(--muted);margin:0}
+/* gallery */
+.gal{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.gal img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:calc(var(--r) * .7)}
+.gal [data-page]{display:contents}.gal [hidden]{display:none}
+.pager{display:flex;justify-content:center;gap:10px;margin-top:26px}
+.pager button{width:42px;height:42px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--text);font-weight:700;cursor:pointer}
+.pager button.on{background:var(--p);color:var(--onp);border-color:var(--p)}
+@media(max-width:860px){.gal{grid-template-columns:repeat(2,1fr)}}
+/* areas */
+.chips{display:flex;flex-wrap:wrap;gap:10px;padding:0;list-style:none}
+.chips li{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:.5em 1em;font-weight:600;font-size:.95rem}
+.chips li::before{content:"📍 ";font-size:.85em}
+/* reviews */
+.rv{display:flex;gap:20px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:14px}
+.rv .card{flex:0 0 min(340px,85%);scroll-snap-align:start;padding:22px}
+.rv .who{display:flex;gap:12px;align-items:center;margin-bottom:10px}
+.rv .av{width:44px;height:44px;border-radius:999px;object-fit:cover;background:var(--p);color:var(--onp);display:flex;align-items:center;justify-content:center;font-weight:700}
+.rv small{color:var(--muted)}.rv .st{color:#f5a524;letter-spacing:2px;margin-bottom:8px}
+.rv p{display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden;color:var(--muted)}
+.score{display:flex;align-items:center;gap:12px;margin-bottom:22px}.score b{font-size:2.2rem;font-family:var(--hf)}
+/* faqs */
+.faq{max-width:860px}${t.heroLayout === 'centered' || t.id === 'elegant' ? '.faq{margin-inline:auto}' : ''}
+.faq details{border-bottom:1px solid var(--line);padding:18px 0}.faq summary{cursor:pointer;font-weight:700;font-size:1.06rem;list-style:none;display:flex;justify-content:space-between;gap:16px}
+.faq summary::after{content:"+";color:var(--p);font-size:1.4rem;line-height:1}.faq details[open] summary::after{content:"−"}
+.faq details p{margin:12px 0 0;color:var(--muted)}
+/* news */
+.news img{width:100%;aspect-ratio:16/10;object-fit:cover}.news .body{padding:20px}.news small{color:var(--muted)}.news p{color:var(--muted);display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.news a.more{color:var(--p);font-weight:700;text-decoration:none}
+/* contact */
+.contact{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.form{padding:26px;display:grid;gap:14px}.form input,.form textarea{width:100%;border:1px solid var(--line);border-radius:calc(var(--r) / 2);padding:13px 14px;font:inherit;background:${t.dark ? '#0f1115' : '#fff'};color:var(--text)}
+.info{padding:26px}.info p{margin:0 0 14px}.info b{display:block;font-size:.85rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.map{margin-top:28px;border-radius:var(--r);overflow:hidden;border:1px solid var(--line)}.map iframe{display:block;width:100%;height:340px;border:0}
+@media(max-width:860px){.contact{grid-template-columns:1fr}}
+/* footer */
+footer{background:${t.dark ? '#0a0c10' : t.id === 'elegant' ? '#141414' : `color-mix(in srgb, ${primary} 14%, ${t.bg})`};color:${t.dark || t.id === 'elegant' ? '#e7e7e7' : 'var(--text)'};padding:56px 0 28px;font-size:.95rem}
+footer .cols{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:32px}footer a{text-decoration:none;opacity:.85}footer a:hover{opacity:1}
+footer .copy{margin-top:36px;padding-top:18px;border-top:1px solid ${t.dark || t.id === 'elegant' ? '#2a2a2a' : 'var(--line)'};opacity:.75;font-size:.85rem}
+footer ul{list-style:none;padding:0;margin:0;display:grid;gap:6px}
+@media(max-width:760px){footer .cols{grid-template-columns:1fr}}
+.callbar{display:none}@media(max-width:640px){.callbar{display:flex;position:fixed;left:12px;right:12px;bottom:12px;z-index:60;justify-content:center;box-shadow:0 10px 30px rgba(0,0,0,.25)}body{padding-bottom:76px}}
+`
+}
+
+const EDIT_CSS = `
+[data-section]{position:relative}
+[data-section]:hover{outline:2px solid #9b30d9;outline-offset:-2px}
+[data-section].lo-sel{outline:3px solid #9b30d9;outline-offset:-3px}
+.lo-edit{position:absolute;top:14px;right:14px;z-index:70;background:#fff;color:#9b30d9;border:1.5px solid #9b30d9;border-radius:999px;padding:6px 14px;font:600 13px Inter,system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.15);opacity:0;transition:opacity .15s}
+[data-section]:hover>.lo-edit,[data-section].lo-sel>.lo-edit{opacity:1}
+.callbar{display:none!important}
+`
+const EDIT_JS = `
+document.addEventListener('click',function(e){var b=e.target.closest('.lo-edit');var a=e.target.closest('a');if(a&&!b){var h=a.getAttribute('href')||'';if(h.charAt(0)!=='#'){e.preventDefault()}}
+if(b){e.preventDefault();e.stopPropagation();parent.postMessage({lo:'select',section:b.getAttribute('data-s')},'*')}});
+window.addEventListener('message',function(e){if(!e.data||e.data.lo!=='highlight')return;document.querySelectorAll('.lo-sel').forEach(function(x){x.classList.remove('lo-sel')});var el=document.querySelector('[data-section="'+e.data.section+'"]');if(el){el.classList.add('lo-sel');if(e.data.scroll)el.scrollIntoView({behavior:'smooth',block:'start'})}});
+document.querySelectorAll('form').forEach(function(f){f.addEventListener('submit',function(e){e.preventDefault()})});
+`
+const SITE_JS = `
+var bg=document.querySelector('.burger'),nv=document.querySelector('.nav');if(bg&&nv){bg.addEventListener('click',function(){nv.classList.toggle('open')});nv.querySelectorAll('a').forEach(function(a){a.addEventListener('click',function(){nv.classList.remove('open')})})}
+document.querySelectorAll('.pager').forEach(function(p){var g=p.previousElementSibling;p.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var n=b.getAttribute('data-go');g.querySelectorAll('[data-page]').forEach(function(x){x.hidden=x.getAttribute('data-page')!==n});p.querySelectorAll('button').forEach(function(x){x.classList.toggle('on',x===b)})})});
+`
+
+export function renderSite(c: SiteContent, opts: { editable?: boolean } = {}): string {
+  const t = THEMES[c.template] ?? THEMES.warm
+  const primary = /^#[0-9a-f]{6}$/i.test(c.brand.primary) ? c.brand.primary : t.primary
+  const b = c.brand
+  const ed = !!opts.editable
+  const editBtn = (id: string) => (ed ? `<button class="lo-edit" data-s="${id}" type="button">Edit ${esc(SECTION_LABELS[id as SectionId] ?? id)}</button>` : '')
+  const visible = (id: SectionId) => !c.hidden.includes(id)
+  const shown = c.order.filter(visible)
+  let altToggle = false
+  const sec = (id: SectionId, inner: string, extraCls = '') => {
+    altToggle = id === 'hero' ? false : !altToggle
+    const cls = [id === 'hero' ? 'hero' : '', altToggle && id !== 'hero' ? 'alt' : '', extraCls].filter(Boolean).join(' ')
+    return `<section id="${id}" class="${cls}" data-section="${id}">${editBtn(id)}${inner}</section>`
+  }
+  const head = (s: { eyebrow?: string; title?: string; subtitle?: string }) =>
+    `<div class="head">${s.eyebrow ? `<div class="eyebrow">${esc(s.eyebrow)}</div>` : ''}${s.title ? `<h2>${esc(s.title)}</h2>` : ''}${s.subtitle ? `<p class="muted">${esc(s.subtitle)}</p>` : ''}</div>`
+  const callHref = b.phone ? `tel:${tel(b.phone)}` : '#contact'
+
+  const nav = shown
+    .filter((id) => id !== 'hero')
+    .map((id) => `<a href="#${id}">${esc(id === 'news' ? 'News' : SECTION_LABELS[id])}</a>`)
+    .join('')
+
+  const parts: Record<SectionId, () => string> = {
+    hero: () => {
+      const h = c.hero
+      const txt = `${h.eyebrow ? `<div class="eyebrow">${esc(h.eyebrow)}</div>` : ''}<h1>${esc(h.title)}</h1>${h.subtitle ? `<p class="lead">${esc(h.subtitle)}</p>` : ''}<a class="btn" href="${callHref}">📞 ${esc(h.ctaLabel || 'Call Now')}</a>${h.badges.length ? `<ul class="badges">${h.badges.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`
+      if (t.heroLayout === 'overlay') return sec('hero', `<div class="bgimg">${img(h.image, '', 'eager')}</div><div class="wrap"><div style="max-width:700px">${txt}</div></div>`, 'overlay')
+      if (t.heroLayout === 'centered') return sec('hero', `<div class="wrap"><div style="max-width:820px;margin:0 auto">${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, '', 'eager')}</div>` : ''}</div>`, 'centered')
+      if (t.heroLayout === 'stacked') return sec('hero', `${h.image ? `<div class="hero-img">${img(h.image, '', 'eager')}</div>` : ''}<div class="wrap"><div class="txt">${txt}</div></div>`, 'stacked')
+      return sec('hero', `<div class="wrap grid"><div>${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, '', 'eager')}</div>` : ''}</div>`)
+    },
+    about: () => {
+      const a = c.about
+      return sec(
+        'about',
+        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(a.image)}</div>` : ''}</div><div>${a.paragraphs.map((p) => `<p>${esc(p)}</p>`).join('')}</div></div>`,
+      )
+    },
+    services: () => {
+      const s = c.services
+      if (!s.items.length) return ''
+      return sec(
+        'services',
+        `<div class="wrap">${head(s)}<div class="grid3">${s.items
+          .map((i) => `<article class="card svc">${img(i.image)}<div class="body"><h3>${esc(i.title)}</h3><p>${esc(i.text)}</p></div></article>`)
+          .join('')}</div></div>`,
+      )
+    },
+    gallery: () => {
+      const g = c.gallery
+      if (!g.images.length) return ''
+      const per = 8
+      const pages = Math.ceil(g.images.length / per)
+      const grid = [...Array(pages).keys()]
+        .map((p) => `<div data-page="${p + 1}"${p ? ' hidden' : ''}>${g.images.slice(p * per, p * per + per).map((i) => img(i)).join('')}</div>`)
+        .join('')
+      const pager = pages > 1 ? `<div class="pager">${[...Array(pages).keys()].map((p) => `<button type="button" data-go="${p + 1}"${p ? '' : ' class="on"'}>${p + 1}</button>`).join('')}</div>` : ''
+      return sec('gallery', `<div class="wrap">${head(g)}<div class="gal">${grid}</div>${pager}</div>`)
+    },
+    areas: () => {
+      const a = c.areas
+      if (!a.places.length) return ''
+      return sec(
+        'areas',
+        `<div class="wrap two">${a.image ? `<div class="pic">${img(a.image)}</div>` : '<div></div>'}<div>${head(a)}<ul class="chips">${a.places.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div></div>`,
+      )
+    },
+    reviews: () => {
+      const r = c.reviews
+      if (!r.items.length) return ''
+      const score = r.rating ? `<div class="score"><b>${esc(r.rating.toFixed(1))}</b><div><div style="color:#f5a524;letter-spacing:2px">${stars(r.rating)}</div><small class="muted">${r.count ? `${esc(r.count)} Google reviews` : 'Google reviews'}</small></div></div>` : ''
+      return sec(
+        'reviews',
+        `<div class="wrap">${head(r)}${score}<div class="rv">${r.items
+          .map(
+            (i) =>
+              `<article class="card"><div class="who">${i.photo ? `<img class="av" src="${url(i.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="av">${initial(i.author)}</span>`}<div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`,
+          )
+          .join('')}</div>${b.reviewUrl ? `<p style="margin-top:22px"><a class="btn ghost" href="${url(b.reviewUrl)}" target="_blank" rel="noopener">See all reviews</a></p>` : ''}</div>`,
+      )
+    },
+    faqs: () => {
+      const f = c.faqs
+      if (!f.items.length) return ''
+      return sec('faqs', `<div class="wrap">${head(f)}<div class="faq">${f.items.map((i) => `<details><summary>${esc(i.q)}</summary><p>${esc(i.a)}</p></details>`).join('')}</div></div>`)
+    },
+    news: () => {
+      const n = c.news
+      if (!n.items.length) return ''
+      return sec(
+        'news',
+        `<div class="wrap">${head(n)}<div class="grid3">${n.items
+          .map(
+            (i) =>
+              `<article class="card news">${img(i.image)}<div class="body">${i.date ? `<small>${esc(i.date)}</small>` : ''}<h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>${i.url ? `<a class="more" href="${url(i.url)}" target="_blank" rel="noopener">Learn more →</a>` : ''}</div></article>`,
+          )
+          .join('')}</div></div>`,
+      )
+    },
+    contact: () => {
+      const k = c.contact
+      const mapSrc = b.lat != null && b.lng != null ? `https://www.google.com/maps?q=${b.lat},${b.lng}&z=15&output=embed` : b.address ? `https://www.google.com/maps?q=${encodeURIComponent(`${b.name}, ${b.address}`)}&z=15&output=embed` : ''
+      return sec(
+        'contact',
+        `<div class="wrap">${head(k)}<div class="contact"><form class="card form" data-lo-form><input name="name" placeholder="Your name" required><input name="phone" type="tel" placeholder="Phone number" required><input name="email" type="email" placeholder="Email (optional)"><textarea name="message" rows="4" placeholder="How can we help?"></textarea><button class="btn" type="submit">Send enquiry</button></form>
+<div class="card info">${b.phone ? `<p><b>Phone</b><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></p>` : ''}${b.email ? `<p><b>Email</b><a href="mailto:${esc(b.email)}">${esc(b.email)}</a></p>` : ''}${b.address ? `<p><b>Address</b>${esc(b.address)}</p>` : ''}${b.hours.length ? `<p><b>Hours</b>${b.hours.map((h) => `${esc(h.day)}: ${esc(h.time)}`).join('<br>')}</p>` : ''}${k.note ? `<p class="muted">${esc(k.note)}</p>` : ''}</div></div>
+${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Map"></iframe></div>` : ''}</div>`,
+      )
+    },
+  }
+
+  const body = c.order.filter(visible).map((id) => parts[id]?.() ?? '').join('\n')
+
+  const header = `<header class="hdr" data-section="header">${editBtn('header')}<div class="wrap"><a class="brand" href="#hero">${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="${esc(b.name)} logo">` : ''}<b>${esc(b.name)}</b></a><nav class="nav">${nav}</nav>${b.phone ? `<a class="btn call" href="${callHref}">Call Now</a>` : ''}<button class="burger" type="button" aria-label="Menu">☰</button></div></header>`
+
+  const socials = [
+    ['Facebook', b.socials.facebook],
+    ['Instagram', b.socials.instagram],
+    ['YouTube', b.socials.youtube],
+  ].filter(([, u]) => u)
+  const footer = `<footer data-section="footer">${editBtn('footer')}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ''}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
+<div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ''}${b.address ? `<li>${esc(b.address)}</li>` : ''}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join('')}</ul></div>
+<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero').map((id) => `<li><a href="#${id}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}</ul></div></div>
+<div class="copy">© ${new Date().getFullYear()} ${esc(b.name)}. All rights reserved.</div></div></footer>`
+
+  const schema = {
+    '@context': 'https://schema.org',
+    '@type': 'LocalBusiness',
+    name: b.name,
+    description: c.seo.description,
+    telephone: b.phone || undefined,
+    email: b.email || undefined,
+    image: c.hero.image?.url || undefined,
+    logo: b.logoUrl || undefined,
+    address: b.address ? { '@type': 'PostalAddress', streetAddress: b.address, addressLocality: b.city || undefined } : undefined,
+    geo: b.lat != null && b.lng != null ? { '@type': 'GeoCoordinates', latitude: b.lat, longitude: b.lng } : undefined,
+    hasMap: b.mapsUrl || undefined,
+    aggregateRating: c.reviews.rating && c.reviews.count ? { '@type': 'AggregateRating', ratingValue: c.reviews.rating, reviewCount: c.reviews.count } : undefined,
+    areaServed: c.areas.places.length ? c.areas.places : undefined,
+    sameAs: socials.map(([, u]) => u).filter(Boolean),
+  }
+  const faqSchema = c.faqs.items.length && visible('faqs')
+    ? { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) }
+    : null
+  const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, '\\u003c')}</script>`
+
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(c.seo.title || b.name)}</title><meta name="description" content="${esc(c.seo.description)}">
+<meta property="og:type" content="website"><meta property="og:title" content="${esc(c.seo.title || b.name)}"><meta property="og:description" content="${esc(c.seo.description)}">${c.hero.image ? `<meta property="og:image" content="${url(c.hero.image.url)}">` : ''}<meta name="twitter:card" content="summary_large_image">
+${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ''}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet">
+<style>${css(t, primary)}${ed ? EDIT_CSS : ''}</style>${ld(schema)}${faqSchema ? ld(faqSchema) : ''}</head>
+<body>${header}<main>${body}</main>${footer}${b.phone ? `<a class="btn callbar" href="${callHref}">📞 Call Now</a>` : ''}
+<script>${SITE_JS}${ed ? EDIT_JS : ''}</script></body></html>`
+}

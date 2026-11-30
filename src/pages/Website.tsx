@@ -12,6 +12,7 @@ import { useAuth } from '../store/AuthProvider'
 import { useToast } from '../components/ui/Toast'
 import { db, functionsBase, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
+import { SiteBuilder } from '../components/site/SiteBuilder'
 
 type WidgetType = 'faq' | 'reviews' | 'gallery'
 interface Faq {
@@ -240,7 +241,8 @@ export default function Website() {
 
   return (
     <div className="w-full">
-      <PageHeader className="[&_h1]:text-[20px]" title="Website &amp; AI SEO" subtitle="Check the website for Google and AI search, and add FAQ, Reviews and Gallery widgets" />
+      <PageHeader className="[&_h1]:text-[20px]" title="Website &amp; AI SEO" subtitle="Build an AI website from the Google profile, check any website for Google and AI search, and add FAQ, Reviews and Gallery widgets" />
+      {activeBusinessId && <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} />}
 
       <Card className="mb-5 p-5">
         <p className="mb-1 font-medium text-ink">Website & AI SEO check</p>
