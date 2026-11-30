@@ -19,6 +19,7 @@ interface Row {
   dotsFound: number
   dotsTop3: number
   name: string
+  photo?: string
   address: string
   lat: number | null
   lng: number | null
@@ -47,6 +48,12 @@ interface Data {
 
 const fmtDate = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
 const rankLabel = (r: number) => (r > 20 ? '20+' : r.toFixed(1))
+
+function Thumb({ src, name }: { src?: string; name: string }) {
+  const [broken, setBroken] = useState(false)
+  if (src && !broken) return <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(true)} className="size-10 shrink-0 rounded-full object-cover ring-1 ring-line" />
+  return <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-brand-50 text-sm font-semibold text-brand-800 ring-1 ring-brand-100">{name.trim().charAt(0).toUpperCase() || '?'}</span>
+}
 
 function CompareCard({ title, you, top3, better, format }: { title: string; you: number | null; top3: number | null; better: 'higher' | 'lower'; format: (v: number) => string }) {
   if (you === null || top3 === null)
@@ -219,6 +226,9 @@ export default function Competition() {
                           </button>
                         </td>
                         <td className="px-4 py-3">
+                          <div className="flex items-center gap-3">
+                          <Thumb src={r.photo} name={r.name} />
+                          <div className="min-w-0">
                           <p className="max-w-[300px] truncate font-medium text-ink" title={r.name}>
                             {r.name}
                             {r.you && <span className="ml-1 text-brand-800">(you)</span>}
@@ -228,6 +238,8 @@ export default function Competition() {
                               <Star className="size-3.5 fill-amber-400 text-amber-400" /> {r.rating}
                             </p>
                           )}
+                          </div>
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-ink">{r.category || '—'}</td>
                         <td className="px-4 py-3 text-ink">{r.reviews.toLocaleString('en-IN')}</td>

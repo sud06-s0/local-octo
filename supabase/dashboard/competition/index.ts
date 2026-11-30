@@ -62,14 +62,27 @@ function preflight(req) {
 var PLACES = "https://places.googleapis.com/v1";
 var NOT_FOUND = 21;
 var TOP = 10;
-var VERSION = 1;
-var FIELDS = "id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,regularOpeningHours,websiteUri,googleMapsUri,businessStatus";
+var VERSION = 2;
+var FIELDS = "id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,regularOpeningHours,websiteUri,googleMapsUri,businessStatus,photos";
 async function details(placeId) {
   const key = Deno.env.get("GOOGLE_PLACES_API_KEY");
   if (!key) throw new Error("GOOGLE_PLACES_API_KEY is not set in Supabase secrets");
   const res = await fetch(`${PLACES}/places/${placeId}?languageCode=en`, { headers: { "X-Goog-Api-Key": key, "X-Goog-FieldMask": FIELDS } });
   if (!res.ok) return null;
   return await res.json().catch(() => null);
+}
+async function thumb(p) {
+  const name = p?.photos?.[0]?.name;
+  const key = Deno.env.get("GOOGLE_PLACES_API_KEY");
+  if (!name || !key) return "";
+  try {
+    const res = await fetch(`${PLACES}/${name}/media?maxWidthPx=120&maxHeightPx=120&skipHttpRedirect=true`, { headers: { "X-Goog-Api-Key": key } });
+    if (!res.ok) return "";
+    const body = await res.json().catch(() => ({}));
+    return String(body?.photoUri ?? "");
+  } catch {
+    return "";
+  }
 }
 function averageRanks(keywords) {
   const dots = keywords.reduce((a, k) => a + (Array.isArray(k?.ids) ? k.ids.length : 0), 0);
@@ -120,6 +133,7 @@ Deno.serve(async (req) => {
     const others = ranks.filter((r) => r.placeId !== b.place_id).slice(0, TOP);
     const wanted = [...others, ...b.place_id ? [mine ?? { placeId: b.place_id, avg: NOT_FOUND, found: 0, top3: 0 }] : []];
     const got = await Promise.all(wanted.map((w) => details(w.placeId)));
+    const photos = await Promise.all(got.map((p) => p ? thumb(p) : Promise.resolve("")));
     const rows = wanted.map((w, i) => {
       const p = got[i];
       if (!p) return null;
@@ -130,6 +144,7 @@ Deno.serve(async (req) => {
         dotsFound: w.found,
         dotsTop3: w.top3,
         name: String(p.displayName?.text ?? ""),
+        photo: photos[i],
         address: String(p.formattedAddress ?? ""),
         lat: p.location?.latitude ?? null,
         lng: p.location?.longitude ?? null,

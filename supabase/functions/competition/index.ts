@@ -15,8 +15,8 @@ type Any = any
 const PLACES = 'https://places.googleapis.com/v1'
 const NOT_FOUND = 21
 const TOP = 10
-const VERSION = 1
-const FIELDS = 'id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,regularOpeningHours,websiteUri,googleMapsUri,businessStatus'
+const VERSION = 2
+const FIELDS = 'id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,regularOpeningHours,websiteUri,googleMapsUri,businessStatus,photos'
 
 async function details(placeId: string): Promise<Any | null> {
   const key = Deno.env.get('GOOGLE_PLACES_API_KEY')
@@ -24,6 +24,21 @@ async function details(placeId: string): Promise<Any | null> {
   const res = await fetch(`${PLACES}/places/${placeId}?languageCode=en`, { headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': FIELDS } })
   if (!res.ok) return null
   return await res.json().catch(() => null)
+}
+
+/** Small thumbnail URL for the first photo (one Place Photo request; the URL is saved with the audit). */
+async function thumb(p: Any): Promise<string> {
+  const name = p?.photos?.[0]?.name
+  const key = Deno.env.get('GOOGLE_PLACES_API_KEY')
+  if (!name || !key) return ''
+  try {
+    const res = await fetch(`${PLACES}/${name}/media?maxWidthPx=120&maxHeightPx=120&skipHttpRedirect=true`, { headers: { 'X-Goog-Api-Key': key } })
+    if (!res.ok) return ''
+    const body = await res.json().catch(() => ({}))
+    return String(body?.photoUri ?? '')
+  } catch {
+    return ''
+  }
 }
 
 /** Average rank of every business seen on the audit's dots. */
@@ -84,6 +99,7 @@ Deno.serve(async (req) => {
     const wanted = [...others, ...(b.place_id ? [mine ?? { placeId: b.place_id, avg: NOT_FOUND, found: 0, top3: 0 }] : [])]
 
     const got = await Promise.all(wanted.map((w) => details(w.placeId)))
+    const photos = await Promise.all(got.map((p) => (p ? thumb(p) : Promise.resolve(''))))
     const rows = wanted
       .map((w, i) => {
         const p = got[i]
@@ -95,6 +111,7 @@ Deno.serve(async (req) => {
           dotsFound: w.found,
           dotsTop3: w.top3,
           name: String(p.displayName?.text ?? ''),
+          photo: photos[i],
           address: String(p.formattedAddress ?? ''),
           lat: p.location?.latitude ?? null,
           lng: p.location?.longitude ?? null,
