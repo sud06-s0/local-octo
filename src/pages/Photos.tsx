@@ -13,12 +13,13 @@ import { db, functionsBase, supabase } from '../lib/supabase'
 import { toJpegWithSize } from '../lib/image'
 import { cn } from '../lib/utils'
 import { PostSettings } from '../components/photos/PostSettings'
+import { GbpImport } from '../components/photos/GbpImport'
 
 interface Photo {
   id: string
   path: string
   url: string
-  source: 'app' | 'link'
+  source: 'app' | 'link' | 'gbp'
   status: 'new' | 'posted'
   created_at: string
 }
@@ -33,7 +34,8 @@ const fmtDate = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'n
 export default function Photos() {
   const { mode, activeBusinessId, publicKey } = useStore()
   const toast = useToast()
-  const [tab, setTab] = useState<'link' | 'drop'>('link')
+  const [tab, setTab] = useState<'link' | 'drop' | 'gbp'>('link')
+  const [reload, setReload] = useState(0)
   const [photos, setPhotos] = useState<Photo[]>([])
   const [loading, setLoading] = useState(true)
   const [password, setPassword] = useState('')
@@ -68,7 +70,7 @@ export default function Photos() {
     return () => {
       off = true
     }
-  }, [mode, activeBusinessId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mode, activeBusinessId, reload]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const copyLink = async () => {
     try {
@@ -183,11 +185,12 @@ export default function Photos() {
 
       <Card className="mb-6 p-5">
         <p className="mb-3 font-medium text-ink">Ways to upload photos</p>
-        <div className="mb-5 grid gap-2 sm:grid-cols-2">
+        <div className="mb-5 grid gap-2 sm:grid-cols-3">
           {(
             [
               ['link', 'Upload using link', 'Upload from your phone with the upload link'],
               ['drop', 'Drag and drop', 'Upload photos directly here'],
+              ['gbp', 'From Google profile', 'Import photos already on Google'],
             ] as const
           ).map(([k, title, sub]) => (
             <button
@@ -201,7 +204,9 @@ export default function Photos() {
           ))}
         </div>
 
-        {tab === 'link' ? (
+        {tab === 'gbp' && activeBusinessId ? (
+          <GbpImport businessId={activeBusinessId} onImported={() => setReload((n) => n + 1)} />
+        ) : tab === 'link' ? (
           <div className="space-y-4">
             <div>
               <p className="mb-1 flex items-center gap-2 font-medium text-ink">
@@ -321,7 +326,7 @@ export default function Photos() {
               </div>
               <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs text-muted">
                 <span>{fmtDate(p.created_at)}</span>
-                <span>{p.status === 'posted' ? 'Posted' : p.source === 'link' ? 'From link' : 'Uploaded'}</span>
+                <span>{p.status === 'posted' ? 'Posted' : p.source === 'link' ? 'From link' : p.source === 'gbp' ? 'From Google' : 'Uploaded'}</span>
               </div>
             </div>
           ))}
