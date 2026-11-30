@@ -95,6 +95,8 @@ async function gbpImport(admin: Any, businessId: string, opts: { limit?: number;
             size_bytes: bytes.byteLength,
             source: 'gbp',
             gbp_media_id: m.name,
+            // A description already on Google means the photo is already optimized
+            ...(String(m.description ?? '').trim() ? { seo_description: String(m.description).trim().slice(0, 300), optimized_at: new Date().toISOString() } : {}),
           })
           if (ins.error) {
             await admin.storage.from('business-assets').remove([path])

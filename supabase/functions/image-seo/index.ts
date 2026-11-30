@@ -7,6 +7,8 @@
 // Signed-in POST bodies:
 //   { action: 'optimize', businessId, photoIds?, limit? } -> optimizes the given (or next not-yet-optimized) photos
 //   { action: 'save', photoId, description }               -> saves an edited description (and updates Google)
+//   { action: 'scan', businessId }                         -> marks photos that are already optimized (no AI):
+//        Google photos that already have a description on Google, and JPEGs that already carry a geotag + description
 // Cron (cron-job.org, every 15 minutes, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
 //   -> for businesses with automatic Image SEO on, optimizes new photos.
 // Secrets: GROQ_API_KEY (optional GROQ_VISION_MODEL), CRON_SECRET. Uses the existing Google connection.
@@ -121,6 +123,80 @@ export function geotag(jpeg: Uint8Array, lat: number | null, lng: number | null,
   return fromBinary(piexif.insert(piexif.dump(exif), toBinary(jpeg)))
 }
 
+/** Existing optimization inside a JPEG: EXIF description and GPS, if both are there. */
+export function readExisting(jpeg: Uint8Array): { description: string; lat: number; lng: number } | null {
+  try {
+    const ex = piexif.load(toBinary(jpeg))
+    const desc = String(ex?.['0th']?.[piexif.ImageIFD.ImageDescription] ?? '').replace(/\0/g, '').trim()
+    const g = ex?.GPS ?? {}
+    const lat = g[piexif.GPSIFD.GPSLatitude]
+    const lng = g[piexif.GPSIFD.GPSLongitude]
+    if (!desc || !lat || !lng) return null
+    const dec = (r: number[][]) => r[0][0] / r[0][1] + r[1][0] / r[1][1] / 60 + r[2][0] / r[2][1] / 3600
+    const la = dec(lat) * (g[piexif.GPSIFD.GPSLatitudeRef] === 'S' ? -1 : 1)
+    const ln = dec(lng) * (g[piexif.GPSIFD.GPSLongitudeRef] === 'W' ? -1 : 1)
+    return Number.isFinite(la) && Number.isFinite(ln) ? { description: desc.slice(0, 300), lat: la, lng: ln } : null
+  } catch {
+    return null
+  }
+}
+
+/** Marks a photo as already optimized when Google already has a description for it, or its file already has a geotag + description. */
+async function checkExisting(admin: SupabaseClient, p: Any, token: string | null): Promise<boolean> {
+  if (p.source === 'gbp' && p.gbp_media_id && token) {
+    try {
+      const m = await gbp(token, `https://mybusiness.googleapis.com/v4/${p.gbp_media_id}`)
+      const d = String(m?.description ?? '').trim()
+      if (d) {
+        await admin.from('business_photos').update({ seo_description: d.slice(0, 300), optimized_at: new Date().toISOString(), seo_error: null }).eq('id', p.id)
+        return true
+      }
+    } catch {
+      /* customer photos and some items can't be read one by one: fall through to the file check */
+    }
+  }
+  try {
+    const res = await fetch(p.url)
+    if (!res.ok) return false
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    if (!(bytes[0] === 0xff && bytes[1] === 0xd8)) return false
+    const ex = readExisting(bytes)
+    if (!ex) return false
+    await admin
+      .from('business_photos')
+      .update({ seo_description: ex.description, geo_lat: ex.lat, geo_lng: ex.lng, optimized_at: new Date().toISOString(), seo_error: null })
+      .eq('id', p.id)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function scan(admin: SupabaseClient, businessId: string) {
+  const { data: photos } = await admin
+    .from('business_photos')
+    .select(`${COLS}, gbp_media_id`)
+    .eq('business_id', businessId)
+    .is('optimized_at', null)
+    .order('created_at', { ascending: false })
+    .limit(40)
+  if (!photos?.length) return { checked: 0, alreadyOptimized: 0 }
+  let token: string | null = null
+  if (photos.some((p: Any) => p.source === 'gbp')) {
+    try {
+      token = (await accessTokenFor(admin, businessId)).token
+    } catch {
+      token = null
+    }
+  }
+  let found = 0
+  for (let i = 0; i < photos.length; i += 5) {
+    const r = await Promise.all(photos.slice(i, i + 5).map((p: Any) => checkExisting(admin, p, token)))
+    found += r.filter(Boolean).length
+  }
+  return { checked: photos.length, alreadyOptimized: found }
+}
+
 async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { token: string; base: string } | null) {
   try {
     const res = await fetch(p.url)
@@ -194,6 +270,7 @@ async function googleFor(admin: SupabaseClient, businessId: string) {
 
 async function optimize(admin: SupabaseClient, businessId: string, photoIds?: string[], limit = BATCH) {
   const ctx = await context(admin, businessId)
+  if (!photoIds?.length) await scan(admin, businessId) // skip photos that are already optimized
   let q = admin.from('business_photos').select(COLS).eq('business_id', businessId)
   q = photoIds?.length ? q.in('id', photoIds.slice(0, BATCH)) : q.is('optimized_at', null).is('seo_error', null).order('created_at', { ascending: false }).limit(Math.min(BATCH, limit))
   const { data: photos } = await q
@@ -268,6 +345,7 @@ Deno.serve(async (req) => {
     if (!businessId) return json({ error: 'businessId is required' }, 400)
     if (!(await isMember(admin, user.id, businessId))) return json({ error: 'Not allowed' }, 403)
     if (input.action === 'optimize') return json(await optimize(admin, businessId, input.photoIds, input.limit))
+    if (input.action === 'scan') return json(await scan(admin, businessId))
     return json({ error: 'Unknown action' }, 400)
   } catch (e) {
     console.error(e)

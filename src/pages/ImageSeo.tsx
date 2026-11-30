@@ -182,8 +182,18 @@ export default function ImageSeo() {
   useEffect(() => {
     if (mode !== 'live') return setLoading(false)
     setLoading(true)
-    void load()
-  }, [mode, load])
+    void load().then(() =>
+      // Mark photos that were already optimized before (Google description, or geotag + description in the file)
+      invokeFn<{ alreadyOptimized: number }>('image-seo', { action: 'scan', businessId: activeBusinessId })
+        .then((r) => {
+          if (r.alreadyOptimized) {
+            toast(`${r.alreadyOptimized} photo${r.alreadyOptimized === 1 ? ' was' : 's were'} already optimized`)
+            void load()
+          }
+        })
+        .catch(() => {}),
+    )
+  }, [mode, load]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const setSetting = async (k: keyof Settings, on: boolean) => {
     if (!activeBusinessId) return

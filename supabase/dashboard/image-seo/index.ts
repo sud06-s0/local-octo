@@ -196,6 +196,65 @@ function geotag(jpeg, lat, lng, description, artist) {
   }
   return fromBinary(piexif.insert(piexif.dump(exif), toBinary(jpeg)));
 }
+function readExisting(jpeg) {
+  try {
+    const ex = piexif.load(toBinary(jpeg));
+    const desc = String(ex?.["0th"]?.[piexif.ImageIFD.ImageDescription] ?? "").replace(/\0/g, "").trim();
+    const g = ex?.GPS ?? {};
+    const lat = g[piexif.GPSIFD.GPSLatitude];
+    const lng = g[piexif.GPSIFD.GPSLongitude];
+    if (!desc || !lat || !lng) return null;
+    const dec = (r) => r[0][0] / r[0][1] + r[1][0] / r[1][1] / 60 + r[2][0] / r[2][1] / 3600;
+    const la = dec(lat) * (g[piexif.GPSIFD.GPSLatitudeRef] === "S" ? -1 : 1);
+    const ln = dec(lng) * (g[piexif.GPSIFD.GPSLongitudeRef] === "W" ? -1 : 1);
+    return Number.isFinite(la) && Number.isFinite(ln) ? { description: desc.slice(0, 300), lat: la, lng: ln } : null;
+  } catch {
+    return null;
+  }
+}
+async function checkExisting(admin, p, token) {
+  if (p.source === "gbp" && p.gbp_media_id && token) {
+    try {
+      const m = await gbp(token, `https://mybusiness.googleapis.com/v4/${p.gbp_media_id}`);
+      const d = String(m?.description ?? "").trim();
+      if (d) {
+        await admin.from("business_photos").update({ seo_description: d.slice(0, 300), optimized_at: (/* @__PURE__ */ new Date()).toISOString(), seo_error: null }).eq("id", p.id);
+        return true;
+      }
+    } catch {
+    }
+  }
+  try {
+    const res = await fetch(p.url);
+    if (!res.ok) return false;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!(bytes[0] === 255 && bytes[1] === 216)) return false;
+    const ex = readExisting(bytes);
+    if (!ex) return false;
+    await admin.from("business_photos").update({ seo_description: ex.description, geo_lat: ex.lat, geo_lng: ex.lng, optimized_at: (/* @__PURE__ */ new Date()).toISOString(), seo_error: null }).eq("id", p.id);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function scan(admin, businessId) {
+  const { data: photos } = await admin.from("business_photos").select(`${COLS}, gbp_media_id`).eq("business_id", businessId).is("optimized_at", null).order("created_at", { ascending: false }).limit(40);
+  if (!photos?.length) return { checked: 0, alreadyOptimized: 0 };
+  let token = null;
+  if (photos.some((p) => p.source === "gbp")) {
+    try {
+      token = (await accessTokenFor(admin, businessId)).token;
+    } catch {
+      token = null;
+    }
+  }
+  let found = 0;
+  for (let i = 0; i < photos.length; i += 5) {
+    const r = await Promise.all(photos.slice(i, i + 5).map((p) => checkExisting(admin, p, token)));
+    found += r.filter(Boolean).length;
+  }
+  return { checked: photos.length, alreadyOptimized: found };
+}
 async function optimizeOne(admin, p, ctx, conn) {
   try {
     const res = await fetch(p.url);
@@ -262,6 +321,7 @@ async function googleFor(admin, businessId) {
 }
 async function optimize(admin, businessId, photoIds, limit = BATCH) {
   const ctx = await context(admin, businessId);
+  if (!photoIds?.length) await scan(admin, businessId);
   let q = admin.from("business_photos").select(COLS).eq("business_id", businessId);
   q = photoIds?.length ? q.in("id", photoIds.slice(0, BATCH)) : q.is("optimized_at", null).is("seo_error", null).order("created_at", { ascending: false }).limit(Math.min(BATCH, limit));
   const { data: photos } = await q;
@@ -330,6 +390,7 @@ Deno.serve(async (req) => {
     if (!businessId) return json({ error: "businessId is required" }, 400);
     if (!await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
     if (input.action === "optimize") return json(await optimize(admin, businessId, input.photoIds, input.limit));
+    if (input.action === "scan") return json(await scan(admin, businessId));
     return json({ error: "Unknown action" }, 400);
   } catch (e) {
     console.error(e);
@@ -338,5 +399,6 @@ Deno.serve(async (req) => {
 });
 export {
   geotag,
+  readExisting,
   slug
 };
