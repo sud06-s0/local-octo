@@ -25,7 +25,11 @@ const FALLBACK_VOICES = { female: 'en-IN-Neural2-A', male: 'en-IN-Neural2-B' }
 const MALE = ['Charon', 'Puck', 'Fenrir', 'Orus']
 
 const db = () =>
-  createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } })
+  createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    // Every Supabase call gives up after 2 minutes instead of waiting forever
+    global: { fetch: (url, init = {}) => fetch(url, { ...init, signal: init.signal ?? AbortSignal.timeout(120_000) }) },
+  })
 
 function authorized(req) {
   const secret = process.env.RENDER_SECRET || ''
@@ -200,10 +204,11 @@ export async function render(job, dir) {
 
 async function handle(videoId) {
   const supa = db()
+  t0.v = Date.now()
+  step(`request for video ${videoId}: reading it from Supabase (${String(process.env.SUPABASE_URL || 'SUPABASE_URL not set').replace(/^https?:\/\//, '')})`)
   const { data: job, error } = await supa.from('business_videos').select('*').eq('id', videoId).maybeSingle()
   if (error || !job) throw new Error(error?.message || 'Video not found')
   const dir = await mkdtemp(path.join(tmpdir(), 'lo-video-'))
-  t0.v = Date.now()
   step(`start video ${videoId} (${(job.scenes || []).length} scenes)`)
   try {
     const { file, duration: sec } = await render(job, dir)
