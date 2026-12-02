@@ -37,10 +37,14 @@ function authorized(req) {
 /* ---------------- Google Text-to-Speech (service account token from the metadata server) ---------------- */
 
 let token = { value: '', exp: 0 }
+const t0 = { v: Date.now() }
+const step = (msg) => console.log(`[render +${((Date.now() - t0.v) / 1000).toFixed(1)}s] ${msg}`)
+
 async function googleToken() {
   if (token.value && Date.now() < token.exp - 60_000) return token.value
   const res = await fetch('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token', {
     headers: { 'Metadata-Flavor': 'Google' },
+    signal: AbortSignal.timeout(15_000),
   })
   if (!res.ok) throw new Error(`Could not get a Google token (${res.status})`)
   const body = await res.json()
@@ -60,6 +64,7 @@ async function synthesize(text, voice, file) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await googleToken()}` },
       body: JSON.stringify({ input: { text }, voice: { languageCode: name.slice(0, 5), name }, audioConfig: { audioEncoding: 'MP3' } }),
+      signal: AbortSignal.timeout(45_000),
     })
     const body = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(body?.error?.message || `Text-to-Speech failed (${res.status})`)
@@ -85,7 +90,7 @@ async function duration(file) {
 }
 
 async function download(url, file) {
-  const res = await fetch(url)
+  const res = await fetch(url, { signal: AbortSignal.timeout(60_000) })
   if (!res.ok) throw new Error(`Could not download ${url} (${res.status})`)
   await writeFile(file, Buffer.from(await res.arrayBuffer()))
 }
@@ -147,10 +152,12 @@ export async function render(job, dir) {
     const sc = scenes[i]
     const img = path.join(dir, `p${i}`)
     const voiceFile = path.join(dir, `a${i}.mp3`)
+    step(`scene ${i + 1}/${scenes.length}: downloading photo`)
     await download(sc.url, img)
     const text = String(sc.text || '').trim()
     let seg = 3
     if (text) {
+      step(`scene ${i + 1}: voiceover`)
       await synthesize(text, voice, voiceFile)
       seg = Math.max(2.5, (await duration(voiceFile)) + 0.45)
     }
@@ -178,10 +185,12 @@ export async function render(job, dir) {
     const outV = '[vo]'
     graph += `;[1:a]aformat=sample_rates=44100:channel_layouts=stereo,apad,atrim=0:${seg.toFixed(2)},asetpts=N/SR/TB[a]`
     const out = path.join(dir, `seg${i}.mp4`)
+    step(`scene ${i + 1}: rendering ${seg.toFixed(1)}s`)
     await run('ffmpeg', ['-y', ...inputs, '-filter_complex', graph, '-map', outV, '-map', '[a]', '-frames:v', String(frames), ...ENC, out], { maxBuffer: 1 << 24 })
     segments.push(out)
   }
 
+  step('joining scenes')
   const list = path.join(dir, 'list.txt')
   await writeFile(list, segments.map((f) => `file '${f}'`).join('\n'))
   const final = path.join(dir, 'video.mp4')
@@ -194,8 +203,11 @@ async function handle(videoId) {
   const { data: job, error } = await supa.from('business_videos').select('*').eq('id', videoId).maybeSingle()
   if (error || !job) throw new Error(error?.message || 'Video not found')
   const dir = await mkdtemp(path.join(tmpdir(), 'lo-video-'))
+  t0.v = Date.now()
+  step(`start video ${videoId} (${(job.scenes || []).length} scenes)`)
   try {
     const { file, duration: sec } = await render(job, dir)
+    step('uploading')
     const objectPath = `${job.business_id}/videos/${job.id}-${Date.now()}.mp4`
     const up = await supa.storage.from(BUCKET).upload(objectPath, await readFile(file), { contentType: 'video/mp4', upsert: true })
     if (up.error) throw new Error(up.error.message)
@@ -206,6 +218,7 @@ async function handle(videoId) {
       .from('business_videos')
       .update({ status: approval ? 'ready' : 'approved', video_path: objectPath, video_url: url, duration_sec: sec, error: null, updated_at: new Date().toISOString() })
       .eq('id', job.id)
+    step('done')
     return { ok: true, url, duration: sec }
   } catch (e) {
     const message = String(e?.stderr || e?.message || e).slice(-600)
