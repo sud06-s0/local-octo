@@ -58,6 +58,25 @@ function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
 }
 
+// supabase/functions/_shared/profile.ts
+async function loadProfile(admin, businessId) {
+  const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
+  const p = data?.profile_settings ?? {};
+  const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3) };
+}
+function pickKeywords(profile, auditKeywords, max = 5) {
+  const out = [];
+  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  return out.slice(0, max);
+}
+function profileLines(profile) {
+  return [
+    profile.cities.length ? `Important cities to mention where natural: ${profile.cities.join(", ")}` : "",
+    profile.notes ? `Notes from the business (follow these; they override anything above): ${profile.notes}` : ""
+  ].filter(Boolean).join("\n");
+}
+
 // supabase/functions/video/index.ts
 var STUCK_MS = 16 * 6e4;
 var DESCRIBE_PER_CALL = 12;
@@ -99,10 +118,11 @@ function parseJson(text) {
   }
 }
 async function context(admin, businessId) {
-  const [{ data: b }, { data: audit }, { data: reviews }] = await Promise.all([
+  const [{ data: b }, { data: audit }, { data: reviews }, profile] = await Promise.all([
     admin.from("businesses").select("id, name, address, video_settings").eq("id", businessId).maybeSingle(),
     admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
-    admin.from("reviews").select("text, rating").eq("business_id", businessId).gte("rating", 5).neq("text", "").order("review_created_at", { ascending: false }).limit(6)
+    admin.from("reviews").select("text, rating").eq("business_id", businessId).gte("rating", 5).neq("text", "").order("review_created_at", { ascending: false }).limit(6),
+    loadProfile(admin, businessId)
   ]);
   if (!b) throw new Error("Business not found");
   const rb = audit?.report?.business ?? {};
@@ -111,7 +131,8 @@ async function context(admin, businessId) {
     name: String(rb.name || b.name || ""),
     address: String(rb.address || b.address || ""),
     category: String(rb.category || ""),
-    keywords: (audit?.keywords ?? []).slice(0, 5),
+    keywords: pickKeywords(profile, audit?.keywords),
+    extra: profileLines(profile),
     reviews: (reviews ?? []).map((r) => String(r.text).replace(/\s+/g, " ").slice(0, 220)),
     settings: b.video_settings ?? {}
   };
@@ -174,7 +195,7 @@ Business: ${ctx.name}
 Category: ${ctx.category || "local business"}
 Address: ${ctx.address}
 Search keywords to use naturally: ${ctx.keywords.join(", ") || "(none)"}
-${theme ? `Theme of these photos: ${theme}
+${ctx.extra ? ctx.extra + "\n" : ""}${theme ? `Theme of these photos: ${theme}
 ` : ""}What customers say: ${ctx.reviews.slice(0, 3).join(" | ") || "(no reviews)"}
 
 The video shows these photos in this order:

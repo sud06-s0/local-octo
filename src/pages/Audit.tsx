@@ -122,9 +122,24 @@ export default function Audit() {
         const row = ((data ?? []) as Saved[])[0]
         setCurrent(row ?? null)
         setKeywords(row ? row.keywords.slice(0, MAX_KEYWORDS) : [])
-        // Start from the last audit's area, if it had one
-        if (row?.report.center) setCenter(row.report.center)
-        if (row?.report.areaKm) setAreaKm(row.report.areaKm)
+        // Start from the tracking area saved on the Business page, else the last audit's area
+        db()
+          .from('businesses')
+          .select('profile_settings')
+          .eq('id', activeBusinessId)
+          .maybeSingle()
+          .then(({ data: b }) => {
+            if (off) return
+            const ps = (b?.profile_settings ?? {}) as { keywords?: string[]; area?: { lat: number; lng: number; areaKm: number } }
+            if (ps.area) {
+              setCenter({ lat: ps.area.lat, lng: ps.area.lng })
+              setAreaKm(ps.area.areaKm)
+            } else {
+              if (row?.report.center) setCenter(row.report.center)
+              if (row?.report.areaKm) setAreaKm(row.report.areaKm)
+            }
+            if (!row && ps.keywords?.length) setKeywords(ps.keywords.slice(0, MAX_KEYWORDS).map((k) => k.toLowerCase()))
+          })
       })
     invokeFn<{ lat: number | null; lng: number | null }>('audit', { action: 'center', businessId: activeBusinessId })
       .then((r) => {

@@ -23,6 +23,7 @@ const Posting = lazyPage(() => import('./pages/Posting'))
 const ImageSeo = lazyPage(() => import('./pages/ImageSeo'))
 const Videos = lazyPage(() => import('./pages/Videos'))
 const Reports = lazyPage(() => import('./pages/Reports'))
+const Business = lazyPage(() => import('./pages/Business'))
 const Competition = lazyPage(() => import('./pages/Competition'))
 const UploadPage = lazyPage(() => import('./pages/UploadPage'))
 const NotFound = lazyPage(() => import('./pages/NotFound'))
@@ -84,6 +85,7 @@ function Gate() {
         <Route path="photos" element={<Navigate to="/automation/images" replace />} />
         <Route path="videos" element={<Navigate to="/automation/videos" replace />} />
         <Route path="website" element={<WebsiteRedirect />} />
+        <Route path="business" element={<AgencyOnly><Business /></AgencyOnly>} />
         <Route path="reports" element={<AgencyOnly><Reports /></AgencyOnly>} />
         <Route path="competition" element={<AgencyOnly><Competition /></AgencyOnly>} />
         <Route path="*" element={<NotFound />} />

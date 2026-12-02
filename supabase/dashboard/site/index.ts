@@ -106,6 +106,25 @@ async function gbp(token, url, init = {}) {
 // src/lib/site/types.ts
 var DEFAULT_ORDER = ["hero", "about", "services", "gallery", "areas", "reviews", "faqs", "news", "contact"];
 
+// supabase/functions/_shared/profile.ts
+async function loadProfile(admin, businessId) {
+  const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
+  const p = data?.profile_settings ?? {};
+  const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3) };
+}
+function pickKeywords(profile, auditKeywords, max = 5) {
+  const out = [];
+  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  return out.slice(0, max);
+}
+function profileLines(profile) {
+  return [
+    profile.cities.length ? `Important cities to mention where natural: ${profile.cities.join(", ")}` : "",
+    profile.notes ? `Notes from the business (follow these; they override anything above): ${profile.notes}` : ""
+  ].filter(Boolean).join("\n");
+}
+
 // supabase/functions/site/index.ts
 var TEMPLATES = ["warm", "modern", "bold", "fresh", "elegant"];
 var DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
@@ -140,12 +159,13 @@ async function groq(prompt, maxTokens) {
   return JSON.parse(text.slice(s, e + 1));
 }
 async function gather(admin, businessId) {
-  const [{ data: b }, { data: audit }, { data: photos }, { data: reviews }, { data: faqs }] = await Promise.all([
+  const [{ data: b }, { data: audit }, { data: photos }, { data: reviews }, { data: faqs }, profile] = await Promise.all([
     admin.from("businesses").select("id, name, address, phone, website, google_rating, google_review_count, post_settings, video_settings").eq("id", businessId).maybeSingle(),
     admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
     admin.from("business_photos").select("url, seo_url, seo_description, notes, source").eq("business_id", businessId).order("created_at", { ascending: false }).limit(60),
     admin.from("reviews").select("author, author_photo_url, rating, text, review_created_at").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(12),
-    admin.from("faqs").select("question, answer").eq("business_id", businessId).order("position").limit(12)
+    admin.from("faqs").select("question, answer").eq("business_id", businessId).order("position").limit(12),
+    loadProfile(admin, businessId)
   ]);
   if (!b) throw new Error("Business not found");
   const rb = audit?.report?.business ?? {};
@@ -240,7 +260,8 @@ async function gather(admin, businessId) {
   return {
     info,
     imgs,
-    keywords: (audit?.keywords ?? []).slice(0, 5),
+    keywords: pickKeywords(profile, audit?.keywords),
+    extra: profileLines(profile),
     reviews: (reviews ?? []).map((r) => ({ author: r.author ?? "Customer", photo: r.author_photo_url ?? "", rating: r.rating ?? 5, date: fmtDate(r.review_created_at), text: String(r.text).slice(0, 700) })),
     rating: b.google_rating ? Number(b.google_rating) : null,
     count: b.google_review_count ?? null,
@@ -259,7 +280,7 @@ City: ${i.city} \xB7 Address: ${i.address}
 Google profile description: ${i.description || "(none)"}
 Services on Google: ${svcSource.map((s2) => s2.name + (s2.description ? ` \u2014 ${s2.description}` : "")).join(" | ") || "(none)"}
 Search keywords: ${g.keywords.join(", ") || "(none)"}
-Service areas on Google: ${i.areas.join(", ") || "(none)"}
+${g.extra ? g.extra + "\n" : ""}Service areas on Google: ${i.areas.join(", ") || "(none)"}
 What customers say: ${g.reviews.slice(0, 5).map((r) => r.text.slice(0, 200)).join(" | ") || "(none)"}
 Recent Google posts: ${i.posts.map((p) => p.summary.slice(0, 160)).join(" | ") || "(none)"}
 Existing FAQs: ${g.faqs.length ? "yes, keep them" : "none"}

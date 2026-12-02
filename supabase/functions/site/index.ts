@@ -12,6 +12,7 @@ import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import { DEFAULT_ORDER, type Img, type SectionId, type SiteContent, type TemplateId } from '../../../src/lib/site/types.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
+import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -53,12 +54,13 @@ async function groq(prompt: string, maxTokens: number): Promise<Any> {
 /* ---------------- gather everything we know about the business ---------------- */
 
 async function gather(admin: SupabaseClient, businessId: string) {
-  const [{ data: b }, { data: audit }, { data: photos }, { data: reviews }, { data: faqs }] = await Promise.all([
+  const [{ data: b }, { data: audit }, { data: photos }, { data: reviews }, { data: faqs }, profile] = await Promise.all([
     admin.from('businesses').select('id, name, address, phone, website, google_rating, google_review_count, post_settings, video_settings').eq('id', businessId).maybeSingle(),
     admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
     admin.from('business_photos').select('url, seo_url, seo_description, notes, source').eq('business_id', businessId).order('created_at', { ascending: false }).limit(60),
     admin.from('reviews').select('author, author_photo_url, rating, text, review_created_at').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(12),
     admin.from('faqs').select('question, answer').eq('business_id', businessId).order('position').limit(12),
+    loadProfile(admin, businessId),
   ])
   if (!b) throw new Error('Business not found')
   const rb = (audit?.report as Any)?.business ?? {}
@@ -172,7 +174,8 @@ async function gather(admin: SupabaseClient, businessId: string) {
   return {
     info,
     imgs,
-    keywords: ((audit?.keywords as string[] | null) ?? []).slice(0, 5),
+    keywords: pickKeywords(profile, audit?.keywords as string[] | null),
+    extra: profileLines(profile),
     reviews: (reviews ?? []).map((r: Any) => ({ author: r.author ?? 'Customer', photo: r.author_photo_url ?? '', rating: r.rating ?? 5, date: fmtDate(r.review_created_at), text: String(r.text).slice(0, 700) })),
     rating: b.google_rating ? Number(b.google_rating) : null,
     count: b.google_review_count ?? null,
@@ -194,7 +197,7 @@ City: ${i.city} · Address: ${i.address}
 Google profile description: ${i.description || '(none)'}
 Services on Google: ${svcSource.map((s: Any) => s.name + (s.description ? ` — ${s.description}` : '')).join(' | ') || '(none)'}
 Search keywords: ${g.keywords.join(', ') || '(none)'}
-Service areas on Google: ${i.areas.join(', ') || '(none)'}
+${g.extra ? g.extra + '\n' : ''}Service areas on Google: ${i.areas.join(', ') || '(none)'}
 What customers say: ${g.reviews.slice(0, 5).map((r) => r.text.slice(0, 200)).join(' | ') || '(none)'}
 Recent Google posts: ${i.posts.map((p: Any) => p.summary.slice(0, 160)).join(' | ') || '(none)'}
 Existing FAQs: ${g.faqs.length ? 'yes, keep them' : 'none'}

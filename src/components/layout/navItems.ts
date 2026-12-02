@@ -1,5 +1,6 @@
 // src/components/layout/navItems.ts
 import {
+  Building2,
   ChartLine,
   ChartColumn,
   ClipboardCheck,
@@ -22,6 +23,7 @@ export interface NavItem {
 
 export const navItems: NavItem[] = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/business', label: 'Business', icon: Building2, agencyOnly: true },
   { to: '/contacts', label: 'Contacts', icon: Users },
   { to: '/messaging', label: 'Messaging', icon: MessageSquare },
   { to: '/automation', label: 'Automation', icon: Zap, agencyOnly: true },

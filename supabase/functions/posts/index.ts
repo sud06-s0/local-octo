@@ -12,6 +12,7 @@ import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
+import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -78,10 +79,11 @@ export function slots(after: Date, perWeek: number, count: number): Date[] {
 }
 
 async function context(admin: SupabaseClient, businessId: string) {
-  const [{ data: b }, { data: audit }, { data: reviews }] = await Promise.all([
+  const [{ data: b }, { data: audit }, { data: reviews }, profile] = await Promise.all([
     admin.from('businesses').select('id, name, address, website, post_settings').eq('id', businessId).maybeSingle(),
     admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
     admin.from('reviews').select('id, author, text, rating').eq('business_id', businessId).gte('rating', 5).neq('text', '').order('review_created_at', { ascending: false }).limit(20),
+    loadProfile(admin, businessId),
   ])
   if (!b) throw new Error('Business not found')
   const rb = (audit?.report as Any)?.business ?? {}
@@ -90,7 +92,8 @@ async function context(admin: SupabaseClient, businessId: string) {
     name: String(rb.name || b.name || ''),
     address: String(rb.address || b.address || ''),
     category: String(rb.category || ''),
-    keywords: ((audit?.keywords as string[] | null) ?? []).slice(0, 5),
+    keywords: pickKeywords(profile, audit?.keywords as string[] | null),
+    extra: profileLines(profile),
     reviews: (reviews ?? []).filter((r: Any) => String(r.text).length > 40),
     settings: (b.post_settings ?? {}) as Record<string, Any>,
   }
@@ -139,7 +142,7 @@ Business: ${ctx.name}
 Category: ${ctx.category || 'local business'}
 Address: ${ctx.address}
 Keywords to use naturally (local SEO): ${ctx.keywords.join(', ') || '(none)'}
-
+${ctx.extra ? ctx.extra + '\n' : ''}
 Posts to write, in order:
 ${list}
 
