@@ -11,6 +11,7 @@ import { Button, Card, PageHeader } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
+import { HeatmapAudits } from '../components/reports/HeatmapAudits'
 
 interface Totals {
   calls: number
@@ -329,6 +330,12 @@ export default function Reports() {
           </p>
         </div>
       ) : null}
+
+      {mode === 'live' && activeBusinessId && (
+        <div className="mt-6">
+          <HeatmapAudits businessId={activeBusinessId} />
+        </div>
+      )}
     </div>
   )
 }
