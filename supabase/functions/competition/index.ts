@@ -15,8 +15,8 @@ type Any = any
 const PLACES = 'https://places.googleapis.com/v1'
 const NOT_FOUND = 21
 const TOP = 10
-const VERSION = 2
-const FIELDS = 'id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,regularOpeningHours,websiteUri,googleMapsUri,businessStatus,photos'
+const VERSION = 3
+const FIELDS = 'id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,regularOpeningHours,websiteUri,googleMapsUri,businessStatus,photos,types'
 
 async function details(placeId: string): Promise<Any | null> {
   const key = Deno.env.get('GOOGLE_PLACES_API_KEY')
@@ -58,6 +58,42 @@ export function averageRanks(keywords: Any[]): { placeId: string; avg: number; f
   return [...sum.entries()]
     .map(([placeId, v]) => ({ placeId, avg: Math.round(((v.s + (dots - v.n) * NOT_FOUND) / dots) * 10) / 10, found: v.n, top3: v.top3 }))
     .sort((a, b) => a.avg - b.avg)
+}
+
+/** This business's rank for each keyword, averaged over that keyword's map points (not found = 21). */
+export function keywordRanks(keywords: Any[], placeId: string): { keyword: string; rank: number }[] {
+  return keywords.map((k) => {
+    const lists = (k?.ids ?? []) as (string[] | null)[]
+    if (!lists.length) return { keyword: String(k?.keyword ?? ''), rank: NOT_FOUND }
+    const sum = lists.reduce((a, list) => {
+      const idx = (list ?? []).slice(0, 20).indexOf(placeId)
+      return a + (idx === -1 ? NOT_FOUND : idx + 1)
+    }, 0)
+    return { keyword: String(k?.keyword ?? ''), rank: Math.round((sum / lists.length) * 10) / 10 }
+  })
+}
+
+const GENERIC_TYPES = new Set(['point_of_interest', 'establishment', 'store', 'food', 'health', 'finance', 'general_contractor', 'political', 'premise'])
+/** Readable Google place types, primary category first. */
+function categories(p: Any): string[] {
+  const primary = String(p?.primaryTypeDisplayName?.text ?? '')
+  const rest = ((p?.types ?? []) as string[])
+    .filter((t) => !GENERIC_TYPES.has(t))
+    .map((t) => t.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()))
+  return [...new Set([primary, ...rest].filter(Boolean).map((c) => c.trim()))].filter(
+    (c, i, all) => all.findIndex((x) => x.toLowerCase() === c.toLowerCase()) === i,
+  )
+}
+
+/** Opening hours for the week, Sunday first: [{ day, hours }] */
+function weekHours(p: Any): { day: string; hours: string }[] {
+  const list: string[] = p?.regularOpeningHours?.weekdayDescriptions ?? []
+  if (list.length !== 7) return []
+  const rows = list.map((line) => {
+    const [day, ...rest] = line.split(':')
+    return { day: day.trim().slice(0, 3), hours: rest.join(':').trim().replace(/ | /g, ' ') }
+  })
+  return [rows[6], ...rows.slice(0, 6)]
 }
 
 // Monday-first like Google's weekdayDescriptions
@@ -119,6 +155,9 @@ Deno.serve(async (req) => {
           reviews: p.userRatingCount ?? 0,
           category: String(p.primaryTypeDisplayName?.text ?? ''),
           hoursToday: hoursToday(p),
+          hours: weekHours(p),
+          categories: categories(p),
+          keywordRanks: keywordRanks(report.keywords ?? [], w.placeId),
           website: String(p.websiteUri ?? ''),
           mapsUrl: String(p.googleMapsUri ?? ''),
           status: String(p.businessStatus ?? ''),

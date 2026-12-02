@@ -27,6 +27,9 @@ interface Row {
   reviews: number
   category: string
   hoursToday: string
+  hours?: { day: string; hours: string }[]
+  categories?: string[]
+  keywordRanks?: { keyword: string; rank: number }[]
   website: string
   mapsUrl: string
   status: string
@@ -48,6 +51,67 @@ interface Data {
 
 const fmtDate = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
 const rankLabel = (r: number) => (r > 20 ? '20+' : r.toFixed(1))
+
+const todayShort = () => new Date().toLocaleDateString('en-US', { weekday: 'short', timeZone: 'Asia/Kolkata' })
+
+function Details({ r }: { r: Row }) {
+  const today = todayShort()
+  return (
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_260px_260px]">
+      <div>
+        <div className="mb-3 flex items-center gap-2">
+          <p className="font-medium text-ink">Keyword rankings</p>
+          <span className="rounded-md bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800">avg {rankLabel(r.avgRank)}</span>
+        </div>
+        {r.keywordRanks?.length ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {r.keywordRanks.map((k) => (
+              <div key={k.keyword} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2 ring-1 ring-line">
+                <span className="truncate text-ink" title={k.keyword}>{k.keyword}</span>
+                {k.rank > 20 ? (
+                  <span className="shrink-0 rounded-md bg-red-50 px-1.5 py-0.5 text-xs font-medium text-red-700">20+</span>
+                ) : (
+                  <span className="shrink-0 font-medium text-ink">#{Math.round(k.rank)}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-muted">Click Refresh details to load keyword rankings.</p>
+        )}
+      </div>
+      <div>
+        <p className="mb-3 font-medium text-ink">All categories</p>
+        <div className="flex flex-wrap gap-2">
+          {(r.categories?.length ? r.categories : r.category ? [r.category] : []).map((c, i) => (
+            <span key={c} className={cn('rounded-lg px-2.5 py-1 ring-1', i === 0 ? 'bg-brand-50 text-brand-800 ring-brand-100' : 'bg-white text-ink ring-line')}>
+              {c}
+            </span>
+          ))}
+          {!r.categories?.length && !r.category && <span className="text-muted">—</span>}
+        </div>
+      </div>
+      <div>
+        <p className="mb-3 font-medium text-ink">Open hours</p>
+        {r.hours?.length ? (
+          <div className="space-y-0.5">
+            {r.hours.map((h) => (
+              <div key={h.day} className={cn('flex justify-between gap-3 rounded-md px-2 py-1', h.day === today && 'bg-white font-medium ring-1 ring-line')}>
+                <span className="text-ink">{h.day}</span>
+                <span className="text-right text-ink">{h.hours}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-muted">Not listed</p>
+        )}
+      </div>
+      <p className="text-sm text-muted lg:col-span-3">
+        {r.address} · Shows up in {r.dotsFound} map searches across the audit area, in the top 3 in {r.dotsTop3}.
+      </p>
+    </div>
+  )
+}
 
 function Thumb({ src, name }: { src?: string; name: string }) {
   const [broken, setBroken] = useState(false)
@@ -218,7 +282,7 @@ export default function Competition() {
                 <tbody>
                   {rows.map((r) => (
                     <Fragment key={r.placeId}>
-                      <tr className={cn('border-t border-line', r.you && 'bg-amber-50/70')}>
+                      <tr className={cn('border-t border-line', r.you ? 'bg-amber-50/70' : open === r.placeId && 'bg-brand-50/40')}>
                         <td className="px-4 py-3">
                           <button onClick={() => setOpen(open === r.placeId ? null : r.placeId)} className="flex items-center gap-2 font-medium text-ink" aria-expanded={open === r.placeId}>
                             <ChevronRight className={cn('size-4 text-muted transition', open === r.placeId && 'rotate-90')} />
@@ -264,13 +328,9 @@ export default function Competition() {
                         </td>
                       </tr>
                       {open === r.placeId && (
-                        <tr className={cn('border-t border-line', r.you ? 'bg-amber-50/70' : 'bg-canvas/60')}>
-                          <td />
-                          <td colSpan={5} className="px-4 py-3 text-sm text-muted">
-                            <p>{r.address}</p>
-                            <p className="mt-1">
-                              Shows up in {r.dotsFound} map searches across the audit area, in the top 3 in {r.dotsTop3}.
-                            </p>
+                        <tr className={cn('border-t border-line', r.you ? 'bg-amber-50/70' : 'bg-brand-50/40')}>
+                          <td colSpan={6} className="px-4 py-4">
+                            <Details r={r} />
                           </td>
                         </tr>
                       )}

@@ -62,8 +62,8 @@ function preflight(req) {
 var PLACES = "https://places.googleapis.com/v1";
 var NOT_FOUND = 21;
 var TOP = 10;
-var VERSION = 2;
-var FIELDS = "id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,regularOpeningHours,websiteUri,googleMapsUri,businessStatus,photos";
+var VERSION = 3;
+var FIELDS = "id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,regularOpeningHours,websiteUri,googleMapsUri,businessStatus,photos,types";
 async function details(placeId) {
   const key = Deno.env.get("GOOGLE_PLACES_API_KEY");
   if (!key) throw new Error("GOOGLE_PLACES_API_KEY is not set in Supabase secrets");
@@ -98,6 +98,34 @@ function averageRanks(keywords) {
         sum.set(id, cur);
       });
   return [...sum.entries()].map(([placeId, v]) => ({ placeId, avg: Math.round((v.s + (dots - v.n) * NOT_FOUND) / dots * 10) / 10, found: v.n, top3: v.top3 })).sort((a, b) => a.avg - b.avg);
+}
+function keywordRanks(keywords, placeId) {
+  return keywords.map((k) => {
+    const lists = k?.ids ?? [];
+    if (!lists.length) return { keyword: String(k?.keyword ?? ""), rank: NOT_FOUND };
+    const sum = lists.reduce((a, list) => {
+      const idx = (list ?? []).slice(0, 20).indexOf(placeId);
+      return a + (idx === -1 ? NOT_FOUND : idx + 1);
+    }, 0);
+    return { keyword: String(k?.keyword ?? ""), rank: Math.round(sum / lists.length * 10) / 10 };
+  });
+}
+var GENERIC_TYPES = /* @__PURE__ */ new Set(["point_of_interest", "establishment", "store", "food", "health", "finance", "general_contractor", "political", "premise"]);
+function categories(p) {
+  const primary = String(p?.primaryTypeDisplayName?.text ?? "");
+  const rest = (p?.types ?? []).filter((t) => !GENERIC_TYPES.has(t)).map((t) => t.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()));
+  return [...new Set([primary, ...rest].filter(Boolean).map((c) => c.trim()))].filter(
+    (c, i, all) => all.findIndex((x) => x.toLowerCase() === c.toLowerCase()) === i
+  );
+}
+function weekHours(p) {
+  const list = p?.regularOpeningHours?.weekdayDescriptions ?? [];
+  if (list.length !== 7) return [];
+  const rows = list.map((line) => {
+    const [day, ...rest] = line.split(":");
+    return { day: day.trim().slice(0, 3), hours: rest.join(":").trim().replace(/ | /g, " ") };
+  });
+  return [rows[6], ...rows.slice(0, 6)];
 }
 function hoursToday(p) {
   const list = p?.regularOpeningHours?.weekdayDescriptions ?? [];
@@ -152,6 +180,9 @@ Deno.serve(async (req) => {
         reviews: p.userRatingCount ?? 0,
         category: String(p.primaryTypeDisplayName?.text ?? ""),
         hoursToday: hoursToday(p),
+        hours: weekHours(p),
+        categories: categories(p),
+        keywordRanks: keywordRanks(report.keywords ?? [], w.placeId),
         website: String(p.websiteUri ?? ""),
         mapsUrl: String(p.googleMapsUri ?? ""),
         status: String(p.businessStatus ?? "")
@@ -196,5 +227,6 @@ Deno.serve(async (req) => {
   }
 });
 export {
-  averageRanks
+  averageRanks,
+  keywordRanks
 };
