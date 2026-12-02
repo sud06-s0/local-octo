@@ -59,6 +59,7 @@ function preflight(req) {
 }
 
 // supabase/functions/video/index.ts
+var STUCK_MS = 16 * 6e4;
 var DESCRIBE_PER_CALL = 12;
 async function groqChat(model, content, maxTokens, temperature) {
   const key = Deno.env.get("GROQ_API_KEY");
@@ -226,10 +227,11 @@ Deno.serve(async (req) => {
   const input = await req.json().catch(() => ({}));
   try {
     if (input.action === "render") {
-      const { data: v } = await admin.from("business_videos").select("id, business_id, status").eq("id", input.videoId ?? "").maybeSingle();
+      const { data: v } = await admin.from("business_videos").select("id, business_id, status, updated_at").eq("id", input.videoId ?? "").maybeSingle();
       if (!v) return json({ error: "Video not found" }, 404);
       if (!await isMember(admin, user.id, v.business_id)) return json({ error: "Not allowed" }, 403);
-      if (v.status === "rendering" || v.status === "posted") return json({ error: `This video is ${v.status}` }, 409);
+      const stuck = v.status === "rendering" && Date.now() - new Date(v.updated_at).getTime() > STUCK_MS;
+      if (v.status === "rendering" && !stuck || v.status === "posted") return json({ error: `This video is ${v.status}` }, 409);
       if (!Deno.env.get("VIDEO_RENDER_URL") || !Deno.env.get("VIDEO_RENDER_SECRET")) return json({ error: "VIDEO_RENDER_URL / VIDEO_RENDER_SECRET are not set in Supabase secrets" }, 500);
       const { data: b } = await admin.from("businesses").select("video_settings").eq("id", v.business_id).maybeSingle();
       await admin.from("business_videos").update({ status: "rendering", error: null, settings: b?.video_settings ?? {}, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", v.id);

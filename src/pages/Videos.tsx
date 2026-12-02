@@ -32,7 +32,7 @@ interface Video {
 }
 
 const COLS = 'id, status, theme, title, description, scenes, video_url, duration_sec, error, created_at, updated_at'
-const STUCK_MS = 7 * 60_000
+const STUCK_MS = 16 * 60_000 // Cloud Run time limit is 15 min
 const fmt = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
 const STATUS: Record<Video['status'], { label: string; tone: 'green' | 'gray' | 'amber' | 'red' | 'blue' }> = {
   draft: { label: 'Draft script', tone: 'gray' },
