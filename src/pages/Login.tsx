@@ -59,7 +59,7 @@ export default function Login() {
       : isEmail(email) && (mode === 'forgot' || (password.length >= (mode === 'signup' ? 8 : 1) && (mode !== 'signup' || name.trim())))
 
   const titles: Record<Mode, [string, string]> = {
-    signin: ['Welcome back', 'Sign in to manage your reviews'],
+    signin: ['Welcome back', 'Sign in to manage your local marketing'],
     signup: ['Create your account', 'Start collecting more 5-star reviews'],
     forgot: ['Reset your password', "We'll email you a reset link"],
     reset: ['Set a new password', 'Choose a password with at least 8 characters'],
@@ -73,10 +73,16 @@ export default function Login() {
           <span className="text-lg font-semibold">{brand.appName}</span>
         </div>
         <div>
-          <p className="max-w-md text-[34px] font-bold leading-tight">More Google reviews. On autopilot.</p>
+          <p className="max-w-md text-[34px] font-bold leading-tight">Rank higher on Google. On autopilot.</p>
           <ul className="mt-8 space-y-3 text-[16px] text-white/90">
-            {['Review requests on WhatsApp, SMS and email', 'Smart follow-ups that stop when customers click', 'AI replies to your Google reviews'].map((t) => (
-              <li key={t} className="flex items-center gap-2"><CircleCheck className="size-5 text-brand-200" /> {t}</li>
+            {[
+              'Review requests on WhatsApp, SMS and email, with AI replies',
+              'Google posts written, branded and published for you',
+              'Photo SEO and geotags, plus AI videos with voiceover',
+              'Ranking heatmaps, competitor tracking and monthly reports',
+              'A mobile-friendly website built from your Google profile',
+            ].map((t) => (
+              <li key={t} className="flex items-start gap-2"><CircleCheck className="mt-0.5 size-5 shrink-0 text-brand-200" /> {t}</li>
             ))}
           </ul>
         </div>
