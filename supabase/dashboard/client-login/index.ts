@@ -68,6 +68,84 @@ Deno.serve(async (req) => {
   if (!user) return json({ error: "Sign in required" }, 401);
   if (!await isAgency(admin, user.id)) return json({ error: "Only agency accounts can create client logins" }, 403);
   const body = await req.json().catch(() => ({}));
+  if (body.action === "users" || body.action === "save-user" || body.action === "remove-user") {
+    const { data: own } = await admin.from("business_members").select("business_id").eq("user_id", user.id);
+    const myBiz = (own ?? []).map((m) => m.business_id);
+    if (body.action === "users") {
+      const { data: members } = myBiz.length ? await admin.from("business_members").select("business_id, user_id").in("business_id", myBiz) : { data: [] };
+      const ids = [...new Set((members ?? []).map((m) => m.user_id))].filter((id) => id !== user.id);
+      const { data: profiles } = ids.length ? await admin.from("profiles").select("id, email, full_name").in("id", ids).eq("account_type", "client").eq("is_platform_admin", false) : { data: [] };
+      const clientIds = (profiles ?? []).map((p) => p.id);
+      const [{ data: perms }, { data: creds }] = clientIds.length ? await Promise.all([
+        admin.from("user_permissions").select("user_id, permissions").in("user_id", clientIds),
+        admin.from("client_credentials").select("user_id, password_enc").in("user_id", clientIds)
+      ]) : [{ data: [] }, { data: [] }];
+      const users = await Promise.all(
+        (profiles ?? []).map(async (p) => {
+          const enc = (creds ?? []).find((c) => c.user_id === p.id)?.password_enc;
+          return {
+            id: p.id,
+            email: p.email,
+            full_name: p.full_name ?? "",
+            businessIds: (members ?? []).filter((m) => m.user_id === p.id).map((m) => m.business_id),
+            permissions: (perms ?? []).find((x) => x.user_id === p.id)?.permissions ?? null,
+            password: enc ? await decrypt(enc).catch(() => null) : null
+          };
+        })
+      );
+      users.sort((a, b) => String(a.full_name || a.email).localeCompare(String(b.full_name || b.email)));
+      return json({ users });
+    }
+    if (body.action === "remove-user") {
+      const target2 = String(body.userId ?? "");
+      if (!target2 || target2 === user.id) return json({ error: "Pick a user" }, 400);
+      const { data: prof } = await admin.from("profiles").select("account_type, is_platform_admin").eq("id", target2).maybeSingle();
+      if (!prof || prof.account_type !== "client" || prof.is_platform_admin) return json({ error: "Only client logins can be removed here" }, 403);
+      if (myBiz.length) await admin.from("business_members").delete().eq("user_id", target2).in("business_id", myBiz);
+      return json({ ok: true });
+    }
+    const SCREENS = ["dashboard", "business", "contacts", "messaging", "automation", "reviews", "reports", "competition", "audit", "integrations"];
+    const permissions = {};
+    for (const k of SCREENS) {
+      const v = String(body.permissions?.[k] ?? "hide");
+      permissions[k] = ["edit", "view", "hide"].includes(v) ? v : "hide";
+    }
+    const wanted = [...new Set((body.businessIds ?? []).map(String))].filter((id) => myBiz.includes(id));
+    if (!wanted.length) return json({ error: "Pick at least one business" }, 400);
+    const fullName = `${String(body.firstName ?? "").trim()} ${String(body.lastName ?? "").trim()}`.trim().slice(0, 120);
+    let target = String(body.userId ?? "");
+    let newPassword;
+    if (target) {
+      const { data: prof } = await admin.from("profiles").select("account_type, is_platform_admin").eq("id", target).maybeSingle();
+      if (!prof || prof.account_type !== "client" || prof.is_platform_admin) return json({ error: "Only client logins can be edited here" }, 403);
+      await admin.from("profiles").update({ full_name: fullName }).eq("id", target);
+      await admin.auth.admin.updateUserById(target, { user_metadata: { full_name: fullName } });
+    } else {
+      const email2 = String(body.email ?? "").trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email2)) return json({ error: "Enter a valid email" }, 400);
+      const { data: existing2 } = await admin.from("profiles").select("id, account_type, is_platform_admin").ilike("email", email2).maybeSingle();
+      if (existing2 && (existing2.account_type !== "client" || existing2.is_platform_admin)) return json({ error: "This email is an agency account. Use a client email." }, 400);
+      if (existing2) target = existing2.id;
+      else {
+        newPassword = String(body.password ?? "") || makePassword();
+        if (newPassword.length < 8) return json({ error: "Password must be at least 8 characters" }, 400);
+        const { data, error } = await admin.auth.admin.createUser({ email: email2, password: newPassword, email_confirm: true, user_metadata: { full_name: fullName } });
+        if (error || !data.user) return json({ error: error?.message ?? "Could not create the login" }, 400);
+        target = data.user.id;
+        await savePassword(admin, target, newPassword, user.id);
+        await admin.from("profiles").upsert({ id: target, email: email2, full_name: fullName, account_type: "client" }, { onConflict: "id" });
+      }
+    }
+    const { data: current } = await admin.from("business_members").select("business_id").eq("user_id", target).in("business_id", myBiz);
+    const have = (current ?? []).map((m) => m.business_id);
+    const add = wanted.filter((id) => !have.includes(id));
+    const drop = have.filter((id) => !wanted.includes(id));
+    if (add.length) await admin.from("business_members").upsert(add.map((business_id) => ({ business_id, user_id: target, role: "member" })), { onConflict: "business_id,user_id", ignoreDuplicates: true });
+    if (drop.length) await admin.from("business_members").delete().eq("user_id", target).in("business_id", drop);
+    const { error: permError } = await admin.from("user_permissions").upsert({ user_id: target, permissions, updated_by: user.id, updated_at: (/* @__PURE__ */ new Date()).toISOString() });
+    if (permError) return json({ error: permError.message.includes("user_permissions") ? "Run the SQL for user permissions first" : permError.message }, 500);
+    return json({ ok: true, id: target, password: newPassword });
+  }
   if (body.action === "passwords" || body.action === "reset") {
     const bid = String(body.businessId ?? "");
     if (!bid || !await isMember(admin, user.id, bid)) return json({ error: "Pick one of your businesses" }, 403);

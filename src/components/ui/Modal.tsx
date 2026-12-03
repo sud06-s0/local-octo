@@ -18,7 +18,7 @@ export function Modal({
   title: string
   children: ReactNode
   footer?: ReactNode
-  size?: 'md' | 'lg'
+  size?: 'md' | 'lg' | 'xl'
   /** Show above other open windows (e.g. a picker opened from inside a form) */
   top?: boolean
 }) {
@@ -42,7 +42,7 @@ export function Modal({
       <div
         className={cn(
           'relative flex max-h-[92vh] w-full flex-col rounded-t-2xl bg-white shadow-xl sm:rounded-2xl',
-          size === 'md' ? 'sm:max-w-md' : 'sm:max-w-2xl',
+          size === 'md' ? 'sm:max-w-md' : size === 'xl' ? 'sm:max-w-5xl' : 'sm:max-w-2xl',
         )}
       >
         <div className="flex items-center justify-between border-b border-line px-5 py-4">

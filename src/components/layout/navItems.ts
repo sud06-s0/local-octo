@@ -10,8 +10,10 @@ import {
   Plug,
   Star,
   Users,
+  Settings,
   type LucideIcon,
 } from 'lucide-react'
+import type { ScreenId } from '../../lib/screens'
 
 export interface NavItem {
   to: string
@@ -19,17 +21,20 @@ export interface NavItem {
   icon: LucideIcon
   badge?: string
   agencyOnly?: boolean
+  /** Shown when the login's permission for this screen isn't 'hide' */
+  screen?: ScreenId
 }
 
 export const navItems: NavItem[] = [
-  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/business', label: 'Business', icon: Building2, agencyOnly: true },
-  { to: '/contacts', label: 'Contacts', icon: Users },
-  { to: '/messaging', label: 'Messaging', icon: MessageSquare },
-  { to: '/automation', label: 'Automation', icon: Zap, agencyOnly: true },
-  { to: '/reviews', label: 'Reviews', icon: Star },
-  { to: '/reports', label: 'Reports', icon: ChartLine, agencyOnly: true },
-  { to: '/competition', label: 'Competition', icon: ChartColumn, agencyOnly: true },
-  { to: '/audit', label: 'Audit', icon: ClipboardCheck, agencyOnly: true },
-  { to: '/integrations', label: 'Integrations', icon: Plug },
+  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, screen: 'dashboard' },
+  { to: '/business', label: 'Business', icon: Building2, screen: 'business' },
+  { to: '/contacts', label: 'Contacts', icon: Users, screen: 'contacts' },
+  { to: '/messaging', label: 'Messaging', icon: MessageSquare, screen: 'messaging' },
+  { to: '/automation', label: 'Automation', icon: Zap, screen: 'automation' },
+  { to: '/reviews', label: 'Reviews', icon: Star, screen: 'reviews' },
+  { to: '/reports', label: 'Reports', icon: ChartLine, screen: 'reports' },
+  { to: '/competition', label: 'Competition', icon: ChartColumn, screen: 'competition' },
+  { to: '/audit', label: 'Audit', icon: ClipboardCheck, screen: 'audit' },
+  { to: '/integrations', label: 'Integrations', icon: Plug, screen: 'integrations' },
+  { to: '/settings/users', label: 'Settings', icon: Settings, agencyOnly: true },
 ]

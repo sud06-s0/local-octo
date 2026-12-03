@@ -8,6 +8,10 @@
 // Passwords are kept encrypted (client_credentials) so the agency can see them again:
 //   { action: 'passwords', businessId } → { passwords: { [userId]: string | null } }  (client logins of that business)
 //   { action: 'reset', businessId, userId } → { password }  (new password, old one stops working)
+// Settings → Users (all client logins across the agency's businesses, with screen permissions):
+//   { action: 'users' } → { users: [{ id, email, full_name, businessIds, permissions, password }] }
+//   { action: 'save-user', userId?, email, firstName, lastName, password?, businessIds, permissions } → { id, password? }
+//   { action: 'remove-user', userId } → { ok }   removes access to all of this agency's businesses
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
@@ -24,12 +28,108 @@ Deno.serve(async (req) => {
 
   const body = (await req.json().catch(() => ({}))) as {
     action?: string
+    firstName?: string
+    lastName?: string
+    businessIds?: string[]
+    permissions?: Record<string, string>
     userId?: string
     businessId?: string
     newBusinessName?: string
     name?: string
     email?: string
     password?: string
+  }
+
+  // ---- Settings → Users ----
+  if (body.action === 'users' || body.action === 'save-user' || body.action === 'remove-user') {
+    const { data: own } = await admin.from('business_members').select('business_id').eq('user_id', user.id)
+    const myBiz = (own ?? []).map((m) => m.business_id as string)
+
+    if (body.action === 'users') {
+      const { data: members } = myBiz.length ? await admin.from('business_members').select('business_id, user_id').in('business_id', myBiz) : { data: [] }
+      const ids = [...new Set((members ?? []).map((m) => m.user_id as string))].filter((id) => id !== user.id)
+      const { data: profiles } = ids.length
+        ? await admin.from('profiles').select('id, email, full_name').in('id', ids).eq('account_type', 'client').eq('is_platform_admin', false)
+        : { data: [] }
+      const clientIds = (profiles ?? []).map((p) => p.id as string)
+      const [{ data: perms }, { data: creds }] = clientIds.length
+        ? await Promise.all([
+            admin.from('user_permissions').select('user_id, permissions').in('user_id', clientIds),
+            admin.from('client_credentials').select('user_id, password_enc').in('user_id', clientIds),
+          ])
+        : [{ data: [] }, { data: [] }]
+      const users = await Promise.all(
+        (profiles ?? []).map(async (p) => {
+          const enc = (creds ?? []).find((c) => c.user_id === p.id)?.password_enc as string | undefined
+          return {
+            id: p.id,
+            email: p.email,
+            full_name: p.full_name ?? '',
+            businessIds: (members ?? []).filter((m) => m.user_id === p.id).map((m) => m.business_id),
+            permissions: (perms ?? []).find((x) => x.user_id === p.id)?.permissions ?? null,
+            password: enc ? await decrypt(enc).catch(() => null) : null,
+          }
+        }),
+      )
+      users.sort((a, b) => String(a.full_name || a.email).localeCompare(String(b.full_name || b.email)))
+      return json({ users })
+    }
+
+    if (body.action === 'remove-user') {
+      const target = String(body.userId ?? '')
+      if (!target || target === user.id) return json({ error: 'Pick a user' }, 400)
+      const { data: prof } = await admin.from('profiles').select('account_type, is_platform_admin').eq('id', target).maybeSingle()
+      if (!prof || prof.account_type !== 'client' || prof.is_platform_admin) return json({ error: 'Only client logins can be removed here' }, 403)
+      if (myBiz.length) await admin.from('business_members').delete().eq('user_id', target).in('business_id', myBiz)
+      return json({ ok: true })
+    }
+
+    // save-user
+    const SCREENS = ['dashboard', 'business', 'contacts', 'messaging', 'automation', 'reviews', 'reports', 'competition', 'audit', 'integrations']
+    const permissions: Record<string, string> = {}
+    for (const k of SCREENS) {
+      const v = String(body.permissions?.[k] ?? 'hide')
+      permissions[k] = ['edit', 'view', 'hide'].includes(v) ? v : 'hide'
+    }
+    const wanted = [...new Set((body.businessIds ?? []).map(String))].filter((id) => myBiz.includes(id))
+    if (!wanted.length) return json({ error: 'Pick at least one business' }, 400)
+    const fullName = `${String(body.firstName ?? '').trim()} ${String(body.lastName ?? '').trim()}`.trim().slice(0, 120)
+    let target = String(body.userId ?? '')
+    let newPassword: string | undefined
+
+    if (target) {
+      const { data: prof } = await admin.from('profiles').select('account_type, is_platform_admin').eq('id', target).maybeSingle()
+      if (!prof || prof.account_type !== 'client' || prof.is_platform_admin) return json({ error: 'Only client logins can be edited here' }, 403)
+      await admin.from('profiles').update({ full_name: fullName }).eq('id', target)
+      await admin.auth.admin.updateUserById(target, { user_metadata: { full_name: fullName } })
+    } else {
+      const email = String(body.email ?? '').trim().toLowerCase()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Enter a valid email' }, 400)
+      const { data: existing } = await admin.from('profiles').select('id, account_type, is_platform_admin').ilike('email', email).maybeSingle()
+      if (existing && (existing.account_type !== 'client' || existing.is_platform_admin)) return json({ error: 'This email is an agency account. Use a client email.' }, 400)
+      if (existing) target = existing.id as string
+      else {
+        newPassword = String(body.password ?? '') || makePassword()
+        if (newPassword.length < 8) return json({ error: 'Password must be at least 8 characters' }, 400)
+        const { data, error } = await admin.auth.admin.createUser({ email, password: newPassword, email_confirm: true, user_metadata: { full_name: fullName } })
+        if (error || !data.user) return json({ error: error?.message ?? 'Could not create the login' }, 400)
+        target = data.user.id
+        await savePassword(admin, target, newPassword, user.id)
+        await admin.from('profiles').upsert({ id: target, email, full_name: fullName, account_type: 'client' }, { onConflict: 'id' })
+      }
+    }
+
+    // Access: exactly the picked businesses among this agency's
+    const { data: current } = await admin.from('business_members').select('business_id').eq('user_id', target).in('business_id', myBiz)
+    const have = (current ?? []).map((m) => m.business_id as string)
+    const add = wanted.filter((id) => !have.includes(id))
+    const drop = have.filter((id) => !wanted.includes(id))
+    if (add.length) await admin.from('business_members').upsert(add.map((business_id) => ({ business_id, user_id: target, role: 'member' })), { onConflict: 'business_id,user_id', ignoreDuplicates: true })
+    if (drop.length) await admin.from('business_members').delete().eq('user_id', target).in('business_id', drop)
+
+    const { error: permError } = await admin.from('user_permissions').upsert({ user_id: target, permissions, updated_by: user.id, updated_at: new Date().toISOString() })
+    if (permError) return json({ error: permError.message.includes('user_permissions') ? 'Run the SQL for user permissions first' : permError.message }, 500)
+    return json({ ok: true, id: target, password: newPassword })
   }
 
   // ---- show saved passwords / reset a password (client logins of one of the agency's businesses) ----

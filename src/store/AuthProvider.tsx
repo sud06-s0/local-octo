@@ -2,6 +2,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { isLive, supabase } from '../lib/supabase'
+import { withDefaults, type Access, type ScreenId } from '../lib/screens'
 
 interface AuthState {
   ready: boolean
@@ -13,6 +14,8 @@ interface AuthState {
   isAgency: boolean
   /** true once the account type (agency / client) has loaded */
   roleReady: boolean
+  /** Edit / view / hide for each screen (agencies: always edit). */
+  access: (screen: ScreenId) => Access
   clearRecovering: () => void
   signOut: () => Promise<void>
 }
@@ -26,6 +29,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [recovering, setRecovering] = useState(false)
   const [isAgency, setIsAgency] = useState(!isLive) // demo = agency
   const [roleReady, setRoleReady] = useState(!isLive)
+  const [perms, setPerms] = useState<Record<ScreenId, Access>>(withDefaults(null))
 
   // Account type from the profile (agency / client)
   const userId = session?.user?.id
@@ -35,15 +39,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setRoleReady(!userId)
       return
     }
-    supabase
-      .from('profiles')
-      .select('account_type, is_platform_admin')
-      .eq('id', userId)
-      .maybeSingle()
-      .then(({ data }) => {
-        setIsAgency(data?.account_type === 'agency' || !!data?.is_platform_admin)
-        setRoleReady(true)
-      })
+    Promise.all([
+      supabase.from('profiles').select('account_type, is_platform_admin').eq('id', userId).maybeSingle(),
+      supabase.from('user_permissions').select('permissions').eq('user_id', userId).maybeSingle(),
+    ]).then(([{ data }, { data: p }]) => {
+      setIsAgency(data?.account_type === 'agency' || !!data?.is_platform_admin)
+      setPerms(withDefaults(p?.permissions as Record<string, string> | null))
+      setRoleReady(true)
+    })
   }, [userId])
 
   useEffect(() => {
@@ -71,12 +74,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       recovering,
       isAgency,
       roleReady,
+      access: (screen) => (isAgency ? 'edit' : perms[screen]),
       clearRecovering: () => setRecovering(false),
       signOut: async () => {
         await supabase?.auth.signOut({ scope: 'local' }) // this device only, other PCs stay signed in
       },
     }
-  }, [ready, session, recovering, isAgency, roleReady])
+  }, [ready, session, recovering, isAgency, roleReady, perms])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

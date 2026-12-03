@@ -9,7 +9,7 @@ import { useAuth } from '../../store/AuthProvider'
 import { cn } from '../../lib/utils'
 
 export function Sidebar({ onNavigate, onHelp }: { onNavigate?: () => void; onHelp: () => void }) {
-  const { isAgency } = useAuth()
+  const { isAgency, access } = useAuth()
 
   return (
     <div className="flex h-full flex-col bg-white">
@@ -19,7 +19,7 @@ export function Sidebar({ onNavigate, onHelp }: { onNavigate?: () => void; onHel
 
       <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-4" aria-label="Main">
         {navItems
-          .filter((n) => !n.agencyOnly || isAgency)
+          .filter((n) => (!n.agencyOnly || isAgency) && (!n.screen || access(n.screen) !== 'hide'))
           .map(({ to, label, icon: Icon, badge }) => (
             <NavLink
               key={to}

@@ -9,6 +9,8 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { ToastProvider } from './components/ui/Toast'
 import { AppLayout } from './components/layout/AppLayout'
 import ReviewPage from './pages/ReviewPage'
+import { SCREENS, type ScreenId } from './lib/screens'
+import { Eye } from 'lucide-react'
 const Dashboard = lazyPage(() => import('./pages/Dashboard'))
 const Contacts = lazyPage(() => import('./pages/Contacts'))
 const Messaging = lazyPage(() => import('./pages/Messaging'))
@@ -24,6 +26,7 @@ const ImageSeo = lazyPage(() => import('./pages/ImageSeo'))
 const Videos = lazyPage(() => import('./pages/Videos'))
 const Reports = lazyPage(() => import('./pages/Reports'))
 const Business = lazyPage(() => import('./pages/Business'))
+const Users = lazyPage(() => import('./pages/Users'))
 const Competition = lazyPage(() => import('./pages/Competition'))
 const UploadPage = lazyPage(() => import('./pages/UploadPage'))
 const InvitePage = lazyPage(() => import('./pages/InvitePage'))
@@ -48,6 +51,33 @@ function WebsiteRedirect() {
   return <Navigate to={`/automation/website${window.location.search}`} replace />
 }
 
+/**
+ * Screen permission for the signed-in login (Settings → Users). Hidden screens send the user to the first screen
+ * they can open; view-only screens are shown with every control disabled.
+ */
+function Screen({ id, children }: { id: ScreenId; children: React.ReactNode }) {
+  const { access, roleReady } = useAuth()
+  if (!roleReady) return <FullPageSpinner />
+  const a = access(id)
+  if (a === 'hide') {
+    const first = SCREENS.find((s) => access(s.id) !== 'hide')
+    const to = first ? `/${first.id}` : '/no-access'
+    return to === `/${id}` ? null : <Navigate to={to} replace />
+  }
+  if (a === 'view')
+    return (
+      <>
+        <div className="mb-4 flex items-center gap-2 rounded-lg bg-amber-50 px-4 py-2.5 text-sm text-amber-900 ring-1 ring-amber-200">
+          <Eye className="size-4" /> View only. Ask your agency if you need to make changes.
+        </div>
+        <fieldset disabled className="contents">
+          {children}
+        </fieldset>
+      </>
+    )
+  return <>{children}</>
+}
+
 function AgencyOnly({ children }: { children: React.ReactNode }) {
   const { isAgency, roleReady } = useAuth()
   if (!roleReady) return <FullPageSpinner />
@@ -67,15 +97,15 @@ function Gate() {
     <Routes>
       <Route element={<AppLayout />}>
         <Route index element={<Navigate to="/dashboard" replace />} />
-        <Route path="dashboard" element={<Dashboard />} />
-        <Route path="contacts" element={<Contacts />} />
+        <Route path="dashboard" element={<Screen id="dashboard"><Dashboard /></Screen>} />
+        <Route path="contacts" element={<Screen id="contacts"><Contacts /></Screen>} />
         <Route path="add-contacts" element={<Navigate to="/contacts?tab=add" replace />} />
-        <Route path="messaging" element={<Messaging />} />
+        <Route path="messaging" element={<Screen id="messaging"><Messaging /></Screen>} />
         <Route path="request-scheduling" element={<Navigate to="/contacts?tab=schedule" replace />} />
-        <Route path="reviews" element={<Reviews />} />
-        <Route path="integrations" element={<Integrations />} />
-        <Route path="audit" element={<AgencyOnly><Audit /></AgencyOnly>} />
-        <Route path="automation" element={<AgencyOnly><Automation /></AgencyOnly>}>
+        <Route path="reviews" element={<Screen id="reviews"><Reviews /></Screen>} />
+        <Route path="integrations" element={<Screen id="integrations"><Integrations /></Screen>} />
+        <Route path="audit" element={<Screen id="audit"><Audit /></Screen>} />
+        <Route path="automation" element={<Screen id="automation"><Automation /></Screen>}>
           <Route index element={<Navigate to="images" replace />} />
           <Route path="images" element={<Photos />} />
           <Route path="image-seo" element={<ImageSeo />} />
@@ -86,9 +116,12 @@ function Gate() {
         <Route path="photos" element={<Navigate to="/automation/images" replace />} />
         <Route path="videos" element={<Navigate to="/automation/videos" replace />} />
         <Route path="website" element={<WebsiteRedirect />} />
-        <Route path="business" element={<AgencyOnly><Business /></AgencyOnly>} />
-        <Route path="reports" element={<AgencyOnly><Reports /></AgencyOnly>} />
-        <Route path="competition" element={<AgencyOnly><Competition /></AgencyOnly>} />
+        <Route path="business" element={<Screen id="business"><Business /></Screen>} />
+        <Route path="reports" element={<Screen id="reports"><Reports /></Screen>} />
+        <Route path="competition" element={<Screen id="competition"><Competition /></Screen>} />
+        <Route path="settings" element={<Navigate to="/settings/users" replace />} />
+        <Route path="settings/users" element={<AgencyOnly><Users /></AgencyOnly>} />
+        <Route path="no-access" element={<div className="p-10 text-center text-muted">You don't have access to any screens yet. Ask your agency.</div>} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
