@@ -78,7 +78,7 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
 export function VideoSettings({ businessId }: { businessId: string }) {
   const { tracks, reload: reloadTracks } = useTracks()
   const toast = useToast()
-  const { user } = useAuth()
+  const { user, isAgency } = useAuth()
   const [v, setV] = useState<VideoSettingsValue>(VIDEO_DEFAULTS)
   const [saved, setSaved] = useState(JSON.stringify(VIDEO_DEFAULTS))
   const [loading, setLoading] = useState(true)
@@ -310,7 +310,8 @@ export function VideoSettings({ businessId }: { businessId: string }) {
             </div>
             {!v.logoUrl && (v.logoWatermark || v.introLogo) && <p className="-mt-3 text-xs text-amber-700">Upload a logo to use the watermark and intro.</p>}
 
-            <MusicLibrary tracks={tracks} onChanged={() => void reloadTracks()} />
+            {/* Only agencies manage the shared music library, even if video settings are opened to clients later */}
+            {isAgency && <MusicLibrary tracks={tracks} onChanged={() => void reloadTracks()} />}
 
             <div className="flex justify-end">
               <Button icon={saving ? Loader2 : Save} onClick={save} disabled={saving || !dirty}>
