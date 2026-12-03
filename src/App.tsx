@@ -26,6 +26,7 @@ const Reports = lazyPage(() => import('./pages/Reports'))
 const Business = lazyPage(() => import('./pages/Business'))
 const Competition = lazyPage(() => import('./pages/Competition'))
 const UploadPage = lazyPage(() => import('./pages/UploadPage'))
+const InvitePage = lazyPage(() => import('./pages/InvitePage'))
 const NotFound = lazyPage(() => import('./pages/NotFound'))
 const Login = lazyPage(() => import('./pages/Login'))
 const Onboarding = lazyPage(() => import('./pages/Onboarding'))
@@ -114,6 +115,15 @@ export default function App() {
     return (
       <Suspense fallback={<FullPageSpinner />}>
         <UploadPage publicKey={upload[1]} />
+      </Suspense>
+    )
+  }
+  // Public Google invite link: /invite/<id>
+  const invite = window.location.pathname.match(/\/invite\/([0-9a-f-]{36})\/?$/i)
+  if (invite) {
+    return (
+      <Suspense fallback={<FullPageSpinner />}>
+        <InvitePage id={invite[1]} />
       </Suspense>
     )
   }

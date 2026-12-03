@@ -30,10 +30,11 @@ async function hmac(value: string): Promise<string> {
 }
 
 export interface OAuthState {
-  b: string // business id
-  u: string // user id
+  b: string // business id ('' for an invite link)
+  u: string // user id ('' for an invite link)
   r: string // where to send the user back
   e: number // expiry (ms)
+  i?: string // invite id, when the business owner came from an invite link
 }
 
 export async function signState(s: OAuthState): Promise<string> {

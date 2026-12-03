@@ -13,6 +13,7 @@ import { Button } from '../ui/primitives'
 import { BusinessDetailsForm, businessDetailsValid, type BusinessDetails } from '../BusinessDetailsForm'
 import { AccountSettings } from '../AccountSettings'
 import { cn, initials } from '../../lib/utils'
+import { InviteLinks } from '../InviteLinks'
 
 function BusinessBadge({ name, className }: { name: string; className?: string }) {
   return (
@@ -23,11 +24,12 @@ function BusinessBadge({ name, className }: { name: string; className?: string }
 }
 
 export function TopBar({ onMenu }: { onMenu: () => void }) {
-  const { state, mode, businesses, activeBusinessId, switchBusiness, createBusiness, resetDemo } = useStore()
+  const { state, mode, businesses, activeBusinessId, switchBusiness, createBusiness, resetDemo, refreshBusinesses } = useStore()
   const { user, signOut, isAgency } = useAuth()
   const toast = useToast()
   const [accountOpen, setAccountOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
+  const [addMode, setAddMode] = useState<'invite' | 'manual'>('invite')
   const [busy, setBusy] = useState(false)
   const [draft, setDraft] = useState<BusinessDetails>({ name: '', address: '', reviewLink: '', mapsUrl: '' })
   const business = state.settings.business
@@ -151,6 +153,11 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
         onClose={() => setAddOpen(false)}
         title="Add business"
         footer={
+          addMode === 'invite' && mode === 'live' ? (
+            <Button variant="outline" onClick={() => setAddOpen(false)}>
+              Close
+            </Button>
+          ) : (
           <>
             <Button variant="outline" onClick={() => setAddOpen(false)}>
               Cancel
@@ -173,9 +180,28 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
               {busy ? 'Creating…' : 'Create'}
             </Button>
           </>
+          )
         }
       >
-        <BusinessDetailsForm value={draft} onChange={setDraft} />
+        {mode === 'live' && (
+          <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-canvas p-1 ring-1 ring-line">
+            {(
+              [
+                ['invite', 'Invite owner with Google'],
+                ['manual', 'Add manually'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                onClick={() => setAddMode(k)}
+                className={cn('rounded-md px-3 py-2 text-sm font-medium', addMode === k ? 'bg-white text-ink shadow-sm ring-1 ring-line' : 'text-muted hover:text-ink')}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {addMode === 'invite' && mode === 'live' ? <InviteLinks onUsed={() => void refreshBusinesses()} /> : <BusinessDetailsForm value={draft} onChange={setDraft} />}
       </Modal>
     </header>
   )
