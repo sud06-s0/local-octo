@@ -1,6 +1,6 @@
 // src/components/videos/VideoSettings.tsx
 // Video preferences for the selected business, saved in businesses.video_settings.
-// Read by the video Edge Function (photos per video) and the video-render service (format, voice, text, logo).
+// Read by the video Edge Function (photos per video, music track) and the video-render service (format, voice, text, logo, music volume).
 
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ImagePlus, Loader2, Save, Trash2, X } from 'lucide-react'
@@ -10,6 +10,7 @@ import { useAuth } from '../../store/AuthProvider'
 import { db } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { uploadFile } from '../../lib/storage'
+import { MusicLibrary, MusicPicker, useTracks } from './Music'
 
 export interface VideoSettingsValue {
   publishTo: Record<'gbp' | 'youtube' | 'facebook' | 'instagram' | 'linkedin', boolean>
@@ -24,6 +25,8 @@ export interface VideoSettingsValue {
   logoWatermark: boolean
   introLogo: boolean
   voice: string
+  musicTrackId: string // '' none, 'random', or a music_tracks id
+  musicVolume: number // 0.05 – 0.4
 }
 
 export const VIDEO_DEFAULTS: VideoSettingsValue = {
@@ -39,6 +42,8 @@ export const VIDEO_DEFAULTS: VideoSettingsValue = {
   logoWatermark: true,
   introLogo: true,
   voice: 'en-IN-Chirp3-HD-Kore',
+  musicTrackId: '',
+  musicVolume: 0.15,
 }
 
 const VOICES = [
@@ -71,6 +76,7 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
 }
 
 export function VideoSettings({ businessId }: { businessId: string }) {
+  const { tracks, reload: reloadTracks } = useTracks()
   const toast = useToast()
   const { user } = useAuth()
   const [v, setV] = useState<VideoSettingsValue>(VIDEO_DEFAULTS)
@@ -245,6 +251,26 @@ export function VideoSettings({ businessId }: { businessId: string }) {
                   ))}
                 </select>
               </Row>
+              <Row label="Background music" hint="Plays softly under the voiceover">
+                <MusicPicker value={v.musicTrackId} onChange={(x) => set('musicTrackId', x)} tracks={tracks} />
+              </Row>
+              {!!v.musicTrackId && (
+                <Row label="Music volume" hint="Keep it low so the voice stays clear">
+                  <div className="flex items-center gap-3 sm:w-72">
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.4}
+                      step={0.05}
+                      value={v.musicVolume}
+                      onChange={(e) => set('musicVolume', Number(e.target.value))}
+                      className="w-full accent-[#9b30d9]"
+                      aria-label="Music volume"
+                    />
+                    <span className="w-10 text-right text-sm text-muted">{Math.round(v.musicVolume * 100)}%</span>
+                  </div>
+                </Row>
+              )}
               <Row label="Text on screen" hint="Shows each voiceover line as a caption">
                 <Segmented value={v.textOverlay ? 'on' : 'off'} onChange={(x) => set('textOverlay', x === 'on')} options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} />
               </Row>
@@ -283,6 +309,8 @@ export function VideoSettings({ businessId }: { businessId: string }) {
               </Row>
             </div>
             {!v.logoUrl && (v.logoWatermark || v.introLogo) && <p className="-mt-3 text-xs text-amber-700">Upload a logo to use the watermark and intro.</p>}
+
+            <MusicLibrary tracks={tracks} onChanged={() => void reloadTracks()} />
 
             <div className="flex justify-end">
               <Button icon={saving ? Loader2 : Save} onClick={save} disabled={saving || !dirty}>

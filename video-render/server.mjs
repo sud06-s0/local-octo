@@ -10,7 +10,7 @@
 import http from 'node:http'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
+import { mkdtemp, rename, rm, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
@@ -222,8 +222,23 @@ export async function render(job, dir) {
   step('joining scenes')
   const list = path.join(dir, 'list.txt')
   await writeFile(list, segments.map((f) => `file '${f}'`).join('\n'))
+  const joined = path.join(dir, 'joined.mp4')
+  await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', joined])
   const final = path.join(dir, 'video.mp4')
-  await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', final])
+
+  // Background music under the voiceover: looped to the video length, faded in and out
+  if (s.musicUrl) {
+    step('adding background music')
+    const music = path.join(dir, 'music')
+    await download(s.musicUrl, music)
+    const len = await duration(joined)
+    const vol = Math.min(1, Math.max(0.02, Number(s.musicVolume) || 0.15))
+    const fadeOut = Math.max(0, len - 2.5).toFixed(2)
+    const graph =
+      `[1:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=${vol},afade=t=in:st=0:d=1.5,afade=t=out:st=${fadeOut}:d=2.5[m];` +
+      `[0:a][m]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]`
+    await run('ffmpeg', ['-y', '-i', joined, '-stream_loop', '-1', '-i', music, '-filter_complex', graph, '-map', '0:v', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-t', len.toFixed(2), '-movflags', '+faststart', final])
+  } else await rename(joined, final)
   return { file: final, duration: Math.round((await duration(final)) * 10) / 10 || Math.round(total) }
 }
 

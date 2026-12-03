@@ -4,6 +4,9 @@
 //        path is relative to the business folder, e.g. "photos/abc.jpg"; the browser PUTs the file to uploadUrl.
 //   POST { action: 'delete', businessId, paths } -> { ok }   (paths as saved in the database, either store)
 //   POST { action: 'migrate-status', businessId } -> { remaining }   files still in Supabase Storage
+//   POST { action: 'music-sign', name, contentType } (agency) -> { uploadUrl, path, url }   background music upload
+//   POST { action: 'music-save', name, path, url, durationSec } (agency) -> { track }
+//   POST { action: 'music-delete', id } (agency) -> { ok }
 //   POST { action: 'migrate', businessId } (agency) -> { moved, remaining, failed }   moves up to ~25 files to R2 per call,
 //        updates their links everywhere (photos, SEO copies, post images, videos, logos, website) and deletes the old copy.
 
@@ -108,6 +111,40 @@ Deno.serve(async (req) => {
     const user = await getUser(req, admin)
     if (!user) return json({ error: 'Not signed in' }, 401)
     const input = await req.json().catch(() => ({}))
+
+    // Background music library: agency-wide, not tied to a business
+    if (String(input.action ?? '').startsWith('music-')) {
+      if (!(await isAgency(admin, user.id))) return json({ error: 'Agency only' }, 403)
+      if (input.action === 'music-sign') {
+        if (!r2Enabled()) return json({ error: 'Cloudflare R2 is not set up yet' }, 400)
+        const type = String(input.contentType ?? '')
+        const ext = type === 'audio/mpeg' || type === 'audio/mp3' ? 'mp3' : type === 'audio/mp4' || type === 'audio/x-m4a' || type === 'audio/aac' ? 'm4a' : type === 'audio/wav' || type === 'audio/x-wav' ? 'wav' : ''
+        if (!ext) return json({ error: 'Upload an MP3, M4A or WAV file' }, 400)
+        const key = `music/${crypto.randomUUID()}.${ext}`
+        return json({ uploadUrl: await signUpload(key), path: R2_PREFIX + key, url: publicUrl(key) })
+      }
+      if (input.action === 'music-save') {
+        const path = String(input.path ?? '')
+        if (!path.startsWith(R2_PREFIX + 'music/')) return json({ error: 'Bad path' }, 400)
+        const { data, error } = await admin
+          .from('music_tracks')
+          .insert({ name: String(input.name ?? 'Track').trim().slice(0, 80) || 'Track', path, url: publicUrl(path.slice(R2_PREFIX.length)), duration_sec: Number(input.durationSec) || null, created_by: user.id })
+          .select('id, name, url, duration_sec, created_at')
+          .single()
+        if (error) throw new Error(error.message)
+        return json({ track: data })
+      }
+      if (input.action === 'music-delete') {
+        const { data: t } = await admin.from('music_tracks').select('id, path').eq('id', String(input.id ?? '')).maybeSingle()
+        if (t) {
+          await removeFiles(admin, [t.path])
+          await admin.from('music_tracks').delete().eq('id', t.id)
+        }
+        return json({ ok: true })
+      }
+      return json({ error: 'Unknown action' }, 400)
+    }
+
     const businessId = String(input.businessId ?? '')
     if (!businessId || !(await isMember(admin, user.id, businessId))) return json({ error: 'Not allowed' }, 403)
 

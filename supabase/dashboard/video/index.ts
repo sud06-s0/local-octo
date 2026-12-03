@@ -255,7 +255,16 @@ Deno.serve(async (req) => {
       if (v.status === "rendering" && !stuck || v.status === "posted") return json({ error: `This video is ${v.status}` }, 409);
       if (!Deno.env.get("VIDEO_RENDER_URL") || !Deno.env.get("VIDEO_RENDER_SECRET")) return json({ error: "VIDEO_RENDER_URL / VIDEO_RENDER_SECRET are not set in Supabase secrets" }, 500);
       const { data: b } = await admin.from("businesses").select("video_settings").eq("id", v.business_id).maybeSingle();
-      await admin.from("business_videos").update({ status: "rendering", error: null, settings: b?.video_settings ?? {}, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", v.id);
+      const settings = { ...b?.video_settings ?? {} };
+      const choice = String(input.music ?? settings.musicTrackId ?? "");
+      delete settings.musicUrl;
+      if (choice) {
+        const { data: tracks } = await admin.from("music_tracks").select("id, url");
+        const list = tracks ?? [];
+        const track = choice === "random" ? list[Math.floor(Math.random() * list.length)] : list.find((t) => t.id === choice);
+        if (track) settings.musicUrl = track.url;
+      }
+      await admin.from("business_videos").update({ status: "rendering", error: null, settings, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", v.id);
       const job = sendToRenderer(admin, v.id);
       if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(job);
       else await job;

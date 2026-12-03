@@ -11,6 +11,7 @@ import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
 import { VideoSettings } from '../components/videos/VideoSettings'
+import { MusicPicker, useTracks } from '../components/videos/Music'
 
 interface Scene {
   photoId: string
@@ -49,6 +50,8 @@ function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: 
   const [edit, setEdit] = useState(video.status === 'draft' || video.status === 'failed')
   const [draft, setDraft] = useState(video)
   const [busy, setBusy] = useState('')
+  const [music, setMusic] = useState('default')
+  const { tracks } = useTracks()
   useEffect(() => {
     setDraft(video)
     if (video.status === 'draft') setEdit(true)
@@ -74,7 +77,7 @@ function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: 
     setBusy('make')
     try {
       if (dirty) await saveText()
-      await invokeFn('video', { action: 'render', videoId: video.id })
+      await invokeFn('video', { action: 'render', videoId: video.id, ...(music !== 'default' ? { music } : {}) })
       onChange({ ...video, ...draft, status: 'rendering', error: null, updated_at: new Date().toISOString() })
       setEdit(false)
     } catch (e) {
@@ -171,6 +174,10 @@ function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: 
               <div>
                 <p className="mb-1 text-sm font-medium text-ink">Description</p>
                 <Textarea value={draft.description} rows={7} maxLength={1500} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
+              </div>
+              <div>
+                <p className="mb-1 text-sm font-medium text-ink">Background music</p>
+                <MusicPicker value={music} onChange={setMusic} tracks={tracks} allowDefault />
               </div>
               <div className="flex flex-wrap justify-end gap-2">
                 {video.video_url && (
