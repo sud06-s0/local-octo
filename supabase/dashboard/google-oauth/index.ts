@@ -2,8 +2,6 @@
 // @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
-// supabase/functions/_shared/supabase.ts
-import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
   const raw = Deno.env.get("SUPABASE_SECRET_KEYS");
   if (raw) {
