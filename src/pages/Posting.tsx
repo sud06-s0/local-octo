@@ -12,6 +12,7 @@ import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
 import { brandImage } from '../lib/brandImage'
 import { CTA_LABELS, PostSettings, type PostSettingsValue } from '../components/photos/PostSettings'
+import { removeFiles, uploadFile } from '../lib/storage'
 
 interface Post {
   id: string
@@ -109,7 +110,7 @@ function PostCard({ post, onChange, onDelete }: { post: Post; onChange: (p: Post
     if (!window.confirm(post.status === 'published' ? 'Remove this post from the list? (It stays on Google.)' : 'Delete this post?')) return
     const { error } = await db().from('business_posts').delete().eq('id', post.id)
     if (error) return toast(error.message, 'error')
-    if (post.image_path) await db().storage.from('business-assets').remove([post.image_path])
+    if (post.image_path) await removeFiles(post.image_path.replace(/^r2:/, '').split('/')[0], [post.image_path])
     onDelete(post.id)
   }
 
@@ -216,10 +217,7 @@ export default function Posting() {
         branding.current.add(p.id)
         try {
           const blob = await brandImage(p.image_url, p.brand_text || 'Call Us Today!', logo || undefined)
-          const path = `${activeBusinessId}/posts/${p.id}-${Date.now()}.jpg`
-          const up = await db().storage.from('business-assets').upload(path, blob, { contentType: 'image/jpeg' })
-          if (up.error) throw new Error(up.error.message)
-          const url = db().storage.from('business-assets').getPublicUrl(path).data.publicUrl
+          const { path, url } = await uploadFile(activeBusinessId, `posts/${p.id}-${Date.now()}.jpg`, blob, 'image/jpeg')
           const { data, error } = await db().from('business_posts').update({ image_url: url, image_path: path, needs_branding: false, updated_at: new Date().toISOString() }).eq('id', p.id).select(COLS).single()
           if (error) throw new Error(error.message)
           setPosts((cur) => cur.map((x) => (x.id === p.id ? (data as Post) : x)))

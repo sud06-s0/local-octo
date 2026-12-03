@@ -2,7 +2,6 @@
 // Self-contained copy of supabase/functions/feedback for pasting into the Supabase dashboard editor.
 // Function name in Supabase must be exactly: feedback   ·   Turn OFF "Verify JWT" for this function.
 // @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
-
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -39,6 +38,37 @@ function json(body, status = 200, extra = {}) {
 }
 function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
+}
+
+// supabase/functions/_shared/storage.ts
+import { AwsClient } from "npm:aws4fetch@1.0.20";
+var BUCKET = "business-assets";
+var R2_PREFIX = "r2:";
+var env = (k) => Deno.env.get(k)?.trim() ?? "";
+function r2Enabled() {
+  return !!(env("R2_ACCOUNT_ID") && env("R2_ACCESS_KEY_ID") && env("R2_SECRET_ACCESS_KEY") && env("R2_BUCKET") && env("R2_PUBLIC_URL"));
+}
+var client = null;
+function r2() {
+  client ??= new AwsClient({ accessKeyId: env("R2_ACCESS_KEY_ID"), secretAccessKey: env("R2_SECRET_ACCESS_KEY"), service: "s3", region: "auto" });
+  return client;
+}
+var encodeKey = (key) => key.split("/").map(encodeURIComponent).join("/");
+var objectUrl = (key) => `https://${env("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com/${env("R2_BUCKET")}/${encodeKey(key)}`;
+var publicUrl = (key) => `${env("R2_PUBLIC_URL").replace(/\/+$/, "")}/${encodeKey(key)}`;
+async function putFile(admin, key, bytes, contentType, opts = {}) {
+  if (r2Enabled()) {
+    const res = await r2().fetch(objectUrl(key), {
+      method: "PUT",
+      body: bytes,
+      headers: { "Content-Type": contentType, "Cache-Control": opts.upsert ? "public, max-age=300" : "public, max-age=31536000, immutable" }
+    });
+    if (!res.ok) throw new Error(`R2 upload failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    return { path: R2_PREFIX + key, url: publicUrl(key) + (opts.upsert ? `?v=${Date.now()}` : "") };
+  }
+  const up = await admin.storage.from(BUCKET).upload(key, bytes, { contentType, upsert: !!opts.upsert });
+  if (up.error) throw new Error(up.error.message);
+  return { path: key, url: admin.storage.from(BUCKET).getPublicUrl(key).data.publicUrl };
 }
 
 // supabase/functions/feedback/index.ts
@@ -86,10 +116,12 @@ Deno.serve(async (req) => {
     const bytes = Uint8Array.from(atob(m[2]), (c) => c.charCodeAt(0));
     if (bytes.length > MAX_PHOTO) return json({ error: "Photo is too large (5 MB max)" }, 400);
     const ext = m[1] === "image/png" ? "png" : m[1] === "image/webp" ? "webp" : "jpg";
-    const path = `${target.businessId}/feedback/${crypto.randomUUID()}.${ext}`;
-    const { error: error2 } = await admin.storage.from("business-assets").upload(path, bytes, { contentType: m[1] });
-    if (error2) return json({ error: "Could not save the photo" }, 500);
-    photoUrl = admin.storage.from("business-assets").getPublicUrl(path).data.publicUrl;
+    try {
+      photoUrl = (await putFile(admin, `${target.businessId}/feedback/${crypto.randomUUID()}.${ext}`, bytes, m[1])).url;
+    } catch (e) {
+      console.error("feedback photo", String(e));
+      return json({ error: "Could not save the photo" }, 500);
+    }
   }
   const { error } = await admin.from("review_feedback").insert({
     business_id: target.businessId,

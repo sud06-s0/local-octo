@@ -2,9 +2,10 @@
 // Local Octo video renderer for Google Cloud Run.
 // POST /render  { videoId }   header: Authorization: Bearer <RENDER_SECRET>
 // Reads the video row from Supabase, makes a voiceover per scene with Google Text-to-Speech,
-// builds the MP4 with ffmpeg (photo slideshow + captions + logo), uploads it to
-// business-assets/<business_id>/videos/<id>.mp4 and marks the row 'ready' (or 'failed').
-// Env: SUPABASE_URL, SUPABASE_SECRET_KEY, RENDER_SECRET. Text-to-Speech uses the Cloud Run service account.
+// builds the MP4 with ffmpeg (photo slideshow + captions + logo), uploads it to <business_id>/videos/<id>.mp4
+// on Cloudflare R2 (or the Supabase business-assets bucket if R2 isn't set) and marks the row 'ready' (or 'failed').
+// Env: SUPABASE_URL, SUPABASE_SECRET_KEY, RENDER_SECRET, and for R2: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID,
+// R2_SECRET_ACCESS_KEY, R2_BUCKET, R2_PUBLIC_URL. Text-to-Speech uses the Cloud Run service account.
 
 import http from 'node:http'
 import { execFile } from 'node:child_process'
@@ -14,12 +15,36 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
+import { AwsClient } from 'aws4fetch'
 
 const run = promisify(execFile)
 const PORT = Number(process.env.PORT || 8080)
 const FONT = process.env.FONT_FILE || '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
 const BUCKET = 'business-assets'
 const FPS = 30
+
+/* ---------------- storage: R2 when configured ---------------- */
+const R2 = ['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET', 'R2_PUBLIC_URL'].every((k) => process.env[k]?.trim())
+const r2 = R2 ? new AwsClient({ accessKeyId: process.env.R2_ACCESS_KEY_ID.trim(), secretAccessKey: process.env.R2_SECRET_ACCESS_KEY.trim(), service: 's3', region: 'auto' }) : null
+const r2Url = (key) => `https://${process.env.R2_ACCOUNT_ID.trim()}.r2.cloudflarestorage.com/${process.env.R2_BUCKET.trim()}/${key}`
+
+async function saveVideo(supa, key, bytes) {
+  if (r2) {
+    const res = await r2.fetch(r2Url(key), { method: 'PUT', body: bytes, headers: { 'Content-Type': 'video/mp4', 'Cache-Control': 'public, max-age=31536000, immutable' }, signal: AbortSignal.timeout(120_000) })
+    if (!res.ok) throw new Error(`R2 upload failed (${res.status})`)
+    return { path: `r2:${key}`, url: `${process.env.R2_PUBLIC_URL.trim().replace(/\/+$/, '')}/${key}` }
+  }
+  const up = await supa.storage.from(BUCKET).upload(key, bytes, { contentType: 'video/mp4', upsert: true })
+  if (up.error) throw new Error(up.error.message)
+  return { path: key, url: supa.storage.from(BUCKET).getPublicUrl(key).data.publicUrl }
+}
+
+async function removeVideo(supa, p) {
+  if (!p) return
+  if (p.startsWith('r2:')) {
+    if (r2) await r2.fetch(r2Url(p.slice(3)), { method: 'DELETE' }).catch(() => {})
+  } else await supa.storage.from(BUCKET).remove([p]).catch(() => {})
+}
 const DEFAULT_VOICE = 'en-IN-Chirp3-HD-Kore'
 const FALLBACK_VOICES = { female: 'en-IN-Neural2-A', male: 'en-IN-Neural2-B' }
 const MALE = ['Charon', 'Puck', 'Fenrir', 'Orus']
@@ -213,11 +238,8 @@ async function handle(videoId) {
   try {
     const { file, duration: sec } = await render(job, dir)
     step('uploading')
-    const objectPath = `${job.business_id}/videos/${job.id}-${Date.now()}.mp4`
-    const up = await supa.storage.from(BUCKET).upload(objectPath, await readFile(file), { contentType: 'video/mp4', upsert: true })
-    if (up.error) throw new Error(up.error.message)
-    const url = supa.storage.from(BUCKET).getPublicUrl(objectPath).data.publicUrl
-    if (job.video_path) await supa.storage.from(BUCKET).remove([job.video_path])
+    const { path: objectPath, url } = await saveVideo(supa, `${job.business_id}/videos/${job.id}-${Date.now()}.mp4`, await readFile(file))
+    await removeVideo(supa, job.video_path)
     const approval = job.settings?.approval !== 'no'
     await supa
       .from('business_videos')

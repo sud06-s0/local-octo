@@ -4,5 +4,5 @@
   "type": "module",
   "main": "server.mjs",
   "scripts": { "start": "node server.mjs" },
-  "dependencies": { "@supabase/supabase-js": "^2.49.4" }
+  "dependencies": { "@supabase/supabase-js": "^2.49.4", "aws4fetch": "^1.0.20" }
 }

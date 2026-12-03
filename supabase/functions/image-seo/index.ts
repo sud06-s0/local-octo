@@ -18,6 +18,7 @@ import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
+import { getFile, putFile, removeFiles } from '../_shared/storage.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -215,11 +216,8 @@ async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { toke
       bytes = geotag(bytes, ctx.lat, ctx.lng, description, ctx.name)
       if (ctx.lat != null && ctx.lng != null) [geoLat, geoLng] = [ctx.lat, ctx.lng]
     }
-    const path = `${p.business_id}/seo/${filename}`
-    const up = await admin.storage.from('business-assets').upload(path, bytes, { contentType: isJpeg ? 'image/jpeg' : type || 'image/jpeg', upsert: true })
-    if (up.error) throw new Error(up.error.message)
-    if (p.seo_path && p.seo_path !== path) await admin.storage.from('business-assets').remove([p.seo_path])
-    const url = admin.storage.from('business-assets').getPublicUrl(path).data.publicUrl
+    const { path, url } = await putFile(admin, `${p.business_id}/seo/${filename}`, bytes, isJpeg ? 'image/jpeg' : type || 'image/jpeg', { upsert: true })
+    if (p.seo_path && p.seo_path !== path) await removeFiles(admin, [p.seo_path])
 
     let gbpName: string | null = p.gbp_uploaded_media ?? null
     let note: string | null = null
@@ -318,11 +316,12 @@ Deno.serve(async (req) => {
       if (p.seo_path && /\.jpe?g$/i.test(p.seo_path)) {
         try {
           const ctx = await context(admin, p.business_id)
-          const file = await admin.storage.from('business-assets').download(p.seo_path)
-          if (file.data) {
-            const bytes = geotag(new Uint8Array(await file.data.arrayBuffer()), p.geo_lat, p.geo_lng, description, ctx.name)
-            await admin.storage.from('business-assets').upload(p.seo_path, bytes, { contentType: 'image/jpeg', upsert: true })
-          }
+          const bytes = geotag(await getFile(admin, p.seo_path), p.geo_lat, p.geo_lng, description, ctx.name)
+          const key = p.seo_path.startsWith('r2:') ? p.seo_path.slice(3) : p.seo_path
+          const saved = await putFile(admin, key, bytes, 'image/jpeg', { upsert: true })
+          // Same file name, so only the link (cache-busted) can change; a Supabase copy moves to R2 here
+          if (saved.path !== p.seo_path) await removeFiles(admin, [p.seo_path])
+          await admin.from('business_photos').update({ seo_path: saved.path, seo_url: saved.url }).eq('id', p.id)
         } catch (e) {
           console.error('exif update', String(e))
         }

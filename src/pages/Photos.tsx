@@ -13,6 +13,8 @@ import { db, functionsBase, supabase } from '../lib/supabase'
 import { toJpegWithSize } from '../lib/image'
 import { cn } from '../lib/utils'
 import { GbpImport } from '../components/photos/GbpImport'
+import { removeFiles, uploadFile } from '../lib/storage'
+import { MoveToR2 } from '../components/photos/MoveToR2'
 
 interface Photo {
   id: string
@@ -123,10 +125,7 @@ export default function Photos() {
     for (const f of list) {
       try {
         const { blob, width, height } = await toJpegWithSize(f)
-        const path = `${activeBusinessId}/photos/${crypto.randomUUID()}.jpg`
-        const up = await db().storage.from('business-assets').upload(path, blob, { contentType: 'image/jpeg' })
-        if (up.error) throw new Error(up.error.message)
-        const url = db().storage.from('business-assets').getPublicUrl(path).data.publicUrl
+        const { path, url } = await uploadFile(activeBusinessId, `photos/${crypto.randomUUID()}.jpg`, blob, 'image/jpeg')
         const { data, error } = await db()
           .from('business_photos')
           .insert({ business_id: activeBusinessId, path, url, width, height, size_bytes: blob.size, source: 'app' })
@@ -150,7 +149,7 @@ export default function Photos() {
   const remove = async (p: Photo) => {
     if (!window.confirm('Delete this photo?')) return
     const { data: extra } = await db().from('business_photos').select('seo_path').eq('id', p.id).maybeSingle()
-    await db().storage.from('business-assets').remove([p.path, ...(extra?.seo_path ? [extra.seo_path as string] : [])])
+    await removeFiles(activeBusinessId!, [p.path, extra?.seo_path as string | null])
     const { error } = await db().from('business_photos').delete().eq('id', p.id)
     if (error) return toast(error.message, 'error')
     setPhotos((cur) => cur.filter((x) => x.id !== p.id))
@@ -183,6 +182,7 @@ export default function Photos() {
     <div className="w-full">
       <PageHeader className="[&_h1]:text-[20px]" title="Automate Image Uploading" subtitle="Upload photos of the business. They're kept here for Google Business Profile posts and can be shown on the website." />
 
+      {activeBusinessId && <MoveToR2 businessId={activeBusinessId} onMoved={() => setReload((n) => n + 1)} />}
       <Card className="mb-6 p-5">
         <p className="mb-3 font-medium text-ink">Ways to upload photos</p>
         <div className="mb-5 grid gap-2 sm:grid-cols-3">

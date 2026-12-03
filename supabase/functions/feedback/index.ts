@@ -8,6 +8,7 @@
 
 import { adminClient } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
+import { putFile } from '../_shared/storage.ts'
 
 const LABEL: Record<number, string> = { 5: 'Happy', 4: 'Good', 2: 'Bad', 1: 'Worse' }
 const MAX_PHOTO = 5 * 1024 * 1024
@@ -76,10 +77,12 @@ Deno.serve(async (req) => {
     const bytes = Uint8Array.from(atob(m[2]), (c) => c.charCodeAt(0))
     if (bytes.length > MAX_PHOTO) return json({ error: 'Photo is too large (5 MB max)' }, 400)
     const ext = m[1] === 'image/png' ? 'png' : m[1] === 'image/webp' ? 'webp' : 'jpg'
-    const path = `${target.businessId}/feedback/${crypto.randomUUID()}.${ext}`
-    const { error } = await admin.storage.from('business-assets').upload(path, bytes, { contentType: m[1] })
-    if (error) return json({ error: 'Could not save the photo' }, 500)
-    photoUrl = admin.storage.from('business-assets').getPublicUrl(path).data.publicUrl
+    try {
+      photoUrl = (await putFile(admin, `${target.businessId}/feedback/${crypto.randomUUID()}.${ext}`, bytes, m[1])).url
+    } catch (e) {
+      console.error('feedback photo', String(e))
+      return json({ error: 'Could not save the photo' }, 500)
+    }
   }
 
   const { error } = await admin.from('review_feedback').insert({

@@ -9,6 +9,7 @@ import { Button, Card, Input, Toggle } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { db } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
+import { uploadFile } from '../../lib/storage'
 
 export interface PostSettingsValue {
   imageSource: 'uploads' | 'uploads_profile'
@@ -128,11 +129,13 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
     if (file.size > 3 * 1024 * 1024) return toast('Logo must be under 3 MB', 'error')
     setUploading(true)
     const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg'
-    const path = `${businessId}/logo-${Date.now()}.${ext}`
-    const up = await db().storage.from('business-assets').upload(path, file, { contentType: file.type })
-    setUploading(false)
-    if (up.error) return toast(up.error.message, 'error')
-    set('logoUrl', db().storage.from('business-assets').getPublicUrl(path).data.publicUrl)
+    try {
+      set('logoUrl', (await uploadFile(businessId, `logo-${Date.now()}.${ext}`, file, file.type)).url)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Upload failed', 'error')
+    } finally {
+      setUploading(false)
+    }
   }
 
   return (

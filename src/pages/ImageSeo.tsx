@@ -10,6 +10,7 @@ import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
+import { removeFiles } from '../lib/storage'
 
 interface Photo {
   id: string
@@ -83,7 +84,7 @@ function Viewer({ businessId, photos, index, onIndex, onClose, onChange, onDelet
   }
   const remove = async () => {
     if (!window.confirm('Delete this photo from the library?')) return
-    await db().storage.from('business-assets').remove([p.path, ...(p.seo_path ? [p.seo_path] : [])])
+    await removeFiles(p.path.replace(/^r2:/, '').split('/')[0], [p.path, p.seo_path])
     const { error } = await db().from('business_photos').delete().eq('id', p.id)
     if (error) return toast(error.message, 'error')
     onDelete(p.id)

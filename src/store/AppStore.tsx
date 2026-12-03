@@ -25,6 +25,7 @@ function sinceReset<T extends { created_at?: string }>(rows: T[], resetAt: strin
   return rows.filter((r) => !r.created_at || new Date(r.created_at).getTime() >= t)
 }
 import { useToast } from '../components/ui/Toast'
+import { uploadFile } from '../lib/storage'
 
 const STORAGE_KEY = 'lo-app-state-v1'
 const ACTIVE_KEY = 'lo-active-business'
@@ -539,11 +540,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         toast(msg, 'error')
         throw e
       }
-      const path = `${activeId}/message-${Date.now()}.jpg`
-      const { error } = await db().storage.from('business-assets').upload(path, jpeg, { contentType: 'image/jpeg' })
-      if (!check(error, 'Upload failed')) throw new Error(error?.message)
-      const { data } = db().storage.from('business-assets').getPublicUrl(path)
-      updateSettings('messaging', { imageDataUrl: data.publicUrl, personalizedImage: true })
+      let saved: { url: string }
+      try {
+        saved = await uploadFile(activeId, `message-${Date.now()}.jpg`, jpeg, 'image/jpeg')
+      } catch (e) {
+        toast(e instanceof Error ? e.message : 'Upload failed', 'error')
+        throw e
+      }
+      updateSettings('messaging', { imageDataUrl: saved.url, personalizedImage: true })
     },
     [activeId, check, toast, updateSettings],
   )
@@ -572,10 +576,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         })
       }
       const ext = (file.name.split('.').pop() || 'jpg').toLowerCase()
-      const path = `${activeId}/${prefix}-${Date.now()}.${ext}`
-      const { error } = await db().storage.from('business-assets').upload(path, file, { contentType: file.type })
-      if (!check(error, 'Upload failed')) throw new Error(error?.message)
-      return db().storage.from('business-assets').getPublicUrl(path).data.publicUrl
+      try {
+        return (await uploadFile(activeId, `${prefix}-${Date.now()}.${ext}`, file, file.type)).url
+      } catch (e) {
+        toast(e instanceof Error ? e.message : 'Upload failed', 'error')
+        throw e
+      }
     },
     [activeId, check],
   )

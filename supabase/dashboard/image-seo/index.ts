@@ -112,6 +112,61 @@ async function gbp(token, url, init = {}) {
   return body;
 }
 
+// supabase/functions/_shared/storage.ts
+import { AwsClient } from "npm:aws4fetch@1.0.20";
+var BUCKET = "business-assets";
+var R2_PREFIX = "r2:";
+var env = (k) => Deno.env.get(k)?.trim() ?? "";
+function r2Enabled() {
+  return !!(env("R2_ACCOUNT_ID") && env("R2_ACCESS_KEY_ID") && env("R2_SECRET_ACCESS_KEY") && env("R2_BUCKET") && env("R2_PUBLIC_URL"));
+}
+var client = null;
+function r2() {
+  client ??= new AwsClient({ accessKeyId: env("R2_ACCESS_KEY_ID"), secretAccessKey: env("R2_SECRET_ACCESS_KEY"), service: "s3", region: "auto" });
+  return client;
+}
+var encodeKey = (key) => key.split("/").map(encodeURIComponent).join("/");
+var objectUrl = (key) => `https://${env("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com/${env("R2_BUCKET")}/${encodeKey(key)}`;
+var publicUrl = (key) => `${env("R2_PUBLIC_URL").replace(/\/+$/, "")}/${encodeKey(key)}`;
+var isR2 = (path) => !!path?.startsWith(R2_PREFIX);
+var keyOf = (path) => isR2(path) ? path.slice(R2_PREFIX.length) : path;
+async function putFile(admin, key, bytes, contentType, opts = {}) {
+  if (r2Enabled()) {
+    const res = await r2().fetch(objectUrl(key), {
+      method: "PUT",
+      body: bytes,
+      headers: { "Content-Type": contentType, "Cache-Control": opts.upsert ? "public, max-age=300" : "public, max-age=31536000, immutable" }
+    });
+    if (!res.ok) throw new Error(`R2 upload failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    return { path: R2_PREFIX + key, url: publicUrl(key) + (opts.upsert ? `?v=${Date.now()}` : "") };
+  }
+  const up = await admin.storage.from(BUCKET).upload(key, bytes, { contentType, upsert: !!opts.upsert });
+  if (up.error) throw new Error(up.error.message);
+  return { path: key, url: admin.storage.from(BUCKET).getPublicUrl(key).data.publicUrl };
+}
+async function getFile(admin, path) {
+  if (isR2(path)) {
+    const res = await r2().fetch(objectUrl(keyOf(path)));
+    if (!res.ok) throw new Error(`R2 download failed (${res.status})`);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  const { data, error } = await admin.storage.from(BUCKET).download(path);
+  if (error || !data) throw new Error(error?.message ?? "Download failed");
+  return new Uint8Array(await data.arrayBuffer());
+}
+async function removeFiles(admin, paths) {
+  const list = paths.filter((p) => !!p);
+  const old = list.filter((p) => !isR2(p));
+  if (old.length) await admin.storage.from(BUCKET).remove(old).catch(() => {
+  });
+  await Promise.all(
+    list.filter(isR2).map(
+      (p) => r2().fetch(objectUrl(keyOf(p)), { method: "DELETE" }).catch(() => {
+      })
+    )
+  );
+}
+
 // supabase/functions/image-seo/index.ts
 var BATCH = 8;
 var COLS = "id, business_id, url, path, source, notes, seo_description, seo_filename, seo_path, seo_url, geo_lat, geo_lng, optimized_at, gbp_uploaded_media, seo_error, created_at";
@@ -273,11 +328,8 @@ async function optimizeOne(admin, p, ctx, conn) {
       bytes = geotag(bytes, ctx.lat, ctx.lng, description, ctx.name);
       if (ctx.lat != null && ctx.lng != null) [geoLat, geoLng] = [ctx.lat, ctx.lng];
     }
-    const path = `${p.business_id}/seo/${filename}`;
-    const up = await admin.storage.from("business-assets").upload(path, bytes, { contentType: isJpeg ? "image/jpeg" : type || "image/jpeg", upsert: true });
-    if (up.error) throw new Error(up.error.message);
-    if (p.seo_path && p.seo_path !== path) await admin.storage.from("business-assets").remove([p.seo_path]);
-    const url = admin.storage.from("business-assets").getPublicUrl(path).data.publicUrl;
+    const { path, url } = await putFile(admin, `${p.business_id}/seo/${filename}`, bytes, isJpeg ? "image/jpeg" : type || "image/jpeg", { upsert: true });
+    if (p.seo_path && p.seo_path !== path) await removeFiles(admin, [p.seo_path]);
     let gbpName = p.gbp_uploaded_media ?? null;
     let note = null;
     if (ctx.settings.uploadToGoogle && conn && p.source !== "gbp" && !gbpName) {
@@ -364,11 +416,11 @@ Deno.serve(async (req) => {
       if (p.seo_path && /\.jpe?g$/i.test(p.seo_path)) {
         try {
           const ctx = await context(admin, p.business_id);
-          const file = await admin.storage.from("business-assets").download(p.seo_path);
-          if (file.data) {
-            const bytes = geotag(new Uint8Array(await file.data.arrayBuffer()), p.geo_lat, p.geo_lng, description, ctx.name);
-            await admin.storage.from("business-assets").upload(p.seo_path, bytes, { contentType: "image/jpeg", upsert: true });
-          }
+          const bytes = geotag(await getFile(admin, p.seo_path), p.geo_lat, p.geo_lng, description, ctx.name);
+          const key = p.seo_path.startsWith("r2:") ? p.seo_path.slice(3) : p.seo_path;
+          const saved = await putFile(admin, key, bytes, "image/jpeg", { upsert: true });
+          if (saved.path !== p.seo_path) await removeFiles(admin, [p.seo_path]);
+          await admin.from("business_photos").update({ seo_path: saved.path, seo_url: saved.url }).eq("id", p.id);
         } catch (e) {
           console.error("exif update", String(e));
         }

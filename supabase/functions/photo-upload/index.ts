@@ -6,12 +6,13 @@
 //   POST JSON { action: 'gbp-info', businessId } (signed in) -> how many photos the Google Business Profile has
 //   POST JSON { action: 'gbp-import', businessId, limit, customers, skipLogo } (signed in) -> copies the newest
 //        Google profile photos (not already imported) into the photo library, source 'gbp'
-// Files go to the public business-assets bucket under <business_id>/photos/. No login for the link: the password is the key.
+// Files go to Cloudflare R2 (or the business-assets bucket if R2 isn't set up) under <business_id>/photos/. No login for the link: the password is the key.
 
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
+import { putFile, removeFiles } from '../_shared/storage.ts'
 
 const MAX_BYTES = 12 * 1024 * 1024
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -82,10 +83,7 @@ async function gbpImport(admin: Any, businessId: string, opts: { limit?: number;
           const bytes = new Uint8Array(await res.arrayBuffer())
           if (bytes.byteLength > 15 * 1024 * 1024) throw new Error('too big')
           const ext = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg'
-          const path = `${businessId}/photos/gbp-${crypto.randomUUID()}.${ext}`
-          const up = await admin.storage.from('business-assets').upload(path, bytes, { contentType: type })
-          if (up.error) throw new Error(up.error.message)
-          const url = admin.storage.from('business-assets').getPublicUrl(path).data.publicUrl
+          const { path, url } = await putFile(admin, `${businessId}/photos/gbp-${crypto.randomUUID()}.${ext}`, bytes, type)
           const ins = await admin.from('business_photos').insert({
             business_id: businessId,
             path,
@@ -99,7 +97,7 @@ async function gbpImport(admin: Any, businessId: string, opts: { limit?: number;
             ...(String(m.description ?? '').trim() ? { seo_description: String(m.description).trim().slice(0, 300), optimized_at: new Date().toISOString() } : {}),
           })
           if (ins.error) {
-            await admin.storage.from('business-assets').remove([path])
+            await removeFiles(admin, [path])
             throw new Error(ins.error.message)
           }
           imported++
@@ -173,15 +171,18 @@ Deno.serve(async (req) => {
   if (file.size > MAX_BYTES) return json({ error: 'Photo is too large (max 12 MB)' }, 400)
 
   const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg'
-  const path = `${b.id}/photos/${crypto.randomUUID()}.${ext}`
-  const { error } = await admin.storage.from('business-assets').upload(path, new Uint8Array(await file.arrayBuffer()), { contentType: file.type })
-  if (error) return json({ error: error.message }, 500)
-  const url = admin.storage.from('business-assets').getPublicUrl(path).data.publicUrl
+  let saved: { path: string; url: string }
+  try {
+    saved = await putFile(admin, `${b.id}/photos/${crypto.randomUUID()}.${ext}`, new Uint8Array(await file.arrayBuffer()), file.type)
+  } catch (e) {
+    return json({ error: e instanceof Error ? e.message : 'Upload failed' }, 500)
+  }
+  const { path, url } = saved
   const width = Number(form.get('width')) || null
   const height = Number(form.get('height')) || null
   const ins = await admin.from('business_photos').insert({ business_id: b.id, path, url, width, height, size_bytes: file.size, source: 'link' })
   if (ins.error) {
-    await admin.storage.from('business-assets').remove([path])
+    await removeFiles(admin, [path])
     return json({ error: ins.error.message }, 500)
   }
   return json({ ok: true })

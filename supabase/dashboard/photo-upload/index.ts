@@ -57,18 +57,18 @@ function preflight(req) {
 // supabase/functions/_shared/email.ts
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
 async function sendGmail(cfg, msg) {
-  const client = new SMTPClient({
+  const client2 = new SMTPClient({
     connection: { hostname: "smtp.gmail.com", port: 465, tls: true, auth: { username: cfg.user, password: cfg.pass } }
   });
   try {
     const name = msg.fromName.replace(/["\r\n]/g, "").trim() || "Reviews";
-    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html });
+    await client2.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html });
     return { ok: true, id: "" };
   } catch (e) {
     return { ok: false, error: `Gmail: ${e instanceof Error ? e.message : String(e)}` };
   } finally {
     try {
-      await client.close();
+      await client2.close();
     } catch {
     }
   }
@@ -117,6 +117,51 @@ async function gbp(token, url, init = {}) {
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body?.error?.message || `Google Business Profile HTTP ${res.status}`);
   return body;
+}
+
+// supabase/functions/_shared/storage.ts
+import { AwsClient } from "npm:aws4fetch@1.0.20";
+var BUCKET = "business-assets";
+var R2_PREFIX = "r2:";
+var env = (k) => Deno.env.get(k)?.trim() ?? "";
+function r2Enabled() {
+  return !!(env("R2_ACCOUNT_ID") && env("R2_ACCESS_KEY_ID") && env("R2_SECRET_ACCESS_KEY") && env("R2_BUCKET") && env("R2_PUBLIC_URL"));
+}
+var client = null;
+function r2() {
+  client ??= new AwsClient({ accessKeyId: env("R2_ACCESS_KEY_ID"), secretAccessKey: env("R2_SECRET_ACCESS_KEY"), service: "s3", region: "auto" });
+  return client;
+}
+var encodeKey = (key) => key.split("/").map(encodeURIComponent).join("/");
+var objectUrl = (key) => `https://${env("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com/${env("R2_BUCKET")}/${encodeKey(key)}`;
+var publicUrl = (key) => `${env("R2_PUBLIC_URL").replace(/\/+$/, "")}/${encodeKey(key)}`;
+var isR2 = (path) => !!path?.startsWith(R2_PREFIX);
+var keyOf = (path) => isR2(path) ? path.slice(R2_PREFIX.length) : path;
+async function putFile(admin, key, bytes, contentType, opts = {}) {
+  if (r2Enabled()) {
+    const res = await r2().fetch(objectUrl(key), {
+      method: "PUT",
+      body: bytes,
+      headers: { "Content-Type": contentType, "Cache-Control": opts.upsert ? "public, max-age=300" : "public, max-age=31536000, immutable" }
+    });
+    if (!res.ok) throw new Error(`R2 upload failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    return { path: R2_PREFIX + key, url: publicUrl(key) + (opts.upsert ? `?v=${Date.now()}` : "") };
+  }
+  const up = await admin.storage.from(BUCKET).upload(key, bytes, { contentType, upsert: !!opts.upsert });
+  if (up.error) throw new Error(up.error.message);
+  return { path: key, url: admin.storage.from(BUCKET).getPublicUrl(key).data.publicUrl };
+}
+async function removeFiles(admin, paths) {
+  const list = paths.filter((p) => !!p);
+  const old = list.filter((p) => !isR2(p));
+  if (old.length) await admin.storage.from(BUCKET).remove(old).catch(() => {
+  });
+  await Promise.all(
+    list.filter(isR2).map(
+      (p) => r2().fetch(objectUrl(keyOf(p)), { method: "DELETE" }).catch(() => {
+      })
+    )
+  );
 }
 
 // supabase/functions/photo-upload/index.ts
@@ -177,10 +222,7 @@ async function gbpImport(admin, businessId, opts) {
           const bytes = new Uint8Array(await res.arrayBuffer());
           if (bytes.byteLength > 15 * 1024 * 1024) throw new Error("too big");
           const ext = type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
-          const path = `${businessId}/photos/gbp-${crypto.randomUUID()}.${ext}`;
-          const up = await admin.storage.from("business-assets").upload(path, bytes, { contentType: type });
-          if (up.error) throw new Error(up.error.message);
-          const url = admin.storage.from("business-assets").getPublicUrl(path).data.publicUrl;
+          const { path, url } = await putFile(admin, `${businessId}/photos/gbp-${crypto.randomUUID()}.${ext}`, bytes, type);
           const ins = await admin.from("business_photos").insert({
             business_id: businessId,
             path,
@@ -194,7 +236,7 @@ async function gbpImport(admin, businessId, opts) {
             ...String(m.description ?? "").trim() ? { seo_description: String(m.description).trim().slice(0, 300), optimized_at: (/* @__PURE__ */ new Date()).toISOString() } : {}
           });
           if (ins.error) {
-            await admin.storage.from("business-assets").remove([path]);
+            await removeFiles(admin, [path]);
             throw new Error(ins.error.message);
           }
           imported++;
@@ -266,15 +308,18 @@ Save this link on your phone's home screen to upload quickly.`;
   if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return json({ error: "Only JPG, PNG or WebP photos" }, 400);
   if (file.size > MAX_BYTES) return json({ error: "Photo is too large (max 12 MB)" }, 400);
   const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
-  const path = `${b.id}/photos/${crypto.randomUUID()}.${ext}`;
-  const { error } = await admin.storage.from("business-assets").upload(path, new Uint8Array(await file.arrayBuffer()), { contentType: file.type });
-  if (error) return json({ error: error.message }, 500);
-  const url = admin.storage.from("business-assets").getPublicUrl(path).data.publicUrl;
+  let saved;
+  try {
+    saved = await putFile(admin, `${b.id}/photos/${crypto.randomUUID()}.${ext}`, new Uint8Array(await file.arrayBuffer()), file.type);
+  } catch (e) {
+    return json({ error: e instanceof Error ? e.message : "Upload failed" }, 500);
+  }
+  const { path, url } = saved;
   const width = Number(form.get("width")) || null;
   const height = Number(form.get("height")) || null;
   const ins = await admin.from("business_photos").insert({ business_id: b.id, path, url, width, height, size_bytes: file.size, source: "link" });
   if (ins.error) {
-    await admin.storage.from("business-assets").remove([path]);
+    await removeFiles(admin, [path]);
     return json({ error: ins.error.message }, 500);
   }
   return json({ ok: true });
