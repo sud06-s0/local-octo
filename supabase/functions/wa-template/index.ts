@@ -140,6 +140,9 @@ Deno.serve(async (req) => {
       for (const kind of [job.kind]) {
         const name = job.name || templateName(businessId, kind)
         try {
+          // Hand-typed placeholders ({{1}}, {customer_name}) can't be filled in; WhatsApp rejects them
+          if (/\{\{\s*[^}]*\}\}|\{(?!\{)[^{}]*\}/.test(job.source.replace(/\{(first_name|review_link|business_name|owner_name|reception_name)\}/g, '')))
+            throw new Error('Typed placeholders like {{1}} or {customer_name} are not allowed. Insert names with the buttons above the message box.')
           // The first message may skip the link (the second message and follow-up carry it)
           if (kind !== 'initial' && !built.params.includes('review_link')) throw new Error('The message must include the Review Link')
           const header = kind === 'initial_image' ? await getPhoto() : undefined

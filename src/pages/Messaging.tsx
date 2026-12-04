@@ -23,6 +23,19 @@ const TOKENS: Array<{ label: string; token: string; required?: boolean }> = [
   { label: 'Business Name', token: '{business_name}' },
 ]
 
+/** Placeholders typed by hand ({{1}}, {customer_name}…) can't be filled in and WhatsApp rejects them. */
+const KNOWN_TOKENS = ['first_name', 'review_link', 'business_name', 'owner_name', 'reception_name']
+function tokenProblem(text: string): string {
+  if (/\{\{\s*[^}]*\}\}/.test(text)) return 'Remove typed {{1}} / {{name}} placeholders and insert names with the buttons above the box.'
+  const unknown = [...text.matchAll(/\{([^{}]*)\}/g)].map((m) => m[1]).filter((k) => !KNOWN_TOKENS.includes(k))
+  return unknown.length ? `"{${unknown[0]}}" isn't a placeholder the app knows. Use the buttons above the box instead.` : ''
+}
+
+function TokenProblem({ text }: { text: string }) {
+  const p = tokenProblem(text)
+  return p ? <p className="mt-1.5 text-xs text-red-600">{p}</p> : null
+}
+
 function TokenChips({ onInsert, linkOptional }: { onInsert: (token: string) => void; linkOptional?: boolean }) {
   return (
     <div className="mt-5 flex flex-wrap gap-2">
@@ -738,13 +751,14 @@ export default function Messaging() {
                       <CategoryPicker value={waCat} onChange={setWaCat} />
                       <TokenChips linkOptional onInsert={(t) => setWaMsg((v) => (v + ' ' + t).slice(0, MAX_CHARS))} />
                       <CounterTextarea ref={waRef} value={waMsg} onChange={setWaMsg} rows={5} />
+                      <TokenProblem text={waMsg} />
                       {!waMsg.includes('{review_link}') && (
                         <p className="mt-1.5 text-xs text-muted">No review link in this message. That's fine: the second message and the follow-up carry the link.</p>
                       )}
                       <Button
                         className="mt-4 w-full"
                         disabled={
-                          !waMsg.trim() || !cleanName(waName) ||
+                          !waMsg.trim() || !!tokenProblem(waMsg) || !cleanName(waName) ||
                           (waMsg === m.waMessage && cleanName(waName) === (m.waTemplateName ?? '') && waCat === (m.waCategory ?? 'marketing')) || waBusy
                         }
                         onClick={() => {
@@ -762,11 +776,12 @@ export default function Messaging() {
                       <CategoryPicker value={waSecondCat} onChange={setWaSecondCat} />
                       <TokenChips onInsert={(t) => setWaSecond((v) => (v + ' ' + t).slice(0, MAX_CHARS))} />
                       <CounterTextarea value={waSecond} onChange={setWaSecond} rows={5} />
+                      <TokenProblem text={waSecond} />
                       {!waSecond.includes('{review_link}') && <p className="mt-1.5 text-xs text-red-600">Add the Review Link so customers can leave a review</p>}
                       <Button
                         className="mt-4 w-full"
                         disabled={
-                          !waSecond.trim() || !waSecond.includes('{review_link}') || !cleanName(waSecondName) ||
+                          !waSecond.trim() || !!tokenProblem(waSecond) || !waSecond.includes('{review_link}') || !cleanName(waSecondName) ||
                           (waSecond === (m.waSecondMessage ?? '') && cleanName(waSecondName) === (m.waSecondTemplateName ?? '') && waSecondCat === (m.waSecondCategory ?? 'marketing')) || waBusy
                         }
                         onClick={() => {
@@ -784,10 +799,11 @@ export default function Messaging() {
                     <CategoryPicker value={waFollowCat} onChange={setWaFollowCat} />
                     <TokenChips onInsert={(t) => setWaFollow((v) => (v + ' ' + t).slice(0, MAX_CHARS))} />
                     <CounterTextarea value={waFollow} onChange={setWaFollow} rows={4} />
+                    <TokenProblem text={waFollow} />
                     <Button
                       className="mt-4 w-full"
                       disabled={
-                        !waFollow.trim() || !waFollow.includes('{review_link}') || !cleanName(waFollowName) ||
+                        !waFollow.trim() || !!tokenProblem(waFollow) || !waFollow.includes('{review_link}') || !cleanName(waFollowName) ||
                         (waFollow === m.waFollowUp && cleanName(waFollowName) === (m.waFollowUpTemplateName ?? '') && waFollowCat === (m.waFollowUpCategory ?? 'marketing')) || waBusy
                       }
                       onClick={() => {

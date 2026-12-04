@@ -1,7 +1,5 @@
 // supabase/dashboard/wa-template/index.ts
-// Self-contained copy of supabase/functions/wa-template for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: wa-template   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -248,6 +246,8 @@ Deno.serve(async (req) => {
       for (const kind of [job.kind]) {
         const name = job.name || templateName(businessId, kind);
         try {
+          if (/\{\{\s*[^}]*\}\}|\{(?!\{)[^{}]*\}/.test(job.source.replace(/\{(first_name|review_link|business_name|owner_name|reception_name)\}/g, "")))
+            throw new Error("Typed placeholders like {{1}} or {customer_name} are not allowed. Insert names with the buttons above the message box.");
           if (kind !== "initial" && !built.params.includes("review_link")) throw new Error("The message must include the Review Link");
           const header = kind === "initial_image" ? await getPhoto() : void 0;
           const created = await createTemplate(cfg, name, built.body, built.example, header, job.category);
