@@ -1,7 +1,5 @@
 // supabase/dashboard/send-test/index.ts
-// Self-contained copy of supabase/functions/send-test for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: send-test   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -50,18 +48,18 @@ async function approvedTemplates(admin, businessId, chosen = {}) {
   const pickedInitial = chosen.initial ? rows.find((r) => r.id === chosen.initial && r.kind === "initial") : void 0;
   const pickedFollow = chosen.followup ? rows.find((r) => r.id === chosen.followup && r.kind === "followup") : void 0;
   const own = rows.filter((r) => r.business_id === businessId);
-  const initial = pickedInitial ?? own.find((r) => r.kind === "initial");
+  const initial = pickedInitial ?? rows.find((r) => r.kind === "initial" && r.is_default) ?? own.find((r) => r.kind === "initial");
   if (initial) out.initial = as(initial);
   const pickedSecond = chosen.second ? rows.find((r) => r.id === chosen.second && r.kind === "initial_image") : void 0;
-  const second = pickedSecond ?? own.find((r) => r.kind === "initial_image");
+  const second = pickedSecond ?? rows.find((r) => r.kind === "initial_image" && r.is_default) ?? own.find((r) => r.kind === "initial_image");
   if (second) out.initial_image = as(second);
   const defaultFollow = rows.find((r) => r.kind === "followup" && r.is_default);
   const follow = pickedFollow ?? defaultFollow ?? own.find((r) => r.kind === "followup");
   if (follow) out.followup = as(follow);
   return out;
 }
-async function defaultFollowUp(admin) {
-  const { data } = await admin.from("whatsapp_templates").select("name, language, params").eq("kind", "followup").eq("status", "approved").eq("is_default", true).order("created_at", { ascending: false }).limit(1).maybeSingle();
+async function defaultFollowUp(admin, kind = "followup") {
+  const { data } = await admin.from("whatsapp_templates").select("name, language, params").eq("kind", kind).eq("status", "approved").eq("is_default", true).order("created_at", { ascending: false }).limit(1).maybeSingle();
   return data ? { name: data.name, language: data.language, params: data.params ?? [] } : null;
 }
 
@@ -303,7 +301,7 @@ async function deliver(input) {
       initial: input.messaging.waTemplateId,
       second: input.messaging.waSecondTemplateId,
       followup: input.messaging.waFollowUpTemplateId
-    }))[photo ? "initial_image" : isFollow ? "followup" : "initial"] : isFollow && !photo ? await defaultFollowUp(input.admin) : void 0;
+    }))[photo ? "initial_image" : isFollow ? "followup" : "initial"] : await defaultFollowUp(input.admin, photo ? "initial_image" : isFollow ? "followup" : "initial");
     if (pick) {
       template = pick.name;
       lang = pick.language;

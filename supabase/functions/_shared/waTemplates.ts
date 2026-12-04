@@ -207,11 +207,11 @@ export async function approvedTemplates(
   const pickedFollow = chosen.followup ? rows.find((r) => r.id === chosen.followup && r.kind === 'followup') : undefined
   const own = rows.filter((r) => r.business_id === businessId)
 
-  const initial = pickedInitial ?? own.find((r) => r.kind === 'initial')
+  // Each message: the business's own pick → the agency's default for all businesses → its own latest approved
+  const initial = pickedInitial ?? rows.find((r) => r.kind === 'initial' && r.is_default) ?? own.find((r) => r.kind === 'initial')
   if (initial) out.initial = as(initial)
-  // Second message (photo): the business's pick, else its own latest approved
   const pickedSecond = chosen.second ? rows.find((r) => r.id === chosen.second && r.kind === 'initial_image') : undefined
-  const second = pickedSecond ?? own.find((r) => r.kind === 'initial_image')
+  const second = pickedSecond ?? rows.find((r) => r.kind === 'initial_image' && r.is_default) ?? own.find((r) => r.kind === 'initial_image')
   if (second) out.initial_image = as(second)
   // Follow-up: the business's own pick → the agency's default for all businesses → its own latest approved
   const defaultFollow = rows.find((r) => r.kind === 'followup' && r.is_default)
@@ -220,12 +220,12 @@ export async function approvedTemplates(
   return out
 }
 
-/** The follow-up "default for all businesses" (approved), used even when a business is on Standard templates. */
-export async function defaultFollowUp(admin: SupabaseClient): Promise<ApprovedTemplate | null> {
+/** The "default for all businesses" template of a kind (approved), used even when a business is on Standard templates. */
+export async function defaultFollowUp(admin: SupabaseClient, kind: TemplateKind = 'followup'): Promise<ApprovedTemplate | null> {
   const { data } = await admin
     .from('whatsapp_templates')
     .select('name, language, params')
-    .eq('kind', 'followup')
+    .eq('kind', kind)
     .eq('status', 'approved')
     .eq('is_default', true)
     .order('created_at', { ascending: false })

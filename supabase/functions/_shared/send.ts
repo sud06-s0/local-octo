@@ -321,7 +321,7 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
       reception_name: input.messaging.receptionName || input.messaging.ownerFirstName || input.businessName,
     }
     // WhatsApp custom mode: the agency's approved custom templates (otherwise the standard ones).
-    // Follow-ups also use the agency's "default for all businesses" follow-up in Standard mode.
+    // In Standard mode the agency's "default for all businesses" template (first, second or follow-up) is used when set.
     const pick =
       input.messaging.waMode === 'custom'
         ? (
@@ -331,9 +331,7 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
               followup: input.messaging.waFollowUpTemplateId,
             })
           )[photo ? 'initial_image' : isFollow ? 'followup' : 'initial']
-        : isFollow && !photo
-          ? await defaultFollowUp(input.admin)
-          : undefined
+        : await defaultFollowUp(input.admin, photo ? 'initial_image' : isFollow ? 'followup' : 'initial')
     if (pick) {
       template = pick.name
       lang = pick.language

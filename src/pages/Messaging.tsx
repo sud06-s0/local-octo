@@ -281,18 +281,18 @@ function WhatsAppApproval({
   const anyOpen = list.some((t) => ['pending', 'not_created', 'paused'].includes(t.status))
   const anyBad = list.some((t) => ['rejected', 'failed', 'disabled'].includes(t.status))
   // Which one this business sends with: the one it picked, else its own latest approved
-  const inUse = (kind: 'initial' | 'initial_image' | 'followup') => {
+  const inUse = (kind: WaTemplateKind) => {
     const picked = kind === 'initial' ? m.waTemplateId : kind === 'initial_image' ? m.waSecondTemplateId : m.waFollowUpTemplateId
     if (picked && templates.some((t) => t.id === picked && t.status === 'approved')) return picked
-    // follow-up: the agency's default for all businesses comes next
-    const def = kind === 'followup' ? templates.find((t) => t.kind === 'followup' && t.status === 'approved' && t.isDefault) : undefined
+    // then the agency's default for all businesses
+    const def = templates.find((t) => t.kind === kind && t.status === 'approved' && t.isDefault)
     if (def) return def.id
     return templates.find((t) => t.kind === kind && t.status === 'approved' && t.businessId === activeBusinessId)?.id ?? null
   }
   const toggleDefault = async (t: WaTemplate) => {
     try {
       await setDefaultTemplate(t.id)
-      toast(t.isDefault ? `${t.name} is no longer the default` : `${t.name} is now the follow-up for all businesses`)
+      toast(t.isDefault ? `${t.name} is no longer the default` : `${t.name} is now the ${KIND_LABEL[t.kind].toLowerCase()} for all businesses`)
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not change the default', 'error')
     }
@@ -329,8 +329,7 @@ function WhatsAppApproval({
       ) : (
         <ul className="mt-3 max-h-[520px] space-y-2.5 overflow-y-auto">
           {list.map((t) => {
-            const primary = t.kind === 'initial' || t.kind === 'followup'
-            const active = primary && inUse(t.kind as 'initial' | 'followup') === t.id
+            const active = inUse(t.kind) === t.id
             return (
               <li key={t.id} className={cn('rounded-lg bg-white p-3 ring-1', active ? 'ring-brand-400' : 'ring-line')}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -349,12 +348,12 @@ function WhatsAppApproval({
                     {t.name} · made in {t.businessId === activeBusinessId ? 'this business' : t.businessName || 'another business'} · {timeAgo(t.createdAt)}
                   </p>
                   <span className="flex flex-wrap items-center gap-1">
-                    {t.kind === 'followup' && t.status === 'approved' && (
+                    {t.status === 'approved' && (
                       <button type="button" onClick={() => toggleDefault(t)} className="rounded-md px-2 py-1 text-xs font-medium text-brand-800 hover:bg-brand-50">
                         {t.isDefault ? 'Remove default' : 'Make default for all'}
                       </button>
                     )}
-                    {primary && t.status === 'approved' && !active && (
+                    {t.status === 'approved' && !active && (
                       <button type="button" onClick={() => use(t)} className="rounded-md px-2 py-1 text-xs font-medium text-brand-800 hover:bg-brand-50">
                         Use for this business
                       </button>
