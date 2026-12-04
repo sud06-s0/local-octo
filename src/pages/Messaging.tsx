@@ -22,7 +22,7 @@ const TOKENS: Array<{ label: string; token: string; required?: boolean }> = [
   { label: 'Business Name', token: '{business_name}' },
 ]
 
-function TokenChips({ onInsert }: { onInsert: (token: string) => void }) {
+function TokenChips({ onInsert, linkOptional }: { onInsert: (token: string) => void; linkOptional?: boolean }) {
   return (
     <div className="mt-5 flex flex-wrap gap-2">
       {TOKENS.map((t) => (
@@ -33,7 +33,7 @@ function TokenChips({ onInsert }: { onInsert: (token: string) => void }) {
           className="inline-flex items-center gap-2 rounded-md border border-line bg-white px-3 py-1.5 text-[15px] text-ink hover:border-brand-300 hover:bg-brand-50/50"
         >
           {t.label}
-          {t.required && <span className="rounded bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800">Required</span>}
+          {t.required && !linkOptional && <span className="rounded bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800">Required</span>}
         </button>
       ))}
     </div>
@@ -734,13 +734,15 @@ export default function Messaging() {
                     <>
                       <TemplateNameField id="wa-name" value={waName} onChange={setWaName} placeholder="e.g. review_request_localocto" photo={false} />
                       <CategoryPicker value={waCat} onChange={setWaCat} />
-                      <TokenChips onInsert={(t) => setWaMsg((v) => (v + ' ' + t).slice(0, MAX_CHARS))} />
+                      <TokenChips linkOptional onInsert={(t) => setWaMsg((v) => (v + ' ' + t).slice(0, MAX_CHARS))} />
                       <CounterTextarea ref={waRef} value={waMsg} onChange={setWaMsg} rows={5} />
-                      {!waMsg.includes('{review_link}') && <p className="mt-1.5 text-xs text-red-600">Add the Review Link so customers can leave a review</p>}
+                      {!waMsg.includes('{review_link}') && (
+                        <p className="mt-1.5 text-xs text-muted">No review link in this message. That's fine: the second message and the follow-up carry the link.</p>
+                      )}
                       <Button
                         className="mt-4 w-full"
                         disabled={
-                          !waMsg.trim() || !waMsg.includes('{review_link}') || !cleanName(waName) ||
+                          !waMsg.trim() || !cleanName(waName) ||
                           (waMsg === m.waMessage && cleanName(waName) === (m.waTemplateName ?? '') && waCat === (m.waCategory ?? 'marketing')) || waBusy
                         }
                         onClick={() => {

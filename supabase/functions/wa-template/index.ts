@@ -140,7 +140,8 @@ Deno.serve(async (req) => {
       for (const kind of [job.kind]) {
         const name = job.name || templateName(businessId, kind)
         try {
-          if (!built.params.includes('review_link')) throw new Error('The message must include the Review Link')
+          // The first message may skip the link (the second message and follow-up carry it)
+          if (kind !== 'initial' && !built.params.includes('review_link')) throw new Error('The message must include the Review Link')
           const header = kind === 'initial_image' ? await getPhoto() : undefined
           const created = await createTemplate(cfg, name, built.body, built.example, header, job.category)
           await admin.from('whatsapp_templates').insert({ ...base, kind, name, status: created.status, category: created.category, meta_template_id: created.id })
