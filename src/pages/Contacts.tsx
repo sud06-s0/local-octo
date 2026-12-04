@@ -1,7 +1,7 @@
 // src/pages/Contacts.tsx
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { Ban, CalendarClock, CircleStop, Ellipsis, Filter, Pencil, Reply, Search, Send, Trash2, UserPlus, Users } from 'lucide-react'
+import { Ban, CalendarClock, CircleStop, Ellipsis, Filter, Pencil, Reply, Search, Send, Trash2, UserPlus, Users, ImagePlus } from 'lucide-react'
 import { Badge, Button, Card, Checkbox, EmptyState, Input, Label, PageHeader, Segmented } from '../components/ui/primitives'
 import { AddContactsPanel } from './AddContacts'
 import { RequestSchedulingPanel } from './RequestScheduling'
@@ -129,24 +129,24 @@ export default function Contacts() {
     setSelected(new Set())
   }
 
-  const act = (c: Contact, action: 'send_initial' | 'send_follow_up' | 'stop' | 'dnc' | 'delete') => {
+  const act = (c: Contact, action: 'send_initial' | 'send_second' | 'send_follow_up' | 'stop' | 'dnc' | 'delete') => {
     const name = `${c.firstName} ${c.lastName}`.trim()
-    if (action === 'send_initial' || action === 'send_follow_up') {
-      const what = action === 'send_initial' ? 'first message' : 'follow-up'
+    if (action === 'send_initial' || action === 'send_second' || action === 'send_follow_up') {
+      const what = action === 'send_initial' ? 'first message' : action === 'send_second' ? 'second (photo) message' : 'follow-up'
       if (c.doNotContact) return toast(`${name} is on the Do Not Contact list`, 'error')
       if (!monthLeft) return toast(limitMsg, 'error')
       if (mode === 'live') {
         // The cron dispatcher sends exactly this message within a minute (inside 9 AM–7 PM unless Sending hours = Anytime),
         // even past the follow-up limit; automatic scheduling keeps its own rules
         updateContact(c.id, {
-          sendKind: action === 'send_initial' ? 'initial' : 'follow_up',
+          sendKind: action === 'send_initial' ? 'initial' : action === 'send_second' ? 'second' : 'follow_up',
           nextSendAt: new Date().toISOString(),
           status: c.status === 'stopped' ? 'pending' : c.status,
         })
         toast(anytime ? `Queued — ${name} gets the ${what} within a minute` : `Queued — ${name} gets the ${what} within a minute (9 AM–7 PM)`)
       } else {
         updateContact(c.id, { status: 'sent', requestsSent: c.requestsSent + 1, lastSentAt: new Date().toISOString() })
-        toast(`${what === 'first message' ? 'First message' : 'Follow-up'} queued for ${name}`)
+        toast(`${what.charAt(0).toUpperCase() + what.slice(1)} queued for ${name}`)
       }
     } else if (action === 'stop') {
       updateContact(c.id, { status: 'stopped', nextSendAt: null })
@@ -173,6 +173,7 @@ export default function Contacts() {
         <>
           <MenuItem onClick={() => { close(); openEdit(c) }}><Pencil className="size-4 text-muted" /> Edit details</MenuItem>
           <MenuItem onClick={() => { close(); act(c, 'send_initial') }}><Send className="size-4 text-muted" /> Send first message</MenuItem>
+          <MenuItem onClick={() => { close(); act(c, 'send_second') }}><ImagePlus className="size-4 text-muted" /> Send second (photo) message</MenuItem>
           <MenuItem onClick={() => { close(); act(c, 'send_follow_up') }}><Reply className="size-4 text-muted" /> Send follow-up</MenuItem>
           <MenuItem onClick={() => { close(); act(c, 'stop') }}><CircleStop className="size-4 text-muted" /> Stop follow-ups</MenuItem>
           <MenuItem onClick={() => { close(); act(c, 'dnc') }}><Ban className="size-4 text-muted" /> {c.doNotContact ? 'Allow contact' : 'Do not contact'}</MenuItem>

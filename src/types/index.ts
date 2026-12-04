@@ -19,7 +19,7 @@ export interface Contact {
   lastSentAt: string | null
   nextSendAt?: string | null // live mode: when the next request/follow-up is due
   /** manual send waiting: 'initial' (first message with photo) | 'follow_up' | '' */
-  sendKind?: 'initial' | 'follow_up' | ''
+  sendKind?: 'initial' | 'follow_up' | 'second' | ''
   /** WhatsApp quick-reply button the customer tapped */
   replyText?: string | null
 }

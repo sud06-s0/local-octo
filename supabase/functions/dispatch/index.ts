@@ -49,8 +49,10 @@ Deno.serve(async (req) => {
   const handle = async (row: DueRow) => {
     const maxFollowUps = row.messaging?.followUpsEnabled === false ? 0 : Number(row.scheduling?.followUps ?? 2)
     // Manual send from the Contacts menu: exactly the message that was picked, even past the follow-up limit
-    const manual = row.send_kind === 'initial' || row.send_kind === 'follow_up'
-    const kind = manual ? (row.send_kind as 'initial' | 'follow_up') : row.requests_sent === 0 ? 'initial' : 'follow_up'
+    const manual = row.send_kind === 'initial' || row.send_kind === 'follow_up' || row.send_kind === 'second'
+    // Manual "second (photo) message" goes out as a follow-up with the photo
+    const second = row.send_kind === 'second'
+    const kind = second ? 'follow_up' : manual ? (row.send_kind as 'initial' | 'follow_up') : row.requests_sent === 0 ? 'initial' : 'follow_up'
 
     // Nothing left to send (follow-ups turned down since it was scheduled)
     if (!manual && kind === 'follow_up' && row.requests_sent > maxFollowUps) {
@@ -74,7 +76,7 @@ Deno.serve(async (req) => {
       link: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // Photo with the customer's name (business photo, or the demo photo if none uploaded) on the WhatsApp SECOND
       // message: the first send after the first message. First message and later follow-ups are text only.
-      imageUrl: kind === 'follow_up' && row.requests_sent === 1 && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? '' : row.gender) : undefined,
+      imageUrl: second || (kind === 'follow_up' && row.requests_sent === 1 && row.messaging?.personalizedImage) ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? '' : row.gender) : undefined,
     })
 
     const now = new Date()

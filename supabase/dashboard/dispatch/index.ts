@@ -439,8 +439,9 @@ Deno.serve(async (req) => {
   const stats = { claimed: rows.length, sent: 0, failed: 0, finished: 0 };
   const handle = async (row) => {
     const maxFollowUps = row.messaging?.followUpsEnabled === false ? 0 : Number(row.scheduling?.followUps ?? 2);
-    const manual = row.send_kind === "initial" || row.send_kind === "follow_up";
-    const kind = manual ? row.send_kind : row.requests_sent === 0 ? "initial" : "follow_up";
+    const manual = row.send_kind === "initial" || row.send_kind === "follow_up" || row.send_kind === "second";
+    const second = row.send_kind === "second";
+    const kind = second ? "follow_up" : manual ? row.send_kind : row.requests_sent === 0 ? "initial" : "follow_up";
     if (!manual && kind === "follow_up" && row.requests_sent > maxFollowUps) {
       await admin.from("contacts").update({ next_send_at: null }).eq("id", row.contact_id);
       stats.finished++;
@@ -461,7 +462,7 @@ Deno.serve(async (req) => {
       link: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // Photo with the customer's name (business photo, or the demo photo if none uploaded) on the WhatsApp SECOND
       // message: the first send after the first message. First message and later follow-ups are text only.
-      imageUrl: kind === "follow_up" && row.requests_sent === 1 && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : void 0
+      imageUrl: second || kind === "follow_up" && row.requests_sent === 1 && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : void 0
     });
     const now = /* @__PURE__ */ new Date();
     if (result.ok) {
