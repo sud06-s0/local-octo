@@ -94,7 +94,7 @@ export function ButtonsEditor({ value, onChange, templates = [] }: { value: WaBu
       {value.some((b) => !b.text.trim()) && <p className="mt-2 text-xs text-red-600">Give every button a label, or remove it.</p>}
       {value.some((b) => b.action === 'template' && !b.templateId) && <p className="mt-2 text-xs text-red-600">Pick the template to send.</p>}
       {value.some((b) => b.action === 'second') && (
-        <p className="mt-2 text-xs text-muted">Each tap sends the second (photo) message with the review link. Test messages get the review link only.</p>
+        <p className="mt-2 text-xs text-muted">Each tap sends the second (photo) message with the review link, also from test messages.</p>
       )}
     </div>
   )

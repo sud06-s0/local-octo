@@ -12,7 +12,7 @@
 import { adminClient } from '../_shared/supabase.ts'
 import { safeEqual } from '../_shared/http.ts'
 import { deliver, loadChannels, type Messaging } from '../_shared/send.ts'
-import { contactImageUrl } from '../_shared/reviewImage.ts'
+import { contactImageUrl, testImageUrl } from '../_shared/reviewImage.ts'
 import { functionsUrl } from '../_shared/supabase.ts'
 
 const STOP_WORDS = /^\s*(stop|unsubscribe|cancel|opt\s?out|end|quit)\s*$/i
@@ -38,10 +38,11 @@ interface WaValue {
   metadata?: { phone_number_id?: string }
   statuses?: Array<{ id: string; status: string; errors?: Array<{ title?: string; message?: string }> }>
   messages?: Array<{ from: string; type: string; text?: { body?: string }; button?: { text?: string; payload?: string } }>
+  contacts?: Array<{ wa_id?: string; profile?: { name?: string } }>
 }
 
 /** Customer tapped a quick-reply button: payload "lo|<businessId>|<contactId or ->|<action>". */
-async function handleButton(admin: ReturnType<typeof adminClient>, from: string, payload: string, label: string) {
+async function handleButton(admin: ReturnType<typeof adminClient>, from: string, payload: string, label: string, profileName = '') {
   const [, businessId, contactId, rawAction] = payload.split('|')
   if (!/^[0-9a-f-]{36}$/i.test(businessId ?? '')) return
   const { data: biz } = await admin.from('businesses').select('id, name, short_code, public_key, messaging, scheduling').eq('id', businessId).maybeSingle()
@@ -77,9 +78,28 @@ async function handleButton(admin: ReturnType<typeof adminClient>, from: string,
     if (action === 'feedback') patch.next_send_at = null
     await admin.from('contacts').update(patch).eq('id', c.id)
   }
-  // A tap is the customer asking for it, so the second (photo) message goes every time; a test (no contact) gets the link
-  if (action === 'second' && !c) action = 'review'
   if (action === 'none') return
+
+  // Test message (no saved contact): send the second (photo) message as a test, so the setup can be checked
+  if (action === 'second' && !c) {
+    const firstName = profileName.split(/\s+/)[0] || 'there'
+    const result = await deliver({
+      admin,
+      businessId,
+      contactId: null,
+      kind: 'test',
+      firstName,
+      email: '',
+      phone: from,
+      businessName: name,
+      messaging,
+      link,
+      imageUrl: await testImageUrl(businessId, firstName, messaging.imageDataUrl),
+      only: 'whatsapp',
+    })
+    if (!result.ok) console.error('button test send', result.error)
+    return
+  }
 
   // Send a template now: the second (photo) message, or a chosen template (e.g. a marketing message)
   if ((action === 'second' || action === 'template') && c) {
@@ -188,7 +208,8 @@ Deno.serve(async (req) => {
       for (const m of value.messages ?? []) {
         const text = m.text?.body ?? m.button?.text ?? ''
         if (m.button?.payload?.startsWith('lo|')) {
-          await handleButton(admin, m.from, m.button.payload, m.button.text ?? '').catch((e) => console.error('button reply', String(e)))
+          const profile = (value.contacts ?? []).find((x) => x.wa_id === m.from)?.profile?.name ?? ''
+          await handleButton(admin, m.from, m.button.payload, m.button.text ?? '', profile).catch((e) => console.error('button reply', String(e)))
           continue
         }
         if (!STOP_WORDS.test(text)) continue

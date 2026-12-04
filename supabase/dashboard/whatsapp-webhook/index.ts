@@ -401,6 +401,19 @@ async function deliver(input) {
 }
 
 // supabase/functions/_shared/reviewImage.ts
+var LATIN = /^[\x20-\x7E -ÿ‘-”]+$/;
+function labelText(firstName, gender) {
+  const name = (firstName || "").trim().split(/\s+/)[0] ?? "";
+  if (!(name && name.length <= 22 && LATIN.test(name))) return "Thank you!";
+  const title = gender === "male" ? " Sir" : gender === "female" ? " Ma'am" : "";
+  return `${name}${title}!`;
+}
+async function sign(value) {
+  const secret = Deno.env.get("IMAGE_SIGNING_SECRET") || Deno.env.get("CRON_SECRET") || "change-me";
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
+  return [...new Uint8Array(sig)].slice(0, 12).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 var RENDER_VERSION = "2";
 function photoVersion(photoUrl) {
   let h = 2166136261;
@@ -409,6 +422,10 @@ function photoVersion(photoUrl) {
 }
 function contactImageUrl(token, photoUrl, gender) {
   return `${functionsUrl()}/review-image?t=${token}&v=${photoVersion(`${photoUrl ?? ""}|${gender ?? ""}`)}`;
+}
+async function testImageUrl(businessId, name, photoUrl) {
+  const n = labelText(name).replace(/!$/, "");
+  return `${functionsUrl()}/review-image?b=${businessId}&n=${encodeURIComponent(n)}&s=${await sign(`${businessId}:${n}`)}&v=${photoVersion(photoUrl)}`;
 }
 
 // supabase/functions/whatsapp-webhook/index.ts
@@ -424,7 +441,7 @@ async function validSignature(raw, header) {
   const hex = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
   return safeEqual(hex, header.slice(7));
 }
-async function handleButton(admin, from, payload, label) {
+async function handleButton(admin, from, payload, label, profileName = "") {
   const [, businessId, contactId, rawAction] = payload.split("|");
   if (!/^[0-9a-f-]{36}$/i.test(businessId ?? "")) return;
   const { data: biz } = await admin.from("businesses").select("id, name, short_code, public_key, messaging, scheduling").eq("id", businessId).maybeSingle();
@@ -445,8 +462,26 @@ async function handleButton(admin, from, payload, label) {
     if (action === "feedback") patch.next_send_at = null;
     await admin.from("contacts").update(patch).eq("id", c.id);
   }
-  if (action === "second" && !c) action = "review";
   if (action === "none") return;
+  if (action === "second" && !c) {
+    const firstName = profileName.split(/\s+/)[0] || "there";
+    const result = await deliver({
+      admin,
+      businessId,
+      contactId: null,
+      kind: "test",
+      firstName,
+      email: "",
+      phone: from,
+      businessName: name,
+      messaging,
+      link,
+      imageUrl: await testImageUrl(businessId, firstName, messaging.imageDataUrl),
+      only: "whatsapp"
+    });
+    if (!result.ok) console.error("button test send", result.error);
+    return;
+  }
   if ((action === "second" || action === "template") && c) {
     let imageUrl;
     if (action === "second" || (await admin.from("whatsapp_templates").select("kind").eq("id", templateId).maybeSingle()).data?.kind === "initial_image") {
@@ -526,7 +561,8 @@ Deno.serve(async (req) => {
       for (const m of value.messages ?? []) {
         const text = m.text?.body ?? m.button?.text ?? "";
         if (m.button?.payload?.startsWith("lo|")) {
-          await handleButton(admin, m.from, m.button.payload, m.button.text ?? "").catch((e) => console.error("button reply", String(e)));
+          const profile = (value.contacts ?? []).find((x) => x.wa_id === m.from)?.profile?.name ?? "";
+          await handleButton(admin, m.from, m.button.payload, m.button.text ?? "", profile).catch((e) => console.error("button reply", String(e)));
           continue;
         }
         if (!STOP_WORDS.test(text)) continue;
