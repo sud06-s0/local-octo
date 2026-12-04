@@ -90,10 +90,12 @@ export interface WaTemplate {
   buttons?: WaButton[]
 }
 
-export type WaButtonAction = 'review' | 'feedback' | 'none'
+export type WaButtonAction = 'review' | 'feedback' | 'second' | 'template' | 'none'
 export interface WaButton {
   text: string
   action: WaButtonAction
+  /** action 'template': the approved template to send */
+  templateId?: string
 }
 
 export type WaTemplateKind = 'initial' | 'initial_image' | 'followup' | 'followup_image'

@@ -152,7 +152,9 @@ function cleanButtons(list) {
     const text = String(b?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 25);
     const a = String(b?.action ?? "none");
     if (!text || out.some((x) => x.text.toLowerCase() === text.toLowerCase())) continue;
-    out.push({ text, action: a === "review" || a === "feedback" ? a : "none" });
+    const templateId = String(b?.templateId ?? "");
+    if (a === "template" && /^[0-9a-f-]{36}$/i.test(templateId)) out.push({ text, action: "template", templateId });
+    else out.push({ text, action: a === "review" || a === "feedback" || a === "second" ? a : "none" });
     if (out.length === 3) break;
   }
   return out;

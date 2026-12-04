@@ -5,11 +5,14 @@
 //  - POST quick-reply button taps on custom templates -> saved on the contact, and the button's action:
 //         review   -> replies with the contact's review link
 //         feedback -> replies with the private feedback link and stops further review messages
+//         second   -> sends the second (photo) message now (once; then the review link)
+//         template -> sends the chosen approved template (e.g. a marketing message)
 //         none     -> only saves the answer
 
 import { adminClient } from '../_shared/supabase.ts'
 import { safeEqual } from '../_shared/http.ts'
-import { loadChannels } from '../_shared/send.ts'
+import { deliver, loadChannels, type Messaging } from '../_shared/send.ts'
+import { contactImageUrl } from '../_shared/reviewImage.ts'
 import { functionsUrl } from '../_shared/supabase.ts'
 
 const STOP_WORDS = /^\s*(stop|unsubscribe|cancel|opt\s?out|end|quit)\s*$/i
@@ -39,31 +42,84 @@ interface WaValue {
 
 /** Customer tapped a quick-reply button: payload "lo|<businessId>|<contactId or ->|<action>". */
 async function handleButton(admin: ReturnType<typeof adminClient>, from: string, payload: string, label: string) {
-  const [, businessId, contactId, action] = payload.split('|')
+  const [, businessId, contactId, rawAction] = payload.split('|')
   if (!/^[0-9a-f-]{36}$/i.test(businessId ?? '')) return
-  const { data: biz } = await admin.from('businesses').select('id, name, short_code, public_key, messaging').eq('id', businessId).maybeSingle()
+  const { data: biz } = await admin.from('businesses').select('id, name, short_code, public_key, messaging, scheduling').eq('id', businessId).maybeSingle()
   if (!biz) return
-  const name = ((biz.messaging as { businessName?: string } | null)?.businessName || biz.name) as string
+  const messaging = (biz.messaging ?? {}) as Messaging
+  const name = messaging.businessName || (biz.name as string)
+  const templateId = rawAction?.startsWith('template:') ? rawAction.slice(9) : ''
+  let action = templateId ? 'template' : rawAction
 
-  let firstName = ''
-  let link = ''
   const linkBase = Deno.env.get('LINK_BASE_URL') || `${functionsUrl()}/r`
+  type C = { id: string; first_name: string; gender: string | null; email: string | null; phone: string; token: string; code: string | null; requests_sent: number; status: string }
+  let c: C | null = null
   if (/^[0-9a-f-]{36}$/i.test(contactId ?? '')) {
-    const { data: c } = await admin.from('contacts').select('id, first_name, token, code, phone').eq('id', contactId).eq('business_id', businessId).maybeSingle()
-    if (c && c.phone === from) {
-      firstName = (c.first_name as string) || ''
-      link = biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}`
-      const patch: Record<string, unknown> = { reply_text: label.slice(0, 60), replied_at: new Date().toISOString() }
-      // Unhappy answer: no more review requests to this customer
-      if (action === 'feedback') patch.next_send_at = null
-      await admin.from('contacts').update(patch).eq('id', c.id)
-    }
+    const { data } = await admin
+      .from('contacts')
+      .select('id, first_name, gender, email, phone, token, code, requests_sent, status')
+      .eq('id', contactId)
+      .eq('business_id', businessId)
+      .maybeSingle()
+    if (data && data.phone === from) c = data as C
   }
-  // Test messages (no contact): the business's shared review page
-  if (!link && biz.public_key) link = `${(Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')}/review?b=${biz.public_key}`
-  if (action === 'none' || !link) return
+  const link = c
+    ? biz.short_code && c.code
+      ? `${linkBase}?t=${biz.short_code}-${c.code}`
+      : `${linkBase}?t=${c.token}`
+    : biz.public_key
+      ? `${(Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')}/review?b=${biz.public_key}`
+      : ''
 
-  const hi = firstName ? ` ${firstName}` : ''
+  if (c) {
+    const patch: Record<string, unknown> = { reply_text: label.slice(0, 60), replied_at: new Date().toISOString() }
+    // Unhappy answer: no more review requests to this customer
+    if (action === 'feedback') patch.next_send_at = null
+    await admin.from('contacts').update(patch).eq('id', c.id)
+  }
+  // The second (photo) message can only go once; after that, or for a test, answer with the review link
+  if (action === 'second' && (!c || c.requests_sent >= 2)) action = 'review'
+  if (action === 'none') return
+
+  // Send a template now: the second (photo) message, or a chosen template (e.g. a marketing message)
+  if ((action === 'second' || action === 'template') && c) {
+    let imageUrl: string | undefined
+    if (action === 'second' || (await admin.from('whatsapp_templates').select('kind').eq('id', templateId).maybeSingle()).data?.kind === 'initial_image') {
+      if (messaging.personalizedImage || action === 'template') imageUrl = contactImageUrl(c.token, messaging.imageDataUrl, messaging.useTitle === false ? '' : c.gender)
+    }
+    const result = await deliver({
+      admin,
+      businessId,
+      contactId: c.id,
+      kind: 'follow_up',
+      firstName: c.first_name,
+      gender: c.gender ?? '',
+      email: c.email ?? '',
+      phone: c.phone,
+      businessName: name,
+      messaging,
+      link,
+      imageUrl,
+      only: 'whatsapp',
+      templateId: action === 'template' ? templateId : undefined,
+    })
+    // The second message now counts as sent, so the next scheduled send is the follow-up
+    if (result.ok && action === 'second') {
+      const maxFollowUps = messaging.followUpsEnabled === false ? 0 : Number((biz.scheduling as { followUps?: number } | null)?.followUps ?? 2)
+      const sent = c.requests_sent + 1
+      const open = c.status === 'pending' || c.status === 'sent'
+      const gap = Number(Deno.env.get('FOLLOW_UP_GAP_DAYS') ?? 3)
+      await admin
+        .from('contacts')
+        .update({ requests_sent: sent, last_sent_at: new Date().toISOString(), next_send_at: open && sent <= maxFollowUps ? new Date(Date.now() + gap * 86_400_000).toISOString() : null })
+        .eq('id', c.id)
+    }
+    if (!result.ok) console.error('button template send', result.error)
+    return
+  }
+  if (action === 'template' || !link) return
+
+  const hi = c?.first_name ? ` ${c.first_name}` : ''
   const body =
     action === 'review'
       ? `Thank you${hi}! Please share your review here: ${link}`

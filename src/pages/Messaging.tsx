@@ -10,7 +10,7 @@ import { useToast } from '../components/ui/Toast'
 import { brand } from '../config/brand'
 import { cn, fillTemplate, isEmail, isPhone, timeAgo, toTemplateName } from '../lib/utils'
 import type { WaStandardTemplate, WaTemplate, WaTemplateKind, WaTemplateStatus } from '../types'
-import { ACTION_LABEL, ButtonsEditor, cleanButtons, sameButtons } from '../components/messaging/ButtonsEditor'
+import { ACTION_LABEL, ButtonsEditor, buttonsInvalid, cleanButtons, sameButtons } from '../components/messaging/ButtonsEditor'
 
 const SAMPLE = 'Jessica'
 /** Demo photo shown in the preview until a business uploads its own (public/default-personal.png) */
@@ -767,11 +767,11 @@ export default function Messaging() {
                       {!waMsg.includes('{review_link}') && (
                         <p className="mt-1.5 text-xs text-muted">No review link in this message. That's fine: the second message and the follow-up carry the link.</p>
                       )}
-                      <ButtonsEditor value={waBtns} onChange={setWaBtns} />
+                      <ButtonsEditor value={waBtns} onChange={setWaBtns} templates={waTemplates} />
                       <Button
                         className="mt-4 w-full"
                         disabled={
-                          !waMsg.trim() || !!tokenProblem(waMsg) || !cleanName(waName) || waBtns.some((b) => !b.text.trim()) ||
+                          !waMsg.trim() || !!tokenProblem(waMsg) || !cleanName(waName) || buttonsInvalid(waBtns) ||
                           (waMsg === m.waMessage && cleanName(waName) === (m.waTemplateName ?? '') && waCat === (m.waCategory ?? 'marketing') && sameButtons(waBtns, m.waButtons)) || waBusy
                         }
                         onClick={() => {
@@ -791,11 +791,11 @@ export default function Messaging() {
                       <CounterTextarea value={waSecond} onChange={setWaSecond} rows={5} />
                       <TokenProblem text={waSecond} />
                       {!waSecond.includes('{review_link}') && <p className="mt-1.5 text-xs text-red-600">Add the Review Link so customers can leave a review</p>}
-                      <ButtonsEditor value={waSecondBtns} onChange={setWaSecondBtns} />
+                      <ButtonsEditor value={waSecondBtns} onChange={setWaSecondBtns} templates={waTemplates} />
                       <Button
                         className="mt-4 w-full"
                         disabled={
-                          !waSecond.trim() || !!tokenProblem(waSecond) || !waSecond.includes('{review_link}') || !cleanName(waSecondName) || waSecondBtns.some((b) => !b.text.trim()) ||
+                          !waSecond.trim() || !!tokenProblem(waSecond) || !waSecond.includes('{review_link}') || !cleanName(waSecondName) || buttonsInvalid(waSecondBtns) ||
                           (waSecond === (m.waSecondMessage ?? '') && cleanName(waSecondName) === (m.waSecondTemplateName ?? '') && waSecondCat === (m.waSecondCategory ?? 'marketing') && sameButtons(waSecondBtns, m.waSecondButtons)) || waBusy
                         }
                         onClick={() => {
@@ -814,11 +814,11 @@ export default function Messaging() {
                     <TokenChips onInsert={(t) => setWaFollow((v) => (v + ' ' + t).slice(0, MAX_CHARS))} />
                     <CounterTextarea value={waFollow} onChange={setWaFollow} rows={4} />
                     <TokenProblem text={waFollow} />
-                    <ButtonsEditor value={waFollowBtns} onChange={setWaFollowBtns} />
+                    <ButtonsEditor value={waFollowBtns} onChange={setWaFollowBtns} templates={waTemplates} />
                     <Button
                       className="mt-4 w-full"
                       disabled={
-                        !waFollow.trim() || !!tokenProblem(waFollow) || !waFollow.includes('{review_link}') || !cleanName(waFollowName) || waFollowBtns.some((b) => !b.text.trim()) ||
+                        !waFollow.trim() || !!tokenProblem(waFollow) || !waFollow.includes('{review_link}') || !cleanName(waFollowName) || buttonsInvalid(waFollowBtns) ||
                         (waFollow === m.waFollowUp && cleanName(waFollowName) === (m.waFollowUpTemplateName ?? '') && waFollowCat === (m.waFollowUpCategory ?? 'marketing') && sameButtons(waFollowBtns, m.waFollowUpButtons)) || waBusy
                       }
                       onClick={() => {

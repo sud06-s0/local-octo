@@ -3,7 +3,7 @@
 // Every provider needs PRE-APPROVED templates — see SETUP.md for the exact template text.
 
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
-import { approvedTemplates, defaultFollowUp, type ParamKey } from './waTemplates.ts'
+import { approvedTemplates, defaultFollowUp, templateById, type ParamKey } from './waTemplates.ts'
 import { reviewEmailHtml, sendGmail, sendMsg91Email, type GmailConfig, type Msg91EmailConfig } from './email.ts'
 
 type Kind = 'initial' | 'follow_up' | 'test'
@@ -257,6 +257,8 @@ export interface DeliverInput {
   imageUrl?: string
   /** Test messages: send on this one channel only (the Messaging tab it was sent from), ignoring the on/off switches */
   only?: Channel
+  /** WhatsApp: send this approved template instead of the usual one (a quick-reply button's "send a template") */
+  templateId?: string
 }
 
 /** "Adarsh" + male -> "Adarsh Sir", "Varsha" + female -> "Varsha Ma'am", otherwise just the first name. */
@@ -328,8 +330,9 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
     }
     // WhatsApp custom mode: the agency's approved custom templates (otherwise the standard ones).
     // In Standard mode the agency's "default for all businesses" template (first, second or follow-up) is used when set.
-    const pick =
-      input.messaging.waMode === 'custom'
+    const pick = input.templateId
+      ? await templateById(input.admin, input.templateId)
+      : input.messaging.waMode === 'custom'
         ? (
             await approvedTemplates(input.admin, input.businessId, {
               initial: input.messaging.waTemplateId,
@@ -342,7 +345,7 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
       template = pick.name
       lang = pick.language
       params = pick.params.map((p) => values[p] ?? '')
-      payloads = pick.buttons.map((b) => `lo|${input.businessId}|${input.contactId ?? '-'}|${b.action}`)
+      payloads = pick.buttons.map((b) => `lo|${input.businessId}|${input.contactId ?? '-'}|${b.action === 'template' ? `template:${b.templateId}` : b.action}`)
     }
 
     attempts.push({

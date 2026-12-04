@@ -134,10 +134,12 @@ export async function uploadSamplePhoto(cfg: MetaConfig): Promise<string> {
 
 /** Creates a template. Pass headerHandle (from uploadSamplePhoto) for an Image-header template. */
 /** Quick-reply button on a custom template, and what happens when the customer taps it. */
-export type ButtonAction = 'review' | 'feedback' | 'none'
+export type ButtonAction = 'review' | 'feedback' | 'second' | 'template' | 'none'
 export interface TemplateButton {
   text: string
   action: ButtonAction
+  /** action 'template': the approved template to send */
+  templateId?: string
 }
 
 /** Up to 3 buttons, 1–25 characters, no repeats (WhatsApp's limits for quick replies we use). */
@@ -147,7 +149,9 @@ export function cleanButtons(list: unknown): TemplateButton[] {
     const text = String((b as TemplateButton)?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 25)
     const a = String((b as TemplateButton)?.action ?? 'none')
     if (!text || out.some((x) => x.text.toLowerCase() === text.toLowerCase())) continue
-    out.push({ text, action: a === 'review' || a === 'feedback' ? a : 'none' })
+    const templateId = String((b as TemplateButton)?.templateId ?? '')
+    if (a === 'template' && /^[0-9a-f-]{36}$/i.test(templateId)) out.push({ text, action: 'template', templateId })
+    else out.push({ text, action: a === 'review' || a === 'feedback' || a === 'second' ? a : 'none' })
     if (out.length === 3) break
   }
   return out
@@ -254,5 +258,11 @@ export async function defaultFollowUp(admin: SupabaseClient, kind: TemplateKind 
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle()
+  return data ? { name: data.name, language: data.language, params: (data.params ?? []) as ParamKey[], buttons: cleanButtons(data.buttons) } : null
+}
+
+/** One approved template by id (any business in the shared library). */
+export async function templateById(admin: SupabaseClient, id: string): Promise<ApprovedTemplate | null> {
+  const { data } = await admin.from('whatsapp_templates').select('name, language, params, buttons').eq('id', id).eq('status', 'approved').maybeSingle()
   return data ? { name: data.name, language: data.language, params: (data.params ?? []) as ParamKey[], buttons: cleanButtons(data.buttons) } : null
 }

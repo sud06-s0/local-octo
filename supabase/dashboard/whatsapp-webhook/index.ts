@@ -33,10 +33,125 @@ function safeEqual(a, b) {
   return diff === 0;
 }
 
+// supabase/functions/_shared/waTemplates.ts
+function cleanButtons(list) {
+  const out = [];
+  for (const b of Array.isArray(list) ? list : []) {
+    const text = String(b?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 25);
+    const a = String(b?.action ?? "none");
+    if (!text || out.some((x) => x.text.toLowerCase() === text.toLowerCase())) continue;
+    const templateId = String(b?.templateId ?? "");
+    if (a === "template" && /^[0-9a-f-]{36}$/i.test(templateId)) out.push({ text, action: "template", templateId });
+    else out.push({ text, action: a === "review" || a === "feedback" || a === "second" ? a : "none" });
+    if (out.length === 3) break;
+  }
+  return out;
+}
+async function approvedTemplates(admin, businessId, chosen = {}) {
+  const { data } = await admin.from("whatsapp_templates").select("id, business_id, kind, name, language, params, is_default, buttons").eq("status", "approved").order("created_at", { ascending: false }).limit(500);
+  const rows = data ?? [];
+  const as = (r) => ({ name: r.name, language: r.language, params: r.params ?? [], buttons: cleanButtons(r.buttons) });
+  const out = {};
+  const pickedInitial = chosen.initial ? rows.find((r) => r.id === chosen.initial && r.kind === "initial") : void 0;
+  const pickedFollow = chosen.followup ? rows.find((r) => r.id === chosen.followup && r.kind === "followup") : void 0;
+  const own = rows.filter((r) => r.business_id === businessId);
+  const initial = pickedInitial ?? rows.find((r) => r.kind === "initial" && r.is_default) ?? own.find((r) => r.kind === "initial");
+  if (initial) out.initial = as(initial);
+  const pickedSecond = chosen.second ? rows.find((r) => r.id === chosen.second && r.kind === "initial_image") : void 0;
+  const second = pickedSecond ?? rows.find((r) => r.kind === "initial_image" && r.is_default) ?? own.find((r) => r.kind === "initial_image");
+  if (second) out.initial_image = as(second);
+  const defaultFollow = rows.find((r) => r.kind === "followup" && r.is_default);
+  const follow = pickedFollow ?? defaultFollow ?? own.find((r) => r.kind === "followup");
+  if (follow) out.followup = as(follow);
+  return out;
+}
+async function defaultFollowUp(admin, kind = "followup") {
+  const { data } = await admin.from("whatsapp_templates").select("name, language, params, buttons").eq("kind", kind).eq("status", "approved").eq("is_default", true).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  return data ? { name: data.name, language: data.language, params: data.params ?? [], buttons: cleanButtons(data.buttons) } : null;
+}
+async function templateById(admin, id) {
+  const { data } = await admin.from("whatsapp_templates").select("name, language, params, buttons").eq("id", id).eq("status", "approved").maybeSingle();
+  return data ? { name: data.name, language: data.language, params: data.params ?? [], buttons: cleanButtons(data.buttons) } : null;
+}
+
 // supabase/functions/_shared/email.ts
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
+var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function reviewEmailHtml(opts) {
+  const { businessName, message, link, imageUrl } = opts;
+  const linkHtml = `<a href="${esc(link)}" style="color:#7c3aed;font-weight:600">Leave a review</a>`;
+  const body = message.split(link).map((part) => esc(part).replace(/\n/g, "<br>")).join(linkHtml);
+  return `<!DOCTYPE html><html><body style="margin:0;background:#f6f5fa;font-family:Arial,Helvetica,sans-serif;color:#1f1b2e">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f5fa;padding:24px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:16px;overflow:hidden">
+${imageUrl ? `<tr><td><img src="${esc(imageUrl)}" alt="" width="520" style="display:block;width:100%;height:auto;border:0"></td></tr>` : ""}
+<tr><td style="padding:28px 28px 8px;font-size:16px;line-height:1.6">${body}</td></tr>
+<tr><td align="center" style="padding:16px 28px 32px">
+<a href="${esc(link)}" style="display:inline-block;background:#7c3aed;color:#ffffff;text-decoration:none;font-weight:700;font-size:16px;padding:14px 32px;border-radius:10px">Leave a review</a>
+</td></tr>
+<tr><td style="padding:0 28px 24px;font-size:12px;color:#8a8597;text-align:center">${esc(businessName)}</td></tr>
+</table></td></tr></table></body></html>`;
+}
+async function sendGmail(cfg, msg) {
+  const client = new SMTPClient({
+    connection: { hostname: "smtp.gmail.com", port: 465, tls: true, auth: { username: cfg.user, password: cfg.pass } }
+  });
+  try {
+    const name = msg.fromName.replace(/["\r\n]/g, "").trim() || "Reviews";
+    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html });
+    return { ok: true, id: "" };
+  } catch (e) {
+    return { ok: false, error: `Gmail: ${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    try {
+      await client.close();
+    } catch {
+    }
+  }
+}
+async function sendMsg91Email(cfg, msg) {
+  try {
+    const res = await fetch("https://control.msg91.com/api/v5/email/send", {
+      method: "POST",
+      headers: { authkey: cfg.authKey, accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({
+        recipients: [
+          {
+            to: [{ name: msg.toName || msg.to, email: msg.to }],
+            // The MSG91 subject is "Hi {{name}}, {{subject}}" (MSG91 needs some fixed text in the subject),
+            // so the subject continues the sentence: "Hi Ravi, how was your visit to …?"
+            variables: {
+              subject: msg.subject.charAt(0).toLowerCase() + msg.subject.slice(1),
+              name: msg.toName.trim() || "there",
+              message: msg.text,
+              link: msg.link,
+              business: msg.fromName
+            }
+          }
+        ],
+        from: { name: msg.fromName.replace(/["\r\n]/g, "").trim() || "Reviews", email: cfg.from },
+        domain: cfg.domain,
+        template_id: cfg.template
+      }),
+      signal: AbortSignal.timeout(2e4)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body?.hasError || body?.status === "fail") {
+      const err = body?.errors ? JSON.stringify(body.errors) : body?.message ?? `HTTP ${res.status}`;
+      return { ok: false, error: `MSG91 email: ${err}` };
+    }
+    return { ok: true, id: String(body?.data?.unique_id ?? body?.data?.thread_id ?? "") };
+  } catch (e) {
+    return { ok: false, error: `MSG91 email: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
 
 // supabase/functions/_shared/send.ts
+function enabledChannels(m) {
+  const c = m.channels;
+  if (!c) return { whatsapp: true, sms: false, email: false };
+  return { whatsapp: c.whatsapp === true, sms: c.sms === true, email: c.email === true };
+}
 var env = (k) => Deno.env.get(k) ?? "";
 async function loadChannels(admin, businessId) {
   const { data: row } = await admin.from("business_channels").select("*").eq("business_id", businessId).maybeSingle();
@@ -62,6 +177,239 @@ async function loadChannels(admin, businessId) {
     email: msgKey && env("MSG91_EMAIL_DOMAIN") && env("MSG91_EMAIL_FROM") && env("MSG91_EMAIL_TEMPLATE") ? { kind: "msg91", authKey: msgKey, domain: env("MSG91_EMAIL_DOMAIN"), from: env("MSG91_EMAIL_FROM"), template: env("MSG91_EMAIL_TEMPLATE") } : gmailUser && gmailPass ? { user: gmailUser, pass: gmailPass, from: env("GMAIL_FROM") || void 0 } : null
   };
 }
+function fill(template, vars) {
+  return template.replace(/\{(\w+)\}/g, (m, k) => vars[k] ?? m);
+}
+function emailSubject(kind, m, firstName, businessName) {
+  const custom = m.mode === "custom" ? (kind === "follow_up" ? m.emailFollowUpSubject : m.emailSubject)?.trim() : "";
+  if (custom) return fill(custom, { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? "", reception_name: m.receptionName || m.ownerFirstName || businessName });
+  return kind === "follow_up" ? `A quick reminder from ${businessName}` : `How was your visit to ${businessName}?`;
+}
+function buildText(kind, m, firstName, businessName, link) {
+  const vars = { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? "", reception_name: m.receptionName || m.ownerFirstName || businessName, review_link: link };
+  if (m.mode === "custom") {
+    return fill(kind === "follow_up" ? m.customFollowUp || m.customMessage || "" : m.customMessage || "", vars);
+  }
+  return kind === "follow_up" ? `Hey ${firstName}, just wanted to quickly follow up. We'd really appreciate your feedback! ${link}` : `Hey ${firstName}, we hope you enjoyed your experience with ${businessName}! Would you mind taking a moment to leave a review? Here's the link: ${link}`;
+}
+async function readJson(res) {
+  try {
+    return await res.json();
+  } catch {
+    return {};
+  }
+}
+async function sendWhatsApp(ch, to, template, params, headerImage, lang, buttonPayloads = []) {
+  const components = [];
+  if (headerImage) components.push({ type: "header", parameters: [{ type: "image", image: { link: headerImage } }] });
+  components.push({ type: "body", parameters: params.map((text) => ({ type: "text", text })) });
+  buttonPayloads.forEach(
+    (payload, i) => components.push({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload }] })
+  );
+  const res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${ch.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "template",
+      template: {
+        name: template,
+        language: { code: lang || ch.lang },
+        components
+      }
+    })
+  });
+  const body = await readJson(res);
+  const id = body.messages?.[0]?.id;
+  if (!res.ok || !id) {
+    const err = body.error;
+    return { ok: false, error: err?.message ?? `WhatsApp HTTP ${res.status}` };
+  }
+  return { ok: true, id };
+}
+function smsVars(firstName, businessName, link) {
+  const cut = (v) => Array.from(v).slice(0, 30).join("");
+  let code = "";
+  try {
+    const u = new URL(link);
+    code = u.searchParams.get("t") || u.searchParams.get("b") || "";
+  } catch {
+  }
+  const room = code.includes("-") ? 0 : 30 - code.length - 1;
+  const slug = room >= 3 ? businessName.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, room) : "";
+  return {
+    name: cut(firstName),
+    business: cut(businessName),
+    token: cut(slug && code ? `${slug}-${code}` : code)
+  };
+}
+function smsWindowOpen(now = /* @__PURE__ */ new Date()) {
+  const ist = new Date(now.getTime() + 330 * 6e4);
+  const mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  return mins >= 10 * 60 && mins < 21 * 60;
+}
+async function sendSms(ch, to, templateId, vars) {
+  const res = await fetch("https://control.msg91.com/api/v5/flow", {
+    method: "POST",
+    headers: { authkey: ch.authKey, accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({
+      template_id: templateId,
+      realTimeResponse: "1",
+      recipients: [{ mobiles: to.replace(/\D/g, ""), ...vars }]
+      // country code, no '+'
+    })
+  });
+  const raw = await res.text();
+  let body = {};
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    body = { message: raw };
+  }
+  if (!res.ok || body.type === "error" || body.status === "fail" || body.status === "failed") {
+    return { ok: false, error: `MSG91: ${typeof body.message === "string" ? body.message : raw.slice(0, 300)}` };
+  }
+  return { ok: true, id: String(body.message ?? body.request_id ?? "") };
+}
+function withTitle(firstName, gender) {
+  if (gender === "male") return `${firstName} Sir`;
+  if (gender === "female") return `${firstName} Ma'am`;
+  return firstName;
+}
+var MONTHLY_LIMIT_PER_CHANNEL = 100;
+async function deliver(input) {
+  const ch = await loadChannels(input.admin, input.businessId);
+  const isFollow = input.kind === "follow_up";
+  const text = buildText(input.kind, input.messaging, input.firstName, input.businessName, input.link);
+  const on = input.only ? { whatsapp: input.only === "whatsapp", sms: input.only === "sms", email: input.only === "email" } : enabledChannels(input.messaging);
+  const full = [];
+  if (input.kind !== "test") {
+    for (const c of ["whatsapp", "sms", "email"]) {
+      if (!on[c]) continue;
+      const { data: used } = await input.admin.rpc("channel_requests_this_month", { p_business: input.businessId, p_channel: c });
+      if (Number(used ?? 0) >= MONTHLY_LIMIT_PER_CHANNEL) {
+        on[c] = false;
+        full.push(c);
+      }
+    }
+  }
+  const attempts = [];
+  if (input.phone && on.whatsapp && ch.whatsapp) {
+    const wa = ch.whatsapp;
+    const photo = input.imageUrl;
+    let template = photo ? wa.initialImage : isFollow ? wa.followUp : wa.initial;
+    const waName = input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender);
+    let params = [waName, input.businessName, input.link];
+    const header = photo;
+    let lang;
+    let payloads = [];
+    const values = {
+      first_name: waName,
+      review_link: input.link,
+      business_name: input.businessName,
+      owner_name: input.messaging.ownerFirstName || input.businessName,
+      reception_name: input.messaging.receptionName || input.messaging.ownerFirstName || input.businessName
+    };
+    const pick = input.templateId ? await templateById(input.admin, input.templateId) : input.messaging.waMode === "custom" ? (await approvedTemplates(input.admin, input.businessId, {
+      initial: input.messaging.waTemplateId,
+      second: input.messaging.waSecondTemplateId,
+      followup: input.messaging.waFollowUpTemplateId
+    }))[photo ? "initial_image" : isFollow ? "followup" : "initial"] : await defaultFollowUp(input.admin, photo ? "initial_image" : isFollow ? "followup" : "initial");
+    if (pick) {
+      template = pick.name;
+      lang = pick.language;
+      params = pick.params.map((p) => values[p] ?? "");
+      payloads = pick.buttons.map((b) => `lo|${input.businessId}|${input.contactId ?? "-"}|${b.action === "template" ? `template:${b.templateId}` : b.action}`);
+    }
+    attempts.push({
+      channel: "whatsapp",
+      recipient: input.phone,
+      run: () => sendWhatsApp(wa, input.phone, template, params, header, lang, payloads)
+    });
+  }
+  if (input.phone && on.sms && ch.sms) {
+    const sms = ch.sms;
+    attempts.push({
+      channel: "sms",
+      recipient: input.phone,
+      run: async () => input.messaging.smsTiming !== "now" && !smsWindowOpen() ? { ok: false, error: "SMS not sent: promotional SMS only go out 10 AM\u20139 PM" } : await sendSms(sms, input.phone, isFollow ? sms.followUp : sms.initial, smsVars(input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender), input.businessName, input.link))
+    });
+  }
+  if (input.email && on.email && ch.email) {
+    const em = ch.email;
+    attempts.push({
+      channel: "email",
+      recipient: input.email,
+      run: () => {
+        const subject = emailSubject(input.kind, input.messaging, input.firstName, input.businessName);
+        return "kind" in em ? sendMsg91Email(em, { to: input.email, toName: input.firstName, fromName: input.businessName, subject, text, link: input.link }) : sendGmail(em, {
+          to: input.email,
+          fromName: input.businessName,
+          subject,
+          text,
+          // Emails never carry the photo (WhatsApp only)
+          html: reviewEmailHtml({ businessName: input.businessName, message: text, link: input.link })
+        });
+      }
+    });
+  }
+  if (attempts.length === 0 && full.length) {
+    const label = full.map((c) => c === "whatsapp" ? "WhatsApp" : c === "sms" ? "SMS" : "Email").join(", ");
+    return { ok: false, limitReached: true, error: `Monthly limit reached for ${label} (${MONTHLY_LIMIT_PER_CHANNEL} each)` };
+  }
+  if (attempts.length === 0) {
+    const missing = [
+      on.whatsapp && input.phone && !ch.whatsapp && "WhatsApp",
+      on.sms && input.phone && !ch.sms && "SMS",
+      on.email && input.email && !ch.email && "Email"
+    ].filter(Boolean);
+    if (input.only === "email" && !input.email) return { ok: false, noChannel: true, error: "Enter an email address to test email" };
+    if (input.only && input.only !== "email" && !input.phone) return { ok: false, noChannel: true, error: "Enter a phone number to test WhatsApp or SMS" };
+    return {
+      ok: false,
+      noChannel: true,
+      error: missing.length ? `${missing.join(", ")} not connected yet` : "No channel turned on for this contact (Messaging page: WhatsApp / SMS / Email)"
+    };
+  }
+  let lastError = "";
+  const sentOn = [];
+  for (const a of attempts) {
+    let result;
+    try {
+      result = await a.run();
+    } catch (e) {
+      result = { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    await input.admin.from("messages").insert({
+      business_id: input.businessId,
+      contact_id: input.contactId,
+      channel: a.channel,
+      kind: input.kind,
+      status: result.ok ? "sent" : "failed",
+      recipient: a.recipient,
+      provider_message_id: result.id || null,
+      error: result.error ?? null,
+      sent_at: result.ok ? (/* @__PURE__ */ new Date()).toISOString() : null
+    });
+    if (result.ok) sentOn.push(a.channel);
+    else lastError = `${a.channel === "whatsapp" ? "WhatsApp" : a.channel === "sms" ? "SMS" : "Email"}: ${result.error ?? "Unknown error"}`;
+  }
+  if (sentOn.length) return { ok: true, channel: sentOn[0], channels: sentOn, error: lastError || void 0 };
+  return { ok: false, error: lastError };
+}
+
+// supabase/functions/_shared/reviewImage.ts
+var RENDER_VERSION = "2";
+function photoVersion(photoUrl) {
+  let h = 2166136261;
+  for (const c of `${RENDER_VERSION}|${photoUrl ?? ""}`) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return (h >>> 0).toString(36);
+}
+function contactImageUrl(token, photoUrl, gender) {
+  return `${functionsUrl()}/review-image?t=${token}&v=${photoVersion(`${photoUrl ?? ""}|${gender ?? ""}`)}`;
+}
 
 // supabase/functions/whatsapp-webhook/index.ts
 var STOP_WORDS = /^\s*(stop|unsubscribe|cancel|opt\s?out|end|quit)\s*$/i;
@@ -77,27 +425,61 @@ async function validSignature(raw, header) {
   return safeEqual(hex, header.slice(7));
 }
 async function handleButton(admin, from, payload, label) {
-  const [, businessId, contactId, action] = payload.split("|");
+  const [, businessId, contactId, rawAction] = payload.split("|");
   if (!/^[0-9a-f-]{36}$/i.test(businessId ?? "")) return;
-  const { data: biz } = await admin.from("businesses").select("id, name, short_code, public_key, messaging").eq("id", businessId).maybeSingle();
+  const { data: biz } = await admin.from("businesses").select("id, name, short_code, public_key, messaging, scheduling").eq("id", businessId).maybeSingle();
   if (!biz) return;
-  const name = biz.messaging?.businessName || biz.name;
-  let firstName = "";
-  let link = "";
+  const messaging = biz.messaging ?? {};
+  const name = messaging.businessName || biz.name;
+  const templateId = rawAction?.startsWith("template:") ? rawAction.slice(9) : "";
+  let action = templateId ? "template" : rawAction;
   const linkBase = Deno.env.get("LINK_BASE_URL") || `${functionsUrl()}/r`;
+  let c = null;
   if (/^[0-9a-f-]{36}$/i.test(contactId ?? "")) {
-    const { data: c } = await admin.from("contacts").select("id, first_name, token, code, phone").eq("id", contactId).eq("business_id", businessId).maybeSingle();
-    if (c && c.phone === from) {
-      firstName = c.first_name || "";
-      link = biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}`;
-      const patch = { reply_text: label.slice(0, 60), replied_at: (/* @__PURE__ */ new Date()).toISOString() };
-      if (action === "feedback") patch.next_send_at = null;
-      await admin.from("contacts").update(patch).eq("id", c.id);
-    }
+    const { data } = await admin.from("contacts").select("id, first_name, gender, email, phone, token, code, requests_sent, status").eq("id", contactId).eq("business_id", businessId).maybeSingle();
+    if (data && data.phone === from) c = data;
   }
-  if (!link && biz.public_key) link = `${(Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "")}/review?b=${biz.public_key}`;
-  if (action === "none" || !link) return;
-  const hi = firstName ? ` ${firstName}` : "";
+  const link = c ? biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}` : biz.public_key ? `${(Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "")}/review?b=${biz.public_key}` : "";
+  if (c) {
+    const patch = { reply_text: label.slice(0, 60), replied_at: (/* @__PURE__ */ new Date()).toISOString() };
+    if (action === "feedback") patch.next_send_at = null;
+    await admin.from("contacts").update(patch).eq("id", c.id);
+  }
+  if (action === "second" && (!c || c.requests_sent >= 2)) action = "review";
+  if (action === "none") return;
+  if ((action === "second" || action === "template") && c) {
+    let imageUrl;
+    if (action === "second" || (await admin.from("whatsapp_templates").select("kind").eq("id", templateId).maybeSingle()).data?.kind === "initial_image") {
+      if (messaging.personalizedImage || action === "template") imageUrl = contactImageUrl(c.token, messaging.imageDataUrl, messaging.useTitle === false ? "" : c.gender);
+    }
+    const result = await deliver({
+      admin,
+      businessId,
+      contactId: c.id,
+      kind: "follow_up",
+      firstName: c.first_name,
+      gender: c.gender ?? "",
+      email: c.email ?? "",
+      phone: c.phone,
+      businessName: name,
+      messaging,
+      link,
+      imageUrl,
+      only: "whatsapp",
+      templateId: action === "template" ? templateId : void 0
+    });
+    if (result.ok && action === "second") {
+      const maxFollowUps = messaging.followUpsEnabled === false ? 0 : Number(biz.scheduling?.followUps ?? 2);
+      const sent = c.requests_sent + 1;
+      const open = c.status === "pending" || c.status === "sent";
+      const gap = Number(Deno.env.get("FOLLOW_UP_GAP_DAYS") ?? 3);
+      await admin.from("contacts").update({ requests_sent: sent, last_sent_at: (/* @__PURE__ */ new Date()).toISOString(), next_send_at: open && sent <= maxFollowUps ? new Date(Date.now() + gap * 864e5).toISOString() : null }).eq("id", c.id);
+    }
+    if (!result.ok) console.error("button template send", result.error);
+    return;
+  }
+  if (action === "template" || !link) return;
+  const hi = c?.first_name ? ` ${c.first_name}` : "";
   const body = action === "review" ? `Thank you${hi}! Please share your review here: ${link}` : `Thank you for telling us${hi}. Please let us know what went wrong here. It goes only to the ${name} team: ${link}`;
   const ch = (await loadChannels(admin, businessId)).whatsapp;
   if (!ch) return;

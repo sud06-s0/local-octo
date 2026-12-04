@@ -32,7 +32,9 @@ function cleanButtons(list) {
     const text = String(b?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 25);
     const a = String(b?.action ?? "none");
     if (!text || out.some((x) => x.text.toLowerCase() === text.toLowerCase())) continue;
-    out.push({ text, action: a === "review" || a === "feedback" ? a : "none" });
+    const templateId = String(b?.templateId ?? "");
+    if (a === "template" && /^[0-9a-f-]{36}$/i.test(templateId)) out.push({ text, action: "template", templateId });
+    else out.push({ text, action: a === "review" || a === "feedback" || a === "second" ? a : "none" });
     if (out.length === 3) break;
   }
   return out;
@@ -57,6 +59,10 @@ async function approvedTemplates(admin, businessId, chosen = {}) {
 }
 async function defaultFollowUp(admin, kind = "followup") {
   const { data } = await admin.from("whatsapp_templates").select("name, language, params, buttons").eq("kind", kind).eq("status", "approved").eq("is_default", true).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  return data ? { name: data.name, language: data.language, params: data.params ?? [], buttons: cleanButtons(data.buttons) } : null;
+}
+async function templateById(admin, id) {
+  const { data } = await admin.from("whatsapp_templates").select("name, language, params, buttons").eq("id", id).eq("status", "approved").maybeSingle();
   return data ? { name: data.name, language: data.language, params: data.params ?? [], buttons: cleanButtons(data.buttons) } : null;
 }
 
@@ -298,7 +304,7 @@ async function deliver(input) {
       owner_name: input.messaging.ownerFirstName || input.businessName,
       reception_name: input.messaging.receptionName || input.messaging.ownerFirstName || input.businessName
     };
-    const pick = input.messaging.waMode === "custom" ? (await approvedTemplates(input.admin, input.businessId, {
+    const pick = input.templateId ? await templateById(input.admin, input.templateId) : input.messaging.waMode === "custom" ? (await approvedTemplates(input.admin, input.businessId, {
       initial: input.messaging.waTemplateId,
       second: input.messaging.waSecondTemplateId,
       followup: input.messaging.waFollowUpTemplateId
@@ -307,7 +313,7 @@ async function deliver(input) {
       template = pick.name;
       lang = pick.language;
       params = pick.params.map((p) => values[p] ?? "");
-      payloads = pick.buttons.map((b) => `lo|${input.businessId}|${input.contactId ?? "-"}|${b.action}`);
+      payloads = pick.buttons.map((b) => `lo|${input.businessId}|${input.contactId ?? "-"}|${b.action === "template" ? `template:${b.templateId}` : b.action}`);
     }
     attempts.push({
       channel: "whatsapp",
