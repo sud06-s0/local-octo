@@ -487,7 +487,9 @@ Deno.serve(async (req) => {
     only
   };
   let result = await deliver(common);
-  if (result.ok && imageUrl && only === "whatsapp") {
+  const first = only === "whatsapp" ? messaging.waMode === "custom" ? (await approvedTemplates(admin, businessId, { initial: messaging.waTemplateId, second: messaging.waSecondTemplateId, followup: messaging.waFollowUpTemplateId })).initial : await defaultFollowUp(admin, "initial") : null;
+  const waitForTap = !!first?.buttons.some((b2) => b2.action === "second");
+  if (result.ok && imageUrl && only === "whatsapp" && !waitForTap) {
     const second = await deliver({ ...common, imageUrl });
     if (!second.ok) result = { ...result, error: `Second message (photo): ${second.error ?? "failed"}` };
   }
