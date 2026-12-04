@@ -60,7 +60,7 @@ function preflight(req) {
 
 // supabase/functions/_shared/waTemplates.ts
 var env = (k) => Deno.env.get(k) ?? "";
-var EXAMPLES = { first_name: "Priya", review_link: "https://g.page/r/example/review", business_name: "Sharma Dental Clinic", owner_name: "Rahul" };
+var EXAMPLES = { first_name: "Priya", review_link: "https://g.page/r/example/review", business_name: "Sharma Dental Clinic", owner_name: "Rahul", reception_name: "Anita" };
 var SAMPLE_PHOTO_URL = () => env("DEFAULT_REVIEW_IMAGE_URL") || "https://review.localocto.com/default-personal.jpg";
 var STANDARD_TEMPLATES = [
   { kind: "initial", col: "whatsapp_template_initial", key: "WHATSAPP_TEMPLATE_INITIAL", def: "review_request", body: "Hi {{1}}, thanks for choosing {{2}}! Would you mind taking a moment to leave us a Google review? {{3}} Thank you!" },
@@ -80,7 +80,7 @@ async function metaConfig(admin, businessId) {
 function buildTemplateBody(source, _vars) {
   let text = source.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   const params = [];
-  text = text.replace(/\{(first_name|review_link|business_name|owner_name)\}/g, (_m, key) => {
+  text = text.replace(/\{(first_name|review_link|business_name|owner_name|reception_name)\}/g, (_m, key) => {
     params.push(key);
     return `{{${params.length}}}`;
   });

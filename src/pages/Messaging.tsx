@@ -19,6 +19,7 @@ const TOKENS: Array<{ label: string; token: string; required?: boolean }> = [
   { label: 'First Name', token: '{first_name}' },
   { label: 'Review Link', token: '{review_link}', required: true },
   { label: 'Owner Name', token: '{owner_name}' },
+  { label: 'Reception Name', token: '{reception_name}' },
   { label: 'Business Name', token: '{business_name}' },
 ]
 
@@ -481,6 +482,7 @@ export default function Messaging() {
   const m = state.settings.messaging
   const fileRef = useRef<HTMLInputElement>(null)
   const [owner, setOwner] = useState(m.ownerFirstName)
+  const [reception, setReception] = useState(m.receptionName ?? '')
   const [biz, setBiz] = useState(m.businessName)
   const [custom, setCustom] = useState(m.customMessage)
   const [customFollow, setCustomFollow] = useState(m.customFollowUp)
@@ -536,7 +538,7 @@ export default function Messaging() {
 
   // Preview shows the Owner First Name once it's filled in, so the owner sees the message as a customer would
   const sample = (m.ownerFirstName ?? '').trim() || SAMPLE
-  const vars = { first_name: sample, business_name: m.businessName, owner_name: m.ownerFirstName }
+  const vars = { first_name: sample, business_name: m.businessName, owner_name: m.ownerFirstName, reception_name: m.receptionName || m.ownerFirstName || m.businessName }
   // WhatsApp: standard templates or the agency's custom template; SMS / email: smart or custom message
   const smartFirst = `Hey ${sample}, we hope you enjoyed your experience with ${m.businessName}! Would you mind taking a moment to leave a review? Here's the link: {review_link}`
   const smartFollow = `Hey ${sample}, just wanted to quickly follow up. We'd really appreciate your feedback! {review_link}`
@@ -885,12 +887,17 @@ export default function Messaging() {
                 <Label htmlFor="biz">Business Name <span className="font-mono text-brand-800">{"{{2}}"}</span></Label>
                 <Input id="biz" value={biz} onChange={(e) => setBiz(e.target.value)} />
               </div>
+              <div>
+                <Label htmlFor="reception">Reception / front desk name</Label>
+                <Input id="reception" value={reception} placeholder="e.g. Anita" onChange={(e) => setReception(e.target.value)} />
+                <p className="mt-1 text-xs text-muted">Used where a message has Reception Name. If empty, the owner name is used.</p>
+              </div>
               <Button
                 variant="soft"
                 className="w-full"
-                disabled={!owner.trim() || !biz.trim() || (owner === m.ownerFirstName && biz === m.businessName)}
+                disabled={!owner.trim() || !biz.trim() || (owner === m.ownerFirstName && biz === m.businessName && reception.trim() === (m.receptionName ?? ''))}
                 onClick={() => {
-                  updateSettings('messaging', { ownerFirstName: owner.trim(), businessName: biz.trim() })
+                  updateSettings('messaging', { ownerFirstName: owner.trim(), businessName: biz.trim(), receptionName: reception.trim() })
                   toast('Message details updated')
                 }}
               >

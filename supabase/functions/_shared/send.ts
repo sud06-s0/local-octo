@@ -12,6 +12,8 @@ type Channel = 'whatsapp' | 'sms' | 'email'
 export interface Messaging {
   mode?: 'smart' | 'custom'
   ownerFirstName?: string
+  /** Front desk / reception person's name for {reception_name} */
+  receptionName?: string
   personalizedImage?: boolean
   useTitle?: boolean
   imageDataUrl?: string | null
@@ -112,13 +114,13 @@ function fill(template: string, vars: Record<string, string>): string {
 /** Email subject: the custom template's subject when Custom is on and one is written, else the default. */
 export function emailSubject(kind: Kind, m: Messaging, firstName: string, businessName: string): string {
   const custom = m.mode === 'custom' ? (kind === 'follow_up' ? m.emailFollowUpSubject : m.emailSubject)?.trim() : ''
-  if (custom) return fill(custom, { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? '' })
+  if (custom) return fill(custom, { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? '', reception_name: m.receptionName || m.ownerFirstName || businessName })
   return kind === 'follow_up' ? `A quick reminder from ${businessName}` : `How was your visit to ${businessName}?`
 }
 
 /** Full text used for email (WhatsApp/SMS text is fixed by their approved templates). */
 export function buildText(kind: Kind, m: Messaging, firstName: string, businessName: string, link: string): string {
-  const vars = { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? '', review_link: link }
+  const vars = { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? '', reception_name: m.receptionName || m.ownerFirstName || businessName, review_link: link }
   if (m.mode === 'custom') {
     return fill(kind === 'follow_up' ? m.customFollowUp || m.customMessage || '' : m.customMessage || '', vars)
   }
@@ -316,6 +318,7 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
       review_link: input.link,
       business_name: input.businessName,
       owner_name: input.messaging.ownerFirstName || input.businessName,
+      reception_name: input.messaging.receptionName || input.messaging.ownerFirstName || input.businessName,
     }
     // WhatsApp custom mode: the agency's approved custom templates (otherwise the standard ones).
     // Follow-ups also use the agency's "default for all businesses" follow-up in Standard mode.

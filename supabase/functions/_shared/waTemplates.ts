@@ -6,10 +6,10 @@
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
 export type TemplateKind = 'initial' | 'initial_image' | 'followup' | 'followup_image'
-export type ParamKey = 'first_name' | 'review_link' | 'business_name' | 'owner_name'
+export type ParamKey = 'first_name' | 'review_link' | 'business_name' | 'owner_name' | 'reception_name'
 
 const env = (k: string) => Deno.env.get(k) ?? ''
-const EXAMPLES: Record<ParamKey, string> = { first_name: 'Priya', review_link: 'https://g.page/r/example/review', business_name: 'Sharma Dental Clinic', owner_name: 'Rahul' }
+const EXAMPLES: Record<ParamKey, string> = { first_name: 'Priya', review_link: 'https://g.page/r/example/review', business_name: 'Sharma Dental Clinic', owner_name: 'Rahul', reception_name: 'Anita' }
 const SAMPLE_PHOTO_URL = () => env('DEFAULT_REVIEW_IMAGE_URL') || 'https://review.localocto.com/default-personal.jpg'
 
 /** The 4 standard templates: {{1}} first name, {{2}} business name, {{3}} review link (same order as send.ts). */
@@ -38,7 +38,7 @@ export async function metaConfig(admin: SupabaseClient, businessId: string): Pro
 }
 
 /**
- * {first_name}, {review_link}, {business_name} and {owner_name} become {{1}}, {{2}}… (in order of appearance),
+ * {first_name}, {review_link}, {business_name}, {owner_name} and {reception_name} become {{1}}, {{2}}… (in order of appearance),
  * so one template works for every business (each fills in its own name when sending).
  * Meta rejects bodies that start or end with a variable, so a short greeting / sign-off is added when needed.
  */
@@ -49,7 +49,7 @@ export function buildTemplateBody(source: string, _vars?: { businessName: string
     .trim()
 
   const params: ParamKey[] = []
-  text = text.replace(/\{(first_name|review_link|business_name|owner_name)\}/g, (_m, key: ParamKey) => {
+  text = text.replace(/\{(first_name|review_link|business_name|owner_name|reception_name)\}/g, (_m, key: ParamKey) => {
     params.push(key)
     return `{{${params.length}}}`
   })

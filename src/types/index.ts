@@ -137,6 +137,8 @@ export interface Settings {
   messaging: {
     mode: 'smart' | 'custom'
     ownerFirstName: string
+    /** Front desk / reception person's name, used by {reception_name} */
+    receptionName?: string
     businessName: string
     personalizedImage: boolean
     /** add Sir / Ma'am after the first name (by contact gender) on WhatsApp and the image; default on */
