@@ -9,7 +9,7 @@ import { useAuth } from '../store/AuthProvider'
 import { useToast } from '../components/ui/Toast'
 import { brand } from '../config/brand'
 import { cn, fillTemplate, isEmail, isPhone, timeAgo, toTemplateName } from '../lib/utils'
-import type { WaStandardTemplate, WaTemplate, WaTemplateKind, WaTemplateStatus } from '../types'
+import type { Settings, WaButton, WaStandardTemplate, WaTemplate, WaTemplateKind, WaTemplateStatus } from '../types'
 import { ACTION_LABEL, ButtonsEditor, buttonsInvalid, cleanButtons, sameButtons } from '../components/messaging/ButtonsEditor'
 
 const SAMPLE = 'Jessica'
@@ -282,14 +282,7 @@ function WhatsAppApproval({
   const anyOpen = list.some((t) => ['pending', 'not_created', 'paused'].includes(t.status))
   const anyBad = list.some((t) => ['rejected', 'failed', 'disabled'].includes(t.status))
   // Which one this business sends with: the one it picked, else its own latest approved
-  const inUse = (kind: WaTemplateKind) => {
-    const picked = kind === 'initial' ? m.waTemplateId : kind === 'initial_image' ? m.waSecondTemplateId : m.waFollowUpTemplateId
-    if (picked && templates.some((t) => t.id === picked && t.status === 'approved')) return picked
-    // then the agency's default for all businesses
-    const def = templates.find((t) => t.kind === kind && t.status === 'approved' && t.isDefault)
-    if (def) return def.id
-    return templates.find((t) => t.kind === kind && t.status === 'approved' && t.businessId === activeBusinessId)?.id ?? null
-  }
+  const inUse = (kind: WaTemplateKind) => templateInUse(templates, m, activeBusinessId, kind)?.id ?? null
   const toggleDefault = async (t: WaTemplate) => {
     try {
       await setDefaultTemplate(t.id)
@@ -441,6 +434,21 @@ function Rendered({ text }: { text: string }) {
 
 type Channel = 'whatsapp' | 'sms' | 'email'
 
+/**
+ * The approved template a business actually sends for one message: its own pick → the agency's default for all
+ * businesses → its own latest approved. In Standard mode only the default applies. null = the standard message.
+ */
+function templateInUse(templates: WaTemplate[], m: Settings['messaging'], businessId: string | null, kind: WaTemplateKind): WaTemplate | null {
+  const ok = templates.filter((t) => t.kind === kind && t.status === 'approved')
+  const def = ok.find((t) => t.isDefault)
+  if (m.waMode !== 'custom') return def ?? null
+  const picked = kind === 'initial' ? m.waTemplateId : kind === 'initial_image' ? m.waSecondTemplateId : m.waFollowUpTemplateId
+  return ok.find((t) => t.id === picked) ?? def ?? ok.find((t) => t.businessId === businessId) ?? null
+}
+
+/** Template body with {{1}}, {{2}}… turned back into {first_name}, {review_link}… for the preview. */
+const templateText = (t: WaTemplate) => t.body.replace(/\{\{(\d+)\}\}/g, (all, n: string) => (t.params?.[Number(n) - 1] ? `{${t.params[Number(n) - 1]}}` : all))
+
 /** Message preview for the selected channel. */
 function ChannelPreview({
   channel,
@@ -451,6 +459,7 @@ function ChannelPreview({
   time,
   reply,
   second,
+  buttons,
 }: {
   channel: Channel
   image: string | null
@@ -461,6 +470,8 @@ function ChannelPreview({
   reply?: string
   /** WhatsApp second message (photo + text), shown under the first */
   second?: { image: string; text: string }
+  /** WhatsApp quick-reply buttons under the message */
+  buttons?: WaButton[]
 }) {
   return (
     <>
@@ -481,6 +492,15 @@ function ChannelPreview({
           <OutgoingBubble time={time}>
             <Rendered text={text} />
           </OutgoingBubble>
+          {channel === 'whatsapp' && !!buttons?.length && (
+            <div className="ml-auto mt-1 w-[82%] space-y-1">
+              {buttons.map((b) => (
+                <span key={b.text} className="block rounded-lg bg-white py-1.5 text-center text-sm font-medium text-[#0b8ad8] shadow-sm">
+                  {b.text}
+                </span>
+              ))}
+            </div>
+          )}
           {channel === 'whatsapp' && second && (
             <>
               <p className="my-1 text-center text-xs text-muted">Second message · after the follow-up gap</p>
@@ -498,7 +518,7 @@ function ChannelPreview({
 }
 
 export default function Messaging() {
-  const { state, mode, updateSettings, sendTest, uploadMessageImage, waTemplates, submitWhatsAppTemplates, refreshWhatsAppTemplates } = useStore()
+  const { state, mode, activeBusinessId, updateSettings, sendTest, uploadMessageImage, waTemplates, submitWhatsAppTemplates, refreshWhatsAppTemplates } = useStore()
   const [channel, setChannel] = useState<Channel>('whatsapp')
   const toast = useToast()
   const m = state.settings.messaging
@@ -574,8 +594,12 @@ export default function Messaging() {
   const smsBiz = m.businessName || state.settings.business.name
   const smsFirst = `Hi ${sample}, Thank you for visiting ${smsBiz}. Please share your feedback here: {review_link} - Local Octo`
   const smsFollow = `Hi ${sample}, a gentle reminder to share your feedback on your visit to ${smsBiz}: {review_link} - Local Octo`
-  const initialText = channel === 'sms' ? smsFirst : waCustom ? fillTemplate(m.waMessage, vars) : useCustom ? fillTemplate(m.customMessage, vars) : smartFirst
-  const followText = channel === 'sms' ? smsFollow : waCustom ? fillTemplate(m.waFollowUp, vars) : useCustom ? fillTemplate(m.customFollowUp, vars) : smartFollow
+  // WhatsApp preview = the approved template this business actually sends (pick / default / own latest)
+  const waFirstT = channel === 'whatsapp' ? templateInUse(waTemplates, m, activeBusinessId, 'initial') : null
+  const waSecondT = channel === 'whatsapp' ? templateInUse(waTemplates, m, activeBusinessId, 'initial_image') : null
+  const waFollowT = channel === 'whatsapp' ? templateInUse(waTemplates, m, activeBusinessId, 'followup') : null
+  const initialText = channel === 'sms' ? smsFirst : waFirstT ? fillTemplate(templateText(waFirstT), vars) : waCustom ? fillTemplate(m.waMessage, vars) : useCustom ? fillTemplate(m.customMessage, vars) : smartFirst
+  const followText = channel === 'sms' ? smsFollow : waFollowT ? fillTemplate(templateText(waFollowT), vars) : waCustom ? fillTemplate(m.waFollowUp, vars) : useCustom ? fillTemplate(m.customFollowUp, vars) : smartFollow
 
   // Channels each review request goes out on (WhatsApp only until saved). At least one stays on.
   const on = m.channels ?? { whatsapp: true, sms: false, email: false }
@@ -631,6 +655,7 @@ export default function Messaging() {
             businessName={m.businessName || state.settings.business.name}
             text={initialText}
             time="9:41 AM"
+            buttons={waFirstT?.buttons}
           />
           <div className="mt-5 text-center">
             <Button onClick={() => setTestOpen(true)}>Send Test {channel === 'whatsapp' ? 'WhatsApp' : channel === 'sms' ? 'SMS' : 'Email'}</Button>
@@ -974,7 +999,7 @@ export default function Messaging() {
                 image={m.personalizedImage ? m.imageDataUrl || DEFAULT_IMAGE : null}
                 name={sample}
                 businessName={m.businessName || state.settings.business.name}
-                text={waCustom && m.waSecondMessage ? fillTemplate(m.waSecondMessage, vars) : smartFirst}
+                text={waSecondT ? fillTemplate(templateText(waSecondT), vars) : waCustom && m.waSecondMessage ? fillTemplate(m.waSecondMessage, vars) : smartFirst}
                 time="10:15 AM"
               />
             </div>

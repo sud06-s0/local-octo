@@ -151,6 +151,7 @@ const toWaTemplate = (r: Row): WaTemplate => ({
   businessName: (r.businesses as Row | null)?.name ?? undefined,
   isDefault: !!r.is_default,
   buttons: Array.isArray(r.buttons) ? r.buttons : [],
+  params: Array.isArray(r.params) ? r.params : [],
 })
 
 const toFeedback = (r: Row): CustomerFeedback => {

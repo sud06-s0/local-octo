@@ -88,6 +88,8 @@ export interface WaTemplate {
   isDefault?: boolean
   /** Quick-reply buttons and what each tap does */
   buttons?: WaButton[]
+  /** Which value fills each {{n}}: first_name, review_link… */
+  params?: string[]
 }
 
 export type WaButtonAction = 'review' | 'feedback' | 'second' | 'template' | 'none'
