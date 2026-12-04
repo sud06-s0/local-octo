@@ -184,10 +184,10 @@ export default function Photos() {
       <PageHeader className="[&_h1]:text-[20px]" title="Automate Image Uploading" subtitle="Upload photos of the business. They're kept here for Google Business Profile posts and can be shown on the website." />
 
       {activeBusinessId && <MoveToR2 businessId={activeBusinessId} onMoved={() => setReload((n) => n + 1)} />}
-      <Card className="mb-6 p-5">
-        <p className="mb-3 text-lg font-semibold text-ink">You have 3 ways to upload photos:</p>
+      <Card className="mb-8 p-6">
+        <p className="mb-4 text-lg font-semibold text-ink">You have 3 ways to upload photos:</p>
         <OptionCards
-          className="mb-5"
+          className="mb-6"
           value={tab}
           onChange={setTab}
           options={[
@@ -197,10 +197,11 @@ export default function Photos() {
           ] as const}
         />
 
+        <div className="border-t border-line pt-6" />
         {tab === 'gbp' && activeBusinessId ? (
           <GbpImport businessId={activeBusinessId} onImported={() => setReload((n) => n + 1)} />
         ) : tab === 'link' ? (
-          <div className="space-y-4">
+          <div className="space-y-6">
             <div>
               <p className="mb-1 flex items-center gap-2 font-medium text-ink">
                 <Link2 className="size-4 text-brand-700" /> Your upload link

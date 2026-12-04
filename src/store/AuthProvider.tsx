@@ -28,7 +28,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(!isLive)
   const [recovering, setRecovering] = useState(false)
   const [isAgency, setIsAgency] = useState(!isLive) // demo = agency
-  const [roleReady, setRoleReady] = useState(!isLive)
+  // Which user the loaded role belongs to, so a page refresh never acts on a stale "not agency" before it loads
+  const [roleFor, setRoleFor] = useState<string | null>(null)
   const [perms, setPerms] = useState<Record<ScreenId, Access>>(withDefaults(null))
 
   // Account type from the profile (agency / client)
@@ -36,7 +37,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!supabase || !userId) {
       if (isLive) setIsAgency(false)
-      setRoleReady(!userId)
+      setRoleFor(null)
       return
     }
     Promise.all([
@@ -45,7 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ]).then(([{ data }, { data: p }]) => {
       setIsAgency(data?.account_type === 'agency' || !!data?.is_platform_admin)
       setPerms(withDefaults(p?.permissions as Record<string, string> | null))
-      setRoleReady(true)
+      setRoleFor(userId)
     })
   }, [userId])
 
@@ -62,6 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => sub.subscription.unsubscribe()
   }, [])
 
+  const roleReady = !isLive || (!!userId && roleFor === userId)
   const value = useMemo<AuthState>(() => {
     const u = session?.user
     return {

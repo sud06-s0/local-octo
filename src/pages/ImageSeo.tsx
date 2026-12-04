@@ -236,8 +236,8 @@ export default function ImageSeo() {
         subtitle="Each photo is read by AI and gets a keyword-friendly description, an SEO file name and the business location (geotag), then can go to the Google Business Profile."
       />
 
-      <Card className="mb-6 divide-y divide-line p-0">
-        <div className="m-4 rounded-xl bg-brand-700 p-5 text-white">
+      <Card className="mb-8 divide-y divide-line p-0">
+        <div className="m-5 rounded-xl bg-brand-700 p-5 text-white">
           <p className="flex items-center gap-2 font-medium">
             <Sparkles className="size-5" /> Should new photos be optimized automatically?
           </p>
@@ -253,14 +253,14 @@ export default function ImageSeo() {
             No, I'll run it myself
           </label>
         </div>
-        <div className="flex items-center justify-between gap-4 p-5">
+        <div className="flex items-center justify-between gap-4 px-6 py-5">
           <div>
             <p className="font-medium text-ink">Upload to Google Business Profile</p>
             <p className="text-sm text-muted">Optimized photos are added to the profile's photos with their description (once each). Photos imported from Google are skipped.</p>
           </div>
           <Toggle checked={!!settings.uploadToGoogle} onChange={(on) => setSetting('uploadToGoogle', on)} label="Upload to Google" />
         </div>
-        <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-muted">
             <span className="text-lg font-semibold text-ink">{done}</span> of {photos.length} photos optimized{waiting ? ` · ${waiting} waiting` : ''} ·{' '}
             <Link to="/automation/images" className="font-medium text-brand-800 hover:underline">
@@ -280,7 +280,7 @@ export default function ImageSeo() {
       ) : photos.length ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
           {photos.map((p, i) => (
-            <button key={p.id} onClick={() => setOpen(i)} className="group overflow-hidden rounded-xl border border-black/[0.04] bg-white text-left shadow-[0_1px_3px_rgba(16,24,40,0.05)]">
+            <button key={p.id} onClick={() => setOpen(i)} className="group flex flex-col overflow-hidden rounded-xl border border-black/[0.04] bg-white text-left shadow-[0_1px_3px_rgba(16,24,40,0.05)]">
               <div className="relative">
                 <img src={p.seo_url || p.url} alt="" loading="lazy" className="aspect-square w-full object-cover transition group-hover:opacity-90" />
                 <span
@@ -293,7 +293,9 @@ export default function ImageSeo() {
                   {p.optimized_at ? 'Optimized' : p.seo_error ? 'Failed' : 'Not yet'}
                 </span>
               </div>
-              <p className="line-clamp-2 px-3 py-2 text-xs text-muted">{p.seo_description || p.seo_error || 'Not optimized yet'}</p>
+              <div className="px-3 py-2.5">
+                <p className="line-clamp-2 min-h-[2.5em] text-xs leading-[1.25] text-muted">{p.seo_description || p.seo_error || 'Not optimized yet'}</p>
+              </div>
             </button>
           ))}
         </div>

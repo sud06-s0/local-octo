@@ -284,7 +284,7 @@ export default function Posting() {
             </Link>
           </p>
         </div>
-        <Button icon={creating ? Loader2 : Sparkles} onClick={create} disabled={creating}>
+        <Button className="shrink-0 whitespace-nowrap" icon={creating ? Loader2 : Sparkles} onClick={create} disabled={creating}>
           {creating ? 'Writing posts…' : 'Create posts'}
         </Button>
       </Card>

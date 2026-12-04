@@ -25,7 +25,7 @@ export function OptionCards<K extends string>({
             aria-selected={on}
             onClick={() => onChange(k)}
             className={cn(
-              'rounded-lg px-4 py-3 text-left transition',
+              'flex flex-col items-start justify-start gap-0.5 rounded-lg px-4 py-3.5 text-left transition',
               on ? 'bg-brand-700 text-white shadow-[0_2px_8px_rgba(155,48,217,0.35)]' : 'bg-[#dedee6] text-[#4a4a5c] hover:bg-[#d2d2dc]',
             )}
           >

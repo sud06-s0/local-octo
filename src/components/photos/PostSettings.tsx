@@ -139,15 +139,15 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
   }
 
   return (
-    <Card className="mb-6 p-5">
-      <p className="font-medium text-ink">{title}</p>
-      <p className="mb-4 text-sm text-muted">{subtitle ?? 'How photos are used for Google Business Profile posts.'}</p>
+    <Card className="mb-8 p-6">
+      <p className="text-lg font-semibold text-ink">{title}</p>
+      <p className="mb-5 text-sm text-muted">{subtitle ?? 'How photos are used for Google Business Profile posts.'}</p>
       {loading ? (
         <div className="flex h-24 items-center justify-center">
           <Loader2 className="size-5 animate-spin text-brand-700" />
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-5">
           <div className="rounded-xl bg-brand-700 p-5 text-white">
             <p className="flex items-center gap-2 font-medium">
               <Sparkles className="size-5" /> How often should a new post go on the profile?

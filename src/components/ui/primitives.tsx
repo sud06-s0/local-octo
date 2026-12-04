@@ -5,7 +5,20 @@ import { cn } from '../../lib/utils'
 
 /* ---------- Card ---------- */
 export function Card({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={cn('rounded-xl border border-black/[0.04] bg-white shadow-[0_1px_3px_rgba(16,24,40,0.05)]', className)}>{children}</div>
+  // A colour passed in (bg-amber-50, border-amber-200…) replaces the default white card colours
+  const custom = className ?? ''
+  return (
+    <div
+      className={cn(
+        'rounded-xl border shadow-[0_1px_3px_rgba(16,24,40,0.05)]',
+        !/(^|\s)bg-/.test(custom) && 'bg-white',
+        !/(^|\s)border-(?!0|2|t|b|l|r|x|y|dashed|none)[a-z]/.test(custom) && 'border-black/[0.04]',
+        custom,
+      )}
+    >
+      {children}
+    </div>
+  )
 }
 
 /* ---------- Button ---------- */
