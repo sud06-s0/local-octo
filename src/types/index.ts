@@ -20,6 +20,8 @@ export interface Contact {
   nextSendAt?: string | null // live mode: when the next request/follow-up is due
   /** manual send waiting: 'initial' (first message with photo) | 'follow_up' | '' */
   sendKind?: 'initial' | 'follow_up' | ''
+  /** WhatsApp quick-reply button the customer tapped */
+  replyText?: string | null
 }
 
 export type NewContact = Pick<Contact, 'firstName' | 'lastName' | 'email' | 'phone' | 'gender' | 'doNotContact'>
@@ -84,6 +86,14 @@ export interface WaTemplate {
   businessName?: string
   /** The follow-up every business uses by default */
   isDefault?: boolean
+  /** Quick-reply buttons and what each tap does */
+  buttons?: WaButton[]
+}
+
+export type WaButtonAction = 'review' | 'feedback' | 'none'
+export interface WaButton {
+  text: string
+  action: WaButtonAction
 }
 
 export type WaTemplateKind = 'initial' | 'initial_image' | 'followup' | 'followup_image'
@@ -163,6 +173,10 @@ export interface Settings {
     waSecondMessage?: string
     waSecondTemplateName?: string
     waSecondCategory?: 'marketing' | 'utility'
+    /** quick-reply buttons for each custom WhatsApp template */
+    waButtons?: WaButton[]
+    waSecondButtons?: WaButton[]
+    waFollowUpButtons?: WaButton[]
     waSecondTemplateId?: string | null
     followUpsEnabled: boolean
     /** channels each review request goes out on; not saved yet = WhatsApp only */

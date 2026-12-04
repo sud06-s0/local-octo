@@ -133,6 +133,26 @@ export async function uploadSamplePhoto(cfg: MetaConfig): Promise<string> {
 }
 
 /** Creates a template. Pass headerHandle (from uploadSamplePhoto) for an Image-header template. */
+/** Quick-reply button on a custom template, and what happens when the customer taps it. */
+export type ButtonAction = 'review' | 'feedback' | 'none'
+export interface TemplateButton {
+  text: string
+  action: ButtonAction
+}
+
+/** Up to 3 buttons, 1–25 characters, no repeats (WhatsApp's limits for quick replies we use). */
+export function cleanButtons(list: unknown): TemplateButton[] {
+  const out: TemplateButton[] = []
+  for (const b of Array.isArray(list) ? list : []) {
+    const text = String((b as TemplateButton)?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 25)
+    const a = String((b as TemplateButton)?.action ?? 'none')
+    if (!text || out.some((x) => x.text.toLowerCase() === text.toLowerCase())) continue
+    out.push({ text, action: a === 'review' || a === 'feedback' ? a : 'none' })
+    if (out.length === 3) break
+  }
+  return out
+}
+
 export async function createTemplate(
   cfg: MetaConfig,
   name: string,
@@ -140,10 +160,12 @@ export async function createTemplate(
   example: string[],
   headerHandle?: string,
   category: 'MARKETING' | 'UTILITY' = 'MARKETING',
+  buttons: TemplateButton[] = [],
 ): Promise<{ id: string; status: string; category: string | null }> {
   const components: unknown[] = []
   if (headerHandle) components.push({ type: 'HEADER', format: 'IMAGE', example: { header_handle: [headerHandle] } })
   components.push({ type: 'BODY', text: body, ...(example.length ? { example: { body_text: [example] } } : {}) })
+  if (buttons.length) components.push({ type: 'BUTTONS', buttons: buttons.map((b) => ({ type: 'QUICK_REPLY', text: b.text })) })
   const res = await graph(cfg, `${cfg.wabaId}/message_templates`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -180,6 +202,7 @@ export interface ApprovedTemplate {
   name: string
   language: string
   params: ParamKey[]
+  buttons: TemplateButton[]
 }
 
 /** Latest approved custom template of each kind for a business. */
@@ -195,12 +218,12 @@ export async function approvedTemplates(
 ): Promise<Partial<Record<TemplateKind, ApprovedTemplate>>> {
   const { data } = await admin
     .from('whatsapp_templates')
-    .select('id, business_id, kind, name, language, params, is_default')
+    .select('id, business_id, kind, name, language, params, is_default, buttons')
     .eq('status', 'approved')
     .order('created_at', { ascending: false })
     .limit(500)
   const rows = data ?? []
-  const as = (r: (typeof rows)[number]): ApprovedTemplate => ({ name: r.name, language: r.language, params: (r.params ?? []) as ParamKey[] })
+  const as = (r: (typeof rows)[number]): ApprovedTemplate => ({ name: r.name, language: r.language, params: (r.params ?? []) as ParamKey[], buttons: cleanButtons(r.buttons) })
   const out: Partial<Record<TemplateKind, ApprovedTemplate>> = {}
 
   const pickedInitial = chosen.initial ? rows.find((r) => r.id === chosen.initial && r.kind === 'initial') : undefined
@@ -224,12 +247,12 @@ export async function approvedTemplates(
 export async function defaultFollowUp(admin: SupabaseClient, kind: TemplateKind = 'followup'): Promise<ApprovedTemplate | null> {
   const { data } = await admin
     .from('whatsapp_templates')
-    .select('name, language, params')
+    .select('name, language, params, buttons')
     .eq('kind', kind)
     .eq('status', 'approved')
     .eq('is_default', true)
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle()
-  return data ? { name: data.name, language: data.language, params: (data.params ?? []) as ParamKey[] } : null
+  return data ? { name: data.name, language: data.language, params: (data.params ?? []) as ParamKey[], buttons: cleanButtons(data.buttons) } : null
 }

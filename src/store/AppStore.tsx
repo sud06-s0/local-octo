@@ -121,6 +121,7 @@ const toContact = (r: Row): Contact => ({
   addedAt: r.created_at,
   lastSentAt: r.last_sent_at,
   nextSendAt: r.next_send_at,
+  replyText: r.reply_text ?? null,
 })
 
 const toReview = (r: Row): Review => ({
@@ -149,6 +150,7 @@ const toWaTemplate = (r: Row): WaTemplate => ({
   businessId: r.business_id,
   businessName: (r.businesses as Row | null)?.name ?? undefined,
   isDefault: !!r.is_default,
+  buttons: Array.isArray(r.buttons) ? r.buttons : [],
 })
 
 const toFeedback = (r: Row): CustomerFeedback => {

@@ -310,6 +310,7 @@ export default function Contacts() {
                       <div className="flex flex-wrap gap-1.5">
                         <Badge tone={statusMeta[c.status].tone}>{statusMeta[c.status].label}</Badge>
                         {c.doNotContact && <Badge tone="red">Do not contact</Badge>}
+                        {c.replyText && <Badge tone="blue">Replied: {c.replyText}</Badge>}
                       </div>
                     </td>
                     <td className="px-5 py-3.5">{c.requestsSent}</td>

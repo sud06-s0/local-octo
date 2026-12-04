@@ -1,8 +1,5 @@
 // supabase/dashboard/whatsapp-webhook/index.ts
-// Self-contained copy of supabase/functions/whatsapp-webhook for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: whatsapp-webhook   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
-
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -24,6 +21,9 @@ function adminClient() {
     auth: { persistSession: false, autoRefreshToken: false }
   });
 }
+function functionsUrl() {
+  return `${Deno.env.get("SUPABASE_URL")}/functions/v1`;
+}
 
 // supabase/functions/_shared/http.ts
 function safeEqual(a, b) {
@@ -31,6 +31,36 @@ function safeEqual(a, b) {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+// supabase/functions/_shared/email.ts
+import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
+
+// supabase/functions/_shared/send.ts
+var env = (k) => Deno.env.get(k) ?? "";
+async function loadChannels(admin, businessId) {
+  const { data: row } = await admin.from("business_channels").select("*").eq("business_id", businessId).maybeSingle();
+  const pick = (col, key, fallback = "") => row?.[col] || env(key) || fallback;
+  const waId = pick("whatsapp_phone_number_id", "WHATSAPP_PHONE_NUMBER_ID");
+  const waToken = pick("whatsapp_access_token", "WHATSAPP_ACCESS_TOKEN");
+  const msgKey = env("MSG91_AUTH_KEY");
+  const smsInitial = pick("msg91_sms_template_initial", "MSG91_SMS_TEMPLATE_INITIAL", "6b02bf24e1174c82ca0e0792");
+  const gmailUser = env("GMAIL_USER");
+  const gmailPass = env("GMAIL_APP_PASSWORD").replace(/\s/g, "");
+  return {
+    whatsapp: waId && waToken ? {
+      phoneNumberId: waId,
+      token: waToken,
+      initial: pick("whatsapp_template_initial", "WHATSAPP_TEMPLATE_INITIAL", "review_request"),
+      initialImage: pick("whatsapp_template_initial_image", "WHATSAPP_TEMPLATE_INITIAL_IMAGE", "review_request_image"),
+      followUp: pick("whatsapp_template_followup", "WHATSAPP_TEMPLATE_FOLLOWUP", "review_followup"),
+      lang: pick("whatsapp_template_lang", "WHATSAPP_TEMPLATE_LANG", "en"),
+      version: env("WHATSAPP_API_VERSION") || "v23.0"
+    } : null,
+    sms: msgKey && smsInitial ? { authKey: msgKey, initial: smsInitial, followUp: pick("msg91_sms_template_followup", "MSG91_SMS_TEMPLATE_FOLLOWUP", "6b02be340483eded070eb952") } : null,
+    // MSG91 Email when its domain, sender and template are set; otherwise Gmail
+    email: msgKey && env("MSG91_EMAIL_DOMAIN") && env("MSG91_EMAIL_FROM") && env("MSG91_EMAIL_TEMPLATE") ? { kind: "msg91", authKey: msgKey, domain: env("MSG91_EMAIL_DOMAIN"), from: env("MSG91_EMAIL_FROM"), template: env("MSG91_EMAIL_TEMPLATE") } : gmailUser && gmailPass ? { user: gmailUser, pass: gmailPass, from: env("GMAIL_FROM") || void 0 } : null
+  };
 }
 
 // supabase/functions/whatsapp-webhook/index.ts
@@ -45,6 +75,38 @@ async function validSignature(raw, header) {
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(raw));
   const hex = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
   return safeEqual(hex, header.slice(7));
+}
+async function handleButton(admin, from, payload, label) {
+  const [, businessId, contactId, action] = payload.split("|");
+  if (!/^[0-9a-f-]{36}$/i.test(businessId ?? "")) return;
+  const { data: biz } = await admin.from("businesses").select("id, name, short_code, public_key, messaging").eq("id", businessId).maybeSingle();
+  if (!biz) return;
+  const name = biz.messaging?.businessName || biz.name;
+  let firstName = "";
+  let link = "";
+  const linkBase = Deno.env.get("LINK_BASE_URL") || `${functionsUrl()}/r`;
+  if (/^[0-9a-f-]{36}$/i.test(contactId ?? "")) {
+    const { data: c } = await admin.from("contacts").select("id, first_name, token, code, phone").eq("id", contactId).eq("business_id", businessId).maybeSingle();
+    if (c && c.phone === from) {
+      firstName = c.first_name || "";
+      link = biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}`;
+      const patch = { reply_text: label.slice(0, 60), replied_at: (/* @__PURE__ */ new Date()).toISOString() };
+      if (action === "feedback") patch.next_send_at = null;
+      await admin.from("contacts").update(patch).eq("id", c.id);
+    }
+  }
+  if (!link && biz.public_key) link = `${(Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "")}/review?b=${biz.public_key}`;
+  if (action === "none" || !link) return;
+  const hi = firstName ? ` ${firstName}` : "";
+  const body = action === "review" ? `Thank you${hi}! Please share your review here: ${link}` : `Thank you for telling us${hi}. Please let us know what went wrong here. It goes only to the ${name} team: ${link}`;
+  const ch = (await loadChannels(admin, businessId)).whatsapp;
+  if (!ch) return;
+  const res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${ch.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: from, type: "text", text: { preview_url: true, body } })
+  });
+  if (!res.ok) console.error("button reply send", res.status, (await res.text()).slice(0, 300));
 }
 Deno.serve(async (req) => {
   const url = new URL(req.url);
@@ -81,6 +143,10 @@ Deno.serve(async (req) => {
       }
       for (const m of value.messages ?? []) {
         const text = m.text?.body ?? m.button?.text ?? "";
+        if (m.button?.payload?.startsWith("lo|")) {
+          await handleButton(admin, m.from, m.button.payload, m.button.text ?? "").catch((e) => console.error("button reply", String(e)));
+          continue;
+        }
         if (!STOP_WORDS.test(text)) continue;
         let query = admin.from("contacts").update({ do_not_contact: true, status: "stopped", next_send_at: null, stopped_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("phone", m.from);
         const phoneId = value.metadata?.phone_number_id;

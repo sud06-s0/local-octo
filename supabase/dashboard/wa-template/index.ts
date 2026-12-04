@@ -146,10 +146,22 @@ async function uploadSamplePhoto(cfg) {
   if (!res.ok || !body?.h) throw new Error(body?.error?.error_user_msg || body?.error?.message || `Photo upload failed (HTTP ${res.status})`);
   return String(body.h);
 }
-async function createTemplate(cfg, name, body, example, headerHandle, category = "MARKETING") {
+function cleanButtons(list) {
+  const out = [];
+  for (const b of Array.isArray(list) ? list : []) {
+    const text = String(b?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 25);
+    const a = String(b?.action ?? "none");
+    if (!text || out.some((x) => x.text.toLowerCase() === text.toLowerCase())) continue;
+    out.push({ text, action: a === "review" || a === "feedback" ? a : "none" });
+    if (out.length === 3) break;
+  }
+  return out;
+}
+async function createTemplate(cfg, name, body, example, headerHandle, category = "MARKETING", buttons = []) {
   const components = [];
   if (headerHandle) components.push({ type: "HEADER", format: "IMAGE", example: { header_handle: [headerHandle] } });
   components.push({ type: "BODY", text: body, ...example.length ? { example: { body_text: [example] } } : {} });
+  if (buttons.length) components.push({ type: "BUTTONS", buttons: buttons.map((b) => ({ type: "QUICK_REPLY", text: b.text })) });
   const res = await graph(cfg, `${cfg.wabaId}/message_templates`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -175,7 +187,7 @@ async function findTemplateByName(cfg, name) {
 
 // supabase/functions/wa-template/index.ts
 var cleanName = (v) => (v ?? "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60);
-var COLS = "id, business_id, kind, name, language, body, params, status, reason, category, is_default, created_at, updated_at, businesses(name)";
+var COLS = "id, business_id, kind, name, language, body, params, status, reason, category, is_default, buttons, created_at, updated_at, businesses(name)";
 var errText = (e) => e instanceof Error ? e.message : String(e);
 function photoHandle(cfg) {
   let p = null;
@@ -237,12 +249,12 @@ Deno.serve(async (req) => {
     const want = new Set(kinds?.length ? kinds : ["initial", "followup"]);
     const cat = (c) => c === "utility" ? "UTILITY" : "MARKETING";
     const jobs = [];
-    if (want.has("initial") && m.waMessage) jobs.push({ kind: "initial", source: m.waMessage, name: cleanName(m.waTemplateName), category: cat(m.waCategory) });
-    if (want.has("second") && m.waSecondMessage) jobs.push({ kind: "initial_image", source: m.waSecondMessage, name: cleanName(m.waSecondTemplateName), category: cat(m.waSecondCategory) });
-    if (want.has("followup") && m.waFollowUp) jobs.push({ kind: "followup", source: m.waFollowUp, name: cleanName(m.waFollowUpTemplateName), category: cat(m.waFollowUpCategory) });
+    if (want.has("initial") && m.waMessage) jobs.push({ kind: "initial", source: m.waMessage, name: cleanName(m.waTemplateName), category: cat(m.waCategory), buttons: cleanButtons(m.waButtons) });
+    if (want.has("second") && m.waSecondMessage) jobs.push({ kind: "initial_image", source: m.waSecondMessage, name: cleanName(m.waSecondTemplateName), category: cat(m.waSecondCategory), buttons: cleanButtons(m.waSecondButtons) });
+    if (want.has("followup") && m.waFollowUp) jobs.push({ kind: "followup", source: m.waFollowUp, name: cleanName(m.waFollowUpTemplateName), category: cat(m.waFollowUpCategory), buttons: cleanButtons(m.waFollowUpButtons) });
     for (const job of jobs) {
       const built = buildTemplateBody(job.source, vars);
-      const base = { business_id: businessId, language: cfg.lang, body: built.body, params: built.params };
+      const base = { business_id: businessId, language: cfg.lang, body: built.body, params: built.params, buttons: job.buttons };
       for (const kind of [job.kind]) {
         const name = job.name || templateName(businessId, kind);
         try {
@@ -250,7 +262,7 @@ Deno.serve(async (req) => {
             throw new Error("Typed placeholders like {{1}} or {customer_name} are not allowed. Insert names with the buttons above the message box.");
           if (kind !== "initial" && !built.params.includes("review_link")) throw new Error("The message must include the Review Link");
           const header = kind === "initial_image" ? await getPhoto() : void 0;
-          const created = await createTemplate(cfg, name, built.body, built.example, header, job.category);
+          const created = await createTemplate(cfg, name, built.body, built.example, header, job.category, job.buttons);
           await admin.from("whatsapp_templates").insert({ ...base, kind, name, status: created.status, category: created.category, meta_template_id: created.id });
         } catch (e) {
           await admin.from("whatsapp_templates").insert({ ...base, kind, name, status: "failed", reason: errText(e) });

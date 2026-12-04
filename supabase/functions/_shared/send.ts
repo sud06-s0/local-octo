@@ -144,11 +144,16 @@ async function sendWhatsApp(
   params: string[],
   headerImage?: string,
   lang?: string,
+  buttonPayloads: string[] = [],
 ): Promise<SendResult> {
   const components: unknown[] = []
   // Image header (template must be created in Meta with Header = Image)
   if (headerImage) components.push({ type: 'header', parameters: [{ type: 'image', image: { link: headerImage } }] })
   components.push({ type: 'body', parameters: params.map((text) => ({ type: 'text', text })) })
+  // Quick-reply buttons: each carries who sent it and what to do, so the webhook can answer the tap
+  buttonPayloads.forEach((payload, i) =>
+    components.push({ type: 'button', sub_type: 'quick_reply', index: String(i), parameters: [{ type: 'payload', payload }] }),
+  )
   const res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${ch.token}`, 'Content-Type': 'application/json' },
@@ -312,6 +317,7 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
     let params = [waName, input.businessName, input.link]
     const header = photo
     let lang: string | undefined
+    let payloads: string[] = []
 
     const values: Record<ParamKey, string> = {
       first_name: waName,
@@ -336,12 +342,13 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
       template = pick.name
       lang = pick.language
       params = pick.params.map((p) => values[p] ?? '')
+      payloads = pick.buttons.map((b) => `lo|${input.businessId}|${input.contactId ?? '-'}|${b.action}`)
     }
 
     attempts.push({
       channel: 'whatsapp',
       recipient: input.phone,
-      run: () => sendWhatsApp(wa, input.phone, template, params, header, lang),
+      run: () => sendWhatsApp(wa, input.phone, template, params, header, lang, payloads),
     })
   }
   if (input.phone && on.sms && ch.sms) {

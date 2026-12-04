@@ -2,9 +2,15 @@
 // Meta webhook for the WhatsApp number:
 //  - GET  verification (hub.verify_token = WHATSAPP_VERIFY_TOKEN)
 //  - POST delivery statuses -> messages.status, and STOP replies -> Do Not Contact
+//  - POST quick-reply button taps on custom templates -> saved on the contact, and the button's action:
+//         review   -> replies with the contact's review link
+//         feedback -> replies with the private feedback link and stops further review messages
+//         none     -> only saves the answer
 
 import { adminClient } from '../_shared/supabase.ts'
 import { safeEqual } from '../_shared/http.ts'
+import { loadChannels } from '../_shared/send.ts'
+import { functionsUrl } from '../_shared/supabase.ts'
 
 const STOP_WORDS = /^\s*(stop|unsubscribe|cancel|opt\s?out|end|quit)\s*$/i
 const STATUS_MAP: Record<string, string> = { sent: 'sent', delivered: 'delivered', read: 'read', failed: 'failed' }
@@ -28,7 +34,50 @@ interface WaValue {
   reason?: string
   metadata?: { phone_number_id?: string }
   statuses?: Array<{ id: string; status: string; errors?: Array<{ title?: string; message?: string }> }>
-  messages?: Array<{ from: string; type: string; text?: { body?: string }; button?: { text?: string } }>
+  messages?: Array<{ from: string; type: string; text?: { body?: string }; button?: { text?: string; payload?: string } }>
+}
+
+/** Customer tapped a quick-reply button: payload "lo|<businessId>|<contactId or ->|<action>". */
+async function handleButton(admin: ReturnType<typeof adminClient>, from: string, payload: string, label: string) {
+  const [, businessId, contactId, action] = payload.split('|')
+  if (!/^[0-9a-f-]{36}$/i.test(businessId ?? '')) return
+  const { data: biz } = await admin.from('businesses').select('id, name, short_code, public_key, messaging').eq('id', businessId).maybeSingle()
+  if (!biz) return
+  const name = ((biz.messaging as { businessName?: string } | null)?.businessName || biz.name) as string
+
+  let firstName = ''
+  let link = ''
+  const linkBase = Deno.env.get('LINK_BASE_URL') || `${functionsUrl()}/r`
+  if (/^[0-9a-f-]{36}$/i.test(contactId ?? '')) {
+    const { data: c } = await admin.from('contacts').select('id, first_name, token, code, phone').eq('id', contactId).eq('business_id', businessId).maybeSingle()
+    if (c && c.phone === from) {
+      firstName = (c.first_name as string) || ''
+      link = biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}`
+      const patch: Record<string, unknown> = { reply_text: label.slice(0, 60), replied_at: new Date().toISOString() }
+      // Unhappy answer: no more review requests to this customer
+      if (action === 'feedback') patch.next_send_at = null
+      await admin.from('contacts').update(patch).eq('id', c.id)
+    }
+  }
+  // Test messages (no contact): the business's shared review page
+  if (!link && biz.public_key) link = `${(Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')}/review?b=${biz.public_key}`
+  if (action === 'none' || !link) return
+
+  const hi = firstName ? ` ${firstName}` : ''
+  const body =
+    action === 'review'
+      ? `Thank you${hi}! Please share your review here: ${link}`
+      : `Thank you for telling us${hi}. Please let us know what went wrong here. It goes only to the ${name} team: ${link}`
+
+  const ch = (await loadChannels(admin, businessId)).whatsapp
+  if (!ch) return
+  // The customer just wrote to us, so a normal text message is allowed (24-hour window)
+  const res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${ch.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: from, type: 'text', text: { preview_url: true, body } }),
+  })
+  if (!res.ok) console.error('button reply send', res.status, (await res.text()).slice(0, 300))
 }
 
 Deno.serve(async (req) => {
@@ -81,6 +130,10 @@ Deno.serve(async (req) => {
 
       for (const m of value.messages ?? []) {
         const text = m.text?.body ?? m.button?.text ?? ''
+        if (m.button?.payload?.startsWith('lo|')) {
+          await handleButton(admin, m.from, m.button.payload, m.button.text ?? '').catch((e) => console.error('button reply', String(e)))
+          continue
+        }
         if (!STOP_WORDS.test(text)) continue
         // If this number belongs to specific businesses, only opt out there; the shared platform number opts out everywhere.
         let query = admin

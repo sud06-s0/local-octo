@@ -23,9 +23,15 @@ import {
   uploadSamplePhoto,
   type MetaConfig,
   type TemplateKind,
+  cleanButtons,
+  type TemplateButton,
 } from '../_shared/waTemplates.ts'
 
 interface Messaging {
+  /** quick-reply buttons for each custom template */
+  waButtons?: TemplateButton[]
+  waSecondButtons?: TemplateButton[]
+  waFollowUpButtons?: TemplateButton[]
   businessName?: string
   ownerFirstName?: string
   waMessage?: string
@@ -44,7 +50,7 @@ interface Messaging {
 /** WhatsApp template names: lowercase letters, numbers and underscores. */
 const cleanName = (v?: string) => (v ?? '').toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60)
 
-const COLS = 'id, business_id, kind, name, language, body, params, status, reason, category, is_default, created_at, updated_at, businesses(name)'
+const COLS = 'id, business_id, kind, name, language, body, params, status, reason, category, is_default, buttons, created_at, updated_at, businesses(name)'
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** One sample-photo upload per request, shared by every photo template submitted in it. */
@@ -126,15 +132,15 @@ Deno.serve(async (req) => {
     const want = new Set(kinds?.length ? kinds : ['initial', 'followup'])
 
     const cat = (c?: string) => (c === 'utility' ? 'UTILITY' : 'MARKETING') as 'MARKETING' | 'UTILITY'
-    const jobs: Array<{ kind: TemplateKind; source: string; name: string; category: 'MARKETING' | 'UTILITY' }> = []
-    if (want.has('initial') && m.waMessage) jobs.push({ kind: 'initial', source: m.waMessage, name: cleanName(m.waTemplateName), category: cat(m.waCategory) })
+    const jobs: Array<{ kind: TemplateKind; source: string; name: string; category: 'MARKETING' | 'UTILITY'; buttons: TemplateButton[] }> = []
+    if (want.has('initial') && m.waMessage) jobs.push({ kind: 'initial', source: m.waMessage, name: cleanName(m.waTemplateName), category: cat(m.waCategory), buttons: cleanButtons(m.waButtons) })
     // Second message = the photo message (Image header + text), sent one follow-up gap after the first
-    if (want.has('second') && m.waSecondMessage) jobs.push({ kind: 'initial_image', source: m.waSecondMessage, name: cleanName(m.waSecondTemplateName), category: cat(m.waSecondCategory) })
-    if (want.has('followup') && m.waFollowUp) jobs.push({ kind: 'followup', source: m.waFollowUp, name: cleanName(m.waFollowUpTemplateName), category: cat(m.waFollowUpCategory) })
+    if (want.has('second') && m.waSecondMessage) jobs.push({ kind: 'initial_image', source: m.waSecondMessage, name: cleanName(m.waSecondTemplateName), category: cat(m.waSecondCategory), buttons: cleanButtons(m.waSecondButtons) })
+    if (want.has('followup') && m.waFollowUp) jobs.push({ kind: 'followup', source: m.waFollowUp, name: cleanName(m.waFollowUpTemplateName), category: cat(m.waFollowUpCategory), buttons: cleanButtons(m.waFollowUpButtons) })
 
     for (const job of jobs) {
       const built = buildTemplateBody(job.source, vars)
-      const base = { business_id: businessId, language: cfg.lang, body: built.body, params: built.params }
+      const base = { business_id: businessId, language: cfg.lang, body: built.body, params: built.params, buttons: job.buttons }
       // One template per job: first message and follow-up are text only; the second message carries the photo.
       // Name comes from the business; generated if none was given.
       for (const kind of [job.kind]) {
@@ -146,7 +152,7 @@ Deno.serve(async (req) => {
           // The first message may skip the link (the second message and follow-up carry it)
           if (kind !== 'initial' && !built.params.includes('review_link')) throw new Error('The message must include the Review Link')
           const header = kind === 'initial_image' ? await getPhoto() : undefined
-          const created = await createTemplate(cfg, name, built.body, built.example, header, job.category)
+          const created = await createTemplate(cfg, name, built.body, built.example, header, job.category, job.buttons)
           await admin.from('whatsapp_templates').insert({ ...base, kind, name, status: created.status, category: created.category, meta_template_id: created.id })
         } catch (e) {
           await admin.from('whatsapp_templates').insert({ ...base, kind, name, status: 'failed', reason: errText(e) })

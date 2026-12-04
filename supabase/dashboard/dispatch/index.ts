@@ -26,10 +26,21 @@ function functionsUrl() {
 }
 
 // supabase/functions/_shared/waTemplates.ts
+function cleanButtons(list) {
+  const out = [];
+  for (const b of Array.isArray(list) ? list : []) {
+    const text = String(b?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 25);
+    const a = String(b?.action ?? "none");
+    if (!text || out.some((x) => x.text.toLowerCase() === text.toLowerCase())) continue;
+    out.push({ text, action: a === "review" || a === "feedback" ? a : "none" });
+    if (out.length === 3) break;
+  }
+  return out;
+}
 async function approvedTemplates(admin, businessId, chosen = {}) {
-  const { data } = await admin.from("whatsapp_templates").select("id, business_id, kind, name, language, params, is_default").eq("status", "approved").order("created_at", { ascending: false }).limit(500);
+  const { data } = await admin.from("whatsapp_templates").select("id, business_id, kind, name, language, params, is_default, buttons").eq("status", "approved").order("created_at", { ascending: false }).limit(500);
   const rows = data ?? [];
-  const as = (r) => ({ name: r.name, language: r.language, params: r.params ?? [] });
+  const as = (r) => ({ name: r.name, language: r.language, params: r.params ?? [], buttons: cleanButtons(r.buttons) });
   const out = {};
   const pickedInitial = chosen.initial ? rows.find((r) => r.id === chosen.initial && r.kind === "initial") : void 0;
   const pickedFollow = chosen.followup ? rows.find((r) => r.id === chosen.followup && r.kind === "followup") : void 0;
@@ -45,8 +56,8 @@ async function approvedTemplates(admin, businessId, chosen = {}) {
   return out;
 }
 async function defaultFollowUp(admin, kind = "followup") {
-  const { data } = await admin.from("whatsapp_templates").select("name, language, params").eq("kind", kind).eq("status", "approved").eq("is_default", true).order("created_at", { ascending: false }).limit(1).maybeSingle();
-  return data ? { name: data.name, language: data.language, params: data.params ?? [] } : null;
+  const { data } = await admin.from("whatsapp_templates").select("name, language, params, buttons").eq("kind", kind).eq("status", "approved").eq("is_default", true).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  return data ? { name: data.name, language: data.language, params: data.params ?? [], buttons: cleanButtons(data.buttons) } : null;
 }
 
 // supabase/functions/_shared/email.ts
@@ -174,10 +185,13 @@ async function readJson(res) {
     return {};
   }
 }
-async function sendWhatsApp(ch, to, template, params, headerImage, lang) {
+async function sendWhatsApp(ch, to, template, params, headerImage, lang, buttonPayloads = []) {
   const components = [];
   if (headerImage) components.push({ type: "header", parameters: [{ type: "image", image: { link: headerImage } }] });
   components.push({ type: "body", parameters: params.map((text) => ({ type: "text", text })) });
+  buttonPayloads.forEach(
+    (payload, i) => components.push({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload }] })
+  );
   const res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
     method: "POST",
     headers: { Authorization: `Bearer ${ch.token}`, "Content-Type": "application/json" },
@@ -276,6 +290,7 @@ async function deliver(input) {
     let params = [waName, input.businessName, input.link];
     const header = photo;
     let lang;
+    let payloads = [];
     const values = {
       first_name: waName,
       review_link: input.link,
@@ -292,11 +307,12 @@ async function deliver(input) {
       template = pick.name;
       lang = pick.language;
       params = pick.params.map((p) => values[p] ?? "");
+      payloads = pick.buttons.map((b) => `lo|${input.businessId}|${input.contactId ?? "-"}|${b.action}`);
     }
     attempts.push({
       channel: "whatsapp",
       recipient: input.phone,
-      run: () => sendWhatsApp(wa, input.phone, template, params, header, lang)
+      run: () => sendWhatsApp(wa, input.phone, template, params, header, lang, payloads)
     });
   }
   if (input.phone && on.sms && ch.sms) {

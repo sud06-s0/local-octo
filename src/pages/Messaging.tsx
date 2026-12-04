@@ -10,6 +10,7 @@ import { useToast } from '../components/ui/Toast'
 import { brand } from '../config/brand'
 import { cn, fillTemplate, isEmail, isPhone, timeAgo, toTemplateName } from '../lib/utils'
 import type { WaStandardTemplate, WaTemplate, WaTemplateKind, WaTemplateStatus } from '../types'
+import { ACTION_LABEL, ButtonsEditor, cleanButtons, sameButtons } from '../components/messaging/ButtonsEditor'
 
 const SAMPLE = 'Jessica'
 /** Demo photo shown in the preview until a business uploads its own (public/default-personal.png) */
@@ -342,6 +343,15 @@ function WhatsAppApproval({
                   </span>
                 </div>
                 <p className="mt-1.5 whitespace-pre-line text-xs leading-relaxed text-muted">{t.body}</p>
+                {!!t.buttons?.length && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {t.buttons.map((b) => (
+                      <span key={b.text} className="rounded-full bg-brand-50 px-2.5 py-0.5 text-xs text-brand-800 ring-1 ring-brand-100" title={ACTION_LABEL[b.action]}>
+                        {b.text} <span className="text-brand-800/60">· {ACTION_LABEL[b.action]}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {t.reason && <p className={cn('mt-1.5 text-xs', t.status === 'approved' ? 'text-muted' : 'text-red-600')}>{t.reason}</p>}
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-muted">
@@ -512,6 +522,9 @@ export default function Messaging() {
   const [waFor, setWaFor] = useState<'initial' | 'second' | 'followup'>('initial')
   const [showStd, setShowStd] = useState(false)
   const [waSecond, setWaSecond] = useState(m.waSecondMessage ?? '')
+  const [waBtns, setWaBtns] = useState(m.waButtons ?? [])
+  const [waSecondBtns, setWaSecondBtns] = useState(m.waSecondButtons ?? [])
+  const [waFollowBtns, setWaFollowBtns] = useState(m.waFollowUpButtons ?? [])
   const [waSecondName, setWaSecondName] = useState(m.waSecondTemplateName ?? '')
   const [waSecondCat, setWaSecondCat] = useState<'marketing' | 'utility'>(m.waSecondCategory ?? 'marketing')
   const [waCat, setWaCat] = useState<'marketing' | 'utility'>(m.waCategory ?? 'marketing')
@@ -754,15 +767,16 @@ export default function Messaging() {
                       {!waMsg.includes('{review_link}') && (
                         <p className="mt-1.5 text-xs text-muted">No review link in this message. That's fine: the second message and the follow-up carry the link.</p>
                       )}
+                      <ButtonsEditor value={waBtns} onChange={setWaBtns} />
                       <Button
                         className="mt-4 w-full"
                         disabled={
-                          !waMsg.trim() || !!tokenProblem(waMsg) || !cleanName(waName) ||
-                          (waMsg === m.waMessage && cleanName(waName) === (m.waTemplateName ?? '') && waCat === (m.waCategory ?? 'marketing')) || waBusy
+                          !waMsg.trim() || !!tokenProblem(waMsg) || !cleanName(waName) || waBtns.some((b) => !b.text.trim()) ||
+                          (waMsg === m.waMessage && cleanName(waName) === (m.waTemplateName ?? '') && waCat === (m.waCategory ?? 'marketing') && sameButtons(waBtns, m.waButtons)) || waBusy
                         }
                         onClick={() => {
                           setWaName(cleanName(waName))
-                          saveAndSubmit({ waMessage: waMsg, waTemplateName: cleanName(waName), waCategory: waCat }, ['initial'], 'Template saved')
+                          saveAndSubmit({ waMessage: waMsg, waTemplateName: cleanName(waName), waCategory: waCat, waButtons: cleanButtons(waBtns) }, ['initial'], 'Template saved')
                         }}
                       >
                         {waBusy ? 'Submitting…' : 'Save & Submit for Approval'}
@@ -777,15 +791,16 @@ export default function Messaging() {
                       <CounterTextarea value={waSecond} onChange={setWaSecond} rows={5} />
                       <TokenProblem text={waSecond} />
                       {!waSecond.includes('{review_link}') && <p className="mt-1.5 text-xs text-red-600">Add the Review Link so customers can leave a review</p>}
+                      <ButtonsEditor value={waSecondBtns} onChange={setWaSecondBtns} />
                       <Button
                         className="mt-4 w-full"
                         disabled={
-                          !waSecond.trim() || !!tokenProblem(waSecond) || !waSecond.includes('{review_link}') || !cleanName(waSecondName) ||
-                          (waSecond === (m.waSecondMessage ?? '') && cleanName(waSecondName) === (m.waSecondTemplateName ?? '') && waSecondCat === (m.waSecondCategory ?? 'marketing')) || waBusy
+                          !waSecond.trim() || !!tokenProblem(waSecond) || !waSecond.includes('{review_link}') || !cleanName(waSecondName) || waSecondBtns.some((b) => !b.text.trim()) ||
+                          (waSecond === (m.waSecondMessage ?? '') && cleanName(waSecondName) === (m.waSecondTemplateName ?? '') && waSecondCat === (m.waSecondCategory ?? 'marketing') && sameButtons(waSecondBtns, m.waSecondButtons)) || waBusy
                         }
                         onClick={() => {
                           setWaSecondName(cleanName(waSecondName))
-                          saveAndSubmit({ waSecondMessage: waSecond, waSecondTemplateName: cleanName(waSecondName), waSecondCategory: waSecondCat }, ['second'], 'Second message saved')
+                          saveAndSubmit({ waSecondMessage: waSecond, waSecondTemplateName: cleanName(waSecondName), waSecondCategory: waSecondCat, waSecondButtons: cleanButtons(waSecondBtns) }, ['second'], 'Second message saved')
                         }}
                       >
                         {waBusy ? 'Submitting…' : 'Save & Submit for Approval'}
@@ -799,15 +814,16 @@ export default function Messaging() {
                     <TokenChips onInsert={(t) => setWaFollow((v) => (v + ' ' + t).slice(0, MAX_CHARS))} />
                     <CounterTextarea value={waFollow} onChange={setWaFollow} rows={4} />
                     <TokenProblem text={waFollow} />
+                    <ButtonsEditor value={waFollowBtns} onChange={setWaFollowBtns} />
                     <Button
                       className="mt-4 w-full"
                       disabled={
-                        !waFollow.trim() || !!tokenProblem(waFollow) || !waFollow.includes('{review_link}') || !cleanName(waFollowName) ||
-                        (waFollow === m.waFollowUp && cleanName(waFollowName) === (m.waFollowUpTemplateName ?? '') && waFollowCat === (m.waFollowUpCategory ?? 'marketing')) || waBusy
+                        !waFollow.trim() || !!tokenProblem(waFollow) || !waFollow.includes('{review_link}') || !cleanName(waFollowName) || waFollowBtns.some((b) => !b.text.trim()) ||
+                        (waFollow === m.waFollowUp && cleanName(waFollowName) === (m.waFollowUpTemplateName ?? '') && waFollowCat === (m.waFollowUpCategory ?? 'marketing') && sameButtons(waFollowBtns, m.waFollowUpButtons)) || waBusy
                       }
                       onClick={() => {
                         setWaFollowName(cleanName(waFollowName))
-                        saveAndSubmit({ waFollowUp: waFollow, waFollowUpTemplateName: cleanName(waFollowName), waFollowUpCategory: waFollowCat }, ['followup'], 'Follow-up template saved')
+                        saveAndSubmit({ waFollowUp: waFollow, waFollowUpTemplateName: cleanName(waFollowName), waFollowUpCategory: waFollowCat, waFollowUpButtons: cleanButtons(waFollowBtns) }, ['followup'], 'Follow-up template saved')
                       }}
                     >
                       {waBusy ? 'Submitting…' : 'Save & Submit for Approval'}
