@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { CheckCircle2, ChevronLeft, ChevronRight, CloudUpload, FileImage, Loader2, MapPin, Pencil, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, CloudUpload, FileImage, Loader2, MapPin, Pencil, RefreshCw, Sparkles, Trash2, X, AlertCircle } from 'lucide-react'
 import { Button, Card, PageHeader, Textarea, Toggle } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
@@ -237,12 +237,21 @@ export default function ImageSeo() {
       />
 
       <Card className="mb-6 divide-y divide-line p-0">
-        <div className="flex items-center justify-between gap-4 p-5">
-          <div>
-            <p className="font-medium text-ink">Automatic</p>
-            <p className="text-sm text-muted">New photos are optimized by themselves, a few every 15 minutes.</p>
-          </div>
-          <Toggle checked={!!settings.auto} onChange={(on) => setSetting('auto', on)} label="Automatic Image SEO" />
+        <div className="m-4 rounded-xl bg-brand-700 p-5 text-white">
+          <p className="flex items-center gap-2 font-medium">
+            <Sparkles className="size-5" /> Should new photos be optimized automatically?
+          </p>
+          <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-[15px]">
+            <input type="radio" name="seo-auto" checked={!!settings.auto} onChange={() => setSetting('auto', true)} className="mt-1 size-4 accent-white" />
+            <span>
+              Yes, optimize them for me
+              <span className="block text-sm text-white/85">A few new photos are described, renamed and geotagged every 15 minutes.</span>
+            </span>
+          </label>
+          <label className="mt-2 flex cursor-pointer items-center gap-2.5 text-[15px]">
+            <input type="radio" name="seo-auto" checked={!settings.auto} onChange={() => setSetting('auto', false)} className="size-4 accent-white" />
+            No, I'll run it myself
+          </label>
         </div>
         <div className="flex items-center justify-between gap-4 p-5">
           <div>
@@ -276,10 +285,11 @@ export default function ImageSeo() {
                 <img src={p.seo_url || p.url} alt="" loading="lazy" className="aspect-square w-full object-cover transition group-hover:opacity-90" />
                 <span
                   className={cn(
-                    'absolute left-2 top-2 rounded-md px-2 py-0.5 text-xs font-medium',
-                    p.optimized_at ? 'bg-emerald-600 text-white' : p.seo_error ? 'bg-red-600 text-white' : 'bg-white/95 text-ink',
+                    'absolute left-2 top-2 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold shadow-sm',
+                    p.optimized_at ? 'bg-emerald-600 text-white' : p.seo_error ? 'bg-red-600 text-white' : 'bg-amber-400 text-amber-950',
                   )}
                 >
+                  {p.optimized_at ? <CheckCircle2 className="size-3.5" /> : <AlertCircle className="size-3.5" />}
                   {p.optimized_at ? 'Optimized' : p.seo_error ? 'Failed' : 'Not yet'}
                 </span>
               </div>

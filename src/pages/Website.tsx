@@ -13,6 +13,7 @@ import { useToast } from '../components/ui/Toast'
 import { db, functionsBase, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
 import { SiteBuilder } from '../components/site/SiteBuilder'
+import { OptionCards } from '../components/ui/OptionCards'
 
 type WidgetType = 'faq' | 'reviews' | 'gallery'
 interface Faq {
@@ -284,17 +285,16 @@ export default function Website() {
 
       <h2 className="mb-3 text-lg font-semibold text-ink">Website widgets</h2>
 
-      <div className="mb-5 flex gap-2">
-        {(['faq', 'reviews', 'gallery'] as const).map((t) => (
-          <button
-            key={t}
-            onClick={() => setParams({ tab: t })}
-            className={cn('rounded-lg px-4 py-2 text-sm font-medium', tab === t ? 'bg-brand-700 text-white' : 'bg-white text-ink ring-1 ring-line hover:bg-canvas')}
-          >
-            {t === 'faq' ? 'FAQ widget' : t === 'reviews' ? 'Reviews widget' : 'Gallery widget'}
-          </button>
-        ))}
-      </div>
+      <OptionCards
+        className="mb-5"
+        value={tab}
+        onChange={(t) => setParams({ tab: t })}
+        options={[
+          ['faq', 'FAQ widget', 'Questions and answers with FAQ schema'],
+          ['reviews', 'Reviews widget', 'Your best Google reviews'],
+          ['gallery', 'Gallery widget', 'Photos from your uploads'],
+        ] as const}
+      />
 
       {loading ? (
         <div className="flex h-40 items-center justify-center">

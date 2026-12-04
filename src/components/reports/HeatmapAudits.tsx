@@ -14,12 +14,16 @@ import type { KeywordRow, Report } from '../audit/AuditReport'
 interface Saved {
   id: string
   created_at: string
+  share_token: string | null
   report: Report
 }
 interface Side {
   at: string
   report: Report
   k: KeywordRow
+  /** for clicking a dot: who ranks at that point */
+  token: string | null
+  index: number
 }
 
 const fmtDate = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -40,7 +44,17 @@ function MapFor({ s }: { s: Side }) {
   const moved = !!r.center && hasLoc && (Math.abs(r.center.lat - r.business.lat!) > 0.0005 || Math.abs(r.center.lng - r.business.lng!) > 0.0005)
   const size = s.k.size ?? 7
   if (lat == null || lng == null) return <RankGrid grid={s.k.grid} size={size} />
-  return <RankMap lat={lat} lng={lng} size={size} stepKm={s.k.stepKm ?? 1} grid={s.k.grid} marker={moved ? { lat: r.business.lat!, lng: r.business.lng! } : undefined} />
+  return (
+    <RankMap
+      lat={lat}
+      lng={lng}
+      size={size}
+      stepKm={s.k.stepKm ?? 1}
+      grid={s.k.grid}
+      drill={s.token ? { token: s.token, keywordIndex: s.index } : undefined}
+      marker={moved ? { lat: r.business.lat!, lng: r.business.lng! } : undefined}
+    />
+  )
 }
 
 function Stat({ label, value, className }: { label: string; value: string; className?: string }) {
@@ -126,7 +140,7 @@ export function HeatmapAudits({ businessId }: { businessId: string }) {
     setError('')
     db()
       .from('business_audits')
-      .select('id, created_at, report')
+      .select('id, created_at, share_token, report')
       .eq('business_id', businessId)
       .order('created_at', { ascending: true })
       .limit(50)
@@ -143,11 +157,11 @@ export function HeatmapAudits({ businessId }: { businessId: string }) {
   // Per keyword: the first audit that checked it, and the newest one after that
   const rows: { keyword: string; base: Side; last: Side | null }[] = []
   for (const a of audits ?? [])
-    for (const k of a.report.keywords) {
+    for (const [index, k] of a.report.keywords.entries()) {
       if (!k.grid?.length) continue
       const key = k.keyword.trim().toLowerCase()
       const found = rows.find((r) => r.keyword.toLowerCase() === key)
-      const side = { at: a.created_at, report: a.report, k }
+      const side = { at: a.created_at, report: a.report, k, token: a.share_token, index }
       if (!found) rows.push({ keyword: k.keyword, base: side, last: null })
       else found.last = side
     }

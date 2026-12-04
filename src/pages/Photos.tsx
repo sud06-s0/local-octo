@@ -15,6 +15,7 @@ import { cn } from '../lib/utils'
 import { GbpImport } from '../components/photos/GbpImport'
 import { removeFiles, uploadFile } from '../lib/storage'
 import { MoveToR2 } from '../components/photos/MoveToR2'
+import { OptionCards } from '../components/ui/OptionCards'
 
 interface Photo {
   id: string
@@ -184,25 +185,17 @@ export default function Photos() {
 
       {activeBusinessId && <MoveToR2 businessId={activeBusinessId} onMoved={() => setReload((n) => n + 1)} />}
       <Card className="mb-6 p-5">
-        <p className="mb-3 font-medium text-ink">Ways to upload photos</p>
-        <div className="mb-5 grid gap-2 sm:grid-cols-3">
-          {(
-            [
-              ['link', 'Upload using link', 'Upload from your phone with the upload link'],
-              ['drop', 'Drag and drop', 'Upload photos directly here'],
-              ['gbp', 'From Google profile', 'Import photos already on Google'],
-            ] as const
-          ).map(([k, title, sub]) => (
-            <button
-              key={k}
-              onClick={() => setTab(k)}
-              className={cn('rounded-lg px-4 py-3 text-left transition', tab === k ? 'bg-brand-700 text-white' : 'bg-canvas text-ink ring-1 ring-line hover:ring-brand-300')}
-            >
-              <span className="block font-medium">{title}</span>
-              <span className={cn('block text-sm', tab === k ? 'text-white/85' : 'text-muted')}>{sub}</span>
-            </button>
-          ))}
-        </div>
+        <p className="mb-3 text-lg font-semibold text-ink">You have 3 ways to upload photos:</p>
+        <OptionCards
+          className="mb-5"
+          value={tab}
+          onChange={setTab}
+          options={[
+            ['link', 'Upload using link', 'Upload from your phone with the upload link'],
+            ['drop', 'Drag and drop', 'Upload photos directly here'],
+            ['gbp', 'From Google profile', 'Import photos already on Google'],
+          ] as const}
+        />
 
         {tab === 'gbp' && activeBusinessId ? (
           <GbpImport businessId={activeBusinessId} onImported={() => setReload((n) => n + 1)} />

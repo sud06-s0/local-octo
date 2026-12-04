@@ -582,27 +582,27 @@ export function WebsiteSection({ w, business, widgetHref }: { w: WebsiteReport; 
       {!w.reachable ? (
         <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{w.error || 'The website could not be checked.'}</p>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto rounded-xl ring-1 ring-line">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-line text-left text-muted">
-                <th className="w-[24%] py-2 pr-3 font-medium">Item</th>
-                <th className="w-[36%] py-2 pr-3 font-medium">Current</th>
-                <th className="py-2 font-medium">Recommended</th>
+              <tr className="bg-[#f1f1f5] text-left text-[#5b5b6e]">
+                <th className="w-[24%] px-4 py-2.5 font-medium">Item</th>
+                <th className="w-[36%] px-4 py-2.5 font-medium">Current value</th>
+                <th className="px-4 py-2.5 font-medium">Recommended</th>
               </tr>
             </thead>
             <tbody>
               {w.rows.map((row) => {
                 const fix = row.recommended !== OPTIMIZED
                 return (
-                  <tr key={row.key} className="break-inside-avoid border-b border-line align-top last:border-0">
-                    <td className="py-3 pr-3">
+                  <tr key={row.key} className="break-inside-avoid border-t border-line align-top even:bg-[#fafafc]">
+                    <td className="px-4 py-3">
                       <span className="flex gap-2 font-medium text-ink">
                         <StatusIcon s={row.status} /> {row.label}
                       </span>
                     </td>
-                    <td className="py-3 pr-3 text-ink/85 [overflow-wrap:anywhere]">{row.current}</td>
-                    <td className="py-3">
+                    <td className="px-4 py-3 text-ink/85 [overflow-wrap:anywhere]">{row.current}</td>
+                    <td className="px-4 py-3">
                       {fix ? (
                         <div className="space-y-2">
                           <div className="flex items-start justify-between gap-2">
