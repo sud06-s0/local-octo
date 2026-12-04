@@ -5,7 +5,7 @@
 //  - POST quick-reply button taps on custom templates -> saved on the contact, and the button's action:
 //         review   -> replies with the contact's review link
 //         feedback -> replies with the private feedback link and stops further review messages
-//         second   -> sends the second (photo) message now (once; then the review link)
+//         second   -> sends the second (photo) message now
 //         template -> sends the chosen approved template (e.g. a marketing message)
 //         none     -> only saves the answer
 
@@ -77,15 +77,16 @@ async function handleButton(admin: ReturnType<typeof adminClient>, from: string,
     if (action === 'feedback') patch.next_send_at = null
     await admin.from('contacts').update(patch).eq('id', c.id)
   }
-  // The second (photo) message can only go once; after that, or for a test, answer with the review link
-  if (action === 'second' && (!c || c.requests_sent >= 2)) action = 'review'
+  // A tap is the customer asking for it, so the second (photo) message goes every time; a test (no contact) gets the link
+  if (action === 'second' && !c) action = 'review'
   if (action === 'none') return
 
   // Send a template now: the second (photo) message, or a chosen template (e.g. a marketing message)
   if ((action === 'second' || action === 'template') && c) {
     let imageUrl: string | undefined
+    // The photo goes with the second message (the customer asked for it) and with any photo template
     if (action === 'second' || (await admin.from('whatsapp_templates').select('kind').eq('id', templateId).maybeSingle()).data?.kind === 'initial_image') {
-      if (messaging.personalizedImage || action === 'template') imageUrl = contactImageUrl(c.token, messaging.imageDataUrl, messaging.useTitle === false ? '' : c.gender)
+      imageUrl = contactImageUrl(c.token, messaging.imageDataUrl, messaging.useTitle === false ? '' : c.gender)
     }
     const result = await deliver({
       admin,
@@ -103,8 +104,8 @@ async function handleButton(admin: ReturnType<typeof adminClient>, from: string,
       only: 'whatsapp',
       templateId: action === 'template' ? templateId : undefined,
     })
-    // The second message now counts as sent, so the next scheduled send is the follow-up
-    if (result.ok && action === 'second') {
+    // When this replaces the scheduled second message, count it so the next scheduled send is the follow-up
+    if (result.ok && action === 'second' && c.requests_sent === 1) {
       const maxFollowUps = messaging.followUpsEnabled === false ? 0 : Number((biz.scheduling as { followUps?: number } | null)?.followUps ?? 2)
       const sent = c.requests_sent + 1
       const open = c.status === 'pending' || c.status === 'sent'

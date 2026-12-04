@@ -445,12 +445,12 @@ async function handleButton(admin, from, payload, label) {
     if (action === "feedback") patch.next_send_at = null;
     await admin.from("contacts").update(patch).eq("id", c.id);
   }
-  if (action === "second" && (!c || c.requests_sent >= 2)) action = "review";
+  if (action === "second" && !c) action = "review";
   if (action === "none") return;
   if ((action === "second" || action === "template") && c) {
     let imageUrl;
     if (action === "second" || (await admin.from("whatsapp_templates").select("kind").eq("id", templateId).maybeSingle()).data?.kind === "initial_image") {
-      if (messaging.personalizedImage || action === "template") imageUrl = contactImageUrl(c.token, messaging.imageDataUrl, messaging.useTitle === false ? "" : c.gender);
+      imageUrl = contactImageUrl(c.token, messaging.imageDataUrl, messaging.useTitle === false ? "" : c.gender);
     }
     const result = await deliver({
       admin,
@@ -468,7 +468,7 @@ async function handleButton(admin, from, payload, label) {
       only: "whatsapp",
       templateId: action === "template" ? templateId : void 0
     });
-    if (result.ok && action === "second") {
+    if (result.ok && action === "second" && c.requests_sent === 1) {
       const maxFollowUps = messaging.followUpsEnabled === false ? 0 : Number(biz.scheduling?.followUps ?? 2);
       const sent = c.requests_sent + 1;
       const open = c.status === "pending" || c.status === "sent";
