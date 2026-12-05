@@ -153,16 +153,20 @@ export default function Dashboard() {
             const limits = brand.monthlyLimits
             const month = new Date().toLocaleString('en-IN', { month: 'long' })
             const onCh = state.settings.messaging.channels ?? { whatsapp: true, sms: false, email: false }
-            const rows = [
-              { key: 'whatsapp', label: 'WhatsApp' },
-              { key: 'sms', label: 'SMS' },
-              { key: 'email', label: 'Email' },
-            ] as const
+            // Only the channels that are turned on
+            const rows = (
+              [
+                { key: 'whatsapp', label: 'WhatsApp' },
+                { key: 'sms', label: 'SMS' },
+                { key: 'email', label: 'Email' },
+              ] as const
+            ).filter(({ key }) => onCh[key])
+            if (rows.length === 0) return null
             return (
               <div className="mt-5 rounded-xl border border-line bg-canvas/60 p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="text-[15px] font-medium">Review requests this month</p>
-                  <p className="text-xs text-muted">WhatsApp {limits.whatsapp}, SMS {limits.sms}, Email {limits.email} · first messages and follow-ups count · resets on the 1st</p>
+                  <p className="text-xs text-muted">{rows.map(({ key, label }) => `${label} ${limits[key]}`).join(', ')} · first messages and follow-ups count · resets on the 1st</p>
                 </div>
                 <div className="mt-3 space-y-3">
                   {rows.map(({ key, label }) => {
@@ -171,12 +175,9 @@ export default function Dashboard() {
                     const used = Math.min(sent, limit)
                     const full = sent >= limit
                     return (
-                      <div key={key} className={cn(!onCh[key] && 'opacity-60')}>
+                      <div key={key}>
                         <div className="flex items-baseline justify-between gap-2 text-sm">
-                          <span className="font-medium">
-                            {label}
-                            {!onCh[key] && <span className="ml-1.5 text-xs font-normal text-muted">(off)</span>}
-                          </span>
+                          <span className="font-medium">{label}</span>
                           <span>
                             <span className={cn('text-lg font-semibold', full ? 'text-amber-700' : 'text-brand-800')}>{used}</span>
                             <span className="text-muted"> of {limit}</span>
