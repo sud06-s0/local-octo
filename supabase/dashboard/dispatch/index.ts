@@ -270,7 +270,7 @@ function withTitle(firstName, gender) {
   if (gender === "female") return `${firstName} Ma'am`;
   return firstName;
 }
-var MONTHLY_LIMIT_PER_CHANNEL = 100;
+var MONTHLY_LIMITS = { whatsapp: 500, sms: 100, email: 100 };
 async function deliver(input) {
   const ch = await loadChannels(input.admin, input.businessId);
   const isFollow = input.kind === "follow_up";
@@ -281,7 +281,7 @@ async function deliver(input) {
     for (const c of ["whatsapp", "sms", "email"]) {
       if (!on[c]) continue;
       const { data: used } = await input.admin.rpc("channel_requests_this_month", { p_business: input.businessId, p_channel: c });
-      if (Number(used ?? 0) >= MONTHLY_LIMIT_PER_CHANNEL) {
+      if (Number(used ?? 0) >= MONTHLY_LIMITS[c]) {
         on[c] = false;
         full.push(c);
       }
@@ -348,8 +348,8 @@ async function deliver(input) {
     });
   }
   if (attempts.length === 0 && full.length) {
-    const label = full.map((c) => c === "whatsapp" ? "WhatsApp" : c === "sms" ? "SMS" : "Email").join(", ");
-    return { ok: false, limitReached: true, error: `Monthly limit reached for ${label} (${MONTHLY_LIMIT_PER_CHANNEL} each)` };
+    const label = full.map((c) => `${c === "whatsapp" ? "WhatsApp" : c === "sms" ? "SMS" : "Email"} (${MONTHLY_LIMITS[c]})`).join(", ");
+    return { ok: false, limitReached: true, error: `Monthly limit reached for ${label}` };
   }
   if (attempts.length === 0) {
     const missing = [
@@ -468,7 +468,8 @@ Deno.serve(async (req) => {
     if (result.ok) {
       const sent = row.requests_sent + 1;
       const open = row.status === "pending" || row.status === "sent";
-      const next = open && sent <= maxFollowUps ? new Date(now.getTime() + FOLLOW_UP_GAP_DAYS * 864e5).toISOString() : null;
+      const gapHours = Number(row.scheduling?.followUpGapHours) > 0 ? Number(row.scheduling.followUpGapHours) : FOLLOW_UP_GAP_DAYS * 24;
+      const next = open && sent <= maxFollowUps ? new Date(now.getTime() + gapHours * 36e5).toISOString() : null;
       await admin.from("contacts").update({ requests_sent: sent, last_sent_at: now.toISOString(), next_send_at: next, send_kind: "", ...open ? { status: "sent" } : {} }).eq("id", row.contact_id);
       stats.sent++;
     } else {

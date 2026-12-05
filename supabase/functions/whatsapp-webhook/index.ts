@@ -126,13 +126,14 @@ async function handleButton(admin: ReturnType<typeof adminClient>, from: string,
     })
     // When this replaces the scheduled second message, count it so the next scheduled send is the follow-up
     if (result.ok && action === 'second' && c.requests_sent === 1) {
-      const maxFollowUps = messaging.followUpsEnabled === false ? 0 : Number((biz.scheduling as { followUps?: number } | null)?.followUps ?? 2)
+      const sched = (biz.scheduling ?? {}) as { followUps?: number; followUpGapHours?: number }
+      const maxFollowUps = messaging.followUpsEnabled === false ? 0 : Number(sched.followUps ?? 2)
       const sent = c.requests_sent + 1
       const open = c.status === 'pending' || c.status === 'sent'
-      const gap = Number(Deno.env.get('FOLLOW_UP_GAP_DAYS') ?? 3)
+      const gapHours = Number(sched.followUpGapHours) > 0 ? Number(sched.followUpGapHours) : Number(Deno.env.get('FOLLOW_UP_GAP_DAYS') ?? 3) * 24
       await admin
         .from('contacts')
-        .update({ requests_sent: sent, last_sent_at: new Date().toISOString(), next_send_at: open && sent <= maxFollowUps ? new Date(Date.now() + gap * 86_400_000).toISOString() : null })
+        .update({ requests_sent: sent, last_sent_at: new Date().toISOString(), next_send_at: open && sent <= maxFollowUps ? new Date(Date.now() + gapHours * 3_600_000).toISOString() : null })
         .eq('id', c.id)
     }
     if (!result.ok) console.error('button template send', result.error)

@@ -148,9 +148,9 @@ export default function Dashboard() {
             <StatTile label="Contacts Added" value={stats.added} icon={UserPlus} />
           </div>
 
-          {/* Monthly review-request allowance: 100 per channel (first messages + follow-ups) */}
+          {/* Monthly review-request allowance per channel: WhatsApp 500, SMS and Email 100 (first messages + follow-ups) */}
           {(() => {
-            const limit = brand.monthlyRequestLimit
+            const limits = brand.monthlyLimits
             const month = new Date().toLocaleString('en-IN', { month: 'long' })
             const onCh = state.settings.messaging.channels ?? { whatsapp: true, sms: false, email: false }
             const rows = [
@@ -162,11 +162,12 @@ export default function Dashboard() {
               <div className="mt-5 rounded-xl border border-line bg-canvas/60 p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="text-[15px] font-medium">Review requests this month</p>
-                  <p className="text-xs text-muted">{limit} per channel · first messages and follow-ups count · resets on the 1st</p>
+                  <p className="text-xs text-muted">WhatsApp {limits.whatsapp}, SMS {limits.sms}, Email {limits.email} · first messages and follow-ups count · resets on the 1st</p>
                 </div>
                 <div className="mt-3 space-y-3">
                   {rows.map(({ key, label }) => {
                     const sent = requestsThisMonth[key]
+                    const limit = limits[key]
                     const used = Math.min(sent, limit)
                     const full = sent >= limit
                     return (

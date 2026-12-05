@@ -278,7 +278,7 @@ function withTitle(firstName, gender) {
   if (gender === "female") return `${firstName} Ma'am`;
   return firstName;
 }
-var MONTHLY_LIMIT_PER_CHANNEL = 100;
+var MONTHLY_LIMITS = { whatsapp: 500, sms: 100, email: 100 };
 async function deliver(input) {
   const ch = await loadChannels(input.admin, input.businessId);
   const isFollow = input.kind === "follow_up";
@@ -289,7 +289,7 @@ async function deliver(input) {
     for (const c of ["whatsapp", "sms", "email"]) {
       if (!on[c]) continue;
       const { data: used } = await input.admin.rpc("channel_requests_this_month", { p_business: input.businessId, p_channel: c });
-      if (Number(used ?? 0) >= MONTHLY_LIMIT_PER_CHANNEL) {
+      if (Number(used ?? 0) >= MONTHLY_LIMITS[c]) {
         on[c] = false;
         full.push(c);
       }
@@ -356,8 +356,8 @@ async function deliver(input) {
     });
   }
   if (attempts.length === 0 && full.length) {
-    const label = full.map((c) => c === "whatsapp" ? "WhatsApp" : c === "sms" ? "SMS" : "Email").join(", ");
-    return { ok: false, limitReached: true, error: `Monthly limit reached for ${label} (${MONTHLY_LIMIT_PER_CHANNEL} each)` };
+    const label = full.map((c) => `${c === "whatsapp" ? "WhatsApp" : c === "sms" ? "SMS" : "Email"} (${MONTHLY_LIMITS[c]})`).join(", ");
+    return { ok: false, limitReached: true, error: `Monthly limit reached for ${label}` };
   }
   if (attempts.length === 0) {
     const missing = [
@@ -504,11 +504,12 @@ async function handleButton(admin, from, payload, label, profileName = "") {
       templateId: action === "template" ? templateId : void 0
     });
     if (result.ok && action === "second" && c.requests_sent === 1) {
-      const maxFollowUps = messaging.followUpsEnabled === false ? 0 : Number(biz.scheduling?.followUps ?? 2);
+      const sched = biz.scheduling ?? {};
+      const maxFollowUps = messaging.followUpsEnabled === false ? 0 : Number(sched.followUps ?? 2);
       const sent = c.requests_sent + 1;
       const open = c.status === "pending" || c.status === "sent";
-      const gap = Number(Deno.env.get("FOLLOW_UP_GAP_DAYS") ?? 3);
-      await admin.from("contacts").update({ requests_sent: sent, last_sent_at: (/* @__PURE__ */ new Date()).toISOString(), next_send_at: open && sent <= maxFollowUps ? new Date(Date.now() + gap * 864e5).toISOString() : null }).eq("id", c.id);
+      const gapHours = Number(sched.followUpGapHours) > 0 ? Number(sched.followUpGapHours) : Number(Deno.env.get("FOLLOW_UP_GAP_DAYS") ?? 3) * 24;
+      await admin.from("contacts").update({ requests_sent: sent, last_sent_at: (/* @__PURE__ */ new Date()).toISOString(), next_send_at: open && sent <= maxFollowUps ? new Date(Date.now() + gapHours * 36e5).toISOString() : null }).eq("id", c.id);
     }
     if (!result.ok) console.error("button template send", result.error);
     return;

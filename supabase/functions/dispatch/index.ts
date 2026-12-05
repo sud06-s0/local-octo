@@ -30,7 +30,7 @@ interface DueRow {
   business_name: string
   review_link: string
   messaging: Messaging
-  scheduling: { followUps?: number }
+  scheduling: { followUps?: number; followUpGapHours?: number }
 }
 
 Deno.serve(async (req) => {
@@ -84,7 +84,9 @@ Deno.serve(async (req) => {
       const sent = row.requests_sent + 1
       // Clicked / Left review contacts (only reachable by a manual send) keep their status and get no automatic follow-ups
       const open = row.status === 'pending' || row.status === 'sent'
-      const next = open && sent <= maxFollowUps ? new Date(now.getTime() + FOLLOW_UP_GAP_DAYS * 86_400_000).toISOString() : null
+      // Gap set on Contacts → Schedule Requests (hours); default FOLLOW_UP_GAP_DAYS days
+      const gapHours = Number(row.scheduling?.followUpGapHours) > 0 ? Number(row.scheduling.followUpGapHours) : FOLLOW_UP_GAP_DAYS * 24
+      const next = open && sent <= maxFollowUps ? new Date(now.getTime() + gapHours * 3_600_000).toISOString() : null
       await admin
         .from('contacts')
         .update({ requests_sent: sent, last_sent_at: now.toISOString(), next_send_at: next, send_kind: '', ...(open ? { status: 'sent' } : {}) })

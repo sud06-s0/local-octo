@@ -12,6 +12,7 @@ export const brand = {
   auditContactUrl: '' as string, // "Get In Touch" on audit reports (WhatsApp/Calendly/site link); empty = email to supportEmail
   bookCallUrl: '' as string, // optional Calendly/Cal.com link; empty = in-app form
   sendWindow: { start: '9 AM', end: '7 PM' },
-  followUpGapDays: 3,
-  monthlyRequestLimit: 100, // review requests per channel (WhatsApp, SMS, Email) per business per month (also in the claim_due_contacts SQL and send.ts)
+  followUpGapDays: 3, // default gap between messages; each business can change it (Contacts → Schedule Requests)
+  // review requests per channel per business per month (also in the claim_due_contacts SQL and send.ts)
+  monthlyLimits: { whatsapp: 500, sms: 100, email: 100 },
 } as const

@@ -1,7 +1,8 @@
 // src/pages/RequestScheduling.tsx
 // Shown as the "Schedule Requests" tab inside the Contacts page.
+import { useEffect, useState } from 'react'
 import { Clock, Info, Pause, Play, Zap } from 'lucide-react'
-import { Button, Card, RangeSlider, Segmented, UnderlineHeading } from '../components/ui/primitives'
+import { Button, Card, Input, RangeSlider, Segmented, UnderlineHeading } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { brand } from '../config/brand'
@@ -9,12 +10,65 @@ import { cn } from '../lib/utils'
 
 const DELAYS = ['Right Away', '1 Hour Later', '3 Hours Later', '6 Hours Later', '1 Day Later', '2 Days Later', '3 Days Later', '7 Days Later']
 const MAX_FOLLOW_UPS = 3
+const MAX_GAP_HOURS = 30 * 24
+
+/** "3 days", "12 hours", "1 day 6 hours" */
+export function gapLabel(hours: number) {
+  const d = Math.floor(hours / 24)
+  const h = hours % 24
+  const part = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
+  return [d && part(d, 'day'), h && part(h, 'hour')].filter(Boolean).join(' ') || '0 hours'
+}
+
+/** Gap between messages: a number plus Hours / Days. Saved as hours. */
+function GapPicker({ hours, onSave }: { hours: number; onSave: (h: number) => void }) {
+  const [unit, setUnit] = useState<'hours' | 'days'>(hours % 24 === 0 ? 'days' : 'hours')
+  const [value, setValue] = useState(String(hours % 24 === 0 ? hours / 24 : hours))
+  useEffect(() => {
+    setUnit(hours % 24 === 0 ? 'days' : 'hours')
+    setValue(String(hours % 24 === 0 ? hours / 24 : hours))
+  }, [hours])
+  const save = (v: string, u: 'hours' | 'days') => {
+    const n = Math.round(Number(v))
+    if (!Number.isFinite(n) || n < 1) return
+    const h = Math.min(MAX_GAP_HOURS, u === 'days' ? n * 24 : n)
+    if (h !== hours) onSave(h)
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <div className="w-24">
+      <Input
+        type="number"
+        min={1}
+        max={unit === 'days' ? 30 : MAX_GAP_HOURS}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={() => save(value, unit)}
+        onKeyDown={(e) => e.key === 'Enter' && save(value, unit)}
+        aria-label="Gap between messages"
+      />
+      </div>
+      <Segmented
+        value={unit}
+        onChange={(u) => {
+          setUnit(u)
+          save(value, u)
+        }}
+        options={[
+          { value: 'hours', label: 'Hours' },
+          { value: 'days', label: 'Days' },
+        ]}
+      />
+    </div>
+  )
+}
 
 /** "Schedule Requests" tab on the Contacts page. */
 export function RequestSchedulingPanel() {
   const { state, updateSettings } = useStore()
   const toast = useToast()
   const s = state.settings.scheduling
+  const gapHours = s.followUpGapHours ?? brand.followUpGapDays * 24
 
   return (
     <div className="space-y-6">
@@ -126,10 +180,25 @@ export function RequestSchedulingPanel() {
             </div>
           </div>
 
+          <div className="mt-6 border-t border-line pt-5">
+            <p className="text-[16px] font-medium">Gap between messages</p>
+            <p className="mt-0.5 text-sm text-muted">Time from the first message to the second, and between each follow-up</p>
+            <div className="mt-3">
+              <GapPicker
+                hours={gapHours}
+                onSave={(h) => {
+                  updateSettings('scheduling', { followUpGapHours: h })
+                  toast(`Messages will go ${gapLabel(h)} apart`)
+                }}
+              />
+            </div>
+          </div>
+
           <div className="mt-6 rounded-xl bg-canvas p-5">
             <p className="flex items-center gap-2 text-[16px] font-semibold"><Info className="size-5" /> About Follow-Ups:</p>
             <ul className="mt-3 list-disc space-y-2 pl-5 text-[15px] leading-relaxed text-ink/85 marker:text-ink/60">
-              <li>Follow-ups are sent {brand.followUpGapDays} days after the previous message</li>
+              <li>Each follow-up is sent {gapLabel(gapHours)} after the previous message</li>
+              <li>A new gap applies to messages scheduled after you change it</li>
               <li>Contacts who click your review link won't receive follow-ups</li>
               <li>You can stop follow-ups for individual contacts from the All Contacts tab</li>
             </ul>

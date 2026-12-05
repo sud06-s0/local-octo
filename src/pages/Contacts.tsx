@@ -99,13 +99,13 @@ export default function Contacts() {
     setToDelete(null)
   }
 
-  // Monthly allowance: 100 per channel. Room left = the most open channel that's turned on (WhatsApp only until saved).
+  // Monthly allowance per channel (WhatsApp 500, SMS and Email 100). Room left = the most open channel that's turned on (WhatsApp only until saved).
   const onChannels = state.settings.messaging.channels ?? { whatsapp: true, sms: false, email: false }
   const monthLeft = Math.max(
     0,
-    ...(['whatsapp', 'sms', 'email'] as const).filter((ch) => onChannels[ch]).map((ch) => brand.monthlyRequestLimit - requestsThisMonth[ch]),
+    ...(['whatsapp', 'sms', 'email'] as const).filter((ch) => onChannels[ch]).map((ch) => brand.monthlyLimits[ch] - requestsThisMonth[ch]),
   )
-  const limitMsg = `This month's ${brand.monthlyRequestLimit} review requests are used on every channel that's on. More can go out from the 1st.`
+  const limitMsg = `This month's review requests are used on every channel that's on (WhatsApp ${brand.monthlyLimits.whatsapp}, SMS ${brand.monthlyLimits.sms}, Email ${brand.monthlyLimits.email}). More can go out from the 1st.`
 
   /** Queue the chosen message for several contacts (skips Do Not Contact, stays within the monthly limit). */
   const sendMany = (list: Contact[], kind: 'initial' | 'follow_up') => {

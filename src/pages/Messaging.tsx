@@ -10,6 +10,7 @@ import { useToast } from '../components/ui/Toast'
 import { brand } from '../config/brand'
 import { cn, fillTemplate, isEmail, isPhone, timeAgo, toTemplateName } from '../lib/utils'
 import type { Settings, WaButton, WaStandardTemplate, WaTemplate, WaTemplateKind, WaTemplateStatus } from '../types'
+import { gapLabel } from './RequestScheduling'
 import { ACTION_LABEL, ButtonsEditor, buttonsInvalid, cleanButtons, sameButtons } from '../components/messaging/ButtonsEditor'
 
 const SAMPLE = 'Jessica'
@@ -674,6 +675,8 @@ export default function Messaging() {
               { value: 'email', label: 'Email', icon: Mail },
             ]}
           />
+          {/* Turning channels on/off is agency-only */}
+          {isAgency && (
           <Card className="p-5">
             <div className="flex items-center justify-between gap-4">
               <div>
@@ -686,6 +689,7 @@ export default function Messaging() {
               <Toggle checked={on[channel]} onChange={(v) => setChannelOn(channel, v)} label={`Send by ${channelLabel[channel]}`} />
             </div>
           </Card>
+          )}
           {channel === 'whatsapp' ? (
           <Card className="border-brand-200 bg-brand-50/60 p-5">
             <div className="flex items-start gap-3">
@@ -1112,7 +1116,7 @@ export default function Messaging() {
             <p className="text-[17px] font-semibold">How Follow-ups Work</p>
             <ul className="mt-5 space-y-5">
               {[
-                { icon: Clock, t: 'Automatic Timing', d: `First follow-up sent ${brand.followUpGapDays} days after the initial message` },
+                { icon: Clock, t: 'Automatic Timing', d: `First follow-up sent ${gapLabel(state.settings.scheduling.followUpGapHours ?? brand.followUpGapDays * 24)} after the initial message` },
                 { icon: Bell, t: 'Up to 3 Reminders', d: 'Gentle nudges spread out over time for best results' },
                 { icon: CircleStop, t: 'Smart Stop', d: 'Stops immediately when customer clicks or responds' },
                 { icon: Calendar, t: 'Business Hours Only', d: 'Messages sent during appropriate times for your customers' },

@@ -195,6 +195,8 @@ export interface Settings {
     active: boolean
     initialDelayIndex: number
     followUps: number
+    /** Hours between messages (first → second → follow-ups); unset = brand.followUpGapDays days */
+    followUpGapHours?: number
     /** false = only 9 AM–7 PM (default), true = send any time, straight away */
     sendAnytime?: boolean
   }
