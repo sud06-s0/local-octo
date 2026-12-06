@@ -1,7 +1,5 @@
 // supabase/dashboard/feedback/index.ts
-// Self-contained copy of supabase/functions/feedback for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: feedback   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -71,9 +69,93 @@ async function putFile(admin, key, bytes, contentType, opts = {}) {
   return { path: key, url: admin.storage.from(BUCKET).getPublicUrl(key).data.publicUrl };
 }
 
+// supabase/functions/_shared/profile.ts
+async function loadProfile(admin, businessId) {
+  const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
+  const p = data?.profile_settings ?? {};
+  const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3) };
+}
+function pickKeywords(profile, auditKeywords, max = 5) {
+  const out = [];
+  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  return out.slice(0, max);
+}
+
 // supabase/functions/feedback/index.ts
 var LABEL = { 5: "Happy", 4: "Good", 2: "Bad", 1: "Worse" };
 var MAX_PHOTO = 5 * 1024 * 1024;
+var FALLBACK_LIKES = ["service", "staff", "quality", "value", "atmosphere"];
+async function groq(prompt, maxTokens) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) return "";
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  try {
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model,
+        temperature: 0.8,
+        max_completion_tokens: maxTokens,
+        ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+        messages: [{ role: "user", content: prompt }]
+      }),
+      signal: AbortSignal.timeout(2e4)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      console.error("feedback groq", res.status, JSON.stringify(body).slice(0, 300));
+      return "";
+    }
+    return String(body?.choices?.[0]?.message?.content ?? "").trim();
+  } catch (e) {
+    console.error("feedback groq", String(e));
+    return "";
+  }
+}
+async function likesFor(admin, businessId) {
+  const { data } = await admin.from("businesses").select("name, address, review_likes").eq("id", businessId).maybeSingle();
+  const saved = data?.review_likes ?? [];
+  if (saved.length) return saved;
+  const profile = await loadProfile(admin, businessId);
+  const out = await groq(
+    [
+      `Business: "${data?.name ?? ""}"${data?.address ? `, ${data.address}` : ""}.`,
+      profile.keywords.length ? `What it is known for: ${profile.keywords.join(", ")}` : "",
+      'List the 5 things happy customers of this kind of business most often praise, for buttons under "What did you like the most?".',
+      'Each one 1 or 2 lowercase words (like "staff", "cleanliness", "value for money"). Reply with a JSON array of 5 strings only.'
+    ].filter(Boolean).join("\n"),
+    400
+  );
+  let likes = [];
+  try {
+    const arr = JSON.parse(out.slice(out.indexOf("["), out.lastIndexOf("]") + 1));
+    if (Array.isArray(arr)) likes = arr.map((x) => String(x).trim().toLowerCase().slice(0, 30)).filter(Boolean).slice(0, 5);
+  } catch {
+  }
+  if (likes.length < 3) return FALLBACK_LIKES;
+  await admin.from("businesses").update({ review_likes: likes }).eq("id", businessId);
+  return likes;
+}
+async function draftReview(admin, businessId, name, rating, liked) {
+  const { data } = await admin.from("businesses").select("address").eq("id", businessId).maybeSingle();
+  const profile = await loadProfile(admin, businessId);
+  const keywords = pickKeywords(profile, null, 3);
+  const text = await groq(
+    [
+      `Write a short Google review, as the customer, for "${name}"${data?.address ? ` (${data.address})` : ""}.`,
+      `They rated it ${rating === 5 ? "Excellent" : "Good"}${liked.length ? ` and liked most: ${liked.join(", ")}` : ""}.`,
+      keywords.length ? `If it fits naturally, mention one of: ${keywords.join(", ")}. Don't force it.` : "",
+      profile.cities.length ? `The area can be mentioned once if natural: ${profile.cities[0]}.` : "",
+      rating === 5 ? "Warm and genuine, not over the top." : "Positive but calm, like a satisfied regular.",
+      "2 or 3 sentences, first person, simple everyday English. Mention the business name once.",
+      "Do not invent details (names, prices, dates, services not given). No emojis, hashtags, star ratings or quotation marks. Reply with the review text only."
+    ].filter(Boolean).join("\n"),
+    600
+  );
+  return text.replace(/^["']|["']$/g, "").trim();
+}
 async function findTarget(admin, t, b) {
   if (/^[a-f0-9]{8,64}$/.test(t)) {
     const { data } = await admin.from("contacts").select("id, business_id, first_name, businesses(name, review_link)").eq("token", t).maybeSingle();
@@ -100,6 +182,13 @@ Deno.serve(async (req) => {
   const input = await req.json().catch(() => ({}));
   const target = await findTarget(admin, input.t ?? "", input.b ?? "");
   if (!target) return json({ error: "This review link is not valid" }, 404);
+  if (input.action === "likes") return json({ likes: await likesFor(admin, target.businessId) });
+  if (input.action === "draft") {
+    const liked = (Array.isArray(input.likes) ? input.likes : []).map((x) => String(x).trim().slice(0, 30)).filter(Boolean).slice(0, 6);
+    const text2 = await draftReview(admin, target.businessId, target.name, Number(input.rating) === 4 ? 4 : 5, liked);
+    if (!text2) return json({ error: "Could not write a draft right now. You can type your own." }, 502);
+    return json({ text: text2 });
+  }
   const rating = Number(input.rating);
   if (!LABEL[rating]) return json({ error: "Pick one of the faces" }, 400);
   const positive = rating >= 4;

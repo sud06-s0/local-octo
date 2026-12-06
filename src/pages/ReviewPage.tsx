@@ -1,11 +1,12 @@
 // src/pages/ReviewPage.tsx
 // Public review page (no login): review.localocto.com/review?t=<contact token> or ?b=<business public key>.
-// Four big faces. Happy (5) and Good (4) open Google's review page straight away;
+// Four big faces. Happy (5) and Good (4) show "What did you like the most?" chips; picking them writes a short
+// review draft the customer can edit, then "Copy and go to Google" copies it and opens Google's review page;
 // Bad (2) and Worse (1) get a review form (review text + name); "Submit review" saves it in the app only
 // (Reviews → Negative Reviews) and Google never opens.
 
-import { useEffect, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ExternalLink, Loader2, Pencil, Sparkles, ThumbsUp } from 'lucide-react'
 import { brand } from '../config/brand'
 import { cn } from '../lib/utils'
 
@@ -18,6 +19,26 @@ const FACES = [
   { rating: 2, emoji: '🙁', label: 'Bad' },
   { rating: 1, emoji: '😠', label: 'Worse' },
 ] as const
+
+const EVERYTHING = 'Everything'
+
+/** Copy text; falls back to a hidden textarea where the Clipboard API isn't allowed. */
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    const el = document.createElement('textarea')
+    el.value = text
+    el.style.position = 'fixed'
+    el.style.opacity = '0'
+    document.body.appendChild(el)
+    el.select()
+    const ok = document.execCommand('copy')
+    el.remove()
+    return ok
+  }
+}
 
 async function call<T>(init?: RequestInit, query = ''): Promise<T> {
   const res = await fetch(`${API}${query}`, { ...init, headers: { apikey: KEY, 'Content-Type': 'application/json', ...(init?.headers ?? {}) } })
@@ -39,6 +60,13 @@ export default function ReviewPage() {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState<'' | 'thanks' | 'google'>('')
+  // Happy / Good: chips + review draft
+  const [likes, setLikes] = useState<string[] | null>(null)
+  const [liked, setLiked] = useState<string[]>([])
+  const [drafting, setDrafting] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const draftId = useRef(0)
+  const textRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
     document.title = 'Leave a review'
@@ -69,7 +97,7 @@ export default function ReviewPage() {
           })
         : { reviewLink: null }
       if (positive && res.reviewLink) {
-        // Happy / Good: straight to Google's review page
+        // Happy / Good: the draft is already copied; open Google's review page to paste it
         setDone('google')
         window.location.assign(res.reviewLink)
       } else {
@@ -83,8 +111,55 @@ export default function ReviewPage() {
   }
 
   const pick = (r: number) => {
+    const wasPositive = rating !== null && rating >= 4
     setRating(r)
-    if (r >= 4) void submit(r) // Happy / Good: record the tap, then open Google directly
+    setError('')
+    if (r >= 4 && !wasPositive) {
+      setText('')
+      setLiked([])
+    }
+    if (r < 4 && wasPositive) setText('') // don't carry the happy draft into a complaint
+    if (r >= 4 && likes === null) {
+      if (!API.startsWith('http')) return setLikes(['service', 'staff', 'quality', 'value', 'atmosphere'])
+      call<{ likes: string[] }>({ method: 'POST', body: JSON.stringify({ t, b, action: 'likes' }) })
+        .then((x) => setLikes(x.likes))
+        .catch(() => setLikes(['service', 'staff', 'quality', 'value', 'atmosphere']))
+    }
+  }
+
+  // Write a fresh draft shortly after the chips change
+  useEffect(() => {
+    if (rating === null || rating < 4 || liked.length === 0 || !API.startsWith('http')) return
+    const id = ++draftId.current
+    const timer = setTimeout(() => {
+      setDrafting(true)
+      call<{ text: string }>({ method: 'POST', body: JSON.stringify({ t, b, action: 'draft', rating, likes: liked.includes(EVERYTHING) ? likes ?? [] : liked }) })
+        .then((x) => {
+          if (id !== draftId.current) return
+          setText(x.text)
+          setEditing(false)
+        })
+        .catch((e) => id === draftId.current && setError(e instanceof Error ? e.message : 'Could not write a draft'))
+        .finally(() => id === draftId.current && setDrafting(false))
+    }, 450)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liked, rating])
+
+  // Grow the review box to fit the draft
+  useEffect(() => {
+    const el = textRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+  }, [text, drafting])
+
+  const toggleLike = (l: string) =>
+    setLiked((cur) => (l === EVERYTHING ? (cur.includes(EVERYTHING) ? [] : [EVERYTHING]) : cur.includes(l) ? cur.filter((x) => x !== l) : [...cur.filter((x) => x !== EVERYTHING), l]))
+
+  const goToGoogle = async () => {
+    if (text.trim()) await copyText(text.trim())
+    await submit(rating!)
   }
 
   const positive = rating !== null && rating >= 4
@@ -116,6 +191,7 @@ export default function ReviewPage() {
             <div className="py-10 text-center">
               <Loader2 className="mx-auto size-6 animate-spin text-brand-800" />
               <p className="mt-4 font-semibold">Opening Google…</p>
+              {text.trim() && <p className="mt-1 text-sm text-muted">Your review is copied. Paste it in the review box.</p>}
             </div>
           )}
 
@@ -138,6 +214,84 @@ export default function ReviewPage() {
                   </button>
                 ))}
               </div>
+
+              {positive && (
+                <div className="mt-7 border-t border-line pt-6">
+                  <p className="text-center text-[16px] font-semibold">What did you like the most?</p>
+                  <div className="mt-4 flex flex-wrap justify-center gap-2">
+                    {likes === null
+                      ? Array.from({ length: 5 }, (_, i) => <span key={i} className="h-10 w-24 animate-pulse rounded-lg bg-black/[0.06]" />)
+                      : [...likes, EVERYTHING].map((l) => {
+                          const on = liked.includes(l)
+                          return (
+                            <button
+                              key={l}
+                              type="button"
+                              onClick={() => toggleLike(l)}
+                              aria-pressed={on}
+                              className={cn(
+                                'flex h-10 items-center gap-1.5 rounded-lg border px-4 text-[15px] font-medium transition',
+                                l === EVERYTHING && 'basis-full justify-center',
+                                on ? 'border-brand-700 bg-brand-700 text-white' : 'border-brand-300 text-brand-800 hover:bg-brand-50',
+                              )}
+                            >
+                              {on && <ThumbsUp className="size-4" />} {l}
+                            </button>
+                          )
+                        })}
+                  </div>
+
+                  {(liked.length > 0 || text) && (
+                    <div className="mt-7 border-t border-line pt-6">
+                      <p className="text-[15px] font-semibold">Would you be willing to leave a review on Google?</p>
+                      <p className="mt-0.5 text-sm text-muted">Tap it to make edits if you'd like.</p>
+                      <div
+                        className={cn(
+                          'relative mt-3 rounded-xl border-2 p-3 pl-10 transition',
+                          editing ? 'border-brand-700' : 'border-emerald-500/70',
+                        )}
+                        onClick={() => {
+                          setEditing(true)
+                          setTimeout(() => textRef.current?.focus(), 0)
+                        }}
+                      >
+                        <Sparkles className="absolute left-3 top-3.5 size-4 text-emerald-600" />
+                        {drafting ? (
+                          <div className="space-y-2 py-1" aria-label="Writing your review">
+                            <span className="block h-3.5 w-full animate-pulse rounded bg-black/[0.07]" />
+                            <span className="block h-3.5 w-11/12 animate-pulse rounded bg-black/[0.07]" />
+                            <span className="block h-3.5 w-2/3 animate-pulse rounded bg-black/[0.07]" />
+                          </div>
+                        ) : (
+                          <textarea
+                            ref={textRef}
+                            rows={3}
+                            value={text}
+                            maxLength={4000}
+                            onChange={(e) => setText(e.target.value)}
+                            onFocus={() => setEditing(true)}
+                            placeholder="Write a few words about your visit…"
+                            aria-label="Your review"
+                            className="w-full resize-none bg-transparent text-[15px] leading-relaxed outline-none"
+                          />
+                        )}
+                        {!drafting && <Pencil className="absolute bottom-3 right-3 size-4 text-brand-700" />}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={busy || drafting}
+                    onClick={goToGoogle}
+                    className="mt-5 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand-700 text-[16px] font-semibold text-white hover:bg-brand-800 disabled:opacity-60"
+                  >
+                    {busy ? <Loader2 className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
+                    {text.trim() ? 'Copy and go to Google' : 'Go to Google'}
+                  </button>
+                  {text.trim() && <p className="mt-2 text-center text-xs text-muted">We'll copy your review. On Google, tap the review box and paste it.</p>}
+                </div>
+              )}
 
               {rating !== null && !positive && (
                 <div className="mt-6">
