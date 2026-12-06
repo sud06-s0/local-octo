@@ -177,6 +177,18 @@ async function draftReview(admin, businessId, name, rating, liked) {
   );
   return text.replace(/^["']|["']$/g, "").trim();
 }
+async function findTarget(admin, t, b) {
+  if (/^[a-f0-9]{8,64}$/.test(t)) {
+    const { data } = await admin.from("contacts").select("id, business_id, first_name, businesses(name, review_link)").eq("token", t).maybeSingle();
+    const biz = data?.businesses;
+    if (data && biz) return { businessId: data.business_id, contactId: data.id, firstName: data.first_name, name: biz.name, reviewLink: biz.review_link };
+  }
+  if (/^[a-f0-9]{8,64}$/.test(b)) {
+    const { data } = await admin.from("businesses").select("id, name, review_link").eq("public_key", b).maybeSingle();
+    if (data) return { businessId: data.id, contactId: null, firstName: "", name: data.name, reviewLink: data.review_link };
+  }
+  return null;
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
