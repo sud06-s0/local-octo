@@ -176,7 +176,10 @@ Deno.serve(async (req) => {
     const q = new URL(req.url).searchParams;
     const target2 = await findTarget(admin, q.get("t") ?? "", q.get("b") ?? "");
     if (!target2) return json({ error: "This review link is not valid" }, 404);
-    return json({ businessName: target2.name, firstName: target2.firstName, knownContact: !!target2.contactId });
+    const { data: biz } = await admin.from("businesses").select("post_settings, video_settings").eq("id", target2.businessId).maybeSingle();
+    const logo = (s) => String(s?.logoUrl ?? "");
+    const logoUrl = logo(biz?.post_settings) || logo(biz?.video_settings);
+    return json({ businessName: target2.name, firstName: target2.firstName, knownContact: !!target2.contactId, logoUrl: /^https:\/\//.test(logoUrl) ? logoUrl : null });
   }
   if (req.method !== "POST") return json({ error: "Use GET or POST" }, 405);
   const input = await req.json().catch(() => ({}));

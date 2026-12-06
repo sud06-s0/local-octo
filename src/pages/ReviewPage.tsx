@@ -52,7 +52,7 @@ export default function ReviewPage() {
   const t = params.get('t') ?? ''
   const b = params.get('b') ?? ''
 
-  const [info, setInfo] = useState<{ businessName: string; firstName: string; knownContact?: boolean } | null>(null)
+  const [info, setInfo] = useState<{ businessName: string; firstName: string; knownContact?: boolean; logoUrl?: string | null } | null>(null)
   const [name, setName] = useState('')
   const [error, setError] = useState('')
   const [invalid, setInvalid] = useState(false)
@@ -74,7 +74,7 @@ export default function ReviewPage() {
       setInfo({ businessName: 'Your Business', firstName: '', knownContact: false }) // demo build without Supabase
       return
     }
-    call<{ businessName: string; firstName: string; knownContact: boolean }>(undefined, `?${t ? `t=${t}` : `b=${b}`}`)
+    call<{ businessName: string; firstName: string; knownContact: boolean; logoUrl: string | null }>(undefined, `?${t ? `t=${t}` : `b=${b}`}`)
       .then((i) => {
         setInfo(i)
         if (i.firstName) setName(i.firstName) // WhatsApp link: name box comes prefilled
@@ -168,6 +168,11 @@ export default function ReviewPage() {
     <div className="min-h-screen bg-canvas px-4 py-8 sm:py-14">
       <div className="mx-auto max-w-xl overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-line">
         <div className="bg-brand-700 px-6 py-6 text-center text-white">
+          {info?.logoUrl && (
+            <span className="mx-auto mb-3 flex size-20 items-center justify-center overflow-hidden rounded-2xl bg-white p-2 shadow-sm">
+              <img src={info.logoUrl} alt={`${info.businessName} logo`} className="max-h-full max-w-full object-contain" onError={(e) => (e.currentTarget.parentElement!.style.display = 'none')} />
+            </span>
+          )}
           {info ? (
             <p className="text-[22px] font-semibold">{info.businessName}</p>
           ) : (

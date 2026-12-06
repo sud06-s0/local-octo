@@ -1,6 +1,6 @@
 // supabase/functions/feedback/index.ts
 // Public API for the review page (review.localocto.com/review?t=<contact token> or ?b=<business public key>).
-//  GET  ?t= | ?b=                       → { businessName, firstName, knownContact }
+//  GET  ?t= | ?b=                       → { businessName, firstName, knownContact, logoUrl }
 //  POST { t | b, rating, text?, photo?, name?, email?, phone? } → saves the answer.
 //       rating 5 (Happy) / 4 (Good): text + optional photo (data URL, max 5 MB) → returns { reviewLink }
 //       rating 2 (Bad) / 1 (Worse): text + optional photo saved for the business (plus contact details on shared links);
@@ -123,7 +123,11 @@ Deno.serve(async (req) => {
     const q = new URL(req.url).searchParams
     const target = await findTarget(admin, q.get('t') ?? '', q.get('b') ?? '')
     if (!target) return json({ error: 'This review link is not valid' }, 404)
-    return json({ businessName: target.name, firstName: target.firstName, knownContact: !!target.contactId })
+    // Logo uploaded for posts (or videos), shown at the top of the review page
+    const { data: biz } = await admin.from('businesses').select('post_settings, video_settings').eq('id', target.businessId).maybeSingle()
+    const logo = (s: unknown) => String((s as { logoUrl?: string } | null)?.logoUrl ?? '')
+    const logoUrl = logo(biz?.post_settings) || logo(biz?.video_settings)
+    return json({ businessName: target.name, firstName: target.firstName, knownContact: !!target.contactId, logoUrl: /^https:\/\//.test(logoUrl) ? logoUrl : null })
   }
 
   if (req.method !== 'POST') return json({ error: 'Use GET or POST' }, 405)
