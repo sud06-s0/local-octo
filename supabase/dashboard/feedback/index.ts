@@ -85,7 +85,7 @@ function pickKeywords(profile, auditKeywords, max = 5) {
 // supabase/functions/feedback/index.ts
 var LABEL = { 5: "Happy", 4: "Good", 2: "Bad", 1: "Worse" };
 var MAX_PHOTO = 5 * 1024 * 1024;
-var FALLBACK_LIKES = ["service", "staff", "quality", "value", "atmosphere"];
+var GENERAL_LIKES = ["service", "staff", "experience", "value", "communication"];
 async function groq(prompt, maxTokens) {
   const key = Deno.env.get("GROQ_API_KEY");
   if (!key) return "";
@@ -114,18 +114,39 @@ async function groq(prompt, maxTokens) {
     return "";
   }
 }
+async function businessContext(admin, businessId) {
+  const [{ data: biz }, profile, { data: audit }, { data: reviews }] = await Promise.all([
+    admin.from("businesses").select("name, address").eq("id", businessId).maybeSingle(),
+    loadProfile(admin, businessId),
+    admin.from("business_audits").select("report, keywords").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    admin.from("reviews").select("text").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(5)
+  ]);
+  const categories = (audit?.report?.categories?.list ?? []).filter(Boolean);
+  const keywords = pickKeywords(profile, audit?.keywords ?? null, 5);
+  const samples = (reviews ?? []).map((r) => String(r.text).replace(/\s+/g, " ").slice(0, 300)).filter(Boolean);
+  const lines = [
+    categories.length ? `Google categories: ${categories.join(", ")}` : "",
+    keywords.length ? `Searches it wants to rank for: ${keywords.join(", ")}` : "",
+    profile.notes ? `About the business (from the owner): ${profile.notes.slice(0, 800)}` : "",
+    samples.length ? `What real customers said:
+${samples.map((x) => `- ${x}`).join("\n")}` : ""
+  ].filter(Boolean);
+  return { name: String(biz?.name ?? ""), address: String(biz?.address ?? ""), lines, keywords, cities: profile.cities, known: lines.length > 0 };
+}
+var UNKNOWN_TYPE = "We don't know exactly what this business does, so stay general: don't assume it is a restaurant, shop or any other type, and don't mention food, products or specific services.";
 async function likesFor(admin, businessId) {
-  const { data } = await admin.from("businesses").select("name, address, review_likes").eq("id", businessId).maybeSingle();
+  const { data } = await admin.from("businesses").select("review_likes").eq("id", businessId).maybeSingle();
   const saved = data?.review_likes ?? [];
   if (saved.length) return saved;
-  const profile = await loadProfile(admin, businessId);
+  const ctx = await businessContext(admin, businessId);
+  if (!ctx.known) return GENERAL_LIKES;
   const out = await groq(
     [
-      `Business: "${data?.name ?? ""}"${data?.address ? `, ${data.address}` : ""}.`,
-      profile.keywords.length ? `What it is known for: ${profile.keywords.join(", ")}` : "",
-      'List the 5 things happy customers of this kind of business most often praise, for buttons under "What did you like the most?".',
-      'Each one 1 or 2 lowercase words (like "staff", "cleanliness", "value for money"). Reply with a JSON array of 5 strings only.'
-    ].filter(Boolean).join("\n"),
+      `Business: "${ctx.name}"${ctx.address ? `, ${ctx.address}` : ""}.`,
+      ...ctx.lines,
+      'Based only on the details above, list the 5 things happy customers of this business would most likely praise, for buttons under "What did you like the most?".',
+      'Each one 1 or 2 lowercase words (like "staff", "results", "value for money"). Reply with a JSON array of 5 strings only.'
+    ].join("\n"),
     400
   );
   let likes = [];
@@ -134,39 +155,27 @@ async function likesFor(admin, businessId) {
     if (Array.isArray(arr)) likes = arr.map((x) => String(x).trim().toLowerCase().slice(0, 30)).filter(Boolean).slice(0, 5);
   } catch {
   }
-  if (likes.length < 3) return FALLBACK_LIKES;
+  if (likes.length < 3) return GENERAL_LIKES;
   await admin.from("businesses").update({ review_likes: likes }).eq("id", businessId);
   return likes;
 }
 async function draftReview(admin, businessId, name, rating, liked) {
-  const { data } = await admin.from("businesses").select("address").eq("id", businessId).maybeSingle();
-  const profile = await loadProfile(admin, businessId);
-  const keywords = pickKeywords(profile, null, 3);
+  const ctx = await businessContext(admin, businessId);
   const text = await groq(
     [
-      `Write a short Google review, as the customer, for "${name}"${data?.address ? ` (${data.address})` : ""}.`,
+      `Write a short Google review, as the customer, for "${name}"${ctx.address ? ` (${ctx.address})` : ""}.`,
+      ...ctx.lines,
+      ctx.known ? "Only describe the business in ways that match the details above." : UNKNOWN_TYPE,
       `They rated it ${rating === 5 ? "Excellent" : "Good"}${liked.length ? ` and liked most: ${liked.join(", ")}` : ""}.`,
-      keywords.length ? `If it fits naturally, mention one of: ${keywords.join(", ")}. Don't force it.` : "",
-      profile.cities.length ? `The area can be mentioned once if natural: ${profile.cities[0]}.` : "",
-      rating === 5 ? "Warm and genuine, not over the top." : "Positive but calm, like a satisfied regular.",
-      "2 or 3 sentences, first person, simple everyday English. Mention the business name once.",
+      ctx.keywords.length ? `If it fits naturally, mention one of: ${ctx.keywords.slice(0, 3).join(", ")}. Don't force it.` : "",
+      ctx.cities.length ? `The area can be mentioned once if natural: ${ctx.cities[0]}.` : "",
+      rating === 5 ? "Warm and genuine, not over the top." : "Positive but calm, like a satisfied customer.",
+      "2 or 3 sentences, first person, simple everyday English. Mention the business name once. Don't copy the customer quotes above.",
       "Do not invent details (names, prices, dates, services not given). No emojis, hashtags, star ratings or quotation marks. Reply with the review text only."
     ].filter(Boolean).join("\n"),
     600
   );
   return text.replace(/^["']|["']$/g, "").trim();
-}
-async function findTarget(admin, t, b) {
-  if (/^[a-f0-9]{8,64}$/.test(t)) {
-    const { data } = await admin.from("contacts").select("id, business_id, first_name, businesses(name, review_link)").eq("token", t).maybeSingle();
-    const biz = data?.businesses;
-    if (data && biz) return { businessId: data.business_id, contactId: data.id, firstName: data.first_name, name: biz.name, reviewLink: biz.review_link };
-  }
-  if (/^[a-f0-9]{8,64}$/.test(b)) {
-    const { data } = await admin.from("businesses").select("id, name, review_link").eq("public_key", b).maybeSingle();
-    if (data) return { businessId: data.id, contactId: null, firstName: "", name: data.name, reviewLink: data.review_link };
-  }
-  return null;
 }
 Deno.serve(async (req) => {
   const pre = preflight(req);

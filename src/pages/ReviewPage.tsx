@@ -120,10 +120,10 @@ export default function ReviewPage() {
     }
     if (r < 4 && wasPositive) setText('') // don't carry the happy draft into a complaint
     if (r >= 4 && likes === null) {
-      if (!API.startsWith('http')) return setLikes(['service', 'staff', 'quality', 'value', 'atmosphere'])
+      if (!API.startsWith('http')) return setLikes(['service', 'staff', 'experience', 'value', 'communication'])
       call<{ likes: string[] }>({ method: 'POST', body: JSON.stringify({ t, b, action: 'likes' }) })
         .then((x) => setLikes(x.likes))
-        .catch(() => setLikes(['service', 'staff', 'quality', 'value', 'atmosphere']))
+        .catch(() => setLikes(['service', 'staff', 'experience', 'value', 'communication']))
     }
   }
 

@@ -15,7 +15,8 @@ import { loadProfile, pickKeywords } from '../_shared/profile.ts'
 
 const LABEL: Record<number, string> = { 5: 'Happy', 4: 'Good', 2: 'Bad', 1: 'Worse' }
 const MAX_PHOTO = 5 * 1024 * 1024
-const FALLBACK_LIKES = ['service', 'staff', 'quality', 'value', 'atmosphere']
+// Used until the business has details (Google categories, Business page keywords/notes or reviews)
+const GENERAL_LIKES = ['service', 'staff', 'experience', 'value', 'communication']
 
 async function groq(prompt: string, maxTokens: number): Promise<string> {
   const key = Deno.env.get('GROQ_API_KEY')
@@ -46,21 +47,43 @@ async function groq(prompt: string, maxTokens: number): Promise<string> {
   }
 }
 
-/** Five short things customers usually like about this kind of business. Made once, then read from businesses.review_likes. */
+/** What we know about what the business does: Google categories (latest audit), Business page keywords and notes,
+ *  and a few recent happy Google reviews. Empty lines are dropped. */
+async function businessContext(admin: ReturnType<typeof adminClient>, businessId: string) {
+  const [{ data: biz }, profile, { data: audit }, { data: reviews }] = await Promise.all([
+    admin.from('businesses').select('name, address').eq('id', businessId).maybeSingle(),
+    loadProfile(admin, businessId),
+    admin.from('business_audits').select('report, keywords').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    admin.from('reviews').select('text').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(5),
+  ])
+  const categories = ((audit?.report as { categories?: { list?: string[] } } | null)?.categories?.list ?? []).filter(Boolean)
+  const keywords = pickKeywords(profile, (audit?.keywords as string[] | null) ?? null, 5)
+  const samples = (reviews ?? []).map((r) => String(r.text).replace(/\s+/g, ' ').slice(0, 300)).filter(Boolean)
+  const lines = [
+    categories.length ? `Google categories: ${categories.join(', ')}` : '',
+    keywords.length ? `Searches it wants to rank for: ${keywords.join(', ')}` : '',
+    profile.notes ? `About the business (from the owner): ${profile.notes.slice(0, 800)}` : '',
+    samples.length ? `What real customers said:\n${samples.map((x) => `- ${x}`).join('\n')}` : '',
+  ].filter(Boolean)
+  return { name: String(biz?.name ?? ''), address: String(biz?.address ?? ''), lines, keywords, cities: profile.cities, known: lines.length > 0 }
+}
+
+const UNKNOWN_TYPE = "We don't know exactly what this business does, so stay general: don't assume it is a restaurant, shop or any other type, and don't mention food, products or specific services."
+
+/** Five short things customers usually like about this business. Made once, then read from businesses.review_likes. */
 async function likesFor(admin: ReturnType<typeof adminClient>, businessId: string): Promise<string[]> {
-  const { data } = await admin.from('businesses').select('name, address, review_likes').eq('id', businessId).maybeSingle()
+  const { data } = await admin.from('businesses').select('review_likes').eq('id', businessId).maybeSingle()
   const saved = (data?.review_likes as string[] | null) ?? []
   if (saved.length) return saved
-  const profile = await loadProfile(admin, businessId)
+  const ctx = await businessContext(admin, businessId)
+  if (!ctx.known) return GENERAL_LIKES // nothing to go on yet; not saved, so it improves once the business has details
   const out = await groq(
     [
-      `Business: "${data?.name ?? ''}"${data?.address ? `, ${data.address}` : ''}.`,
-      profile.keywords.length ? `What it is known for: ${profile.keywords.join(', ')}` : '',
-      'List the 5 things happy customers of this kind of business most often praise, for buttons under "What did you like the most?".',
-      'Each one 1 or 2 lowercase words (like "staff", "cleanliness", "value for money"). Reply with a JSON array of 5 strings only.',
-    ]
-      .filter(Boolean)
-      .join('\n'),
+      `Business: "${ctx.name}"${ctx.address ? `, ${ctx.address}` : ''}.`,
+      ...ctx.lines,
+      'Based only on the details above, list the 5 things happy customers of this business would most likely praise, for buttons under "What did you like the most?".',
+      'Each one 1 or 2 lowercase words (like "staff", "results", "value for money"). Reply with a JSON array of 5 strings only.',
+    ].join('\n'),
     400,
   )
   let likes: string[] = []
@@ -70,24 +93,24 @@ async function likesFor(admin: ReturnType<typeof adminClient>, businessId: strin
   } catch {
     /* fall back below */
   }
-  if (likes.length < 3) return FALLBACK_LIKES // not saved, so the next tap tries AI again
+  if (likes.length < 3) return GENERAL_LIKES // not saved, so the next tap tries AI again
   await admin.from('businesses').update({ review_likes: likes }).eq('id', businessId)
   return likes
 }
 
 /** A short review draft in the customer's voice from the chips they picked. The customer can edit it before posting. */
 async function draftReview(admin: ReturnType<typeof adminClient>, businessId: string, name: string, rating: number, liked: string[]): Promise<string> {
-  const { data } = await admin.from('businesses').select('address').eq('id', businessId).maybeSingle()
-  const profile = await loadProfile(admin, businessId)
-  const keywords = pickKeywords(profile, null, 3)
+  const ctx = await businessContext(admin, businessId)
   const text = await groq(
     [
-      `Write a short Google review, as the customer, for "${name}"${data?.address ? ` (${data.address})` : ''}.`,
+      `Write a short Google review, as the customer, for "${name}"${ctx.address ? ` (${ctx.address})` : ''}.`,
+      ...ctx.lines,
+      ctx.known ? 'Only describe the business in ways that match the details above.' : UNKNOWN_TYPE,
       `They rated it ${rating === 5 ? 'Excellent' : 'Good'}${liked.length ? ` and liked most: ${liked.join(', ')}` : ''}.`,
-      keywords.length ? `If it fits naturally, mention one of: ${keywords.join(', ')}. Don't force it.` : '',
-      profile.cities.length ? `The area can be mentioned once if natural: ${profile.cities[0]}.` : '',
-      rating === 5 ? 'Warm and genuine, not over the top.' : 'Positive but calm, like a satisfied regular.',
-      '2 or 3 sentences, first person, simple everyday English. Mention the business name once.',
+      ctx.keywords.length ? `If it fits naturally, mention one of: ${ctx.keywords.slice(0, 3).join(', ')}. Don't force it.` : '',
+      ctx.cities.length ? `The area can be mentioned once if natural: ${ctx.cities[0]}.` : '',
+      rating === 5 ? 'Warm and genuine, not over the top.' : 'Positive but calm, like a satisfied customer.',
+      "2 or 3 sentences, first person, simple everyday English. Mention the business name once. Don't copy the customer quotes above.",
       'Do not invent details (names, prices, dates, services not given). No emojis, hashtags, star ratings or quotation marks. Reply with the review text only.',
     ]
       .filter(Boolean)
@@ -95,23 +118,6 @@ async function draftReview(admin: ReturnType<typeof adminClient>, businessId: st
     600,
   )
   return text.replace(/^["']|["']$/g, '').trim()
-}
-
-async function findTarget(admin: ReturnType<typeof adminClient>, t: string, b: string) {
-  if (/^[a-f0-9]{8,64}$/.test(t)) {
-    const { data } = await admin
-      .from('contacts')
-      .select('id, business_id, first_name, businesses(name, review_link)')
-      .eq('token', t)
-      .maybeSingle()
-    const biz = data?.businesses as unknown as { name: string; review_link: string } | null
-    if (data && biz) return { businessId: data.business_id as string, contactId: data.id as string, firstName: data.first_name as string, name: biz.name, reviewLink: biz.review_link }
-  }
-  if (/^[a-f0-9]{8,64}$/.test(b)) {
-    const { data } = await admin.from('businesses').select('id, name, review_link').eq('public_key', b).maybeSingle()
-    if (data) return { businessId: data.id as string, contactId: null, firstName: '', name: data.name as string, reviewLink: data.review_link as string }
-  }
-  return null
 }
 
 Deno.serve(async (req) => {
