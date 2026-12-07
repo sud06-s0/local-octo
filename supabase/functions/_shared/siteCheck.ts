@@ -147,7 +147,10 @@ async function pagespeed(url: string): Promise<SiteReport['pagespeed']> {
   if (key) q.set('key', key)
   try {
     const r = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${q}`, { signal: AbortSignal.timeout(50_000) })
-    if (!r.ok) return null
+    if (!r.ok) {
+      console.error('pagespeed', r.status, (await r.text().catch(() => '')).slice(0, 300))
+      return null
+    }
     const b = await r.json()
     const cat = b.lighthouseResult?.categories ?? {}
     const audits = b.lighthouseResult?.audits ?? {}
@@ -158,7 +161,8 @@ async function pagespeed(url: string): Promise<SiteReport['pagespeed']> {
       lcp: audits['largest-contentful-paint']?.displayValue ?? '',
       cls: audits['cumulative-layout-shift']?.displayValue ?? '',
     }
-  } catch {
+  } catch (e) {
+    console.error('pagespeed', String(e)) // usually the 50 s limit on slow sites
     return null
   }
 }
