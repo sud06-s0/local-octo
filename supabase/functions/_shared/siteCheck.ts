@@ -224,8 +224,11 @@ export async function checkSite(s: SiteInput, write: Writer | null): Promise<Sit
   // ---- homepage basics
   const title = clean(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
   const desc = meta(html, 'description')
-  const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map((m) => clean(m[1])).filter(Boolean)
-  const body = clean(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, ' '))
+  // The page as visitors see it: without scripts, styles and comments. Wix and similar builders also keep a copy of
+  // the page inside a script, so an H1 there (with its schema code) must not be read as the heading.
+  const visible = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>|<template[\s\S]*?<\/template>|<!--[\s\S]*?-->/gi, ' ')
+  const h1s = [...visible.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map((m) => clean(m[1])).filter(Boolean)
+  const body = clean(visible)
   const words = body ? body.split(' ').length : 0
   const canonicalTag = [...html.matchAll(/<link\b[^>]*>/gi)].map((m) => m[0]).find((t) => /rel\s*=\s*["']canonical["']/i.test(t))
   const canonical = canonicalTag ? attr(canonicalTag, 'href') : ''

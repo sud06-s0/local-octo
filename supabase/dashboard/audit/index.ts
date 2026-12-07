@@ -1,7 +1,5 @@
 // supabase/dashboard/audit/index.ts
-// Self-contained copy of supabase/functions/audit for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: audit   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -256,8 +254,9 @@ async function checkSite(s, write) {
   const [robotsR, llmsR, sitemapR] = await Promise.all([get(`${origin}/robots.txt`, 6e3), get(`${origin}/llms.txt`, 6e3), get(`${origin}/sitemap.xml`, 6e3)]);
   const title = clean(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "");
   const desc = meta(html, "description");
-  const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map((m) => clean(m[1])).filter(Boolean);
-  const body = clean(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, " "));
+  const visible = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>|<template[\s\S]*?<\/template>|<!--[\s\S]*?-->/gi, " ");
+  const h1s = [...visible.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map((m) => clean(m[1])).filter(Boolean);
+  const body = clean(visible);
   const words = body ? body.split(" ").length : 0;
   const canonicalTag = [...html.matchAll(/<link\b[^>]*>/gi)].map((m) => m[0]).find((t) => /rel\s*=\s*["']canonical["']/i.test(t));
   const canonical = canonicalTag ? attr(canonicalTag, "href") : "";
