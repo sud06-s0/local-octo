@@ -15,7 +15,7 @@
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
-import { checkSite } from '../_shared/siteCheck.ts'
+import { checkSite, pagespeed, withSpeed, type SiteReport, type SpeedReport } from '../_shared/siteCheck.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
 const PLACES = 'https://places.googleapis.com/v1'
@@ -670,6 +670,14 @@ Rules: questions real customers ask before choosing this kind of business in thi
 
 /* ---------- handler ---------- */
 
+/** Keep the last mobile speed result when the same website is checked again (speed is only measured with Check now). */
+async function earlierSpeed(admin: ReturnType<typeof adminClient>, businessId: string, url: string): Promise<SpeedReport | null> {
+  const { data } = await admin.from('businesses').select('site_check').eq('id', businessId).maybeSingle()
+  const speed = ((data?.site_check as { report?: SiteReport } | null)?.report?.pagespeed ?? null) as SpeedReport | null
+  const host = (u: string) => u.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split(/[/?#]/)[0].toLowerCase()
+  return speed && Array.isArray(speed.metrics) && host(speed.url || '') === host(url) ? speed : null
+}
+
 Deno.serve(async (req) => {
   const pre = preflight(req)
   if (pre) return pre
@@ -729,6 +737,25 @@ Deno.serve(async (req) => {
       })
     }
 
+    // Mobile page speed on its own (Website page → Check now). Slow (20–90 s), so not part of the website check.
+    // Saved into businesses.site_check so it shows next time.
+    if (input.action === 'speed') {
+      const { data: b } = await admin.from('businesses').select('site_check').eq('id', businessId).single()
+      const saved = (b?.site_check ?? null) as { checkedAt: string; keywords: string[]; report: SiteReport } | null
+      let url = String(input.url ?? '').trim().slice(0, 300) || saved?.report?.finalUrl || saved?.report?.url || ''
+      if (!url) url = (await loadProfile(admin, businessId)).profile.websiteUrl
+      if (!url) return json({ error: 'Add the website link first.' }, 400)
+      if (!/^https?:\/\//i.test(url)) url = `https://${url}`
+      const { report: speed, error } = await pagespeed(url)
+      if (!speed) return json({ error }, 502)
+      if (saved?.report?.reachable) {
+        const next = { ...saved, report: withSpeed(saved.report, speed) }
+        await admin.from('businesses').update({ site_check: next }).eq('id', businessId)
+        return json(next)
+      }
+      return json({ speed })
+    }
+
     // Website & AI SEO check on its own (Website page): website from the request or the Google profile
     if (input.action === 'site') {
       // Clients: one website check per calendar month (India time); agency unlimited
@@ -764,6 +791,7 @@ Deno.serve(async (req) => {
           description: profile.description ?? '',
         },
         (prompt) => groq(prompt, 1500, 0.5),
+        { speed: await earlierSpeed(admin, businessId, url) },
       )
       const saved = { checkedAt: new Date().toISOString(), keywords, report }
       await admin.from('businesses').update({ site_check: saved, ...(agency ? {} : { last_client_site_check_at: saved.checkedAt }) }).eq('id', businessId)

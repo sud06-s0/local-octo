@@ -41,6 +41,8 @@ export interface WebsiteReport {
   score: number
   pagesChecked: number
   rows: WebsiteRow[]
+  /** Mobile speed (Website page → Check now) */
+  pagespeed?: import('../website/SpeedPanel').SpeedReport | null
 }
 
 export interface AuditCheck {
@@ -558,7 +560,20 @@ function StatusIcon({ s }: { s: WebsiteRow['status'] }) {
   return <CircleDashed className="mt-0.5 size-4 shrink-0 text-muted" />
 }
 
-export function WebsiteSection({ w, business, widgetHref }: { w: WebsiteReport; business: string; widgetHref?: (x: 'faq' | 'reviews') => string }) {
+export function WebsiteSection({
+  w,
+  business,
+  widgetHref,
+  onSpeedCheck,
+  speedRunning,
+}: {
+  w: WebsiteReport
+  business: string
+  widgetHref?: (x: 'faq' | 'reviews') => string
+  /** Website page: Check now button in the page speed row */
+  onSpeedCheck?: () => void
+  speedRunning?: boolean
+}) {
   return (
     <Section
       title="Website & AI SEO"
@@ -628,6 +643,16 @@ export function WebsiteSection({ w, business, widgetHref }: { w: WebsiteReport; 
                                 We can set this up for you →
                               </a>
                             ))}
+                          {row.key === 'speed' && onSpeedCheck && (
+                            <button
+                              type="button"
+                              onClick={onSpeedCheck}
+                              disabled={speedRunning}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-800 disabled:opacity-60 print:hidden"
+                            >
+                              {speedRunning ? 'Testing…' : w.pagespeed ? 'Check again' : 'Check now'}
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <span className="flex items-center gap-1.5 text-emerald-700">

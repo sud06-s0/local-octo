@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { ArrowDown, ArrowUp, Check, Copy, Loader2, Pencil, Plus, RefreshCw, Save, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { WebsiteSection, fmtDate, type WebsiteReport } from '../components/audit/AuditReport'
+import { SpeedPanel, type SpeedReport } from '../components/website/SpeedPanel'
 import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
@@ -73,6 +74,10 @@ export default function Website() {
   const [siteUrl, setSiteUrl] = useState('')
   const [check, setCheck] = useState<{ checkedAt: string; keywords: string[]; report: WebsiteReport } | null>(null)
   const [checking, setChecking] = useState(false)
+  // Mobile page speed: its own test (Check now), saved into site_check
+  const [speedRunning, setSpeedRunning] = useState(false)
+  const [speedError, setSpeedError] = useState('')
+  const [looseSpeed, setLooseSpeed] = useState<SpeedReport | null>(null) // when there is no website check to save into
   const [lastClientCheck, setLastClientCheck] = useState<string | null>(null)
   const monthKey = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7)
   // Clients: 1 website check per calendar month; agency unlimited
@@ -105,6 +110,8 @@ export default function Website() {
       setPhotos((p.data ?? []) as { url: string }[])
       setSiteUrl((b.data?.website as string | undefined) ?? '')
       setCheck((b.data?.site_check as typeof check) ?? null)
+      setLooseSpeed(null)
+      setSpeedError('')
       setLastClientCheck((b.data?.last_client_site_check_at as string | null | undefined) ?? null)
     })
     return () => {
@@ -142,6 +149,26 @@ export default function Website() {
       toast(e instanceof Error ? e.message : 'Check failed')
     } finally {
       setChecking(false)
+    }
+  }
+
+  const runSpeed = async () => {
+    if (!activeBusinessId) return
+    let url = (check?.report.finalUrl || check?.report.url || siteUrl).trim()
+    if (!url) return toast('Add the website link first')
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`
+    setSpeedRunning(true)
+    setSpeedError('')
+    document.getElementById('page-speed')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    try {
+      const r = await invokeFn<{ checkedAt: string; keywords: string[]; report: WebsiteReport } | { speed: SpeedReport }>('audit', { action: 'speed', businessId: activeBusinessId, url })
+      if ('report' in r) setCheck(r)
+      else setLooseSpeed(r.speed)
+      toast('Page speed tested')
+    } catch (e) {
+      setSpeedError(e instanceof Error ? e.message : 'The speed test failed. Try again.')
+    } finally {
+      setSpeedRunning(false)
     }
   }
 
@@ -279,8 +306,17 @@ export default function Website() {
       </Card>
       {check && (
         <div className={cn('mb-8', checking && 'pointer-events-none opacity-40')}>
-          <WebsiteSection w={check.report} business={state.settings.business.name} widgetHref={(w) => `/automation/website?tab=${w}`} />
+          <WebsiteSection
+            w={check.report}
+            business={state.settings.business.name}
+            widgetHref={(w) => `/automation/website?tab=${w}`}
+            onSpeedCheck={runSpeed}
+            speedRunning={speedRunning}
+          />
         </div>
+      )}
+      {(check?.report.reachable || siteUrl.trim()) && (
+        <SpeedPanel speed={check?.report.pagespeed ?? looseSpeed} running={speedRunning} error={speedError} onCheck={runSpeed} disabled={checking} />
       )}
 
       <h2 className="mb-3 text-lg font-semibold text-ink">Website widgets</h2>

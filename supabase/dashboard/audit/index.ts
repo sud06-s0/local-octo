@@ -102,6 +102,129 @@ async function gbp(token, url, init = {}) {
 }
 
 // supabase/functions/_shared/siteCheck.ts
+var METRICS = [
+  ["first-contentful-paint", "First content (FCP)", "When the first text or image shows"],
+  ["largest-contentful-paint", "Main content (LCP)", "When the biggest image or text block shows \u2014 Google wants under 2.5 s"],
+  ["total-blocking-time", "Blocking time (TBT)", "How long scripts freeze the page so taps do nothing"],
+  ["cumulative-layout-shift", "Layout shift (CLS)", "How much things jump around while loading"],
+  ["speed-index", "Speed Index", "How quickly the visible page fills in"],
+  ["server-response-time", "Server response", "How long the website server takes to start answering"]
+];
+var METRIC_IDS = new Set(METRICS.map((m) => m[0]).concat(["interactive", "max-potential-fid", "first-meaningful-paint"]));
+var kb = (bytes) => typeof bytes === "number" ? Math.round(bytes / 1024) : 0;
+var plain = (md) => md.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/`/g, "").trim();
+var rate = (score) => typeof score !== "number" ? "unknown" : score >= 0.9 ? "good" : score >= 0.5 ? "average" : "poor";
+async function pagespeed(url, timeoutMs = 1e5) {
+  const q = new URLSearchParams({ url, strategy: "mobile" });
+  q.append("category", "performance");
+  q.append("category", "seo");
+  const key = Deno.env.get("PAGESPEED_API_KEY");
+  if (key) q.set("key", key);
+  let b;
+  try {
+    const r = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${q}`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!r.ok) {
+      const body = await r.text().catch(() => "");
+      console.error("pagespeed", r.status, body.slice(0, 300));
+      const msg = (() => {
+        try {
+          return String(JSON.parse(body)?.error?.message ?? "");
+        } catch {
+          return "";
+        }
+      })();
+      return { report: null, error: r.status === 429 ? "Google\u2019s daily PageSpeed limit is used up. Add PAGESPEED_API_KEY or try tomorrow." : msg || `Google PageSpeed answered with error ${r.status}.` };
+    }
+    b = await r.json();
+  } catch (e) {
+    console.error("pagespeed", String(e));
+    return { report: null, error: "The page took too long to test. Try again in a few minutes." };
+  }
+  const lh = b.lighthouseResult ?? {};
+  const cat = lh.categories ?? {};
+  const audits = lh.audits ?? {};
+  const pct = (v) => typeof v === "number" ? Math.round(v * 100) : null;
+  const metrics = METRICS.filter(([id]) => audits[id]).map(([id, label, hint]) => ({
+    id,
+    label,
+    value: String(audits[id].displayValue ?? "").replace(/^Root document took /, ""),
+    rating: rate(audits[id].score),
+    hint
+  }));
+  let lcpElement = null;
+  const lcpPhases = [];
+  const lcpAudit = audits["largest-contentful-paint-element"] ?? audits["lcp-breakdown-insight"] ?? audits["lcp-discovery-insight"];
+  const walk = (d) => {
+    if (!d || typeof d !== "object") return;
+    for (const it of d.items ?? []) {
+      const node = it.node ?? (it.element?.type === "node" ? it.element : null);
+      if (node && !lcpElement) lcpElement = { label: String(node.nodeLabel ?? ""), snippet: String(node.snippet ?? "").slice(0, 300) };
+      if (typeof it.phase === "string" || typeof it.subpart === "string") {
+        const ms = Number(it.timing ?? it.duration ?? 0);
+        if (ms > 0) lcpPhases.push({ phase: String(it.phase ?? it.label ?? it.subpart), ms: Math.round(ms) });
+      }
+      if (it.type === "table" || it.items) walk(it);
+    }
+  };
+  walk(lcpAudit?.details);
+  if (!lcpElement) walk(audits["largest-contentful-paint-element"]?.details);
+  const issues = Object.entries(audits).filter(([id, a]) => !METRIC_IDS.has(id) && typeof a.score === "number" && a.score < 0.9 && ["metricSavings", "numeric", "binary"].includes(a.scoreDisplayMode)).map(([id, a]) => {
+    const ms = Number(a.details?.overallSavingsMs ?? 0) || Math.max(0, ...Object.values(a.metricSavings ?? {}).filter((v) => typeof v === "number" && v > 1));
+    const bytes = Number(a.details?.overallSavingsBytes ?? 0);
+    const files = (a.details?.items ?? []).filter((it) => typeof it.url === "string" && /^https?:/.test(it.url)).slice(0, 4).map((it) => ({
+      url: String(it.url),
+      type: String(it.resourceType ?? ""),
+      kb: kb(it.totalBytes ?? it.transferSize),
+      saving: it.wastedMs ? `${Math.round(it.wastedMs)} ms` : it.wastedBytes ? `${kb(it.wastedBytes)} KB` : void 0
+    }));
+    const saving = ms >= 50 ? `Save ~${(ms / 1e3).toFixed(ms >= 1e4 ? 0 : 1)} s` : bytes > 10240 ? `Save ~${kb(bytes)} KB` : String(a.displayValue ?? "");
+    return { id, title: plain(String(a.title ?? id)), saving, savingMs: ms, bytes, description: plain(String(a.description ?? "")).split(". ")[0].slice(0, 220), files };
+  }).filter((x) => x.savingMs >= 50 || x.bytes > 10240 || x.files.length).sort((x, y) => y.savingMs - x.savingMs || y.bytes - x.bytes).slice(0, 8).map(({ bytes: _b, ...x }) => x);
+  const reqs = (audits["network-requests"]?.details?.items ?? []).filter((r) => typeof r.url === "string" && /^https?:/.test(r.url));
+  const heaviest = [...reqs].sort((x, y) => Number(y.transferSize ?? 0) - Number(x.transferSize ?? 0)).slice(0, 6).map((r) => ({ url: String(r.url), type: String(r.resourceType ?? ""), kb: kb(r.transferSize) }));
+  const total = audits["total-byte-weight"]?.numericValue;
+  const filmstrip = (audits["screenshot-thumbnails"]?.details?.items ?? []).filter((f) => typeof f.data === "string" && f.data.startsWith("data:image/")).map((f) => ({ ms: Math.round(Number(f.timing ?? 0)), img: String(f.data) })).slice(0, 10);
+  return {
+    error: "",
+    report: {
+      checkedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      url: String(lh.finalDisplayedUrl ?? lh.finalUrl ?? url),
+      device: "Mid-range phone on slow 4G (Google\u2019s mobile test)",
+      performance: pct(cat.performance?.score),
+      seo: pct(cat.seo?.score),
+      lcp: String(audits["largest-contentful-paint"]?.displayValue ?? ""),
+      cls: String(audits["cumulative-layout-shift"]?.displayValue ?? ""),
+      metrics,
+      lcpElement,
+      lcpPhases,
+      issues,
+      heaviest,
+      pageKb: typeof total === "number" ? kb(total) : null,
+      requests: reqs.length || null,
+      filmstrip
+    }
+  };
+}
+function speedRow(speed) {
+  if (!speed || speed.performance == null)
+    return { key: "speed", label: "Page speed (mobile)", status: "unknown", current: "Not checked yet", recommended: "Use Check now (Website & AI SEO) to test it on a phone. Takes up to a minute." };
+  const p = speed.performance;
+  return {
+    key: "speed",
+    label: "Page speed (mobile)",
+    status: p >= 70 ? "ok" : p >= 40 ? "warn" : "fail",
+    current: `${p}/100${speed.lcp ? ` \xB7 loads main content in ${speed.lcp}` : ""}`,
+    recommended: p >= 70 ? "This is already optimized" : 'See "Mobile page speed" for what is slow and where.'
+  };
+}
+function siteScore(rows) {
+  const known = rows.filter((r) => r.status !== "unknown");
+  return known.length ? Math.round(known.reduce((a, r) => a + (r.status === "ok" ? 1 : r.status === "warn" ? 0.5 : 0), 0) / known.length * 100) : 0;
+}
+function withSpeed(report, speed) {
+  const rows = report.rows.some((r) => r.key === "speed") ? report.rows.map((r) => r.key === "speed" ? speedRow(speed) : r) : [...report.rows, speedRow(speed)];
+  return { ...report, rows, score: siteScore(rows), pagespeed: speed };
+}
 var UA = "Mozilla/5.0 (compatible; LocalOctoAudit/1.0; +https://review.localocto.com)";
 var AI_BOTS = ["GPTBot", "OAI-SearchBot", "ClaudeBot", "PerplexityBot", "Google-Extended"];
 async function get(url, ms = 1e4) {
@@ -181,33 +304,6 @@ function schemaCode(s, finalUrl) {
 ${JSON.stringify(data, null, 2)}
 </script>`;
 }
-async function pagespeed(url) {
-  const q = new URLSearchParams({ url, strategy: "mobile" });
-  q.append("category", "performance");
-  q.append("category", "seo");
-  const key = Deno.env.get("PAGESPEED_API_KEY");
-  if (key) q.set("key", key);
-  try {
-    const r = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${q}`, { signal: AbortSignal.timeout(5e4) });
-    if (!r.ok) {
-      console.error("pagespeed", r.status, (await r.text().catch(() => "")).slice(0, 300));
-      return null;
-    }
-    const b = await r.json();
-    const cat = b.lighthouseResult?.categories ?? {};
-    const audits = b.lighthouseResult?.audits ?? {};
-    const pct = (v) => typeof v === "number" ? Math.round(v * 100) : null;
-    return {
-      performance: pct(cat.performance?.score),
-      seo: pct(cat.seo?.score),
-      lcp: audits["largest-contentful-paint"]?.displayValue ?? "",
-      cls: audits["cumulative-layout-shift"]?.displayValue ?? ""
-    };
-  } catch (e) {
-    console.error("pagespeed", String(e));
-    return null;
-  }
-}
 function blocked(robots, agent) {
   let applies = false;
   let star = false;
@@ -230,14 +326,14 @@ function blocked(robots, agent) {
   }
   return blockedAgent ?? blockedStar;
 }
-async function checkSite(s, write) {
+async function checkSite(s, write, opts = {}) {
   let url = s.url.trim();
   if (!url) return { url: "", finalUrl: "", reachable: false, error: "No website on the Google profile.", score: 0, pagesChecked: 0, rows: [], pagespeed: null };
   if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-  const speedP = pagespeed(url);
+  const speed = opts.speed ?? null;
   const home = await get(url, 15e3);
   if (!home.ok || !home.text) {
-    return { url, finalUrl: home.url, reachable: false, error: home.status ? `The website answered with error ${home.status}.` : "The website could not be opened.", score: 0, pagesChecked: 0, rows: [], pagespeed: await speedP };
+    return { url, finalUrl: home.url, reachable: false, error: home.status ? `The website answered with error ${home.status}.` : "The website could not be opened.", score: 0, pagesChecked: 0, rows: [], pagespeed: speed };
   }
   const finalUrl = home.url;
   const origin = new URL(finalUrl).origin;
@@ -339,7 +435,6 @@ Rules: title 50\u201360 characters with the main keyword and city; meta descript
   const newH1 = better.h1 && better.h1.length <= 80 ? better.h1 : fallback.h1;
   const ok = (b) => b == null ? "unknown" : b ? "ok" : "fail";
   const kwMissBody = kw.filter((k) => !k.body).map((k) => k.keyword);
-  const speed = await speedP;
   const code = schemaCode(s, finalUrl);
   const rows = [
     {
@@ -420,18 +515,11 @@ Rules: title 50\u201360 characters with the main keyword and city; meta descript
     { key: "sitemap", label: "Sitemap", status: ok(sitemap), current: sitemap ? "Sitemap found" : "No sitemap.xml", recommended: sitemap ? "This is already optimized" : "Add /sitemap.xml and submit it in Google Search Console." },
     { key: "https", label: "Secure (HTTPS)", status: ok(finalUrl.startsWith("https://")), current: finalUrl.startsWith("https://") ? "HTTPS" : "Not secure (HTTP)", recommended: finalUrl.startsWith("https://") ? "This is already optimized" : "Turn on HTTPS (free SSL from your host)." },
     { key: "mobile", label: "Mobile friendly", status: ok(/width\s*=\s*device-width/i.test(viewport)), current: viewport ? "Mobile viewport set" : "No mobile viewport tag", recommended: /width\s*=\s*device-width/i.test(viewport) ? "This is already optimized" : 'Add <meta name="viewport" content="width=device-width, initial-scale=1">.' },
-    {
-      key: "speed",
-      label: "Page speed (mobile)",
-      status: speed?.performance == null ? "unknown" : speed.performance >= 70 ? "ok" : speed.performance >= 40 ? "warn" : "fail",
-      current: speed?.performance == null ? "Could not measure" : `${speed.performance}/100${speed.lcp ? ` \xB7 loads main content in ${speed.lcp}` : ""}`,
-      recommended: speed?.performance == null ? "Try again later." : speed.performance >= 70 ? "This is already optimized" : "Compress images (WebP), remove unused plugins/scripts, and use caching."
-    },
+    speedRow(speed),
     { key: "alt", label: "Image alt text", status: imgs.length === 0 ? "unknown" : noAlt === 0 ? "ok" : noAlt / imgs.length > 0.3 ? "fail" : "warn", current: imgs.length ? `${noAlt} of ${imgs.length} images have no alt text` : "No images", recommended: noAlt ? `Describe each image in its alt text (e.g. "Front entrance of ${s.name.replace(/\s*\(.*?\)/g, "")}").` : "This is already optimized" },
     { key: "og", label: "Link preview (Open Graph)", status: ok(!!ogImage), current: ogImage ? "Preview image set" : "No preview image", recommended: ogImage ? "This is already optimized" : "Add og:title, og:description and og:image so shared links look good on WhatsApp and Facebook." }
   ];
-  const known = rows.filter((r) => r.status !== "unknown");
-  const score = known.length ? Math.round(known.reduce((a, r) => a + (r.status === "ok" ? 1 : r.status === "warn" ? 0.5 : 0), 0) / known.length * 100) : 0;
+  const score = siteScore(rows);
   return { url, finalUrl, reachable: true, error: "", score, pagesChecked: 1 + extraPages.length, rows, pagespeed: speed };
 }
 
@@ -941,6 +1029,12 @@ Rules: questions real customers ask before choosing this kind of business in thi
     return [];
   }
 }
+async function earlierSpeed(admin, businessId, url) {
+  const { data } = await admin.from("businesses").select("site_check").eq("id", businessId).maybeSingle();
+  const speed = data?.site_check?.report?.pagespeed ?? null;
+  const host = (u) => u.replace(/^https?:\/\//i, "").replace(/^www\./i, "").split(/[/?#]/)[0].toLowerCase();
+  return speed && Array.isArray(speed.metrics) && host(speed.url || "") === host(url) ? speed : null;
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
@@ -989,6 +1083,22 @@ Deno.serve(async (req) => {
         results: (body.places ?? []).filter((x) => x.location).map((x) => ({ name: x.displayName?.text ?? "", address: x.formattedAddress ?? "", lat: x.location.latitude, lng: x.location.longitude }))
       });
     }
+    if (input.action === "speed") {
+      const { data: b } = await admin.from("businesses").select("site_check").eq("id", businessId).single();
+      const saved = b?.site_check ?? null;
+      let url = String(input.url ?? "").trim().slice(0, 300) || saved?.report?.finalUrl || saved?.report?.url || "";
+      if (!url) url = (await loadProfile(admin, businessId)).profile.websiteUrl;
+      if (!url) return json({ error: "Add the website link first." }, 400);
+      if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+      const { report: speed, error } = await pagespeed(url);
+      if (!speed) return json({ error }, 502);
+      if (saved?.report?.reachable) {
+        const next = { ...saved, report: withSpeed(saved.report, speed) };
+        await admin.from("businesses").update({ site_check: next }).eq("id", businessId);
+        return json(next);
+      }
+      return json({ speed });
+    }
     if (input.action === "site") {
       const month = (d) => d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).slice(0, 7);
       if (!agency) {
@@ -1021,7 +1131,8 @@ Deno.serve(async (req) => {
           hours: profile.hoursList,
           description: profile.description ?? ""
         },
-        (prompt) => groq(prompt, 1500, 0.5)
+        (prompt) => groq(prompt, 1500, 0.5),
+        { speed: await earlierSpeed(admin, businessId, url) }
       );
       const saved = { checkedAt: (/* @__PURE__ */ new Date()).toISOString(), keywords, report };
       await admin.from("businesses").update({ site_check: saved, ...agency ? {} : { last_client_site_check_at: saved.checkedAt } }).eq("id", businessId);

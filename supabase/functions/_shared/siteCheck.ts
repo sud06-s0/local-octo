@@ -2,7 +2,8 @@
 // Website & AI SEO check for the audit: reads the business website (homepage + a few key pages) the way Google and
 // AI tools do, compares it with the Google profile and the audit keywords, and returns rows of
 // { item, current, recommended } plus ready-to-paste fixes (schema code; better title/meta/H1 written by Groq).
-// Optional secret: PAGESPEED_API_KEY (Google PageSpeed Insights; works without a key at a low daily limit).
+// Page speed is not part of this check (it takes up to a minute): pagespeed() runs on its own from the Website page.
+// Optional secret: PAGESPEED_API_KEY (Google PageSpeed Insights; works without a key at a low shared limit).
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -42,7 +43,208 @@ export interface SiteReport {
   score: number
   pagesChecked: number
   rows: SiteRow[]
-  pagespeed: { performance: number | null; seo: number | null; lcp: string; cls: string } | null
+  pagespeed: SpeedReport | null
+}
+
+export interface SpeedMetric {
+  id: string
+  label: string
+  value: string
+  /** good / average / poor, from Lighthouse's own score for the metric */
+  rating: 'good' | 'average' | 'poor' | 'unknown'
+  hint: string
+}
+export interface SpeedFile {
+  url: string
+  type: string
+  kb: number
+  /** KB or ms that could be saved, when Lighthouse gives it */
+  saving?: string
+}
+export interface SpeedIssue {
+  id: string
+  title: string
+  /** e.g. "Save ~2.4 s" or "Save ~640 KB" */
+  saving: string
+  savingMs: number
+  description: string
+  files: SpeedFile[]
+}
+export interface SpeedReport {
+  checkedAt: string
+  url: string
+  device: string
+  performance: number | null
+  seo: number | null
+  lcp: string
+  cls: string
+  metrics: SpeedMetric[]
+  lcpElement: { label: string; snippet: string } | null
+  lcpPhases: { phase: string; ms: number }[]
+  issues: SpeedIssue[]
+  heaviest: SpeedFile[]
+  pageKb: number | null
+  requests: number | null
+  /** How the page appeared over time on the test phone (small JPEG data URLs) */
+  filmstrip: { ms: number; img: string }[]
+}
+
+const METRICS: [string, string, string][] = [
+  ['first-contentful-paint', 'First content (FCP)', 'When the first text or image shows'],
+  ['largest-contentful-paint', 'Main content (LCP)', 'When the biggest image or text block shows — Google wants under 2.5 s'],
+  ['total-blocking-time', 'Blocking time (TBT)', 'How long scripts freeze the page so taps do nothing'],
+  ['cumulative-layout-shift', 'Layout shift (CLS)', 'How much things jump around while loading'],
+  ['speed-index', 'Speed Index', 'How quickly the visible page fills in'],
+  ['server-response-time', 'Server response', 'How long the website server takes to start answering'],
+]
+const METRIC_IDS = new Set(METRICS.map((m) => m[0]).concat(['interactive', 'max-potential-fid', 'first-meaningful-paint']))
+
+const kb = (bytes: unknown) => (typeof bytes === 'number' ? Math.round(bytes / 1024) : 0)
+const plain = (md: string) => md.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`/g, '').trim()
+const rate = (score: unknown): SpeedMetric['rating'] => (typeof score !== 'number' ? 'unknown' : score >= 0.9 ? 'good' : score >= 0.5 ? 'average' : 'poor')
+
+/** Google PageSpeed Insights mobile test with the details shown on the Website page. Takes 20–90 seconds. */
+export async function pagespeed(url: string, timeoutMs = 100_000): Promise<{ report: SpeedReport | null; error: string }> {
+  const q = new URLSearchParams({ url, strategy: 'mobile' })
+  q.append('category', 'performance')
+  q.append('category', 'seo')
+  const key = Deno.env.get('PAGESPEED_API_KEY')
+  if (key) q.set('key', key)
+  let b: Any
+  try {
+    const r = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${q}`, { signal: AbortSignal.timeout(timeoutMs) })
+    if (!r.ok) {
+      const body = await r.text().catch(() => '')
+      console.error('pagespeed', r.status, body.slice(0, 300))
+      const msg = (() => {
+        try {
+          return String(JSON.parse(body)?.error?.message ?? '')
+        } catch {
+          return ''
+        }
+      })()
+      return { report: null, error: r.status === 429 ? 'Google’s daily PageSpeed limit is used up. Add PAGESPEED_API_KEY or try tomorrow.' : msg || `Google PageSpeed answered with error ${r.status}.` }
+    }
+    b = await r.json()
+  } catch (e) {
+    console.error('pagespeed', String(e))
+    return { report: null, error: 'The page took too long to test. Try again in a few minutes.' }
+  }
+
+  const lh = b.lighthouseResult ?? {}
+  const cat = lh.categories ?? {}
+  const audits: Any = lh.audits ?? {}
+  const pct = (v: unknown) => (typeof v === 'number' ? Math.round(v * 100) : null)
+
+  const metrics: SpeedMetric[] = METRICS.filter(([id]) => audits[id]).map(([id, label, hint]) => ({
+    id,
+    label,
+    value: String(audits[id].displayValue ?? '').replace(/^Root document took /, ''),
+    rating: rate(audits[id].score),
+    hint,
+  }))
+
+  // The element counted as "main content", and where its time went
+  let lcpElement: SpeedReport['lcpElement'] = null
+  const lcpPhases: SpeedReport['lcpPhases'] = []
+  const lcpAudit = audits['largest-contentful-paint-element'] ?? audits['lcp-breakdown-insight'] ?? audits['lcp-discovery-insight']
+  const walk = (d: Any) => {
+    if (!d || typeof d !== 'object') return
+    for (const it of d.items ?? []) {
+      const node = it.node ?? (it.element?.type === 'node' ? it.element : null)
+      if (node && !lcpElement) lcpElement = { label: String(node.nodeLabel ?? ''), snippet: String(node.snippet ?? '').slice(0, 300) }
+      if (typeof it.phase === 'string' || typeof it.subpart === 'string') {
+        const ms = Number(it.timing ?? it.duration ?? 0)
+        if (ms > 0) lcpPhases.push({ phase: String(it.phase ?? it.label ?? it.subpart), ms: Math.round(ms) })
+      }
+      if (it.type === 'table' || it.items) walk(it)
+    }
+  }
+  walk(lcpAudit?.details)
+  if (!lcpElement) walk(audits['largest-contentful-paint-element']?.details)
+
+  // What is slowing it down: failing audits that Lighthouse says would save time, biggest saving first
+  const issues: SpeedIssue[] = Object.entries(audits)
+    .filter(([id, a]: [string, Any]) => !METRIC_IDS.has(id) && typeof a.score === 'number' && a.score < 0.9 && ['metricSavings', 'numeric', 'binary'].includes(a.scoreDisplayMode))
+    .map(([id, a]: [string, Any]) => {
+      const ms = Number(a.details?.overallSavingsMs ?? 0) || Math.max(0, ...Object.values((a.metricSavings ?? {}) as Record<string, number>).filter((v) => typeof v === 'number' && v > 1))
+      const bytes = Number(a.details?.overallSavingsBytes ?? 0)
+      const files: SpeedFile[] = ((a.details?.items ?? []) as Any[])
+        .filter((it) => typeof it.url === 'string' && /^https?:/.test(it.url))
+        .slice(0, 4)
+        .map((it) => ({
+          url: String(it.url),
+          type: String(it.resourceType ?? ''),
+          kb: kb(it.totalBytes ?? it.transferSize),
+          saving: it.wastedMs ? `${Math.round(it.wastedMs)} ms` : it.wastedBytes ? `${kb(it.wastedBytes)} KB` : undefined,
+        }))
+      const saving = ms >= 50 ? `Save ~${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)} s` : bytes > 10_240 ? `Save ~${kb(bytes)} KB` : String(a.displayValue ?? '')
+      return { id, title: plain(String(a.title ?? id)), saving, savingMs: ms, bytes, description: plain(String(a.description ?? '')).split('. ')[0].slice(0, 220), files }
+    })
+    .filter((x) => x.savingMs >= 50 || x.bytes > 10_240 || x.files.length)
+    .sort((x, y) => y.savingMs - x.savingMs || y.bytes - x.bytes)
+    .slice(0, 8)
+    .map(({ bytes: _b, ...x }) => x)
+
+  // Heaviest files on the page
+  const reqs = ((audits['network-requests']?.details?.items ?? []) as Any[]).filter((r) => typeof r.url === 'string' && /^https?:/.test(r.url))
+  const heaviest: SpeedFile[] = [...reqs]
+    .sort((x, y) => Number(y.transferSize ?? 0) - Number(x.transferSize ?? 0))
+    .slice(0, 6)
+    .map((r) => ({ url: String(r.url), type: String(r.resourceType ?? ''), kb: kb(r.transferSize) }))
+  const total = audits['total-byte-weight']?.numericValue
+
+  const filmstrip = ((audits['screenshot-thumbnails']?.details?.items ?? []) as Any[])
+    .filter((f) => typeof f.data === 'string' && f.data.startsWith('data:image/'))
+    .map((f) => ({ ms: Math.round(Number(f.timing ?? 0)), img: String(f.data) }))
+    .slice(0, 10)
+
+  return {
+    error: '',
+    report: {
+      checkedAt: new Date().toISOString(),
+      url: String(lh.finalDisplayedUrl ?? lh.finalUrl ?? url),
+      device: 'Mid-range phone on slow 4G (Google’s mobile test)',
+      performance: pct(cat.performance?.score),
+      seo: pct(cat.seo?.score),
+      lcp: String(audits['largest-contentful-paint']?.displayValue ?? ''),
+      cls: String(audits['cumulative-layout-shift']?.displayValue ?? ''),
+      metrics,
+      lcpElement,
+      lcpPhases,
+      issues,
+      heaviest,
+      pageKb: typeof total === 'number' ? kb(total) : null,
+      requests: reqs.length || null,
+      filmstrip,
+    },
+  }
+}
+
+/** The "Page speed (mobile)" row. Not run with the website check (it is slow); started with Check now on the Website page. */
+export function speedRow(speed: SiteReport['pagespeed']): SiteRow {
+  if (!speed || speed.performance == null)
+    return { key: 'speed', label: 'Page speed (mobile)', status: 'unknown', current: 'Not checked yet', recommended: 'Use Check now (Website & AI SEO) to test it on a phone. Takes up to a minute.' }
+  const p = speed.performance
+  return {
+    key: 'speed',
+    label: 'Page speed (mobile)',
+    status: p >= 70 ? 'ok' : p >= 40 ? 'warn' : 'fail',
+    current: `${p}/100${speed.lcp ? ` · loads main content in ${speed.lcp}` : ''}`,
+    recommended: p >= 70 ? 'This is already optimized' : 'See "Mobile page speed" for what is slow and where.',
+  }
+}
+
+/** Score = share of known rows that pass (warn counts half). */
+export function siteScore(rows: SiteRow[]) {
+  const known = rows.filter((r) => r.status !== 'unknown')
+  return known.length ? Math.round((known.reduce((a, r) => a + (r.status === 'ok' ? 1 : r.status === 'warn' ? 0.5 : 0), 0) / known.length) * 100) : 0
+}
+
+/** Put a speed result into a saved report: replace the speed row and recount the score. */
+export function withSpeed(report: SiteReport, speed: SpeedReport | null): SiteReport {
+  const rows = report.rows.some((r) => r.key === 'speed') ? report.rows.map((r) => (r.key === 'speed' ? speedRow(speed) : r)) : [...report.rows, speedRow(speed)]
+  return { ...report, rows, score: siteScore(rows), pagespeed: speed }
 }
 
 const UA = 'Mozilla/5.0 (compatible; LocalOctoAudit/1.0; +https://review.localocto.com)'
@@ -139,34 +341,6 @@ export function schemaCode(s: SiteInput, finalUrl: string): string {
   return `<script type="application/ld+json">\n${JSON.stringify(data, null, 2)}\n</script>`
 }
 
-async function pagespeed(url: string): Promise<SiteReport['pagespeed']> {
-  const q = new URLSearchParams({ url, strategy: 'mobile' })
-  q.append('category', 'performance')
-  q.append('category', 'seo')
-  const key = Deno.env.get('PAGESPEED_API_KEY')
-  if (key) q.set('key', key)
-  try {
-    const r = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${q}`, { signal: AbortSignal.timeout(50_000) })
-    if (!r.ok) {
-      console.error('pagespeed', r.status, (await r.text().catch(() => '')).slice(0, 300))
-      return null
-    }
-    const b = await r.json()
-    const cat = b.lighthouseResult?.categories ?? {}
-    const audits = b.lighthouseResult?.audits ?? {}
-    const pct = (v: unknown) => (typeof v === 'number' ? Math.round(v * 100) : null)
-    return {
-      performance: pct(cat.performance?.score),
-      seo: pct(cat.seo?.score),
-      lcp: audits['largest-contentful-paint']?.displayValue ?? '',
-      cls: audits['cumulative-layout-shift']?.displayValue ?? '',
-    }
-  } catch (e) {
-    console.error('pagespeed', String(e)) // usually the 50 s limit on slow sites
-    return null
-  }
-}
-
 /** Is the path blocked for this user agent in robots.txt? (simple, enough for "Disallow: /") */
 function blocked(robots: string, agent: string): boolean {
   let applies = false
@@ -193,15 +367,16 @@ function blocked(robots: string, agent: string): boolean {
 
 type Writer = (prompt: string) => Promise<string>
 
-export async function checkSite(s: SiteInput, write: Writer | null): Promise<SiteReport> {
+/** opts.speed: an earlier speed result to keep (same website); page speed itself is not measured here. */
+export async function checkSite(s: SiteInput, write: Writer | null, opts: { speed?: SpeedReport | null } = {}): Promise<SiteReport> {
   let url = s.url.trim()
   if (!url) return { url: '', finalUrl: '', reachable: false, error: 'No website on the Google profile.', score: 0, pagesChecked: 0, rows: [], pagespeed: null }
   if (!/^https?:\/\//i.test(url)) url = `https://${url}`
 
-  const speedP = pagespeed(url)
+  const speed = opts.speed ?? null
   const home = await get(url, 15_000)
   if (!home.ok || !home.text) {
-    return { url, finalUrl: home.url, reachable: false, error: home.status ? `The website answered with error ${home.status}.` : 'The website could not be opened.', score: 0, pagesChecked: 0, rows: [], pagespeed: await speedP }
+    return { url, finalUrl: home.url, reachable: false, error: home.status ? `The website answered with error ${home.status}.` : 'The website could not be opened.', score: 0, pagesChecked: 0, rows: [], pagespeed: speed }
   }
   const finalUrl = home.url
   const origin = new URL(finalUrl).origin
@@ -327,7 +502,6 @@ Rules: title 50–60 characters with the main keyword and city; meta description
 
   const ok = (b: boolean | null): RowStatus => (b == null ? 'unknown' : b ? 'ok' : 'fail')
   const kwMissBody = kw.filter((k) => !k.body).map((k) => k.keyword)
-  const speed = await speedP
   const code = schemaCode(s, finalUrl)
 
   const rows: SiteRow[] = [
@@ -411,18 +585,11 @@ Rules: title 50–60 characters with the main keyword and city; meta description
     { key: 'sitemap', label: 'Sitemap', status: ok(sitemap), current: sitemap ? 'Sitemap found' : 'No sitemap.xml', recommended: sitemap ? 'This is already optimized' : 'Add /sitemap.xml and submit it in Google Search Console.' },
     { key: 'https', label: 'Secure (HTTPS)', status: ok(finalUrl.startsWith('https://')), current: finalUrl.startsWith('https://') ? 'HTTPS' : 'Not secure (HTTP)', recommended: finalUrl.startsWith('https://') ? 'This is already optimized' : 'Turn on HTTPS (free SSL from your host).' },
     { key: 'mobile', label: 'Mobile friendly', status: ok(/width\s*=\s*device-width/i.test(viewport)), current: viewport ? 'Mobile viewport set' : 'No mobile viewport tag', recommended: /width\s*=\s*device-width/i.test(viewport) ? 'This is already optimized' : 'Add <meta name="viewport" content="width=device-width, initial-scale=1">.' },
-    {
-      key: 'speed',
-      label: 'Page speed (mobile)',
-      status: speed?.performance == null ? 'unknown' : speed.performance >= 70 ? 'ok' : speed.performance >= 40 ? 'warn' : 'fail',
-      current: speed?.performance == null ? 'Could not measure' : `${speed.performance}/100${speed.lcp ? ` · loads main content in ${speed.lcp}` : ''}`,
-      recommended: speed?.performance == null ? 'Try again later.' : speed.performance >= 70 ? 'This is already optimized' : 'Compress images (WebP), remove unused plugins/scripts, and use caching.',
-    },
+    speedRow(speed),
     { key: 'alt', label: 'Image alt text', status: imgs.length === 0 ? 'unknown' : noAlt === 0 ? 'ok' : noAlt / imgs.length > 0.3 ? 'fail' : 'warn', current: imgs.length ? `${noAlt} of ${imgs.length} images have no alt text` : 'No images', recommended: noAlt ? `Describe each image in its alt text (e.g. "Front entrance of ${s.name.replace(/\s*\(.*?\)/g, '')}").` : 'This is already optimized' },
     { key: 'og', label: 'Link preview (Open Graph)', status: ok(!!ogImage), current: ogImage ? 'Preview image set' : 'No preview image', recommended: ogImage ? 'This is already optimized' : 'Add og:title, og:description and og:image so shared links look good on WhatsApp and Facebook.' },
   ]
 
-  const known = rows.filter((r) => r.status !== 'unknown')
-  const score = known.length ? Math.round((known.reduce((a, r) => a + (r.status === 'ok' ? 1 : r.status === 'warn' ? 0.5 : 0), 0) / known.length) * 100) : 0
+  const score = siteScore(rows)
   return { url, finalUrl, reachable: true, error: '', score, pagesChecked: 1 + extraPages.length, rows, pagespeed: speed }
 }
