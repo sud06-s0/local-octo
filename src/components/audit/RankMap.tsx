@@ -151,7 +151,7 @@ export function RankMap({
     return { x: (w.x - left) * scale, y: (w.y - top) * scale }
   })
   const mid = (pinPos.length - 1) / 2
-  const pin = size >= 7 ? { w: 'clamp(22px, 6.6cqw, 54px)', f: 'clamp(9px, 2.4cqw, 17px)' } : { w: 'clamp(30px, 12cqw, 64px)', f: 'clamp(11px, 4cqw, 20px)' }
+  const pin = size >= 9 ? { w: 'clamp(18px, 5.4cqw, 44px)', f: 'clamp(8px, 2cqw, 15px)' } : size >= 7 ? { w: 'clamp(22px, 6.6cqw, 54px)', f: 'clamp(9px, 2.4cqw, 17px)' } : { w: 'clamp(30px, 12cqw, 64px)', f: 'clamp(11px, 4cqw, 20px)' }
 
   // Drilldown panel next to the clicked dot (right of it on the left half, left of it on the right half)
   let panel: CSSProperties | null = null
@@ -190,6 +190,7 @@ export function RankMap({
         )}
 
         {pinPos.map((p, i) => {
+          if (grid[i] === 0) return null // outside the circle audit area
           const r = live[i] ?? grid[i] ?? 21
           const cls = cn(
             'absolute z-10 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full font-bold leading-none shadow-md ring-2 ring-white',
@@ -287,11 +288,15 @@ export function RankMap({
 export function RankGrid({ grid, size }: { grid: number[]; size: number }) {
   return (
     <div className="grid w-fit gap-1.5 rounded-xl bg-canvas p-2" style={{ gridTemplateColumns: `repeat(${size}, minmax(0, 1fr))` }}>
-      {grid.map((r, i) => (
+      {grid.map((r, i) =>
+        r === 0 ? (
+          <span key={i} className="size-10" />
+        ) : (
         <span key={i} className={cn('flex size-10 items-center justify-center rounded-full text-sm font-bold', rankTone(r), i === (grid.length - 1) / 2 && 'ring-2 ring-ink ring-offset-2')}>
           {rankText(r)}
         </span>
-      ))}
+        ),
+      )}
     </div>
   )
 }

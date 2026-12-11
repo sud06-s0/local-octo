@@ -333,6 +333,9 @@ export default function Business() {
                 <Link to="/business/optimize" className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50">
                   See Optimizations
                 </Link>
+                <Link to="/setup" className="mx-auto mt-2 text-sm font-medium text-brand-800 hover:underline">
+                  Run onboarding steps
+                </Link>
               </Card>
               <Card className="flex flex-col p-5">
                 <p className="text-lg font-semibold text-ink">Setup score</p>

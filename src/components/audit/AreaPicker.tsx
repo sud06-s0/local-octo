@@ -1,6 +1,6 @@
 // src/components/audit/AreaPicker.tsx
-// "Location & Radius" for the audit: centre point (drag/click the map or search an address) and the square audit area,
-// shown in km or miles (1–100 km). The preview draws the area box and the 7 x 7 grid the audit will check.
+// "Location & Radius" for the audit: centre point (drag/click the map or search an address) and the circle audit area,
+// shown in km or miles (1–100 km). The preview draws the circle and the 49 points the audit will check.
 
 import { useRef, useState, type PointerEvent } from 'react'
 import { Crosshair, Loader2, MapPin, Search } from 'lucide-react'
@@ -74,13 +74,14 @@ export function AreaPicker({
   for (let tx = Math.floor(left / 256); tx <= Math.floor((left + W / scale) / 256); tx++)
     for (let ty = Math.floor(top / 256); ty <= Math.floor((top + H / scale) / 256); ty++) tiles.push({ x: tx, y: ty })
 
-  // Area square and the 7 x 7 dots
+  // Area circle (fits the square) and its dots
   const halfLat = areaKm / 2 / 111.32
   const halfLng = areaKm / 2 / (111.32 * Math.cos((center.lat * Math.PI) / 180))
   const nw = px({ lat: center.lat + halfLat, lng: center.lng - halfLng })
   const se = px({ lat: center.lat - halfLat, lng: center.lng + halfLng })
   const dots: { x: number; y: number }[] = []
-  for (let r = 0; r < 7; r++) for (let col = 0; col < 7; col++) dots.push({ x: nw.x + ((se.x - nw.x) * col) / 6, y: nw.y + ((se.y - nw.y) * r) / 6 })
+  // Circle audit area: only the dots inside the circle are checked (same rule as the audit function)
+  for (let r = 0; r < 9; r++) for (let col = 0; col < 9; col++) if (Math.hypot(r - 4, col - 4) <= 4.01) dots.push({ x: nw.x + ((se.x - nw.x) * col) / 8, y: nw.y + ((se.y - nw.y) * r) / 8 })
   const biz = business ? px(business) : null
 
   const wPct = (v: number) => `${(v / W) * 100}%`
@@ -217,7 +218,7 @@ export function AreaPicker({
             aria-label="Audit area size"
           />
           <p className="mt-2 text-sm text-muted">
-            Checks a {fmt(shown)} × {fmt(shown)} {unit} area with 49 points, {fmt(shown / 6)} {unit} apart.
+            Checks a circle {fmt(shown)} {unit} across with 49 points, {fmt(shown / 8)} {unit} apart.
           </p>
         </div>
       </div>
@@ -244,7 +245,7 @@ export function AreaPicker({
               />
             ))}
           <div
-            className="pointer-events-none absolute border-2 border-ink bg-brand-500/5"
+            className="pointer-events-none absolute rounded-full border-2 border-blue-600 bg-blue-500/10"
             style={{ left: wPct(nw.x), top: hPct(nw.y), width: wPct(se.x - nw.x), height: hPct(se.y - nw.y) }}
           />
           {dots.map((d, i) => (

@@ -8,6 +8,7 @@
 //  - flags { refresh? }              → 1–3★ reviews that may break Google's review rules, with the reason (AI, saved per review)
 //  - replies                         → unanswered reviews with an AI reply (saved as draft) that uses the business's keywords
 //  - ignore_reply { reviewId } / ignore_all { reviewIds }
+//  Onboarding: keyword_ideas (ideas with difficulty + impressions), categories (current + recommended), save_categories { categories }
 // Google calls use the business's Google connection (business.manage). Replies are approved with google-business → reply.
 
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
@@ -395,6 +396,159 @@ async function replies(admin: SupabaseClient, businessId: string) {
   }
 }
 
+/* ---------------- onboarding: keyword ideas ---------------- */
+
+async function placesApi(path: string, fields: string, init: RequestInit = {}) {
+  const key = Deno.env.get('GOOGLE_PLACES_API_KEY')
+  if (!key) throw new Error('GOOGLE_PLACES_API_KEY is not set in Supabase secrets')
+  const res = await fetch(`https://places.googleapis.com/v1/${path}`, { ...init, headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': fields } })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body?.error?.message ?? `Google Places HTTP ${res.status}`)
+  return body as Any
+}
+
+/**
+ * Keyword ideas for onboarding with a difficulty for each: Google search keywords people already used to find the
+ * profile (with their monthly impressions) plus AI ideas for this kind of business and city. Difficulty comes from
+ * one Google Maps search per keyword near the business: how many reviews the top 10 businesses shown have
+ * (median 250+ = Hard, 60+ = Average, else Low).
+ */
+async function keywordIdeas(admin: SupabaseClient, businessId: string) {
+  const { data: b } = await admin.from('businesses').select('name, address, place_id').eq('id', businessId).single()
+  if (!b?.place_id) throw new Error('This business has no Google place yet')
+  const p = await placesApi(`places/${b.place_id}?languageCode=en`, 'location,primaryTypeDisplayName,types,addressComponents')
+  const lat = p.location?.latitude
+  const lng = p.location?.longitude
+  const category = String(p.primaryTypeDisplayName?.text ?? '')
+  const city = String(((p.addressComponents ?? []) as Any[]).find((c) => (c.types ?? []).includes('locality'))?.longText ?? '')
+
+  // Searches that already show this profile (Performance API; needs Google connected)
+  const impressions = new Map<string, number>()
+  try {
+    const { token, conn } = await accessTokenFor(admin, businessId)
+    if (conn.location_name) {
+      const now = new Date()
+      const end = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      const start = new Date(end.getFullYear(), end.getMonth() - 2, 1)
+      const q = new URLSearchParams({
+        'monthlyRange.startMonth.year': String(start.getFullYear()),
+        'monthlyRange.startMonth.month': String(start.getMonth() + 1),
+        'monthlyRange.endMonth.year': String(end.getFullYear()),
+        'monthlyRange.endMonth.month': String(end.getMonth() + 1),
+        pageSize: '50',
+      })
+      const r = await gbp(token, `https://businessprofileperformance.googleapis.com/v1/${conn.location_name}/searchkeywords/impressions/monthly?${q}`)
+      for (const k of (r.searchKeywordsCounts ?? []) as Any[]) {
+        const kw = String(k.searchKeyword ?? '').trim().toLowerCase()
+        const n = Number(k.insightsValue?.value ?? k.insightsValue?.threshold ?? 0)
+        if (kw) impressions.set(kw, Math.round(n / 3))
+      }
+    }
+  } catch {
+    // not connected / no data yet
+  }
+
+  const { profile } = await keywordsFor(admin, businessId)
+  const ai = parseJson(
+    await groq(
+      [
+        `List 16 Google Maps search phrases that people use to find a business like "${b.name}"${category ? ` (${category})` : ''}${city ? ` in ${city}` : ''}.`,
+        profileLines(profile),
+        'Mix broad ones (e.g. "digital marketing agency"), service ones and local ones with the area or "near me". Lowercase, 2 to 5 words, no business names.',
+        'Reply with a JSON array of strings only.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      700,
+      0.4,
+    ),
+  )
+  const ideas = new Set<string>()
+  for (const k of [...impressions.keys()].slice(0, 10)) if (!k.includes((b.name ?? '').toLowerCase().split(' ')[0])) ideas.add(k)
+  for (const k of (Array.isArray(ai) ? ai : []) as string[]) {
+    const x = String(k).trim().toLowerCase()
+    if (x && x.length <= 60) ideas.add(x)
+  }
+  const list = [...ideas].slice(0, 20)
+
+  // Difficulty: reviews of the top 10 businesses Google Maps shows for the keyword near the business
+  const rate = async (keyword: string) => {
+    if (lat == null || lng == null) return null
+    try {
+      const r = await placesApi('places:searchText', 'places.id,places.userRatingCount', {
+        method: 'POST',
+        body: JSON.stringify({ textQuery: keyword, languageCode: 'en', regionCode: 'IN', pageSize: 10, locationBias: { circle: { center: { latitude: lat, longitude: lng }, radius: 5000 } } }),
+      })
+      const counts = ((r.places ?? []) as Any[]).map((x) => Number(x.userRatingCount ?? 0)).sort((a, z) => a - z)
+      if (!counts.length) return { level: 'Low' as const, median: 0, rank: null as number | null }
+      const median = counts[Math.floor(counts.length / 2)]
+      const rank = ((r.places ?? []) as Any[]).findIndex((x) => x.id === b.place_id)
+      return { level: median >= 250 ? ('Hard' as const) : median >= 60 ? ('Average' as const) : ('Low' as const), median, rank: rank === -1 ? null : rank + 1 }
+    } catch {
+      return null
+    }
+  }
+  const rated = await Promise.all(list.map(async (k) => ({ keyword: k, impressions: impressions.get(k) ?? null, ...((await rate(k)) ?? { level: 'Unknown' as const, median: null, rank: null }) })))
+  const order = { Hard: 0, Average: 1, Low: 2, Unknown: 3 }
+  rated.sort((x, y) => (y.impressions ?? -1) - (x.impressions ?? -1) || order[x.level] - order[y.level])
+  return { city, category, keywords: rated }
+}
+
+/* ---------------- onboarding: categories ---------------- */
+
+async function categories(admin: SupabaseClient, businessId: string) {
+  const loc = await location(admin, businessId)
+  if (!loc) return { connected: false }
+  const l = await gbp(loc.token, `${INFO}/${loc.name}?readMask=title,categories,storefrontAddress,profile`)
+  const cur = [l.categories?.primaryCategory, ...((l.categories?.additionalCategories ?? []) as Any[])].filter(Boolean).map((c: Any) => ({ name: String(c.name), displayName: String(c.displayName ?? c.name) }))
+  const { keywords, profile } = await keywordsFor(admin, businessId)
+  const out = parseJson(
+    await groq(
+      [
+        `Business: "${l.title}". Current Google categories: ${cur.map((c) => c.displayName).join(', ') || 'none'}.`,
+        l.profile?.description ? `About: ${String(l.profile.description).slice(0, 600)}` : '',
+        keywords.length ? `Keywords it wants to rank for: ${keywords.join(', ')}` : '',
+        profileLines(profile),
+        'Suggest up to 6 Google Business Profile category names (as Google writes them, e.g. "Internet marketing service", "Marketing agency"), the best primary one first.',
+        'Only categories that truly describe what the business is — fewer is better. Reply with a JSON array of strings only.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      500,
+      0.2,
+    ),
+  )
+  const names = (Array.isArray(out) ? out : []).map((x) => String(x).trim()).filter(Boolean).slice(0, 6)
+  // Turn each name into a real Google category (categories/gcid:…)
+  const region = String(l.storefrontAddress?.regionCode ?? 'IN')
+  const found: { name: string; displayName: string }[] = []
+  for (const n of names) {
+    try {
+      const r = await gbp(loc.token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=5&filter=${encodeURIComponent(`displayname=${n}`)}`)
+      const hit = ((r.categories ?? []) as Any[]).find((c) => String(c.displayName).toLowerCase() === n.toLowerCase()) ?? (r.categories ?? [])[0]
+      if (hit && !found.some((f) => f.name === hit.name)) found.push({ name: String(hit.name), displayName: String(hit.displayName) })
+    } catch {
+      // skip names Google doesn't know
+    }
+  }
+  // Keep the current primary first unless the AI's first pick differs and is a real category
+  const recommended = found.length ? found : cur
+  return { connected: true, current: cur, recommended }
+}
+
+async function saveCategories(admin: SupabaseClient, businessId: string, list: { name: string }[]) {
+  const loc = await location(admin, businessId)
+  if (!loc) throw new Error('Connect Google first')
+  const clean = list.filter((c) => /^(categories\/)?gcid:/.test(String(c.name))).slice(0, 10)
+  if (!clean.length) throw new Error('Choose at least one category')
+  const [primary, ...rest] = clean
+  await gbp(loc.token, `${INFO}/${loc.name}?updateMask=categories`, {
+    method: 'PATCH',
+    body: JSON.stringify({ categories: { primaryCategory: { name: primary.name }, additionalCategories: rest.map((c) => ({ name: c.name })) } }),
+  })
+  return { ok: true }
+}
+
 /* ---------------- handler ---------------- */
 
 Deno.serve(async (req) => {
@@ -412,6 +566,7 @@ Deno.serve(async (req) => {
     values?: Record<string, boolean | string | null>
     reviewId?: string
     reviewIds?: string[]
+    categories?: { name: string }[]
   }
   const businessId = input.businessId
   if (!businessId) return json({ error: 'businessId is required' }, 400)
@@ -438,6 +593,12 @@ Deno.serve(async (req) => {
         return json(await attributes(admin, businessId))
       case 'save_attributes':
         return json(await saveAttributes(admin, businessId, input.values ?? {}))
+      case 'keyword_ideas':
+        return json(await keywordIdeas(admin, businessId))
+      case 'categories':
+        return json(await categories(admin, businessId))
+      case 'save_categories':
+        return json(await saveCategories(admin, businessId, input.categories ?? []))
       case 'flags':
         return json(await flags(admin, businessId, !!input.refresh))
       case 'replies':

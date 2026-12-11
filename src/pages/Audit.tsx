@@ -361,7 +361,7 @@ export default function Audit() {
               ? usedThisMonth
                 ? `You've used this month's audit. The next one is available on ${nextMonthStart()}.`
                 : 'You can run 1 audit per month.'
-              : 'Each audit checks 49 points per keyword. It takes about a minute.'}
+              : 'Each audit checks 49 points in a circle per keyword. It takes about a minute.'}
           </p>
           <Button icon={running ? Loader2 : Play} onClick={run} disabled={running || !keywords.length || usedThisMonth}>
             {running ? 'Running…' : 'Run audit'}

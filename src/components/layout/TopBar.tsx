@@ -2,6 +2,7 @@
 // Top bar: "Here's your overview for:" business picker (with Add business for agency logins) and the account menu.
 
 import { useState } from 'react'
+import { useNavigate } from 'react-router'
 import { Check, ChevronDown, CreditCard, LogOut, Menu, Plus, RefreshCw, Settings } from 'lucide-react'
 import { Dropdown, MenuItem } from './Dropdown'
 import { brand } from '../../config/brand'
@@ -24,6 +25,7 @@ function BusinessBadge({ name, className }: { name: string; className?: string }
 }
 
 export function TopBar({ onMenu }: { onMenu: () => void }) {
+  const navigate = useNavigate()
   const { state, mode, businesses, activeBusinessId, switchBusiness, createBusiness, resetDemo, refreshBusinesses } = useStore()
   const { user, signOut, isAgency } = useAuth()
   const toast = useToast()
@@ -170,6 +172,7 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
                   await createBusiness({ name: draft.name.trim(), address: draft.address.trim(), reviewLink: draft.reviewLink.trim(), mapsUrl: draft.mapsUrl.trim() })
                   setAddOpen(false)
                   toast(`${draft.name.trim()} created`)
+                  navigate('/setup') // onboarding steps for the new business
                 } catch {
                   /* error toast shown by the store */
                 } finally {

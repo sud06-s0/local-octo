@@ -37,6 +37,8 @@ export default function Onboarding() {
               setBusy(true)
               try {
                 await createBusiness({ name: details.name.trim(), address: details.address.trim(), reviewLink: details.reviewLink.trim(), mapsUrl: details.mapsUrl.trim() })
+                // First business: continue with its onboarding steps
+                window.history.replaceState(null, '', '/setup')
               } catch {
                 /* toast already shown */
               } finally {

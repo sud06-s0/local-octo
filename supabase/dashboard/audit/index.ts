@@ -540,7 +540,7 @@ Rules: title 50\u201360 characters with the main keyword and city; meta descript
 var PLACES = "https://places.googleapis.com/v1";
 var MAX_KEYWORDS = 3;
 var MAX_SUGGESTIONS = 10;
-var GRID = 7;
+var GRID = 9;
 var DEFAULT_AREA_KM = 6;
 var MAX_AREA_KM = 100;
 var NOT_FOUND = 21;
@@ -700,6 +700,12 @@ var termsIn = (text, terms) => {
   const t = text.toLowerCase();
   return terms.filter((w) => new RegExp(`\\b${w}`).test(t));
 };
+function inCircle(i, size) {
+  const half = (size - 1) / 2;
+  const r = Math.floor(i / size) - half;
+  const c = i % size - half;
+  return Math.hypot(r, c) <= half + 0.01;
+}
 function gridPoints(lat, lng, size, stepKm) {
   const dLat = stepKm / 111.32;
   const dLng = stepKm / (111.32 * Math.cos(lat * Math.PI / 180));
@@ -725,6 +731,10 @@ async function rankKeyword(keyword, placeId, lat, lng, stepKm) {
   const ids = new Array(pts.length);
   const ranks = await pool(
     pts.map((pt, i) => async () => {
+      if (!inCircle(i, g.size)) {
+        ids[i] = [];
+        return 0;
+      }
       if (i === mid) {
         const body2 = await places("places:searchText", "places.id,places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.primaryTypeDisplayName", {
           method: "POST",
@@ -744,7 +754,8 @@ async function rankKeyword(keyword, placeId, lat, lng, stepKm) {
     }),
     16
   );
-  const avg = ranks.reduce((a, b) => a + b, 0) / ranks.length;
+  const checked = ranks.filter((r) => r > 0);
+  const avg = checked.reduce((a, b) => a + b, 0) / checked.length;
   const average = Math.round(avg * 10) / 10;
   return {
     keyword,
@@ -755,9 +766,10 @@ async function rankKeyword(keyword, placeId, lat, lng, stepKm) {
     ids,
     center: ranks[mid],
     average,
-    foundIn: ranks.filter((r) => r <= 20).length,
-    top3In: ranks.filter((r) => r <= 3).length,
-    points: ranks.length,
+    foundIn: checked.filter((r) => r <= 20).length,
+    top3In: checked.filter((r) => r <= 3).length,
+    points: checked.length,
+    shape: "circle",
     // Estimate: map-pack clicks fall roughly with rank^1.5, so moving from the average rank to #1 multiplies them by about this much
     growth: Math.round(Math.pow(Math.min(average, 20), 1.52) * 100) / 100,
     nearby: nearby.filter((x) => x.placeId !== placeId)
@@ -1280,3 +1292,6 @@ Deno.serve(async (req) => {
     return json({ error: e instanceof Error ? e.message : "Audit failed" }, 502);
   }
 });
+export {
+  inCircle
+};

@@ -22,7 +22,7 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 const PLACES = 'https://places.googleapis.com/v1'
 const MAX_KEYWORDS = 3 // per audit (each gets a 7 x 7 heatmap)
 const MAX_SUGGESTIONS = 10 // Suggest offers up to 10 to pick from
-const GRID = 7 // 7 x 7 points over the chosen area
+const GRID = 9 // 9 x 9 grid over the chosen area; only the 49 points inside the circle are checked
 const DEFAULT_AREA_KM = 6 // area side when none is chosen
 const MAX_AREA_KM = 100
 const NOT_FOUND = 21 // shown as "20+"
@@ -251,6 +251,14 @@ const termsIn = (text: string, terms: string[]) => {
 
 /* ---------- ranks ---------- */
 
+/** Circle audit area: grid cells within the circle that fits the square (49 of the 9 x 9). Cells outside are 0 in the grid. */
+export function inCircle(i: number, size: number) {
+  const half = (size - 1) / 2
+  const r = Math.floor(i / size) - half
+  const c = (i % size) - half
+  return Math.hypot(r, c) <= half + 0.01
+}
+
 function gridPoints(lat: number, lng: number, size: number, stepKm: number) {
   const dLat = stepKm / 111.32
   const dLng = stepKm / (111.32 * Math.cos((lat * Math.PI) / 180))
@@ -292,6 +300,10 @@ async function rankKeyword(keyword: string, placeId: string, lat: number, lng: n
   const ids: string[][] = new Array(pts.length)
   const ranks = await pool(
     pts.map((pt, i) => async () => {
+      if (!inCircle(i, g.size)) {
+        ids[i] = []
+        return 0 // outside the circle: not checked
+      }
       if (i === mid) {
         // Center: one Enterprise call also gives the names, addresses and ratings of the businesses around
         const body = await places('places:searchText', 'places.id,places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.primaryTypeDisplayName', {
@@ -312,7 +324,8 @@ async function rankKeyword(keyword: string, placeId: string, lat: number, lng: n
     }),
     16,
   )
-  const avg = ranks.reduce((a, b) => a + b, 0) / ranks.length
+  const checked = ranks.filter((r) => r > 0)
+  const avg = checked.reduce((a, b) => a + b, 0) / checked.length
   const average = Math.round(avg * 10) / 10
   return {
     keyword,
@@ -323,9 +336,10 @@ async function rankKeyword(keyword: string, placeId: string, lat: number, lng: n
     ids,
     center: ranks[mid],
     average,
-    foundIn: ranks.filter((r) => r <= 20).length,
-    top3In: ranks.filter((r) => r <= 3).length,
-    points: ranks.length,
+    foundIn: checked.filter((r) => r <= 20).length,
+    top3In: checked.filter((r) => r <= 3).length,
+    points: checked.length,
+    shape: 'circle',
     // Estimate: map-pack clicks fall roughly with rank^1.5, so moving from the average rank to #1 multiplies them by about this much
     growth: Math.round(Math.pow(Math.min(average, 20), 1.52) * 100) / 100,
     nearby: nearby.filter((x) => x.placeId !== placeId),
