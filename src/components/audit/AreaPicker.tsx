@@ -223,7 +223,8 @@ export function AreaPicker({
         </div>
       </div>
 
-      <div>
+      {/* Capped so the map stays a compact preview on wide screens */}
+      <div className="w-full max-w-[600px]">
         <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">Preview</p>
         <div
           ref={box}
