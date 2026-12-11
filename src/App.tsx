@@ -19,6 +19,7 @@ const Integrations = lazyPage(() => import('./pages/Integrations'))
 const Audit = lazyPage(() => import('./pages/Audit'))
 const Website = lazyPage(() => import('./pages/Website'))
 const Calendar = lazyPage(() => import('./pages/Calendar'))
+const AccountManager = lazyPage(() => import('./pages/AccountManager'))
 const AuditPublic = lazyPage(() => import('./pages/AuditPublic'))
 const Photos = lazyPage(() => import('./pages/Photos'))
 const Automation = lazyPage(() => import('./pages/Automation'))
@@ -115,6 +116,7 @@ function Gate() {
           <Route path="posting" element={<Posting />} />
           <Route path="videos" element={<Videos />} />
           <Route path="website" element={<Website />} />
+          <Route path="account-manager" element={<AccountManager />} />
           <Route path="calendar" element={<Calendar />} />
         </Route>
         <Route path="photos" element={<Navigate to="/automation/images" replace />} />

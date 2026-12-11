@@ -156,7 +156,7 @@ export async function loadSetup(businessId: string, settings: Settings, google: 
     {
       key: 'account',
       title: 'Account Manager Settings',
-      to: '/settings/users',
+      to: '/automation/account-manager',
       items:
         logins === null
           ? [{ label: 'Client logins', value: 'Only the agency can see this', ok: null }]

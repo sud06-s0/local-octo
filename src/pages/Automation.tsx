@@ -1,6 +1,6 @@
 // src/pages/Automation.tsx
 // Automation hub (agency only while in testing): settings list on the left, the chosen automation on the right.
-// Upload Images (/automation/images), Automate Posting (/automation/posting), Automate Videos (/automation/videos), Website & AI SEO (/automation/website), Calendar (/automation/calendar).
+// Upload Images (/automation/images), Automate Posting (/automation/posting), Automate Videos (/automation/videos), Website & AI SEO (/automation/website), Account Manager (/automation/account-manager), Calendar (/automation/calendar).
 
 import { NavLink, Outlet } from 'react-router'
 import { ChevronRight } from 'lucide-react'
@@ -12,6 +12,7 @@ const ITEMS = [
   ['posting', 'Automate Posting'],
   ['videos', 'Automate Videos'],
   ['website', 'Website & AI SEO'],
+  ['account-manager', 'Account Manager'],
   ['calendar', 'Calendar'],
 ] as const
 

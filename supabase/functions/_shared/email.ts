@@ -41,7 +41,7 @@ ${imageUrl ? `<tr><td><img src="${esc(imageUrl)}" alt="" width="520" style="disp
 
 export async function sendGmail(
   cfg: GmailConfig,
-  msg: { to: string; fromName: string; subject: string; text: string; html: string },
+  msg: { to: string; fromName: string; subject: string; text: string; html: string; replyTo?: string },
 ): Promise<{ ok: boolean; id?: string; error?: string }> {
   const client = new SMTPClient({
     connection: { hostname: 'smtp.gmail.com', port: 465, tls: true, auth: { username: cfg.user, password: cfg.pass } },
@@ -49,7 +49,7 @@ export async function sendGmail(
   try {
     // Quotes keep commas etc. in the business name from breaking the From header
     const name = msg.fromName.replace(/["\r\n]/g, '').trim() || 'Reviews'
-    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html })
+    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html, ...(msg.replyTo ? { replyTo: msg.replyTo } : {}) })
     return { ok: true, id: '' }
   } catch (e) {
     return { ok: false, error: `Gmail: ${e instanceof Error ? e.message : String(e)}` }
