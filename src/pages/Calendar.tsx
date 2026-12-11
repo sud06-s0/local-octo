@@ -1,0 +1,219 @@
+// src/pages/Calendar.tsx
+// Automation → Calendar: everything done for the selected business, and what is scheduled, in one place.
+// Past: published posts, posted/ready videos, uploaded photos, review replies sent from the app, FAQs added.
+// Upcoming (dashed): scheduled posts and posts waiting for approval. Month and week views; the legend filters types.
+import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router'
+import { Check, ChevronLeft, ChevronRight, CircleHelp, FileText, Image as ImageIcon, Loader2, Star, Video } from 'lucide-react'
+import { useStore } from '../store/AppStore'
+import { db } from '../lib/supabase'
+import { cn } from '../lib/utils'
+
+type Kind = 'post' | 'video' | 'image' | 'reply' | 'faq'
+interface Item {
+  id: string
+  kind: Kind
+  at: Date
+  /** done (solid) or upcoming (dashed) */
+  done: boolean
+  title: string
+  to: string
+}
+
+const KINDS: Record<Kind, { label: string; short: string; dot: string; chip: string; dashed: string; icon: typeof FileText }> = {
+  post: { label: 'Post', short: 'Post', dot: 'bg-blue-500', chip: 'bg-blue-100 text-blue-900 border-blue-200', dashed: 'border-blue-500 text-blue-900', icon: FileText },
+  video: { label: 'Video', short: 'Video', dot: 'bg-violet-600', chip: 'bg-violet-100 text-violet-900 border-violet-200', dashed: 'border-violet-600 text-violet-900', icon: Video },
+  image: { label: 'Image upload', short: 'Photos', dot: 'bg-emerald-500', chip: 'bg-emerald-100 text-emerald-900 border-emerald-200', dashed: 'border-emerald-500 text-emerald-900', icon: ImageIcon },
+  reply: { label: 'Review reply', short: 'Reply', dot: 'bg-amber-400', chip: 'bg-amber-100 text-amber-900 border-amber-200', dashed: 'border-amber-400 text-amber-900', icon: Star },
+  faq: { label: 'FAQ', short: 'FAQ', dot: 'bg-orange-700', chip: 'bg-orange-100 text-orange-900 border-orange-200', dashed: 'border-orange-700 text-orange-900', icon: CircleHelp },
+}
+const DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
+
+const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate())
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)
+
+export default function Calendar() {
+  const { activeBusinessId } = useStore()
+  const [view, setView] = useState<'month' | 'week'>('month')
+  const [anchor, setAnchor] = useState(() => startOfDay(new Date()))
+  const [items, setItems] = useState<Item[] | null>(null)
+  const [hidden, setHidden] = useState<Set<Kind>>(new Set())
+
+  // Visible range: whole weeks covering the month, or one week
+  const { from, to } = useMemo(() => {
+    if (view === 'week') {
+      const f = addDays(anchor, -anchor.getDay())
+      return { from: f, to: addDays(f, 7) }
+    }
+    const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1)
+    const f = addDays(first, -first.getDay())
+    const last = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0)
+    return { from: f, to: addDays(last, 7 - last.getDay()) }
+  }, [anchor, view])
+
+  useEffect(() => {
+    if (!activeBusinessId) return
+    let off = false
+    setItems(null)
+    const a = from.toISOString()
+    const z = to.toISOString()
+    Promise.all([
+      db().from('business_posts').select('id, kind, status, summary, scheduled_for, published_at').eq('business_id', activeBusinessId).or(`and(published_at.gte.${a},published_at.lt.${z}),and(scheduled_for.gte.${a},scheduled_for.lt.${z})`),
+      db().from('business_videos').select('id, status, title, created_at, updated_at').eq('business_id', activeBusinessId).in('status', ['ready', 'approved', 'posted']).gte('updated_at', a).lt('updated_at', z),
+      db().from('business_photos').select('id, created_at, source').eq('business_id', activeBusinessId).neq('source', 'gbp').gte('created_at', a).lt('created_at', z),
+      db().from('reviews').select('id, author, rating, reply_at, reply_source').eq('business_id', activeBusinessId).eq('reply_source', 'app').gte('reply_at', a).lt('reply_at', z),
+      db().from('faqs').select('id, question, created_at').eq('business_id', activeBusinessId).gte('created_at', a).lt('created_at', z),
+    ]).then(([posts, videos, photos, replies, faqs]) => {
+      if (off) return
+      const out: Item[] = []
+      for (const p of posts.data ?? []) {
+        const published = p.status === 'published' && p.published_at
+        if (!published && !['scheduled', 'draft', 'publishing'].includes(p.status)) continue
+        out.push({
+          id: `p${p.id}`,
+          kind: 'post',
+          at: new Date(published ? p.published_at : p.scheduled_for),
+          done: !!published,
+          title: `${p.status === 'draft' ? 'Waiting for approval · ' : ''}${String(p.summary ?? '').slice(0, 120)}`,
+          to: '/automation/posting',
+        })
+      }
+      for (const v of videos.data ?? []) out.push({ id: `v${v.id}`, kind: 'video', at: new Date(v.updated_at), done: true, title: `${v.status === 'posted' ? 'Posted' : 'Ready'} · ${v.title || 'Video'}`, to: '/automation/videos' })
+      // Photos: one entry per day with the count
+      const perDay = new Map<string, { at: Date; n: number }>()
+      for (const ph of photos.data ?? []) {
+        const at = new Date(ph.created_at)
+        const k = dayKey(at)
+        perDay.set(k, { at, n: (perDay.get(k)?.n ?? 0) + 1 })
+      }
+      for (const [k, x] of perDay) out.push({ id: `i${k}`, kind: 'image', at: x.at, done: true, title: `${x.n} photo${x.n === 1 ? '' : 's'} uploaded`, to: '/automation/images' })
+      for (const r of replies.data ?? []) out.push({ id: `r${r.id}`, kind: 'reply', at: new Date(r.reply_at), done: true, title: `Replied to ${r.author} (${r.rating}★)`, to: '/reviews' })
+      for (const f of faqs.data ?? []) out.push({ id: `f${f.id}`, kind: 'faq', at: new Date(f.created_at), done: true, title: `FAQ added · ${f.question}`, to: '/automation/website' })
+      out.sort((x, y) => x.at.getTime() - y.at.getTime())
+      setItems(out)
+    })
+    return () => {
+      off = true
+    }
+  }, [activeBusinessId, from, to])
+
+  const byDay = useMemo(() => {
+    const m = new Map<string, Item[]>()
+    for (const it of items ?? []) {
+      if (hidden.has(it.kind)) continue
+      const k = dayKey(it.at)
+      m.set(k, [...(m.get(k) ?? []), it])
+    }
+    return m
+  }, [items, hidden])
+
+  const days: Date[] = []
+  for (let d = from; d < to; d = addDays(d, 1)) days.push(d)
+  const today = dayKey(new Date())
+  const move = (n: number) => setAnchor((a) => (view === 'week' ? addDays(a, 7 * n) : new Date(a.getFullYear(), a.getMonth() + n, 1)))
+  const title =
+    view === 'month'
+      ? anchor.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
+      : `${from.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – ${addDays(to, -1).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
+
+  return (
+    <div className="rounded-xl border border-black/[0.04] bg-white p-5 shadow-[0_1px_3px_rgba(16,24,40,0.05)] sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-lg font-semibold text-ink">Calendar</p>
+          <p className="mt-0.5 text-sm text-muted">Everything done for this business, and what is scheduled, in one place.</p>
+        </div>
+        <div className="flex rounded-lg bg-canvas p-0.5 text-sm">
+          {(['month', 'week'] as const).map((v) => (
+            <button key={v} type="button" onClick={() => setView(v)} className={cn('rounded-md px-3 py-1.5 capitalize', view === v ? 'bg-brand-50 font-medium text-brand-800' : 'text-muted hover:text-ink')}>
+              {v}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center gap-3">
+        <button type="button" onClick={() => move(-1)} aria-label="Previous" className="rounded-lg border border-line p-2 hover:bg-canvas">
+          <ChevronLeft className="size-4" />
+        </button>
+        <p className="min-w-44 text-center font-semibold text-ink">{title}</p>
+        <button type="button" onClick={() => move(1)} aria-label="Next" className="rounded-lg border border-line p-2 hover:bg-canvas">
+          <ChevronRight className="size-4" />
+        </button>
+        <button type="button" onClick={() => setAnchor(startOfDay(new Date()))} className="rounded-lg border border-line px-3 py-1.5 text-sm font-medium hover:bg-canvas">
+          Today
+        </button>
+        {!items && <Loader2 className="size-4 animate-spin text-brand-700" />}
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        {(Object.keys(KINDS) as Kind[]).map((k) => {
+          const off = hidden.has(k)
+          return (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setHidden((h) => (off ? new Set([...h].filter((x) => x !== k)) : new Set(h).add(k)))}
+              aria-pressed={!off}
+              className={cn('flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-sm', off ? 'text-muted line-through opacity-60' : 'text-ink')}
+            >
+              <span className={cn('size-2 rounded-full', KINDS[k].dot)} /> {KINDS[k].label}
+            </button>
+          )
+        })}
+        <span className="ml-auto flex items-center gap-3 text-xs text-muted">
+          <span className="flex items-center gap-1">
+            <span className="h-3 w-5 rounded border border-blue-200 bg-blue-100" /> Done
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="h-3 w-5 rounded border border-dashed border-blue-500" /> Scheduled
+          </span>
+        </span>
+      </div>
+
+      <div className="mt-4 overflow-x-auto">
+        <div className="min-w-[720px] overflow-hidden rounded-xl border border-line">
+          <div className="grid grid-cols-7 bg-canvas text-center text-xs font-semibold tracking-wide text-muted">
+            {DAYS.map((d) => (
+              <div key={d} className="py-2.5">
+                {d}
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-7">
+            {days.map((d) => {
+              const list = byDay.get(dayKey(d)) ?? []
+              const outside = view === 'month' && d.getMonth() !== anchor.getMonth()
+              const isToday = dayKey(d) === today
+              return (
+                <div key={d.toISOString()} className={cn('border-t border-l border-line p-1.5 [&:nth-child(7n+1)]:border-l-0', view === 'week' ? 'min-h-72' : 'min-h-28', outside && 'bg-[#fafafc]', isToday && 'bg-brand-50/50 ring-1 ring-inset ring-brand-600')}>
+                  <p className={cn('px-1 text-xs font-semibold', outside ? 'text-muted/60' : isToday ? 'text-brand-800' : 'text-ink')}>{d.getDate()}</p>
+                  <div className={cn('mt-1 space-y-1 overflow-y-auto', view === 'month' && 'max-h-24')}>
+                    {list.map((it) => {
+                      const k = KINDS[it.kind]
+                      const Icon = k.icon
+                      return (
+                        <Link
+                          key={it.id}
+                          to={it.to}
+                          title={`${it.at.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })} · ${it.title}`}
+                          className={cn('flex items-center gap-1 rounded-md border px-1.5 py-1 text-[11px] font-medium', it.done ? k.chip : cn('border-dashed bg-white', k.dashed))}
+                        >
+                          <Icon className="size-3 shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">{view === 'week' ? it.title : k.short}</span>
+                          {it.done && <Check className="size-3 shrink-0 opacity-60" />}
+                        </Link>
+                      )
+                    })}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      </div>
+      {items && !items.length && <p className="mt-3 text-sm text-muted">Nothing done or scheduled in this {view} yet.</p>}
+    </div>
+  )
+}
