@@ -1,7 +1,7 @@
 // src/components/layout/TopBar.tsx
 // Top bar: "Here's your overview for:" business picker (with Add business for agency logins) and the account menu.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Check, ChevronDown, CreditCard, LogOut, Menu, Plus, RefreshCw, Settings } from 'lucide-react'
 import { Dropdown, MenuItem } from './Dropdown'
@@ -31,6 +31,15 @@ export function TopBar({ onMenu }: { onMenu: () => void }) {
   const toast = useToast()
   const [accountOpen, setAccountOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
+  // The Businesses page's "Add a business" button opens this same dialog
+  useEffect(() => {
+    const open = () => {
+      setDraft({ name: '', address: '', reviewLink: '', mapsUrl: '' })
+      setAddOpen(true)
+    }
+    window.addEventListener('lo:add-business', open)
+    return () => window.removeEventListener('lo:add-business', open)
+  }, [])
   const [addMode, setAddMode] = useState<'invite' | 'manual'>('invite')
   const [busy, setBusy] = useState(false)
   const [draft, setDraft] = useState<BusinessDetails>({ name: '', address: '', reviewLink: '', mapsUrl: '' })

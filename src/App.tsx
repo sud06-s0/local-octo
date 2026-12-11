@@ -31,6 +31,7 @@ const Business = lazyPage(() => import('./pages/Business'))
 const ProfileOptimize = lazyPage(() => import('./pages/ProfileOptimize'))
 const SetupSettings = lazyPage(() => import('./pages/SetupSettings'))
 const SetupWizard = lazyPage(() => import('./pages/SetupWizard'))
+const Businesses = lazyPage(() => import('./pages/Businesses'))
 const Users = lazyPage(() => import('./pages/Users'))
 const Competition = lazyPage(() => import('./pages/Competition'))
 const UploadPage = lazyPage(() => import('./pages/UploadPage'))
@@ -123,6 +124,7 @@ function Gate() {
         <Route path="photos" element={<Navigate to="/automation/images" replace />} />
         <Route path="videos" element={<Navigate to="/automation/videos" replace />} />
         <Route path="website" element={<WebsiteRedirect />} />
+        <Route path="businesses" element={<AgencyOnly><Businesses /></AgencyOnly>} />
         <Route path="business" element={<Screen id="business"><Business /></Screen>} />
         <Route path="business/optimize" element={<Screen id="business"><ProfileOptimize /></Screen>} />
         <Route path="business/setup" element={<Screen id="business"><SetupSettings /></Screen>} />

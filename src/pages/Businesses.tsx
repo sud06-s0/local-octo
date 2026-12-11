@@ -1,0 +1,117 @@
+// src/pages/Businesses.tsx
+// All businesses this login can open, as cards: logo (from post/video settings), Google rating, name, address and
+// View details (switches to that business and opens its Business page). Search by name or address.
+// Add a business opens the same dialog as the top bar (TopBar listens for the 'lo:add-business' event).
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router'
+import { MapPin, Plus, Search, X } from 'lucide-react'
+import { Button, Card, Stars } from '../components/ui/primitives'
+import { useStore } from '../store/AppStore'
+import { useAuth } from '../store/AuthProvider'
+import { db } from '../lib/supabase'
+
+interface Row {
+  id: string
+  name: string
+  address: string
+  google_rating: number | null
+  google_review_count: number | null
+  post_settings: { logoUrl?: string } | null
+  video_settings: { logoUrl?: string } | null
+}
+
+export default function Businesses() {
+  const { businesses, switchBusiness } = useStore()
+  const { isAgency } = useAuth()
+  const navigate = useNavigate()
+  const [rows, setRows] = useState<Row[] | null>(null)
+  const [q, setQ] = useState('')
+
+  useEffect(() => {
+    const ids = businesses.map((b) => b.id)
+    if (!ids.length) return setRows([])
+    db()
+      .from('businesses')
+      .select('id, name, address, google_rating, google_review_count, post_settings, video_settings')
+      .in('id', ids)
+      .order('name')
+      .then(({ data }) => setRows((data ?? []) as Row[]))
+  }, [businesses])
+
+  const shown = useMemo(() => {
+    const t = q.trim().toLowerCase()
+    return (rows ?? []).filter((r) => !t || r.name.toLowerCase().includes(t) || (r.address ?? '').toLowerCase().includes(t))
+  }, [rows, q])
+
+  const open = async (id: string) => {
+    await switchBusiness(id)
+    navigate('/business')
+  }
+
+  return (
+    <div className="w-full">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[26px] font-medium tracking-tight text-ink">Businesses</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search…" className="h-10 w-64 rounded-lg border border-line bg-white pl-9 pr-8 text-sm outline-none focus:border-brand-600" />
+            {q && (
+              <button type="button" onClick={() => setQ('')} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-ink">
+                <X className="size-4" />
+              </button>
+            )}
+          </div>
+          {isAgency && (
+            <Button icon={Plus} onClick={() => window.dispatchEvent(new Event('lo:add-business'))}>
+              Add a business
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {!rows ? (
+        <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
+          {Array.from({ length: 8 }, (_, i) => (
+            <div key={i} className="h-56 animate-pulse rounded-xl bg-white" />
+          ))}
+        </div>
+      ) : !shown.length ? (
+        <p className="py-10 text-center text-sm text-muted">{q ? 'No business matches that search.' : 'No businesses yet.'}</p>
+      ) : (
+        <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
+          {shown.map((r) => {
+            const logo = r.post_settings?.logoUrl || r.video_settings?.logoUrl
+            const rating = r.google_rating != null ? Number(r.google_rating) : null
+            return (
+              <Card key={r.id} className="flex flex-col p-4">
+                <div className="flex size-12 items-center justify-center overflow-hidden rounded-full border border-line bg-white">
+                  {logo ? <img src={logo} alt="" className="size-full object-contain p-0.5" /> : <span className="text-lg font-semibold text-brand-700">{r.name.slice(0, 1)}</span>}
+                </div>
+                {rating != null ? (
+                  <p className="mt-3 flex items-center gap-2 text-sm font-medium text-ink">
+                    <Stars rating={rating} size={15} /> {rating.toFixed(1)}
+                    {r.google_review_count != null && <span className="font-normal text-muted">({r.google_review_count})</span>}
+                  </p>
+                ) : (
+                  <p className="mt-3 text-sm text-muted">No Google rating yet</p>
+                )}
+                <p className="mt-2 font-semibold text-ink">{r.name}</p>
+                {r.address && (
+                  <p className="mt-1 flex gap-1.5 text-xs text-muted">
+                    <MapPin className="mt-0.5 size-3.5 shrink-0" /> {r.address}
+                  </p>
+                )}
+                <div className="mt-auto border-t border-line pt-3 text-right">
+                  <button type="button" onClick={() => open(r.id)} className="mt-1 text-sm font-medium text-brand-800 hover:underline">
+                    View details
+                  </button>
+                </div>
+              </Card>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
