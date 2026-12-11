@@ -1,7 +1,7 @@
 // src/lib/setup.ts
 // Setup score: each area of the app compared with the settings we recommend. Used by the Suggested Settings page
 // (Business → Review Setup) and the Setup score gauge on the Business page.
-import { db } from './supabase'
+import { db, invokeFn } from './supabase'
 import type { Settings } from '../types'
 
 export interface SetupItem {
@@ -25,14 +25,24 @@ export interface SetupSection {
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const yes = (b: boolean | undefined) => (b ? 'On' : 'Off')
+const VOICE_NAMES: Record<string, string> = {
+  'en-IN-Chirp3-HD-Kore': 'Kore (female)',
+  'en-IN-Chirp3-HD-Aoede': 'Aoede (female)',
+  'en-IN-Chirp3-HD-Charon': 'Charon (male)',
+  'en-IN-Chirp3-HD-Puck': 'Puck (male)',
+}
 
 export async function loadSetup(businessId: string, settings: Settings, google: { connected?: boolean; needsLocation?: boolean } | null) {
-  const [b, photos, faqs, audits, posts] = await Promise.all([
+  const [b, photos, faqs, audits, posts, logins] = await Promise.all([
     db().from('businesses').select('profile_settings, post_settings, video_settings, image_seo, upload_password, widget_seen').eq('id', businessId).maybeSingle(),
     db().from('business_photos').select('id', { count: 'exact', head: true }).eq('business_id', businessId),
     db().from('faqs').select('id', { count: 'exact', head: true }).eq('business_id', businessId),
     db().from('business_audits').select('id', { count: 'exact', head: true }).eq('business_id', businessId),
     db().from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', businessId),
+    // Client logins (Settings → Users) that can open this business
+    invokeFn<{ users: { email: string; businessIds: string[] }[] }>('client-login', { action: 'users' })
+      .then((r) => r.users.filter((u) => u.businessIds.includes(businessId)).map((u) => u.email))
+      .catch(() => null),
   ])
   const d = (b.data ?? {}) as Any
   const p = (d.profile_settings ?? {}) as Any
@@ -130,6 +140,7 @@ export async function loadSetup(businessId: string, settings: Settings, google: 
         { label: 'Intro Logo Animation', value: yes(vs.introLogo ?? true), ok: vs.introLogo !== false, recommended: 'On' },
         { label: 'Background Music', value: !vs.musicTrackId ? 'None' : vs.musicTrackId === 'random' ? 'Trust Local Octo' : 'Chosen track', ok: !!vs.musicTrackId, recommended: 'Trust Local Octo' },
         { label: 'Publish to Google', value: yes(vs.publishTo?.gbp ?? true), ok: vs.publishTo?.gbp !== false, recommended: 'On' },
+        { label: 'Voice', value: VOICE_NAMES[vs.voice ?? 'en-IN-Chirp3-HD-Kore'] ?? String(vs.voice), ok: null },
       ],
     },
     {
@@ -141,6 +152,15 @@ export async function loadSetup(businessId: string, settings: Settings, google: 
         { label: 'FAQ widget on the website', value: seen.faq ? 'Installed' : 'Not installed', ok: !!seen.faq, recommended: 'Installed' },
         { label: 'Reviews widget on the website', value: seen.reviews ? 'Installed' : 'Not installed', ok: !!seen.reviews, recommended: 'Installed' },
       ],
+    },
+    {
+      key: 'account',
+      title: 'Account Manager Settings',
+      to: '/settings/users',
+      items:
+        logins === null
+          ? [{ label: 'Client logins', value: 'Only the agency can see this', ok: null }]
+          : [{ label: 'Client logins for this business', value: logins.join(', ') || 'None', ok: logins.length > 0, recommended: 'At least 1 (Settings → Users)' }],
     },
     {
       key: 'train',
