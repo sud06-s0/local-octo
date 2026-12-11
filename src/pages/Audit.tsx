@@ -1,6 +1,6 @@
 // src/pages/Audit.tsx
 // Audit / rank report for the selected business. Agency logins: unlimited runs. Client logins: 1 run per calendar month.
-// Before running: pick up to 3 keywords and the audit area (centre + square size in km or miles, up to 100 km).
+// Before running: pick 3 to 8 keywords and the audit area (centre + square size in km or miles, up to 100 km).
 // "Download PDF" prints the report; "Copy public link" gives a page anyone can open (/audit-report/<token>).
 
 import { useEffect, useState, type ReactNode } from 'react'
@@ -14,7 +14,8 @@ import { cn } from '../lib/utils'
 import { AuditReport, type Report } from '../components/audit/AuditReport'
 import { AreaPicker, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
 
-const MAX_KEYWORDS = 3
+const MIN_KEYWORDS = 3
+const MAX_KEYWORDS = 8
 const DEFAULT_AREA_KM = 6
 
 interface Saved {
@@ -188,6 +189,7 @@ export default function Audit() {
 
   const run = async () => {
     if (!activeBusinessId || !keywords.length) return
+    if (keywords.length < MIN_KEYWORDS) return toast(`Pick at least ${MIN_KEYWORDS} keywords`)
     setRunKeywords(keywords)
     setRunning(true)
     try {
@@ -254,7 +256,7 @@ export default function Audit() {
         <Step n={1} title="Select keywords">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="text-ink">Choose up to {MAX_KEYWORDS} keywords to audit.</p>
+              <p className="text-ink">Choose {MIN_KEYWORDS} to {MAX_KEYWORDS} keywords to audit.</p>
               {suggestions && category && (
                 <p className="text-sm text-muted">
                   These suggestions are for a <span className="font-medium text-ink">{category}</span>.
@@ -314,8 +316,9 @@ export default function Audit() {
           <div className="mt-4 rounded-xl border border-line p-4">
             <div className="mb-2 flex items-center justify-between">
               <p className="font-medium text-ink">Selected keywords</p>
-              <span className="text-sm font-semibold text-emerald-700">
+              <span className={cn('text-sm font-semibold', keywords.length < MIN_KEYWORDS ? 'text-amber-700' : 'text-emerald-700')}>
                 {keywords.length} / {MAX_KEYWORDS}
+                {keywords.length < MIN_KEYWORDS && <span className="ml-1 font-normal">· pick at least {MIN_KEYWORDS}</span>}
               </span>
             </div>
             {keywords.length ? (
@@ -363,7 +366,7 @@ export default function Audit() {
                 : 'You can run 1 audit per month.'
               : 'Each audit checks 49 points in a circle per keyword. It takes about a minute.'}
           </p>
-          <Button icon={running ? Loader2 : Play} onClick={run} disabled={running || !keywords.length || usedThisMonth}>
+          <Button icon={running ? Loader2 : Play} onClick={run} disabled={running || keywords.length < MIN_KEYWORDS || usedThisMonth}>
             {running ? 'Running…' : 'Run audit'}
           </Button>
         </div>
@@ -388,7 +391,7 @@ export default function Audit() {
 
 /** Time estimate + steps while the audit runs (the function itself doesn't report progress). */
 function RunProgress({ keywords }: { keywords: string[] }) {
-  // Rough timings: profile ~6s, each 7x7 keyword ~9s, summary ~10s
+  // Rough timings: profile ~6s, each keyword (49 points) ~9s, summary ~10s
   const steps = [
     { label: 'Reading the Google Business Profile', secs: 6 },
     ...keywords.map((k) => ({ label: `Checking ranks for "${k}"`, secs: 9 })),

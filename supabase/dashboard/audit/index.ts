@@ -538,7 +538,8 @@ Rules: title 50\u201360 characters with the main keyword and city; meta descript
 
 // supabase/functions/audit/index.ts
 var PLACES = "https://places.googleapis.com/v1";
-var MAX_KEYWORDS = 3;
+var MIN_KEYWORDS = 3;
+var MAX_KEYWORDS = 8;
 var MAX_SUGGESTIONS = 10;
 var GRID = 9;
 var DEFAULT_AREA_KM = 6;
@@ -1181,7 +1182,7 @@ Deno.serve(async (req) => {
           return json({ error: "You have used this month\u2019s audit. The next one is available on the 1st of next month." }, 429);
       }
       const keywords = [...new Set((input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].slice(0, MAX_KEYWORDS);
-      if (!keywords.length) return json({ error: "Add at least one keyword" }, 400);
+      if (keywords.length < MIN_KEYWORDS) return json({ error: `Add at least ${MIN_KEYWORDS} keywords` }, 400);
       const { profile, placeId, gbp: g, gbpError } = await loadProfile2(admin, businessId);
       if (!placeId) return json({ error: "This business has no Google place yet. Connect Google or find the business on Google first." }, 400);
       if (profile.lat == null || profile.lng == null) return json({ error: "Could not get the business location from Google" }, 400);

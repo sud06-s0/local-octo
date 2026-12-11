@@ -9,7 +9,7 @@
 // The run also checks the business website (Website & AI SEO, see _shared/siteCheck.ts).
 // Secrets: GOOGLE_PLACES_API_KEY (Places API (New)); GROQ_API_KEY (optional, writes the summary).
 // Uses the Google Business Profile connection when the business has one (services, posts, photos, service area).
-// Places calls: up to 3 keywords, each a 7 x 7 heatmap over the chosen area (48 IDs-only + 1 Enterprise per keyword).
+// Places calls: 3 to 8 keywords, each a 49-point circle heatmap over the chosen area (48 IDs-only + 1 Enterprise per keyword).
 // IDs-only Text Search is free and unlimited in India; Text Search Enterprise has 7,000 free a month.
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
@@ -20,7 +20,8 @@ import { checkSite, pagespeed, withSpeed, type SiteReport, type SpeedReport } fr
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
 const PLACES = 'https://places.googleapis.com/v1'
-const MAX_KEYWORDS = 3 // per audit (each gets a 7 x 7 heatmap)
+const MIN_KEYWORDS = 3
+const MAX_KEYWORDS = 8 // per audit (each gets a 49-point circle heatmap)
 const MAX_SUGGESTIONS = 10 // Suggest offers up to 10 to pick from
 const GRID = 9 // 9 x 9 grid over the chosen area; only the 49 points inside the circle are checked
 const DEFAULT_AREA_KM = 6 // area side when none is chosen
@@ -836,7 +837,7 @@ Deno.serve(async (req) => {
           return json({ error: 'You have used this month’s audit. The next one is available on the 1st of next month.' }, 429)
       }
       const keywords = [...new Set((input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].slice(0, MAX_KEYWORDS)
-      if (!keywords.length) return json({ error: 'Add at least one keyword' }, 400)
+      if (keywords.length < MIN_KEYWORDS) return json({ error: `Add at least ${MIN_KEYWORDS} keywords` }, 400)
 
       const { profile, placeId, gbp: g, gbpError } = await loadProfile(admin, businessId)
       if (!placeId) return json({ error: 'This business has no Google place yet. Connect Google or find the business on Google first.' }, 400)
