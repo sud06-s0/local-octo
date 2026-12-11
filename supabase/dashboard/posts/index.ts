@@ -1,7 +1,5 @@
 // supabase/dashboard/posts/index.ts
-// Self-contained copy of supabase/functions/posts for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: posts   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -121,6 +119,12 @@ function pickKeywords(profile, auditKeywords, max = 5) {
   for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
   return out.slice(0, max);
 }
+function rotate(keywords, start, n = 1) {
+  if (!keywords.length) return [];
+  const at = (Math.floor(start) % keywords.length + keywords.length) % keywords.length;
+  return Array.from({ length: Math.min(n, keywords.length) }, (_, i) => keywords[(at + i) % keywords.length]);
+}
+var randomStart = () => Math.floor(Math.random() * 1e3);
 function profileLines(profile) {
   return [
     profile.cities.length ? `Important cities to mention where natural: ${profile.cities.join(", ")}` : "",
@@ -196,7 +200,7 @@ async function context(admin, businessId) {
     name: String(rb.name || b.name || ""),
     address: String(rb.address || b.address || ""),
     category: String(rb.category || ""),
-    keywords: pickKeywords(profile, audit?.keywords),
+    keywords: pickKeywords(profile, audit?.keywords, 10),
     extra: profileLines(profile),
     reviews: (reviews ?? []).filter((r) => String(r.text).length > 40),
     settings: b.post_settings ?? {}
@@ -214,13 +218,15 @@ async function generate(admin, businessId, userId, countIn) {
   if (!usable.length) throw new Error(s.imageSource === "uploads" ? "Upload some photos first." : "Upload or import some photos first.");
   const reviewSlots = s.reviewPosts !== false && ctx.reviews.length ? new Set([...Array(count).keys()].filter((i) => i % 4 === 3)) : /* @__PURE__ */ new Set();
   const picked = [...Array(count).keys()].map((i) => usable[i % usable.length]);
+  const kwStart = randomStart();
   const items = picked.map((p, i) => {
     const review = reviewSlots.has(i) ? ctx.reviews[i % ctx.reviews.length] : null;
-    return { i, photo: p, review };
+    return { i, photo: p, review, keyword: rotate(ctx.keywords, kwStart + i)[0] ?? "" };
   });
   const list = items.map(
     (it) => it.review ? `${it.i + 1}. REVIEW POST \u2014 customer ${String(it.review.author || "a customer").split(" ")[0]} wrote: "${String(it.review.text).replace(/\s+/g, " ").slice(0, 400)}"` : `${it.i + 1}. PHOTO POST \u2014 photo shows: ${it.photo.notes?.caption || "the business"}`
-  ).join("\n");
+  ).map((line, i) => items[i].keyword ? `${line}
+   KEYWORD: "${items[i].keyword}"` : line).join("\n");
   const prompt = `Write ${count} Google Business Profile posts (updates) for this business.
 Business: ${ctx.name}
 Category: ${ctx.category || "local business"}
@@ -232,7 +238,8 @@ ${list}
 
 Rules:
 - Each post 90 to 160 words, 2 or 3 short paragraphs, warm and specific, simple Indian English.
-- Start with a short hook line. Mention the business name and the city once. Use one or two keywords naturally.
+- Start with a short hook line. Mention the business name and the city once.
+- Each post MUST include its KEYWORD word for word, once, in a natural sentence (not as a tag). Other keywords only if they fit.
 - PHOTO POST: about what the photo shows and why it matters to customers. REVIEW POST: thank the customer and share what they liked, quoting at most one short phrase.
 - No hashtags, no emojis, no prices, no phone numbers, no facts that are not given above. End with one short call-to-action sentence.
 - Every post must be different.
@@ -250,7 +257,7 @@ Reply with JSON only: {"posts": ["...", "..."]}`;
   const rows = items.map((it, i) => {
     const branded = style === "all" || style === "some" && i % 2 === 0;
     const status = approval === "yes" || approval === "branded" && branded ? "draft" : "scheduled";
-    const fallback = it.review ? `Thank you for the kind words! We're glad you had a good experience at ${ctx.name}. Visit us or get in touch to know more.` : `${it.photo.notes?.caption ? it.photo.notes.caption + ". " : ""}At ${ctx.name}, we look forward to welcoming you. Get in touch to know more.`;
+    const fallback = it.review ? `Thank you for the kind words! We're glad you had a good experience at ${ctx.name}. Visit us or get in touch to know more.` : `${it.photo.notes?.caption ? it.photo.notes.caption + ". " : ""}At ${ctx.name}${it.keyword ? `, your choice for ${it.keyword}` : ""}, we look forward to welcoming you. Get in touch to know more.`;
     return {
       business_id: businessId,
       status,

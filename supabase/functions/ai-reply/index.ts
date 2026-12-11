@@ -6,8 +6,10 @@
 
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
+import { loadProfile, pickKeywords, randomStart, rotate } from '../_shared/profile.ts'
 
-function prompt(business: string, author: string, rating: number, text: string): string {
+/** keywords: this reply's 1–2 search phrases from the business's keywords */
+function prompt(business: string, author: string, rating: number, text: string, keywords: string[]): string {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
     `Write a reply to this ${rating}-star review by ${author}.`,
@@ -16,8 +18,15 @@ function prompt(business: string, author: string, rating: number, text: string):
     rating <= 3
       ? 'Apologise sincerely, do not argue or admit legal fault, and invite them to contact the business directly to make it right.'
       : 'Thank them specifically for what they mentioned.',
+    keywords.length
+      ? rating <= 3
+        ? `Work in this search phrase once, word for word, naturally and without sounding like an advert: "${keywords[0]}".`
+        : `Work in ${keywords.length > 1 ? '1 or 2 of these search phrases' : 'this search phrase'} word for word, naturally: ${keywords.map((k) => `"${k}"`).join(', ')}.`
+      : '',
     'Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only.',
-  ].join('\n')
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 async function gemini(p: string): Promise<string> {
@@ -96,7 +105,13 @@ Deno.serve(async (req) => {
   const businessName = b?.ai?.nickname || b?.name || 'our business'
 
   try {
-    const p = prompt(businessName, review.author, review.rating, review.text)
+    // Business page keywords first, then the latest audit's; a different pair for each reply
+    const [profile, { data: audit }] = await Promise.all([
+      loadProfile(admin, review.business_id),
+      admin.from('business_audits').select('keywords').eq('business_id', review.business_id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    ])
+    const keywords = rotate(pickKeywords(profile, audit?.keywords as string[] | null, 10), randomStart(), 2)
+    const p = prompt(businessName, review.author, review.rating, review.text, keywords)
     const provider = (Deno.env.get('AI_PROVIDER') ?? 'gemini').toLowerCase()
     const text = provider === 'groq' ? await groq(p) : provider === 'openai' ? await openai(p) : await gemini(p)
     if (!text) throw new Error('Empty reply from AI')

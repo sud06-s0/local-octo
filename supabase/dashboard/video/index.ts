@@ -1,7 +1,5 @@
 // supabase/dashboard/video/index.ts
-// Self-contained copy of supabase/functions/video for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: video   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -70,6 +68,12 @@ function pickKeywords(profile, auditKeywords, max = 5) {
   for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
   return out.slice(0, max);
 }
+function rotate(keywords, start, n = 1) {
+  if (!keywords.length) return [];
+  const at = (Math.floor(start) % keywords.length + keywords.length) % keywords.length;
+  return Array.from({ length: Math.min(n, keywords.length) }, (_, i) => keywords[(at + i) % keywords.length]);
+}
+var randomStart = () => Math.floor(Math.random() * 1e3);
 function profileLines(profile) {
   return [
     profile.cities.length ? `Important cities to mention where natural: ${profile.cities.join(", ")}` : "",
@@ -131,7 +135,7 @@ async function context(admin, businessId) {
     name: String(rb.name || b.name || ""),
     address: String(rb.address || b.address || ""),
     category: String(rb.category || ""),
-    keywords: pickKeywords(profile, audit?.keywords),
+    keywords: pickKeywords(profile, audit?.keywords, 10),
     extra: profileLines(profile),
     reviews: (reviews ?? []).map((r) => String(r.text).replace(/\s+/g, " ").slice(0, 220)),
     settings: b.video_settings ?? {}
@@ -190,6 +194,7 @@ function pickPhotos(photos, count) {
 async function writeScript(ctx, picked, theme) {
   const n = picked.length;
   const scenes = picked.map((p, i) => `${i + 1}. ${p.notes?.caption || "photo of the business"}`).join("\n");
+  const focus = rotate(ctx.keywords, randomStart(), 2);
   const prompt = `Write the voiceover for a ${n * 6}-second photo slideshow video for a Google Business Profile.
 Business: ${ctx.name}
 Category: ${ctx.category || "local business"}
@@ -205,8 +210,9 @@ Rules:
 - Exactly ${n} voiceover lines, one per photo, in the same order. Each line 10 to 18 words and about what that photo shows.
 - Line 1 names the business and the city. The last line is a short call to action (visit, call or enquire).
 - Warm, simple Indian English that sounds natural when read aloud. No emojis, no hashtags, no prices, no facts that are not given above.
-- Title: under 70 characters, like "${ctx.name}: ${ctx.keywords[0] || ctx.category || "Highlights"}".
-- Description: 90 to 160 words for the Google video, using the keywords naturally, ending with a short "Why choose ${ctx.name}?" list of 3 to 5 lines starting with "\u2022 ".
+${focus.length ? `- Focus keyword: "${focus[0]}". The title MUST contain it word for word, and one voiceover line should say it naturally.
+` : ""}- Title: under 70 characters, like "${ctx.name}: ${focus[0] || ctx.category || "Highlights"}".
+- Description: 90 to 160 words for the Google video${focus.length ? `, MUST include ${focus.map((k) => `"${k}"`).join(" and ")} word for word in natural sentences` : ""}, ending with a short "Why choose ${ctx.name}?" list of 3 to 5 lines starting with "\u2022 ".
 
 Reply with JSON only: {"title": "...", "description": "...", "lines": ["...", "..."]}`;
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
@@ -214,7 +220,7 @@ Reply with JSON only: {"title": "...", "description": "...", "lines": ["...", ".
   const lines = Array.isArray(j.lines) ? j.lines.map((l) => String(l).trim()) : [];
   const fallback = (i) => i === 0 ? `Welcome to ${ctx.name}.` : i === n - 1 ? `Visit ${ctx.name} or call us today.` : picked[i].notes?.caption || "";
   return {
-    title: String(j.title || `${ctx.name}: ${ctx.keywords[0] || ctx.category || "Highlights"}`).slice(0, 100),
+    title: String(j.title || `${ctx.name}: ${focus[0] || ctx.category || "Highlights"}`).slice(0, 100),
     description: String(j.description || "").slice(0, 1500),
     lines: picked.map((_, i) => (lines[i] || fallback(i)).slice(0, 220))
   };

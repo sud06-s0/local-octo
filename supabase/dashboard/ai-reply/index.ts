@@ -1,7 +1,5 @@
 // supabase/dashboard/ai-reply/index.ts
-// Self-contained copy of supabase/functions/ai-reply for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: ai-reply   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -54,16 +52,36 @@ function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
 }
 
+// supabase/functions/_shared/profile.ts
+async function loadProfile(admin, businessId) {
+  const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
+  const p = data?.profile_settings ?? {};
+  const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3) };
+}
+function pickKeywords(profile, auditKeywords, max = 5) {
+  const out = [];
+  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  return out.slice(0, max);
+}
+function rotate(keywords, start, n = 1) {
+  if (!keywords.length) return [];
+  const at = (Math.floor(start) % keywords.length + keywords.length) % keywords.length;
+  return Array.from({ length: Math.min(n, keywords.length) }, (_, i) => keywords[(at + i) % keywords.length]);
+}
+var randomStart = () => Math.floor(Math.random() * 1e3);
+
 // supabase/functions/ai-reply/index.ts
-function prompt(business, author, rating, text) {
+function prompt(business, author, rating, text, keywords) {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
     `Write a reply to this ${rating}-star review by ${author}.`,
     text ? `Review text: """${text.slice(0, 2e3)}"""` : "The review has a rating but no text.",
     "Rules: 2-3 sentences, warm and professional, use the reviewer's first name once, mention the business name once.",
     rating <= 3 ? "Apologise sincerely, do not argue or admit legal fault, and invite them to contact the business directly to make it right." : "Thank them specifically for what they mentioned.",
+    keywords.length ? rating <= 3 ? `Work in this search phrase once, word for word, naturally and without sounding like an advert: "${keywords[0]}".` : `Work in ${keywords.length > 1 ? "1 or 2 of these search phrases" : "this search phrase"} word for word, naturally: ${keywords.map((k) => `"${k}"`).join(", ")}.` : "",
     "Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only."
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 async function gemini(p) {
   const key = Deno.env.get("GEMINI_API_KEY");
@@ -128,7 +146,12 @@ Deno.serve(async (req) => {
   const b = review.businesses;
   const businessName = b?.ai?.nickname || b?.name || "our business";
   try {
-    const p = prompt(businessName, review.author, review.rating, review.text);
+    const [profile, { data: audit }] = await Promise.all([
+      loadProfile(admin, review.business_id),
+      admin.from("business_audits").select("keywords").eq("business_id", review.business_id).order("created_at", { ascending: false }).limit(1).maybeSingle()
+    ]);
+    const keywords = rotate(pickKeywords(profile, audit?.keywords, 10), randomStart(), 2);
+    const p = prompt(businessName, review.author, review.rating, review.text, keywords);
     const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
     const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
     if (!text) throw new Error("Empty reply from AI");

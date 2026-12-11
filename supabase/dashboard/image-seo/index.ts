@@ -1,7 +1,5 @@
 // supabase/dashboard/image-seo/index.ts
-// Self-contained copy of supabase/functions/image-seo for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: image-seo   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/image-seo/index.ts
 import piexif from "npm:piexifjs@1.0.6";
 
@@ -167,6 +165,19 @@ async function removeFiles(admin, paths) {
   );
 }
 
+// supabase/functions/_shared/profile.ts
+async function loadProfile(admin, businessId) {
+  const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
+  const p = data?.profile_settings ?? {};
+  const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3) };
+}
+function pickKeywords(profile, auditKeywords, max = 5) {
+  const out = [];
+  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  return out.slice(0, max);
+}
+
 // supabase/functions/image-seo/index.ts
 var BATCH = 8;
 var COLS = "id, business_id, url, path, source, notes, seo_description, seo_filename, seo_path, seo_url, geo_lat, geo_lng, optimized_at, gbp_uploaded_media, seo_error, created_at";
@@ -177,9 +188,10 @@ function cityFrom(address) {
   return i > 0 ? parts[i - 1].replace(/\d+/g, "").trim() : parts.length > 1 ? parts[parts.length - 2] : "";
 }
 async function context(admin, businessId) {
-  const [{ data: b }, { data: audit }] = await Promise.all([
+  const [{ data: b }, { data: audit }, profile] = await Promise.all([
     admin.from("businesses").select("id, name, address, image_seo").eq("id", businessId).maybeSingle(),
-    admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle()
+    admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    loadProfile(admin, businessId)
   ]);
   if (!b) throw new Error("Business not found");
   const rb = audit?.report?.business ?? {};
@@ -189,21 +201,22 @@ async function context(admin, businessId) {
     name: String(rb.name || b.name || ""),
     category: String(rb.category || ""),
     city: cityFrom(address),
-    keywords: (audit?.keywords ?? []).slice(0, 5),
+    // Business page keywords first, then the latest audit's
+    keywords: pickKeywords(profile, audit?.keywords, 10),
     lat: rb.lat ?? center?.lat ?? null,
     lng: rb.lng ?? center?.lng ?? null,
     settings: b.image_seo ?? {}
   };
 }
-async function vision(url, ctx) {
+async function vision(url, ctx, focus) {
   const key = Deno.env.get("GROQ_API_KEY");
   if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
   const model = Deno.env.get("GROQ_VISION_MODEL") || "qwen/qwen3.8-27b";
   const prompt = `This photo belongs to "${ctx.name}"${ctx.category ? ` (${ctx.category})` : ""}${ctx.city ? ` in ${ctx.city}` : ""}. It will be uploaded to its Google Business Profile.
-Search keywords for this business: ${ctx.keywords.join(", ") || "(none)"}
+${focus ? `Keyword for this photo: "${focus}"` : "No keyword for this photo."}
 Reply with JSON only:
 {"caption": "one plain sentence saying exactly what is visible",
- "description": "1 or 2 natural sentences (max 220 characters) describing the photo for Google, mentioning the business name and city once and, only if it fits what is shown, one keyword",
+ "description": "1 or 2 natural sentences (max 220 characters) describing the photo for Google, mentioning the business name and city once${focus ? ` and including the keyword "${focus}" word for word` : ""}",
  "keywords": "3 to 6 words naming what the photo shows, for the file name, e.g. computer lab students practical"}
 Describe only what is really in the photo. No hashtags, no emojis.`;
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -316,11 +329,14 @@ async function optimizeOne(admin, p, ctx, conn) {
     if (!res.ok) throw new Error(`Could not read the photo (${res.status})`);
     const type = (res.headers.get("content-type") ?? "").split(";")[0];
     let bytes = new Uint8Array(await res.arrayBuffer());
-    const v = await vision(p.url, ctx);
-    const description = v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ""}`;
+    const focus = ctx.keywords.length ? ctx.keywords[[...String(p.id)].reduce((a, c) => a + c.charCodeAt(0), 0) % ctx.keywords.length] : "";
+    const v = await vision(p.url, ctx, focus);
+    let description = v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ""}`;
+    if (focus && !description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, "")} \xB7 ${focus}`.slice(0, 300);
     const isJpeg = type === "image/jpeg" || bytes[0] === 255 && bytes[1] === 216;
     const ext = isJpeg ? "jpg" : type === "image/png" ? "png" : "webp";
-    const name = [slug(ctx.name, 40), slug(ctx.city, 20), slug(v.keywords, 50)].filter(Boolean).join("-") || "photo";
+    const inKw = focus && ctx.city && focus.toLowerCase().includes(ctx.city.toLowerCase());
+    const name = [slug(ctx.name, 40), slug(focus, 40), inKw ? "" : slug(ctx.city, 20), slug(v.keywords, 40)].filter(Boolean).join("-") || "photo";
     const filename = `${name}-${String(p.id).slice(0, 4)}.${ext}`;
     let geoLat = null;
     let geoLng = null;

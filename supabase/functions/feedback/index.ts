@@ -11,7 +11,7 @@
 import { adminClient } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { putFile } from '../_shared/storage.ts'
-import { loadProfile, pickKeywords } from '../_shared/profile.ts'
+import { loadProfile, pickKeywords, randomStart, rotate } from '../_shared/profile.ts'
 
 const LABEL: Record<number, string> = { 5: 'Happy', 4: 'Good', 2: 'Bad', 1: 'Worse' }
 const MAX_PHOTO = 5 * 1024 * 1024
@@ -57,7 +57,7 @@ async function businessContext(admin: ReturnType<typeof adminClient>, businessId
     admin.from('reviews').select('text').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(5),
   ])
   const categories = ((audit?.report as { categories?: { list?: string[] } } | null)?.categories?.list ?? []).filter(Boolean)
-  const keywords = pickKeywords(profile, (audit?.keywords as string[] | null) ?? null, 5)
+  const keywords = pickKeywords(profile, (audit?.keywords as string[] | null) ?? null, 10)
   const samples = (reviews ?? []).map((r) => String(r.text).replace(/\s+/g, ' ').slice(0, 300)).filter(Boolean)
   const lines = [
     categories.length ? `Google categories: ${categories.join(', ')}` : '',
@@ -107,7 +107,9 @@ async function draftReview(admin: ReturnType<typeof adminClient>, businessId: st
       ...ctx.lines,
       ctx.known ? 'Only describe the business in ways that match the details above.' : UNKNOWN_TYPE,
       `They rated it ${rating === 5 ? 'Excellent' : 'Good'}${liked.length ? ` and liked most: ${liked.join(', ')}` : ''}.`,
-      ctx.keywords.length ? `If it fits naturally, mention one of: ${ctx.keywords.slice(0, 3).join(', ')}. Don't force it.` : '',
+      ctx.keywords.length
+        ? `Include ${ctx.keywords.length > 1 ? '1 or 2 of these search phrases' : 'this search phrase'} word for word, worked naturally into a sentence: ${rotate(ctx.keywords, randomStart(), 2).map((k) => `"${k}"`).join(', ')}.`
+        : '',
       ctx.cities.length ? `The area can be mentioned once if natural: ${ctx.cities[0]}.` : '',
       rating === 5 ? 'Warm and genuine, not over the top.' : 'Positive but calm, like a satisfied customer.',
       "2 or 3 sentences, first person, simple everyday English. Mention the business name once. Don't copy the customer quotes above.",

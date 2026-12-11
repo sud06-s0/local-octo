@@ -189,7 +189,7 @@ async function build(admin: SupabaseClient, businessId: string, template: Templa
   const g = await gather(admin, businessId)
   const i = g.info
   const svcSource = i.services.length ? i.services : [i.category, ...i.categories].filter(Boolean).map((n: string) => ({ name: n, description: '' }))
-  const prompt = `You are writing the copy for a local business website (one home page). Use ONLY the facts below; do not invent prices, awards, years or numbers that are not given. Simple, warm Indian English. Local SEO: use the city and the keywords naturally, never stuffed.
+  const prompt = `You are writing the copy for a local business website (one home page). Use ONLY the facts below; do not invent prices, awards, years or numbers that are not given. Simple, warm Indian English. Local SEO: use the city and the search keywords naturally, never stuffed — the SEO title and the hero title must each contain the first keyword word for word, and every service, FAQ answer and About paragraph must contain at least one of the keywords word for word.
 
 BUSINESS: ${i.name}
 Category: ${i.category}${i.categories.length ? ` (also: ${i.categories.join(', ')})` : ''}

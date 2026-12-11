@@ -9,7 +9,7 @@
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
-import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
+import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -92,7 +92,7 @@ async function context(admin: SupabaseClient, businessId: string) {
     name: String(rb.name || b.name || ''),
     address: String(rb.address || b.address || ''),
     category: String(rb.category || ''),
-    keywords: pickKeywords(profile, audit?.keywords as string[] | null),
+    keywords: pickKeywords(profile, audit?.keywords as string[] | null, 10),
     extra: profileLines(profile),
     reviews: (reviews ?? []).map((r: Any) => String(r.text).replace(/\s+/g, ' ').slice(0, 220)),
     settings: (b.video_settings ?? {}) as Record<string, Any>,
@@ -174,6 +174,8 @@ export function pickPhotos(photos: Photo[], count: number): { theme: string; pic
 async function writeScript(ctx: Awaited<ReturnType<typeof context>>, picked: Photo[], theme: string) {
   const n = picked.length
   const scenes = picked.map((p, i) => `${i + 1}. ${p.notes?.caption || 'photo of the business'}`).join('\n')
+  // This video's focus keyword(s), the business's keywords in turn
+  const focus = rotate(ctx.keywords, randomStart(), 2)
   const prompt = `Write the voiceover for a ${n * 6}-second photo slideshow video for a Google Business Profile.
 Business: ${ctx.name}
 Category: ${ctx.category || 'local business'}
@@ -188,8 +190,8 @@ Rules:
 - Exactly ${n} voiceover lines, one per photo, in the same order. Each line 10 to 18 words and about what that photo shows.
 - Line 1 names the business and the city. The last line is a short call to action (visit, call or enquire).
 - Warm, simple Indian English that sounds natural when read aloud. No emojis, no hashtags, no prices, no facts that are not given above.
-- Title: under 70 characters, like "${ctx.name}: ${ctx.keywords[0] || ctx.category || 'Highlights'}".
-- Description: 90 to 160 words for the Google video, using the keywords naturally, ending with a short "Why choose ${ctx.name}?" list of 3 to 5 lines starting with "• ".
+${focus.length ? `- Focus keyword: "${focus[0]}". The title MUST contain it word for word, and one voiceover line should say it naturally.\n` : ''}- Title: under 70 characters, like "${ctx.name}: ${focus[0] || ctx.category || 'Highlights'}".
+- Description: 90 to 160 words for the Google video${focus.length ? `, MUST include ${focus.map((k) => `"${k}"`).join(' and ')} word for word in natural sentences` : ''}, ending with a short "Why choose ${ctx.name}?" list of 3 to 5 lines starting with "• ".
 
 Reply with JSON only: {"title": "...", "description": "...", "lines": ["...", "..."]}`
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
@@ -202,7 +204,7 @@ Reply with JSON only: {"title": "...", "description": "...", "lines": ["...", ".
         ? `Visit ${ctx.name} or call us today.`
         : picked[i].notes?.caption || ''
   return {
-    title: String(j.title || `${ctx.name}: ${ctx.keywords[0] || ctx.category || 'Highlights'}`).slice(0, 100),
+    title: String(j.title || `${ctx.name}: ${focus[0] || ctx.category || 'Highlights'}`).slice(0, 100),
     description: String(j.description || '').slice(0, 1500),
     lines: picked.map((_, i) => (lines[i] || fallback(i)).slice(0, 220)),
   }

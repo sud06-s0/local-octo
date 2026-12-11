@@ -15,6 +15,7 @@
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
+import { loadProfile as loadBizProfile, pickKeywords } from '../_shared/profile.ts'
 import { checkSite, pagespeed, withSpeed, type SiteReport, type SpeedReport } from '../_shared/siteCheck.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
@@ -644,7 +645,8 @@ Rules:
 }
 
 /** FAQ ideas for the FAQ widget, from the profile (and the questions already on it). */
-async function writeFaqs(profile: Profile, existing: string[], count: number): Promise<{ question: string; answer: string }[]> {
+/** keywords: the business's search keywords; each FAQ uses one of them word for word */
+async function writeFaqs(profile: Profile, existing: string[], count: number, keywords: string[] = []): Promise<{ question: string; answer: string }[]> {
   const raw = await groq(
     `Write ${count} new FAQs for the website of this local business. Reply with ONLY a JSON array: [{"question": "...", "answer": "..."}].
 Business: ${profile.name}
@@ -652,8 +654,9 @@ Category: ${[profile.primaryCategory, ...profile.additionalCategories].filter(Bo
 Area: ${profile.city || profile.address}
 Services: ${(profile.services ?? []).map((s) => s.name).slice(0, 40).join(', ') || '(not listed)'}
 About: ${(profile.description ?? '').slice(0, 800) || '(no description)'}
+Search keywords: ${keywords.join(', ') || '(none)'}
 Already on the site (do not repeat): ${existing.join(' | ') || '(none)'}
-Rules: questions real customers ask before choosing this kind of business in this area (use the area name naturally in some); answers 2–3 sentences, helpful, factual, no prices or promises that are not in the details above (say "contact us for details" instead); no markdown.`,
+Rules: questions real customers ask before choosing this kind of business in this area (use the area name naturally in some); ${keywords.length ? 'every FAQ must contain one of the search keywords word for word, in the question or the answer, using different keywords across the FAQs; ' : ''}answers 2–3 sentences, helpful, factual, no prices or promises that are not in the details above (say "contact us for details" instead); no markdown.`,
     1600,
     0.7,
   )
@@ -770,8 +773,9 @@ Deno.serve(async (req) => {
       if (!url) return json({ error: 'Add the website link first.' }, 400)
       let keywords = (input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean).slice(0, MAX_KEYWORDS)
       if (!keywords.length) {
+        // Business page keywords first, then the latest audit's
         const { data: last } = await admin.from('business_audits').select('keywords').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle()
-        keywords = ((last?.keywords as string[] | undefined) ?? []).slice(0, MAX_KEYWORDS)
+        keywords = pickKeywords(await loadBizProfile(admin, businessId), (last?.keywords as string[] | undefined) ?? [], MAX_KEYWORDS).map((k) => k.toLowerCase())
       }
       if (!keywords.length) keywordsFromCategories(profile).filter((k) => !k.startsWith('best ')).slice(0, MAX_KEYWORDS).forEach((k) => keywords.push(k))
       const report = await checkSite(
@@ -802,7 +806,9 @@ Deno.serve(async (req) => {
     if (input.action === 'faqs') {
       const { profile } = await loadProfile(admin, businessId)
       const count = Math.min(10, Math.max(1, Number(input.count) || 5))
-      const faqs = await writeFaqs(profile, (input.existing ?? []).map(String).slice(0, 50), count)
+      const { data: last } = await admin.from('business_audits').select('keywords').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle()
+      const kws = pickKeywords(await loadBizProfile(admin, businessId), (last?.keywords as string[] | undefined) ?? [], 10)
+      const faqs = await writeFaqs(profile, (input.existing ?? []).map(String).slice(0, 50), count, kws)
       if (!faqs.length) return json({ error: Deno.env.get('GROQ_API_KEY') ? 'Could not write FAQs right now. Try again.' : 'GROQ_API_KEY is not set in Supabase secrets' }, 502)
       return json({ faqs })
     }

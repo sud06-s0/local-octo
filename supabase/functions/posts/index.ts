@@ -12,7 +12,7 @@ import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
-import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
+import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -92,7 +92,7 @@ async function context(admin: SupabaseClient, businessId: string) {
     name: String(rb.name || b.name || ''),
     address: String(rb.address || b.address || ''),
     category: String(rb.category || ''),
-    keywords: pickKeywords(profile, audit?.keywords as string[] | null),
+    keywords: pickKeywords(profile, audit?.keywords as string[] | null, 10),
     extra: profileLines(profile),
     reviews: (reviews ?? []).filter((r: Any) => String(r.text).length > 40),
     settings: (b.post_settings ?? {}) as Record<string, Any>,
@@ -126,9 +126,11 @@ async function generate(admin: SupabaseClient, businessId: string, userId: strin
   const reviewSlots = s.reviewPosts !== false && ctx.reviews.length ? new Set([...Array(count).keys()].filter((i) => i % 4 === 3)) : new Set<number>()
   const picked = [...Array(count).keys()].map((i) => usable[i % usable.length])
 
+  // Each post gets its own focus keyword (the business's keywords in turn)
+  const kwStart = randomStart()
   const items = picked.map((p: Any, i: number) => {
     const review = reviewSlots.has(i) ? ctx.reviews[i % ctx.reviews.length] : null
-    return { i, photo: p, review }
+    return { i, photo: p, review, keyword: rotate(ctx.keywords, kwStart + i)[0] ?? '' }
   })
   const list = items
     .map((it) =>
@@ -136,6 +138,7 @@ async function generate(admin: SupabaseClient, businessId: string, userId: strin
         ? `${it.i + 1}. REVIEW POST — customer ${String(it.review.author || 'a customer').split(' ')[0]} wrote: "${String(it.review.text).replace(/\s+/g, ' ').slice(0, 400)}"`
         : `${it.i + 1}. PHOTO POST — photo shows: ${it.photo.notes?.caption || 'the business'}`,
     )
+    .map((line, i) => (items[i].keyword ? `${line}\n   KEYWORD: "${items[i].keyword}"` : line))
     .join('\n')
   const prompt = `Write ${count} Google Business Profile posts (updates) for this business.
 Business: ${ctx.name}
@@ -148,7 +151,8 @@ ${list}
 
 Rules:
 - Each post 90 to 160 words, 2 or 3 short paragraphs, warm and specific, simple Indian English.
-- Start with a short hook line. Mention the business name and the city once. Use one or two keywords naturally.
+- Start with a short hook line. Mention the business name and the city once.
+- Each post MUST include its KEYWORD word for word, once, in a natural sentence (not as a tag). Other keywords only if they fit.
 - PHOTO POST: about what the photo shows and why it matters to customers. REVIEW POST: thank the customer and share what they liked, quoting at most one short phrase.
 - No hashtags, no emojis, no prices, no phone numbers, no facts that are not given above. End with one short call-to-action sentence.
 - Every post must be different.
@@ -179,7 +183,7 @@ Reply with JSON only: {"posts": ["...", "..."]}`
     const status = approval === 'yes' || (approval === 'branded' && branded) ? 'draft' : 'scheduled'
     const fallback = it.review
       ? `Thank you for the kind words! We're glad you had a good experience at ${ctx.name}. Visit us or get in touch to know more.`
-      : `${it.photo.notes?.caption ? it.photo.notes.caption + '. ' : ''}At ${ctx.name}, we look forward to welcoming you. Get in touch to know more.`
+      : `${it.photo.notes?.caption ? it.photo.notes.caption + '. ' : ''}At ${ctx.name}${it.keyword ? `, your choice for ${it.keyword}` : ''}, we look forward to welcoming you. Get in touch to know more.`
     return {
       business_id: businessId,
       status,

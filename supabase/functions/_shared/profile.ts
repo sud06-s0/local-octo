@@ -22,6 +22,16 @@ export function pickKeywords(profile: Profile, auditKeywords: string[] | null | 
   return out.slice(0, max)
 }
 
+/** n keywords from the list starting at `start` (wraps), so each output gets a different focus keyword. */
+export function rotate(keywords: string[], start: number, n = 1): string[] {
+  if (!keywords.length) return []
+  const at = ((Math.floor(start) % keywords.length) + keywords.length) % keywords.length
+  return Array.from({ length: Math.min(n, keywords.length) }, (_, i) => keywords[(at + i) % keywords.length])
+}
+
+/** A random starting point for rotate(). */
+export const randomStart = () => Math.floor(Math.random() * 1000)
+
 /** Extra prompt lines for cities and the business's own notes ('' when there are none). */
 export function profileLines(profile: Profile): string {
   return [

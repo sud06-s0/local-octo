@@ -19,6 +19,7 @@ import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { getFile, putFile, removeFiles } from '../_shared/storage.ts'
+import { loadProfile, pickKeywords } from '../_shared/profile.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -44,9 +45,10 @@ function cityFrom(address: string): string {
 }
 
 async function context(admin: SupabaseClient, businessId: string) {
-  const [{ data: b }, { data: audit }] = await Promise.all([
+  const [{ data: b }, { data: audit }, profile] = await Promise.all([
     admin.from('businesses').select('id, name, address, image_seo').eq('id', businessId).maybeSingle(),
     admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    loadProfile(admin, businessId),
   ])
   if (!b) throw new Error('Business not found')
   const rb = (audit?.report as Any)?.business ?? {}
@@ -56,7 +58,8 @@ async function context(admin: SupabaseClient, businessId: string) {
     name: String(rb.name || b.name || ''),
     category: String(rb.category || ''),
     city: cityFrom(address),
-    keywords: ((audit?.keywords as string[] | null) ?? []).slice(0, 5),
+    // Business page keywords first, then the latest audit's
+    keywords: pickKeywords(profile, audit?.keywords as string[] | null, 10),
     lat: (rb.lat ?? center?.lat ?? null) as number | null,
     lng: (rb.lng ?? center?.lng ?? null) as number | null,
     settings: (b.image_seo ?? {}) as { auto?: boolean; uploadToGoogle?: boolean },
@@ -64,15 +67,16 @@ async function context(admin: SupabaseClient, businessId: string) {
 }
 type Ctx = Awaited<ReturnType<typeof context>>
 
-async function vision(url: string, ctx: Ctx): Promise<{ description: string; keywords: string; caption: string }> {
+/** focus: this photo's keyword (each photo gets one of the business's keywords in turn) */
+async function vision(url: string, ctx: Ctx, focus: string): Promise<{ description: string; keywords: string; caption: string }> {
   const key = Deno.env.get('GROQ_API_KEY')
   if (!key) throw new Error('GROQ_API_KEY is not set in Supabase secrets')
   const model = Deno.env.get('GROQ_VISION_MODEL') || 'qwen/qwen3.8-27b'
   const prompt = `This photo belongs to "${ctx.name}"${ctx.category ? ` (${ctx.category})` : ''}${ctx.city ? ` in ${ctx.city}` : ''}. It will be uploaded to its Google Business Profile.
-Search keywords for this business: ${ctx.keywords.join(', ') || '(none)'}
+${focus ? `Keyword for this photo: "${focus}"` : 'No keyword for this photo.'}
 Reply with JSON only:
 {"caption": "one plain sentence saying exactly what is visible",
- "description": "1 or 2 natural sentences (max 220 characters) describing the photo for Google, mentioning the business name and city once and, only if it fits what is shown, one keyword",
+ "description": "1 or 2 natural sentences (max 220 characters) describing the photo for Google, mentioning the business name and city once${focus ? ` and including the keyword "${focus}" word for word` : ''}",
  "keywords": "3 to 6 words naming what the photo shows, for the file name, e.g. computer lab students practical"}
 Describe only what is really in the photo. No hashtags, no emojis.`
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -204,11 +208,15 @@ async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { toke
     if (!res.ok) throw new Error(`Could not read the photo (${res.status})`)
     const type = (res.headers.get('content-type') ?? '').split(';')[0]
     let bytes = new Uint8Array(await res.arrayBuffer())
-    const v = await vision(p.url, ctx)
-    const description = v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ''}`
+    // Same photo → same keyword; different photos spread across the keywords
+    const focus = ctx.keywords.length ? ctx.keywords[[...String(p.id)].reduce((a, c) => a + c.charCodeAt(0), 0) % ctx.keywords.length] : ''
+    const v = await vision(p.url, ctx, focus)
+    let description = v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ''}`
+    if (focus && !description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, '')} · ${focus}`.slice(0, 300)
     const isJpeg = type === 'image/jpeg' || (bytes[0] === 0xff && bytes[1] === 0xd8)
     const ext = isJpeg ? 'jpg' : type === 'image/png' ? 'png' : 'webp'
-    const name = [slug(ctx.name, 40), slug(ctx.city, 20), slug(v.keywords, 50)].filter(Boolean).join('-') || 'photo'
+    const inKw = focus && ctx.city && focus.toLowerCase().includes(ctx.city.toLowerCase())
+    const name = [slug(ctx.name, 40), slug(focus, 40), inKw ? '' : slug(ctx.city, 20), slug(v.keywords, 40)].filter(Boolean).join('-') || 'photo'
     const filename = `${name}-${String(p.id).slice(0, 4)}.${ext}`
     let geoLat: number | null = null
     let geoLng: number | null = null

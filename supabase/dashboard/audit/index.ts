@@ -101,6 +101,19 @@ async function gbp(token, url, init = {}) {
   return body;
 }
 
+// supabase/functions/_shared/profile.ts
+async function loadProfile(admin, businessId) {
+  const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
+  const p = data?.profile_settings ?? {};
+  const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3) };
+}
+function pickKeywords(profile, auditKeywords, max = 5) {
+  const out = [];
+  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  return out.slice(0, max);
+}
+
 // supabase/functions/_shared/siteCheck.ts
 var METRICS = [
   ["first-contentful-paint", "First content (FCP)", "When the first text or image shows"],
@@ -610,7 +623,7 @@ async function gbpProfile(admin, businessId) {
     }
   };
 }
-async function loadProfile(admin, businessId) {
+async function loadProfile2(admin, businessId) {
   const { data: b } = await admin.from("businesses").select("name, address, place_id, phone, website, google_rating, google_review_count").eq("id", businessId).single();
   if (!b) throw new Error("Business not found");
   let g = null;
@@ -1009,7 +1022,7 @@ Rules:
 - Do not invent numbers or facts. Skip checks whose pass is null.
 - End by offering to help manage these improvements.`);
 }
-async function writeFaqs(profile, existing, count) {
+async function writeFaqs(profile, existing, count, keywords = []) {
   const raw = await groq(
     `Write ${count} new FAQs for the website of this local business. Reply with ONLY a JSON array: [{"question": "...", "answer": "..."}].
 Business: ${profile.name}
@@ -1017,8 +1030,9 @@ Category: ${[profile.primaryCategory, ...profile.additionalCategories].filter(Bo
 Area: ${profile.city || profile.address}
 Services: ${(profile.services ?? []).map((s) => s.name).slice(0, 40).join(", ") || "(not listed)"}
 About: ${(profile.description ?? "").slice(0, 800) || "(no description)"}
+Search keywords: ${keywords.join(", ") || "(none)"}
 Already on the site (do not repeat): ${existing.join(" | ") || "(none)"}
-Rules: questions real customers ask before choosing this kind of business in this area (use the area name naturally in some); answers 2\u20133 sentences, helpful, factual, no prices or promises that are not in the details above (say "contact us for details" instead); no markdown.`,
+Rules: questions real customers ask before choosing this kind of business in this area (use the area name naturally in some); ${keywords.length ? "every FAQ must contain one of the search keywords word for word, in the question or the answer, using different keywords across the FAQs; " : ""}answers 2\u20133 sentences, helpful, factual, no prices or promises that are not in the details above (say "contact us for details" instead); no markdown.`,
     1600,
     0.7
   );
@@ -1049,7 +1063,7 @@ Deno.serve(async (req) => {
   const agency = await isAgency(admin, user.id);
   try {
     if (input.action === "suggest") {
-      const { profile, gbp: g } = await loadProfile(admin, businessId);
+      const { profile, gbp: g } = await loadProfile2(admin, businessId);
       if (g) {
         try {
           const kw = await searchKeywords(g.token, g.location);
@@ -1087,7 +1101,7 @@ Deno.serve(async (req) => {
       const { data: b } = await admin.from("businesses").select("site_check").eq("id", businessId).single();
       const saved = b?.site_check ?? null;
       let url = String(input.url ?? "").trim().slice(0, 300) || saved?.report?.finalUrl || saved?.report?.url || "";
-      if (!url) url = (await loadProfile(admin, businessId)).profile.websiteUrl;
+      if (!url) url = (await loadProfile2(admin, businessId)).profile.websiteUrl;
       if (!url) return json({ error: "Add the website link first." }, 400);
       if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
       const { report: speed, error } = await pagespeed(url);
@@ -1106,13 +1120,13 @@ Deno.serve(async (req) => {
         if (b?.last_client_site_check_at && month(new Date(b.last_client_site_check_at)) === month(/* @__PURE__ */ new Date()))
           return json({ error: "You have used this month\u2019s website check. The next one is available on the 1st of next month." }, 429);
       }
-      const { profile } = await loadProfile(admin, businessId);
+      const { profile } = await loadProfile2(admin, businessId);
       const url = String(input.url ?? "").trim().slice(0, 300) || profile.websiteUrl;
       if (!url) return json({ error: "Add the website link first." }, 400);
       let keywords = (input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean).slice(0, MAX_KEYWORDS);
       if (!keywords.length) {
         const { data: last } = await admin.from("business_audits").select("keywords").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle();
-        keywords = (last?.keywords ?? []).slice(0, MAX_KEYWORDS);
+        keywords = pickKeywords(await loadProfile(admin, businessId), last?.keywords ?? [], MAX_KEYWORDS).map((k) => k.toLowerCase());
       }
       if (!keywords.length) keywordsFromCategories(profile).filter((k) => !k.startsWith("best ")).slice(0, MAX_KEYWORDS).forEach((k) => keywords.push(k));
       const report = await checkSite(
@@ -1139,9 +1153,11 @@ Deno.serve(async (req) => {
       return json(saved);
     }
     if (input.action === "faqs") {
-      const { profile } = await loadProfile(admin, businessId);
+      const { profile } = await loadProfile2(admin, businessId);
       const count = Math.min(10, Math.max(1, Number(input.count) || 5));
-      const faqs = await writeFaqs(profile, (input.existing ?? []).map(String).slice(0, 50), count);
+      const { data: last } = await admin.from("business_audits").select("keywords").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle();
+      const kws = pickKeywords(await loadProfile(admin, businessId), last?.keywords ?? [], 10);
+      const faqs = await writeFaqs(profile, (input.existing ?? []).map(String).slice(0, 50), count, kws);
       if (!faqs.length) return json({ error: Deno.env.get("GROQ_API_KEY") ? "Could not write FAQs right now. Try again." : "GROQ_API_KEY is not set in Supabase secrets" }, 502);
       return json({ faqs });
     }
@@ -1154,7 +1170,7 @@ Deno.serve(async (req) => {
       }
       const keywords = [...new Set((input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].slice(0, MAX_KEYWORDS);
       if (!keywords.length) return json({ error: "Add at least one keyword" }, 400);
-      const { profile, placeId, gbp: g, gbpError } = await loadProfile(admin, businessId);
+      const { profile, placeId, gbp: g, gbpError } = await loadProfile2(admin, businessId);
       if (!placeId) return json({ error: "This business has no Google place yet. Connect Google or find the business on Google first." }, 400);
       if (profile.lat == null || profile.lng == null) return json({ error: "Could not get the business location from Google" }, 400);
       let impressions = /* @__PURE__ */ new Map();

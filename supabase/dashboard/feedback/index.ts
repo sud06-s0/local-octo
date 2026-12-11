@@ -81,6 +81,12 @@ function pickKeywords(profile, auditKeywords, max = 5) {
   for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
   return out.slice(0, max);
 }
+function rotate(keywords, start, n = 1) {
+  if (!keywords.length) return [];
+  const at = (Math.floor(start) % keywords.length + keywords.length) % keywords.length;
+  return Array.from({ length: Math.min(n, keywords.length) }, (_, i) => keywords[(at + i) % keywords.length]);
+}
+var randomStart = () => Math.floor(Math.random() * 1e3);
 
 // supabase/functions/feedback/index.ts
 var LABEL = { 5: "Happy", 4: "Good", 2: "Bad", 1: "Worse" };
@@ -122,7 +128,7 @@ async function businessContext(admin, businessId) {
     admin.from("reviews").select("text").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(5)
   ]);
   const categories = (audit?.report?.categories?.list ?? []).filter(Boolean);
-  const keywords = pickKeywords(profile, audit?.keywords ?? null, 5);
+  const keywords = pickKeywords(profile, audit?.keywords ?? null, 10);
   const samples = (reviews ?? []).map((r) => String(r.text).replace(/\s+/g, " ").slice(0, 300)).filter(Boolean);
   const lines = [
     categories.length ? `Google categories: ${categories.join(", ")}` : "",
@@ -167,7 +173,7 @@ async function draftReview(admin, businessId, name, rating, liked) {
       ...ctx.lines,
       ctx.known ? "Only describe the business in ways that match the details above." : UNKNOWN_TYPE,
       `They rated it ${rating === 5 ? "Excellent" : "Good"}${liked.length ? ` and liked most: ${liked.join(", ")}` : ""}.`,
-      ctx.keywords.length ? `If it fits naturally, mention one of: ${ctx.keywords.slice(0, 3).join(", ")}. Don't force it.` : "",
+      ctx.keywords.length ? `Include ${ctx.keywords.length > 1 ? "1 or 2 of these search phrases" : "this search phrase"} word for word, worked naturally into a sentence: ${rotate(ctx.keywords, randomStart(), 2).map((k) => `"${k}"`).join(", ")}.` : "",
       ctx.cities.length ? `The area can be mentioned once if natural: ${ctx.cities[0]}.` : "",
       rating === 5 ? "Warm and genuine, not over the top." : "Positive but calm, like a satisfied customer.",
       "2 or 3 sentences, first person, simple everyday English. Mention the business name once. Don't copy the customer quotes above.",
