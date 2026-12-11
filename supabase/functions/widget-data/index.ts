@@ -20,10 +20,15 @@ Deno.serve(async (req) => {
   const admin = adminClient()
   const { data: b } = await admin
     .from('businesses')
-    .select('id, name, review_link, google_rating, google_review_count, widget_settings')
+    .select('id, name, review_link, google_rating, google_review_count, widget_settings, widget_seen')
     .eq('public_key', key)
     .maybeSingle()
   if (!b) return json({ error: 'Widget not found' }, 404)
+
+  // Remember that this widget is live on a website (Profile optimization → Website code); at most once an hour
+  const seen = ((b.widget_seen as Any) ?? {}) as Record<string, string>
+  if (!seen[w] || Date.now() - new Date(seen[w]).getTime() > 3_600_000)
+    await admin.from('businesses').update({ widget_seen: { ...seen, [w]: new Date().toISOString() } }).eq('id', b.id)
 
   const settings = ((b.widget_settings as Any) ?? {})[w] ?? {}
   const business = { name: b.name, reviewUrl: b.review_link || '', rating: b.google_rating != null ? Number(b.google_rating) : null, reviewCount: b.google_review_count ?? null }

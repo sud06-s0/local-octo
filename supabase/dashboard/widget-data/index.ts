@@ -1,7 +1,5 @@
 // supabase/dashboard/widget-data/index.ts
-// Self-contained copy of supabase/functions/widget-data for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: widget-data   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -50,8 +48,11 @@ Deno.serve(async (req) => {
   const w = q.get("w") === "reviews" ? "reviews" : q.get("w") === "gallery" ? "gallery" : "faq";
   if (!/^[a-f0-9]{24}$/.test(key)) return json({ error: "Widget not found" }, 404);
   const admin = adminClient();
-  const { data: b } = await admin.from("businesses").select("id, name, review_link, google_rating, google_review_count, widget_settings").eq("public_key", key).maybeSingle();
+  const { data: b } = await admin.from("businesses").select("id, name, review_link, google_rating, google_review_count, widget_settings, widget_seen").eq("public_key", key).maybeSingle();
   if (!b) return json({ error: "Widget not found" }, 404);
+  const seen = b.widget_seen ?? {};
+  if (!seen[w] || Date.now() - new Date(seen[w]).getTime() > 36e5)
+    await admin.from("businesses").update({ widget_seen: { ...seen, [w]: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", b.id);
   const settings = (b.widget_settings ?? {})[w] ?? {};
   const business = { name: b.name, reviewUrl: b.review_link || "", rating: b.google_rating != null ? Number(b.google_rating) : null, reviewCount: b.google_review_count ?? null };
   const cache = { "Cache-Control": "public, max-age=300" };

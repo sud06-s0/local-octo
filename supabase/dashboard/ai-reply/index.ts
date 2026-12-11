@@ -71,7 +71,7 @@ function rotate(keywords, start, n = 1) {
 }
 var randomStart = () => Math.floor(Math.random() * 1e3);
 
-// supabase/functions/ai-reply/index.ts
+// supabase/functions/_shared/replyAi.ts
 function prompt(business, author, rating, text, keywords) {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
@@ -131,6 +131,22 @@ async function openai(p) {
   if (!res.ok) throw new Error(body?.error?.message ?? `OpenAI HTTP ${res.status}`);
   return String(body?.choices?.[0]?.message?.content ?? "").trim();
 }
+async function draftReply(admin, review) {
+  const { data: b } = await admin.from("businesses").select("name, ai").eq("id", review.business_id).maybeSingle();
+  const businessName = b?.ai?.nickname || b?.name || "our business";
+  const [profile, { data: audit }] = await Promise.all([
+    loadProfile(admin, review.business_id),
+    admin.from("business_audits").select("keywords").eq("business_id", review.business_id).order("created_at", { ascending: false }).limit(1).maybeSingle()
+  ]);
+  const keywords = rotate(pickKeywords(profile, audit?.keywords, 10), randomStart(), 2);
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords);
+  const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
+  const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
+  if (!text) throw new Error("Empty reply from AI");
+  return text;
+}
+
+// supabase/functions/ai-reply/index.ts
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
@@ -140,21 +156,11 @@ Deno.serve(async (req) => {
   if (!user) return json({ error: "Sign in required" }, 401);
   const { reviewId } = await req.json().catch(() => ({}));
   if (!reviewId) return json({ error: "reviewId is required" }, 400);
-  const { data: review } = await admin.from("reviews").select("business_id, author, rating, text, businesses(name, ai)").eq("id", reviewId).maybeSingle();
+  const { data: review } = await admin.from("reviews").select("business_id, author, rating, text").eq("id", reviewId).maybeSingle();
   if (!review) return json({ error: "Review not found" }, 404);
   if (!await isMember(admin, user.id, review.business_id)) return json({ error: "Not allowed" }, 403);
-  const b = review.businesses;
-  const businessName = b?.ai?.nickname || b?.name || "our business";
   try {
-    const [profile, { data: audit }] = await Promise.all([
-      loadProfile(admin, review.business_id),
-      admin.from("business_audits").select("keywords").eq("business_id", review.business_id).order("created_at", { ascending: false }).limit(1).maybeSingle()
-    ]);
-    const keywords = rotate(pickKeywords(profile, audit?.keywords, 10), randomStart(), 2);
-    const p = prompt(businessName, review.author, review.rating, review.text, keywords);
-    const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
-    const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
-    if (!text) throw new Error("Empty reply from AI");
+    const text = await draftReply(admin, review);
     return json({ text });
   } catch (e) {
     const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");

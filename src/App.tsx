@@ -26,6 +26,7 @@ const ImageSeo = lazyPage(() => import('./pages/ImageSeo'))
 const Videos = lazyPage(() => import('./pages/Videos'))
 const Reports = lazyPage(() => import('./pages/Reports'))
 const Business = lazyPage(() => import('./pages/Business'))
+const ProfileOptimize = lazyPage(() => import('./pages/ProfileOptimize'))
 const Users = lazyPage(() => import('./pages/Users'))
 const Competition = lazyPage(() => import('./pages/Competition'))
 const UploadPage = lazyPage(() => import('./pages/UploadPage'))
@@ -117,6 +118,7 @@ function Gate() {
         <Route path="videos" element={<Navigate to="/automation/videos" replace />} />
         <Route path="website" element={<WebsiteRedirect />} />
         <Route path="business" element={<Screen id="business"><Business /></Screen>} />
+        <Route path="business/optimize" element={<Screen id="business"><ProfileOptimize /></Screen>} />
         <Route path="reports" element={<Screen id="reports"><Reports /></Screen>} />
         <Route path="competition" element={<Screen id="competition"><Competition /></Screen>} />
         <Route path="settings" element={<Navigate to="/settings/users" replace />} />

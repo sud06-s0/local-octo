@@ -117,6 +117,10 @@ export default function Business() {
       setLogo(!!(b.data?.post_settings as { logoUrl?: string } | null)?.logoUrl)
       const r = (a.data?.[0]?.report ?? null) as { optimizationScore?: number; scores?: { profileScore?: number } } | null
       setAudit(r ? { score: r.optimizationScore ?? r.scores?.profileScore ?? null } : null)
+      // Same rating as the Profile optimization page
+      invokeFn<{ score: number | null }>('optimize', { action: 'summary', businessId: activeBusinessId })
+        .then((s) => s.score != null && setAudit({ score: s.score }))
+        .catch(() => {})
       setPhotoCount(ph.count ?? 0)
       const here = loc.lat != null && loc.lng != null ? { lat: loc.lat, lng: loc.lng } : null
       setLocation(here)
@@ -310,9 +314,8 @@ export default function Business() {
                 <div className="my-5">
                   <Gauge value={audit?.score ?? null} color="#9b30d9" />
                 </div>
-                {audit === null && <p className="-mt-2 mb-3 text-center text-sm text-muted">Run an audit to get the score</p>}
-                <Link to="/audit" className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50">
-                  {audit ? 'See Optimizations' : 'Run an audit'}
+                <Link to="/business/optimize" className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50">
+                  See Optimizations
                 </Link>
               </Card>
               <Card className="flex flex-col p-5">
