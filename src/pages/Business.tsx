@@ -5,7 +5,7 @@
 // and as the default keywords and area for audits.
 
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 import { Check, ChevronDown, Copy, Link2, Loader2, MapPin, PencilLine, Plus, Settings, Sparkles, SquarePlus, X } from 'lucide-react'
 import { Button, Card, Stars } from '../components/ui/primitives'
 import { Modal } from '../components/ui/Modal'
@@ -16,7 +16,7 @@ import { AreaPicker, type AreaUnit, type GeoResult, type LatLng } from '../compo
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
-import { cn } from '../lib/utils'
+import { loadSetup } from '../lib/setup'
 
 export interface ProfileSettings {
   keywords: string[]
@@ -86,7 +86,6 @@ export default function Business() {
   const [cityDraft, setCityDraft] = useState('')
   const [notesOpen, setNotesOpen] = useState(false)
   const [notesDraft, setNotesDraft] = useState('')
-  const [setupOpen, setSetupOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [details, setDetails] = useState<BusinessDetails>({ name: '', address: '', reviewLink: '', mapsUrl: '' })
   // Tracking area being edited (saved with the button)
@@ -205,14 +204,31 @@ export default function Business() {
     ],
     [google, business.reviewLink, business.shortCode, p, logo, photoCount, audit],
   )
-  const setupScore = Math.round((checks.filter((c) => c.done).length / checks.length) * 1000) / 10
+  // Same score as the Suggested Settings page (lib/setup.ts)
+  const [setupScore, setSetupScore] = useState<number | null>(null)
+  useEffect(() => {
+    if (!activeBusinessId || mode !== 'live') return
+    loadSetup(activeBusinessId, state.settings, google)
+      .then((r) => setSetupScore(r.score))
+      .catch(() => setSetupScore(null))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeBusinessId, mode, google?.connected, loaded, p, logo, photoCount])
+  // Edit links from Suggested Settings: /business?fix=keywords|notes|cities|area|details
+  const [params, setParams] = useSearchParams()
+  useEffect(() => {
+    const f = params.get('fix')
+    if (!f || !loaded) return
+    setParams({}, { replace: true })
+    const c = checks.find((x) => 'action' in x && x.action === f)
+    if (c) fix(c)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params, loaded])
 
   const openDetails = () => {
     setDetails({ name: business.name, address: business.address, reviewLink: business.reviewLink, mapsUrl: business.mapsUrl })
     setDetailsOpen(true)
   }
   const fix = (c: (typeof checks)[number]) => {
-    setSetupOpen(false)
     if ('to' in c && c.to) return navigate(c.to)
     if (c.action === 'details') return openDetails()
     if (c.action === 'keywords') return setKwOpen(true)
@@ -325,7 +341,7 @@ export default function Business() {
                   <Gauge value={setupScore} color="#d61fd6" />
                 </div>
                 <button
-                  onClick={() => setSetupOpen(true)}
+                  onClick={() => navigate('/business/setup')}
                   className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50"
                 >
                   Review Setup
@@ -490,23 +506,6 @@ export default function Business() {
       )}
 
       {/* Review setup */}
-      <Modal open={setupOpen} onClose={() => setSetupOpen(false)} title={`Setup score: ${setupScore}%`}>
-        <ul className="divide-y divide-line">
-          {checks.map((c) => (
-            <li key={c.label} className="flex items-center gap-3 py-2.5">
-              <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-full', c.done ? 'bg-emerald-100 text-emerald-700' : 'bg-red-50 text-red-600')}>
-                {c.done ? <Check className="size-4" /> : <X className="size-4" />}
-              </span>
-              <span className="flex-1 text-ink">{c.label}</span>
-              {!c.done && (
-                <Button size="sm" variant="soft" onClick={() => fix(c)}>
-                  Fix
-                </Button>
-              )}
-            </li>
-          ))}
-        </ul>
-      </Modal>
 
       {/* Notes */}
       <Modal
