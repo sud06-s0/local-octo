@@ -22,6 +22,8 @@ export interface NavItem {
   icon: LucideIcon
   badge?: string
   agencyOnly?: boolean
+  /** Hidden for agency logins (they open it from another page instead) */
+  clientOnly?: boolean
   /** Shown when the login's permission for this screen isn't 'hide' */
   screen?: ScreenId
 }
@@ -29,7 +31,8 @@ export interface NavItem {
 export const navItems: NavItem[] = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, screen: 'dashboard' },
   { to: '/businesses', label: 'Businesses', icon: Store, agencyOnly: true },
-  { to: '/business', label: 'Business', icon: Building2, screen: 'business' },
+  // Agency opens a business from Businesses → View details; client logins (one business) keep this item
+  { to: '/business', label: 'Business', icon: Building2, screen: 'business', clientOnly: true },
   { to: '/contacts', label: 'Contacts', icon: Users, screen: 'contacts' },
   { to: '/messaging', label: 'Messaging', icon: MessageSquare, screen: 'messaging' },
   { to: '/automation', label: 'Automation', icon: Zap, screen: 'automation' },

@@ -1,7 +1,7 @@
 // src/components/layout/Sidebar.tsx
 // Left navigation: wordmark, main menu and "Get help". Business picker and account menu live in the TopBar.
 
-import { NavLink } from 'react-router'
+import { NavLink, useLocation } from 'react-router'
 import { MessageSquareText } from 'lucide-react'
 import { navItems } from './navItems'
 import { Wordmark } from './Wordmark'
@@ -9,6 +9,9 @@ import { useAuth } from '../../store/AuthProvider'
 import { cn } from '../../lib/utils'
 
 export function Sidebar({ onNavigate, onHelp }: { onNavigate?: () => void; onHelp: () => void }) {
+  const { pathname } = useLocation()
+  // A business's own pages count as "Businesses" for the agency
+  const inBusiness = /^\/(business(\/|$)|setup)/.test(pathname)
   const { isAgency, access } = useAuth()
 
   return (
@@ -19,22 +22,23 @@ export function Sidebar({ onNavigate, onHelp }: { onNavigate?: () => void; onHel
 
       <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-4" aria-label="Main">
         {navItems
-          .filter((n) => (!n.agencyOnly || isAgency) && (!n.screen || access(n.screen) !== 'hide'))
+          .filter((n) => (!n.agencyOnly || isAgency) && (!n.clientOnly || !isAgency) && (!n.screen || access(n.screen) !== 'hide'))
           .map(({ to, label, icon: Icon, badge }) => (
             <NavLink
               key={to}
               to={to}
               onClick={onNavigate}
-              className={({ isActive }) =>
-                cn(
+              className={({ isActive: a }) => {
+                const isActive = a || (to === '/businesses' && inBusiness)
+                return cn(
                   'flex items-center gap-3.5 rounded-lg px-4 py-2.5 text-[15px] transition-colors',
                   isActive ? 'bg-brand-100 font-medium text-brand-700' : 'text-[#33333f] hover:bg-canvas hover:text-ink',
                 )
-              }
+              }}
             >
-              {({ isActive }) => (
+              {({ isActive: a }) => (
                 <>
-                  <Icon className={cn('size-5 shrink-0', isActive ? 'text-brand-700' : 'text-[#55556a]')} strokeWidth={2} />
+                  <Icon className={cn('size-5 shrink-0', a || (to === '/businesses' && inBusiness) ? 'text-brand-700' : 'text-[#55556a]')} strokeWidth={2} />
                   <span className="flex-1">{label}</span>
                   {badge && <span className="rounded-md bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800 ring-1 ring-brand-100">{badge}</span>}
                 </>
