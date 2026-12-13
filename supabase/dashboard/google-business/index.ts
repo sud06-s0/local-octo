@@ -59,7 +59,7 @@ function preflight(req) {
 var SCOPES = "openid email https://www.googleapis.com/auth/business.manage";
 var COLORS = ["#9a4dff", "#7b2ff2", "#b06cff", "#5a1fb0", "#8233ea", "#3d1a7a", "#a866ff", "#6b3fa0"];
 var STARS = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
-var redirectUri = () => `${functionsUrl()}/google-oauth`;
+var redirectUri = () => Deno.env.get("GOOGLE_REDIRECT_URI")?.trim() || `${functionsUrl()}/google-oauth`;
 function oauthConfig() {
   const clientId = Deno.env.get("GOOGLE_OAUTH_CLIENT_ID") ?? "";
   const clientSecret = Deno.env.get("GOOGLE_OAUTH_CLIENT_SECRET") ?? "";

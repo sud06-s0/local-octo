@@ -1,7 +1,8 @@
 // supabase/functions/_shared/gbp.ts
 // Google Business Profile API: OAuth (Connect Google), locations, all reviews, posting replies.
 // Secrets: GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET.
-// Redirect URI registered in Google Cloud: {SUPABASE_URL}/functions/v1/google-oauth
+// Redirect URI registered in Google Cloud: GOOGLE_REDIRECT_URI if set (https://review.localocto.com/google/callback,
+// which Vercel forwards to the google-oauth function), else {SUPABASE_URL}/functions/v1/google-oauth.
 
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { functionsUrl, secretKey } from './supabase.ts'
@@ -10,7 +11,7 @@ export const SCOPES = 'openid email https://www.googleapis.com/auth/business.man
 const COLORS = ['#9a4dff', '#7b2ff2', '#b06cff', '#5a1fb0', '#8233ea', '#3d1a7a', '#a866ff', '#6b3fa0']
 const STARS: Record<string, number> = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 }
 
-export const redirectUri = () => `${functionsUrl()}/google-oauth`
+export const redirectUri = () => Deno.env.get('GOOGLE_REDIRECT_URI')?.trim() || `${functionsUrl()}/google-oauth`
 
 export function oauthConfig() {
   const clientId = Deno.env.get('GOOGLE_OAUTH_CLIENT_ID') ?? ''

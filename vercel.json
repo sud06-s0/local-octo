@@ -5,6 +5,10 @@
       "destination": "https://cdvtkvfpcjgmujbswgei.supabase.co/functions/v1/r"
     },
     {
+      "source": "/google/callback",
+      "destination": "https://cdvtkvfpcjgmujbswgei.supabase.co/functions/v1/google-oauth"
+    },
+    {
       "source": "/((?!assets/|r$).*)",
       "destination": "/index.html"
     }
