@@ -10,6 +10,7 @@ import { Avatar, Button, Card, Stars, Textarea, Toggle } from '../components/ui/
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { invokeFn } from '../lib/supabase'
+import { AuditArt } from '../components/AuditArt'
 import { cn } from '../lib/utils'
 
 interface Check {
@@ -274,19 +275,18 @@ export default function ProfileOptimize() {
         {!!summary?.failing.length && (
           <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {summary.failing.map((c) => (
-              <div key={c.key} className="flex flex-col rounded-xl border border-orange-300 bg-orange-50/60 p-3">
-                <div className="flex h-32 flex-col items-center justify-center rounded-lg bg-[#1d2133] text-white">
-                  {c.value ? <p className="text-3xl font-semibold text-amber-300">{c.value}</p> : <AlertTriangle className="size-9 text-amber-300" />}
-                  {c.sub && <p className="mt-1 text-xs text-white/70">{c.sub}</p>}
+              <div key={c.key} className="flex min-h-[22rem] flex-col rounded-md border border-[#f3b9a0] bg-[#fdf2ed] p-3">
+                <div className="flex h-36 items-center justify-center rounded-sm bg-[#1d2133] text-white">
+                  <AuditArt k={c.key} value={c.value} sub={c.sub} />
                 </div>
-                <p className="mt-3 font-semibold text-ink">{c.title}</p>
-                <p className="mt-1 flex-1 text-sm text-ink/70">{c.text}</p>
+                <p className="mt-3 text-[17px] font-semibold text-ink">{c.title}</p>
+                <p className="mt-1.5 flex-1 text-[15px] leading-relaxed text-ink/60">{c.text}</p>
                 {c.link.to.startsWith('#') ? (
-                  <a href={c.link.to} className="mt-4 text-sm font-medium text-brand-800 hover:underline">
+                  <a href={c.link.to} className="mt-4 text-[15px] text-ink/60 hover:text-brand-800 hover:underline">
                     {c.link.label}
                   </a>
                 ) : (
-                  <Link to={c.link.to} className="mt-4 text-sm font-medium text-brand-800 hover:underline">
+                  <Link to={c.link.to} className="mt-4 text-[15px] text-ink/60 hover:text-brand-800 hover:underline">
                     {c.link.label}
                   </Link>
                 )}
