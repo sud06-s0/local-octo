@@ -1,18 +1,55 @@
 // src/components/layout/AppLayout.tsx
 import { Suspense, useEffect, useState } from 'react'
-import { Outlet, useLocation } from 'react-router'
-import { Mail, X } from 'lucide-react'
+import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router'
+import { Mail, Sparkles, X } from 'lucide-react'
 import { Sidebar } from './Sidebar'
 import { TopBar } from './TopBar'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { GoogleConnectFlow } from '../GoogleConnectFlow'
 import { Modal } from '../ui/Modal'
 import { brand } from '../../config/brand'
+import { useStore } from '../../store/AppStore'
+import { db, isLive } from '../../lib/supabase'
+
+// While a business's onboarding isn't finished (profile_settings.setupPending), only Dashboard and /setup open.
+const OPEN_WHILE_SETUP = ['/dashboard', '/setup']
 
 export function AppLayout() {
   const [drawer, setDrawer] = useState(false)
   const [help, setHelp] = useState(false)
   const { pathname } = useLocation()
+  const navigate = useNavigate()
+  const { activeBusinessId } = useStore()
+  const [pending, setPending] = useState<{ id: string; on: boolean } | null>(null)
+
+  // Is onboarding pending for the business that's open?
+  useEffect(() => {
+    if (!isLive || !activeBusinessId) return setPending(null)
+    let off = false
+    db()
+      .from('businesses')
+      .select('profile_settings')
+      .eq('id', activeBusinessId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (off) return
+        const on = (data?.profile_settings as { setupPending?: boolean } | null)?.setupPending === true
+        setPending({ id: activeBusinessId, on })
+        if (on) navigate('/setup') // choosing a new business goes straight into its onboarding
+      })
+    return () => {
+      off = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeBusinessId])
+
+  useEffect(() => {
+    const done = () => setPending((p) => (p ? { ...p, on: false } : p))
+    window.addEventListener('lo:setup-done', done)
+    return () => window.removeEventListener('lo:setup-done', done)
+  }, [])
+
+  const locked = !!pending?.on && pending.id === activeBusinessId
 
   useEffect(() => {
     setDrawer(false)
@@ -23,7 +60,7 @@ export function AppLayout() {
     <div className="min-h-screen bg-canvas print:bg-white">
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-[256px] border-r border-line bg-white lg:block print:hidden">
-        <Sidebar onHelp={() => setHelp(true)} />
+        <Sidebar locked={locked} onHelp={() => setHelp(true)} />
       </aside>
 
       {/* Mobile drawer */}
@@ -34,7 +71,7 @@ export function AppLayout() {
             <button onClick={() => setDrawer(false)} className="absolute right-3 top-6 z-10 rounded-lg p-1.5 hover:bg-black/5" aria-label="Close menu">
               <X className="size-5" />
             </button>
-            <Sidebar onNavigate={() => setDrawer(false)} onHelp={() => (setDrawer(false), setHelp(true))} />
+            <Sidebar locked={locked} onNavigate={() => setDrawer(false)} onHelp={() => (setDrawer(false), setHelp(true))} />
           </aside>
         </div>
       )}
@@ -51,7 +88,21 @@ export function AppLayout() {
                 </div>
               }
             >
-              <Outlet />
+              {locked && !OPEN_WHILE_SETUP.includes(pathname) ? (
+                <Navigate to="/setup" replace />
+              ) : (
+                <>
+                  {locked && pathname === '/dashboard' && (
+                    <Link to="/setup" className="mb-6 flex items-center gap-3 rounded-xl border border-brand-200 bg-brand-50 p-4 text-brand-800 hover:bg-brand-100">
+                      <Sparkles className="size-5 shrink-0" />
+                      <span className="text-sm">
+                        <span className="font-semibold">Finish onboarding to unlock everything.</span> The rest of the menu opens once the setup steps are done.
+                      </span>
+                    </Link>
+                  )}
+                  <Outlet />
+                </>
+              )}
             </Suspense>
           </ErrorBoundary>
         </div>

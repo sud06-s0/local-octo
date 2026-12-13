@@ -1,14 +1,10 @@
 // src/pages/InvitePage.tsx
 // Public Google invite page: /invite/<id>. No login. The business owner clicks Continue with Google, allows access to
 // their Business Profile, and (if the account manages several) picks which businesses to add to the agency's account.
-// If whoever finishes it is also signed in to the app with access to the new business (e.g. the agency adding it
-// themselves), it opens that business's onboarding steps (/setup) instead of the "All set" page, unless it has keywords already.
 
 import { useEffect, useState } from 'react'
 import { Check, Loader2, MapPin } from 'lucide-react'
 import { brand } from '../config/brand'
-import { db, isLive } from '../lib/supabase'
-import { storage } from '../lib/utils'
 
 const API = `${((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim()}/functions/v1/gbp-invite`
 const KEY = ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? '').trim()
@@ -49,30 +45,13 @@ export default function InvitePage({ id }: { id: string }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  // Signed in to the app and a member of the new business → go straight to its onboarding steps
-  const openSetup = async (ids: string[] | undefined) => {
-    if (!isLive || !ids?.length) return
-    try {
-      const { data: sess } = await db().auth.getSession()
-      if (!sess.session) return
-      const { data } = await db().from('businesses').select('id, profile_settings').in('id', ids)
-      const target = (data ?? []).find((b) => !(b.profile_settings as { keywords?: string[] } | null)?.keywords?.length)
-      if (!target) return
-      storage.set('lo-active-business', target.id)
-      window.location.replace('/setup')
-    } catch {
-      /* stay on the "All set" page */
-    }
-  }
-
   useEffect(() => {
     const q = new URLSearchParams(window.location.search)
     if (q.get('google') === 'error') setError(q.get('google_message') || 'Google sign-in failed')
     // Clean the URL so a refresh doesn't repeat the message
     if (q.get('google')) window.history.replaceState(null, '', window.location.pathname)
-    call<{ status: Status; agency: string; names?: string[]; ids?: string[] }>({ action: 'info', id })
+    call<{ status: Status; agency: string; names?: string[] }>({ action: 'info', id })
       .then((r) => {
-        if (r.status === 'done') void openSetup(r.ids)
         setAgency(r.agency || brand.appName)
         setNames(r.names ?? [])
         setStatus(r.status)
@@ -108,10 +87,9 @@ export default function InvitePage({ id }: { id: string }) {
     setError('')
     try {
       const chosen = (locs ?? []).filter((l) => picked.has(l.locationName)).map(({ accountName, locationName }) => ({ accountName, locationName }))
-      const r = await call<{ names: string[]; ids?: string[] }>({ action: 'finish', id, locations: chosen })
+      const r = await call<{ names: string[] }>({ action: 'finish', id, locations: chosen })
       setNames(r.names)
       setStatus('done')
-      void openSetup(r.ids)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not finish')
     } finally {

@@ -160,6 +160,16 @@ export default function SetupWizard() {
     setSettings((s) => (s ? { ...s, profile: next } : s))
   }
 
+  // Reaching the last step (Approve & finish, or Skip on links) finishes onboarding: the rest of the app opens
+  useEffect(() => {
+    if (step !== 'done' || !bid || !settings) return
+    if ((settings.profile as { setupPending?: boolean } | undefined)?.setupPending === false) return
+    saveProfile({ setupPending: false })
+      .then(() => window.dispatchEvent(new Event('lo:setup-done')))
+      .catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, bid, !!settings])
+
   // Keyword rules
   const levelOf = (k: string): Level => ideas?.find((i) => i.keyword === k)?.level ?? 'Unknown'
   const hard = picked.filter((k) => levelOf(k) === 'Hard').length

@@ -1,5 +1,6 @@
 // src/components/layout/Sidebar.tsx
 // Left navigation: wordmark, main menu and "Get help". Business picker and account menu live in the TopBar.
+// locked: the open business hasn't finished onboarding, so only Dashboard shows.
 
 import { NavLink, useLocation } from 'react-router'
 import { MessageSquareText } from 'lucide-react'
@@ -8,7 +9,7 @@ import { Wordmark } from './Wordmark'
 import { useAuth } from '../../store/AuthProvider'
 import { cn } from '../../lib/utils'
 
-export function Sidebar({ onNavigate, onHelp }: { onNavigate?: () => void; onHelp: () => void }) {
+export function Sidebar({ onNavigate, onHelp, locked }: { onNavigate?: () => void; onHelp: () => void; locked?: boolean }) {
   const { pathname } = useLocation()
   // A business's own pages count as "Businesses" for the agency
   const inBusiness = /^\/(business(\/|$)|setup)/.test(pathname)
@@ -22,6 +23,7 @@ export function Sidebar({ onNavigate, onHelp }: { onNavigate?: () => void; onHel
 
       <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-4" aria-label="Main">
         {navItems
+          .filter((n) => !locked || n.to === '/dashboard')
           .filter((n) => (!n.agencyOnly || isAgency) && (!n.clientOnly || !isAgency) && (!n.screen || access(n.screen) !== 'hide'))
           .map(({ to, label, icon: Icon, badge }) => (
             <NavLink
