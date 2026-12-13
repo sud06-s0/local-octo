@@ -683,30 +683,34 @@ export async function keywordCandidates(admin: SupabaseClient, businessId: strin
   const s = await ensureState(admin, businessId, refresh)
   const approved = s.approved !== false
   const pool = s.pool ?? s.candidates
-  const chosen = new Set(s.candidates.map((c) => c.keyword))
+  const chosen = new Set(s.candidates.slice(0, s.sent).map((c) => c.keyword))
   const all = [...s.candidates.filter((c) => c.kind === 'custom' && !pool.some((p) => p.keyword === c.keyword)), ...pool]
   return {
     approved,
     city: s.city,
-    candidates: all.map((c) => ({ keyword: c.keyword, kind: c.kind, relevance: c.relevance, why: c.why, impressions: c.impressions, selected: approved ? chosen.has(c.keyword) : true })),
+    // Ticked = the ones sent for volume (the first 50 by default)
+    candidates: all.map((c, i) => ({ keyword: c.keyword, kind: c.kind, relevance: c.relevance, why: c.why, impressions: c.impressions, selected: approved ? chosen.has(c.keyword) : i < FIRST_BATCH })),
   }
 }
 
-/** The chosen list (ticked + custom, in order): saved, then the first 50 are checked (volume + difficulty). */
-export async function keywordSubmit(admin: SupabaseClient, businessId: string, keywords: string[]) {
+/** keywords: the ticked ones (max 50), checked now (volume + difficulty). later: the found ones left unticked (not removed by
+ *  you), in order — "Show 10 more" checks these 10 at a time. */
+export async function keywordSubmit(admin: SupabaseClient, businessId: string, keywords: string[], later: string[] = []) {
   const s = await ensureState(admin, businessId)
   const known = new Map([...(s.pool ?? []), ...s.candidates].map((c) => [c.keyword, c]))
   const list: Candidate[] = []
-  for (const raw of keywords ?? []) {
+  const push = (raw: string) => {
     const k = clean(String(raw ?? '')).slice(0, 80)
-    if (!k || list.some((c) => c.keyword === k)) continue
+    if (!k || list.some((c) => c.keyword === k) || list.length >= MAX_CANDIDATES) return
     list.push(known.get(k) ?? { keyword: k, relevance: 'secondary', kind: 'custom', why: 'Added by you', impressions: null })
-    if (list.length >= MAX_CANDIDATES) break
   }
-  if (!list.length) throw new Error('Choose at least one keyword')
+  for (const k of (keywords ?? []).slice(0, FIRST_BATCH)) push(k)
+  const now = list.length
+  if (!now) throw new Error('Choose at least one keyword')
+  for (const k of later ?? []) push(k)
   s.candidates = list
   s.approved = true
-  s.sent = Math.min(FIRST_BATCH, list.length)
+  s.sent = now
   // Keywords checked before keep their numbers (only new ones are paid for)
   await check(admin, businessId, s, s.city, 0, s.sent)
   await saveState(admin, businessId, s)

@@ -44,6 +44,7 @@ interface PoolItem {
   selected: boolean
 }
 // Groups on the review list, in this order
+const MAX_CHECK = 50 // ticked keywords are sent to DataForSEO together
 const GROUPS: { id: string; label: string; match: (p: PoolItem) => boolean }[] = [
   { id: 'custom', label: 'Added by you', match: (p) => p.kind === 'custom' },
   { id: 'main', label: 'Main category', match: (p) => p.kind === 'category' && p.relevance === 'primary' },
@@ -109,6 +110,7 @@ export default function SetupWizard() {
   const [pool, setPool] = useState<PoolItem[] | null>(null)
   const [poolSel, setPoolSel] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
+  const [removed, setRemoved] = useState<string[]>([]) // unticked by you: not checked later either
   const [picked, setPicked] = useState<string[]>([])
   const [ownKw, setOwnKw] = useState('')
   const [cities, setCities] = useState<string[]>([])
@@ -252,21 +254,33 @@ export default function SetupWizard() {
     setPicked([...picked, k])
   }
   // Review list: tick / untick, add custom, then send the chosen list for volume
-  const togglePool = (k: string) => setPoolSel((sel) => (sel.includes(k) ? sel.filter((x) => x !== k) : [...sel, k]))
+  const togglePool = (k: string) => {
+    if (poolSel.includes(k)) {
+      setPoolSel(poolSel.filter((x) => x !== k))
+      setRemoved((r) => [...new Set([...r, k])])
+      return
+    }
+    if (poolSel.length >= MAX_CHECK) return toast(`Up to ${MAX_CHECK} keywords at a time — untick one first`, 'error')
+    setPoolSel([...poolSel, k])
+    setRemoved((r) => r.filter((x) => x !== k))
+  }
   const addCustom = () => {
     const k = ownKw.trim().toLowerCase().replace(/\s+/g, ' ')
     if (!k) return
     setOwnKw('')
     if (!pool?.some((p) => p.keyword === k)) setPool([{ keyword: k, kind: 'custom', relevance: 'secondary', why: 'Added by you', impressions: null, selected: true }, ...(pool ?? [])])
-    if (!poolSel.includes(k)) setPoolSel([...poolSel, k])
+    if (poolSel.includes(k)) return
+    if (poolSel.length >= MAX_CHECK) return toast(`Added — up to ${MAX_CHECK} can be ticked, untick one to tick it`, 'error')
+    setPoolSel([...poolSel, k])
   }
   const submitKeywords = async () => {
     const order = [...(pool ?? [])].sort((a, z) => Number(z.kind === 'custom') - Number(a.kind === 'custom'))
     const keywords = order.filter((p) => poolSel.includes(p.keyword)).map((p) => p.keyword)
+    const later = order.filter((p) => !poolSel.includes(p.keyword) && !removed.includes(p.keyword)).map((p) => p.keyword)
     if (!keywords.length) return toast('Choose at least one keyword', 'error')
     setSubmitting(true)
     try {
-      showKw(await call<KwView>('keyword_submit', { keywords }))
+      showKw(await call<KwView>('keyword_submit', { keywords, later }))
       setPicked((p) => p.filter((k) => keywords.includes(k)))
       setKwStage('results')
     } catch (e) {
@@ -435,7 +449,7 @@ export default function SetupWizard() {
             <p className="text-lg font-semibold text-ink">Choose keywords to check</p>
             <p className="mt-1 text-sm text-muted">
               These keywords were found from your categories, services, website, competitors and Google searches. Untick any you don't want, add your own, then check search
-              volume. The first 50 are checked now, and you can check 10 more at a time after that.
+              volume. The ticked ones (up to 50) are checked now; the unticked ones can be checked 10 at a time after that, except ones you untick yourself.
             </p>
             {!pool ? (
               <p className="flex items-center gap-2 py-8 text-sm text-muted">
@@ -464,7 +478,10 @@ export default function SetupWizard() {
                             type="button"
                             className="text-xs font-medium text-brand-700 hover:underline"
                             onClick={() =>
-                              setPoolSel((sel) => (allOn ? sel.filter((k) => !items.some((p) => p.keyword === k)) : [...new Set([...sel, ...items.map((p) => p.keyword)])]))
+                              allOn
+                                ? (setPoolSel((sel) => sel.filter((k) => !items.some((p) => p.keyword === k))), setRemoved((r) => [...new Set([...r, ...items.map((p) => p.keyword)])]))
+                                : (setPoolSel((sel) => [...new Set([...sel, ...items.map((p) => p.keyword)])].slice(0, MAX_CHECK)),
+                                  setRemoved((r) => r.filter((k) => !items.some((p) => p.keyword === k))))
                             }
                           >
                             {allOn ? 'Untick all' : 'Tick all'}
@@ -495,7 +512,7 @@ export default function SetupWizard() {
                 {ideasError && <p className="mt-2 text-sm text-amber-700">{ideasError}</p>}
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
                   <p className="text-sm text-muted">
-                    {poolSel.length} keywords chosen · {Math.min(50, poolSel.length)} will be checked now
+                    {poolSel.length}/{MAX_CHECK} ticked — these are checked now · {(pool ?? []).filter((p) => !poolSel.includes(p.keyword) && !removed.includes(p.keyword)).length} more can be checked later
                   </p>
                   <div className="flex gap-2">
                     {ideas && (

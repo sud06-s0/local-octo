@@ -8,7 +8,7 @@
 //  - flags { refresh? }              → 1–3★ reviews that may break Google's review rules, with the reason (AI, saved per review)
 //  - replies                         → unanswered reviews with an AI reply (saved as draft) that uses the business's keywords
 //  - ignore_reply { reviewId } / ignore_all { reviewIds }
-//  Onboarding: keyword_candidates { refresh? } (found keywords to review, no DataForSEO), keyword_submit { keywords } (chosen list;
+//  Onboarding: keyword_candidates { refresh? } (found keywords to review, no DataForSEO), keyword_submit { keywords, later } (ticked ≤50 checked now, later = rest for 10 more;
 //    first 25: city volume, difficulty, rank, why; saved), keyword_ideas { city? } (the checked list), keyword_more { city? } (10 more),
 //    keyword_city { city } (volume for another city) — see _shared/keywordResearch.ts; categories (current + recommended), save_categories { categories }
 // Google calls use the business's Google connection (business.manage). Replies are approved with google-business → reply.
@@ -503,7 +503,7 @@ Deno.serve(async (req) => {
       case 'keyword_candidates':
         return json(await keywordCandidates(admin, businessId, !!input.refresh))
       case 'keyword_submit':
-        return json(await keywordSubmit(admin, businessId, Array.isArray(input.keywords) ? input.keywords.map(String) : []))
+        return json(await keywordSubmit(admin, businessId, Array.isArray(input.keywords) ? input.keywords.map(String) : [], Array.isArray(input.later) ? input.later.map(String) : []))
       case 'keyword_more':
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : undefined))
       case 'keyword_city':
