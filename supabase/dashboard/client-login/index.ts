@@ -1,7 +1,5 @@
 // supabase/dashboard/client-login/index.ts
-// Self-contained copy of supabase/functions/client-login for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: client-login   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -58,6 +56,33 @@ function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
 }
 
+// supabase/functions/_shared/storage.ts
+import { AwsClient } from "npm:aws4fetch@1.0.20";
+var BUCKET = "business-assets";
+var R2_PREFIX = "r2:";
+var env = (k) => Deno.env.get(k)?.trim() ?? "";
+var client = null;
+function r2() {
+  client ??= new AwsClient({ accessKeyId: env("R2_ACCESS_KEY_ID"), secretAccessKey: env("R2_SECRET_ACCESS_KEY"), service: "s3", region: "auto" });
+  return client;
+}
+var encodeKey = (key2) => key2.split("/").map(encodeURIComponent).join("/");
+var objectUrl = (key2) => `https://${env("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com/${env("R2_BUCKET")}/${encodeKey(key2)}`;
+var isR2 = (path) => !!path?.startsWith(R2_PREFIX);
+var keyOf = (path) => isR2(path) ? path.slice(R2_PREFIX.length) : path;
+async function removeFiles(admin, paths) {
+  const list = paths.filter((p) => !!p);
+  const old = list.filter((p) => !isR2(p));
+  if (old.length) await admin.storage.from(BUCKET).remove(old).catch(() => {
+  });
+  await Promise.all(
+    list.filter(isR2).map(
+      (p) => r2().fetch(objectUrl(keyOf(p)), { method: "DELETE" }).catch(() => {
+      })
+    )
+  );
+}
+
 // supabase/functions/client-login/index.ts
 Deno.serve(async (req) => {
   const pre = preflight(req);
@@ -68,6 +93,41 @@ Deno.serve(async (req) => {
   if (!user) return json({ error: "Sign in required" }, 401);
   if (!await isAgency(admin, user.id)) return json({ error: "Only agency accounts can create client logins" }, 403);
   const body = await req.json().catch(() => ({}));
+  if (body.action === "delete-business") {
+    const id = String(body.businessId ?? "");
+    if (!id || !await isMember(admin, user.id, id)) return json({ error: "Not allowed" }, 403);
+    const { data: b } = await admin.from("businesses").select("name").eq("id", id).maybeSingle();
+    if (!b) return json({ error: "Business not found" }, 404);
+    if (String(body.name ?? "").trim().toLowerCase() !== String(b.name).trim().toLowerCase()) return json({ error: "The name does not match" }, 400);
+    const [{ data: photos }, { data: videos }, { data: posts }] = await Promise.all([
+      admin.from("business_photos").select("path, seo_path").eq("business_id", id),
+      admin.from("business_videos").select("video_path").eq("business_id", id),
+      admin.from("business_posts").select("image_path").eq("business_id", id)
+    ]);
+    const files = [...(photos ?? []).flatMap((p) => [p.path, p.seo_path]), ...(videos ?? []).map((v) => v.video_path), ...(posts ?? []).map((p) => p.image_path)].filter(Boolean);
+    for (let i = 0; i < files.length; i += 100) {
+      try {
+        await removeFiles(admin, files.slice(i, i + 100));
+      } catch (e) {
+        console.error("delete-business files", String(e));
+      }
+    }
+    const { data: members } = await admin.from("business_members").select("user_id").eq("business_id", id);
+    const memberIds = (members ?? []).map((m) => m.user_id).filter((u) => u !== user.id);
+    const { data: clients } = memberIds.length ? await admin.from("profiles").select("id").in("id", memberIds).eq("account_type", "client").eq("is_platform_admin", false) : { data: [] };
+    const orphans = [];
+    for (const c of clients ?? []) {
+      const { count } = await admin.from("business_members").select("business_id", { count: "exact", head: true }).eq("user_id", c.id).neq("business_id", id);
+      if (!count) orphans.push(c.id);
+    }
+    const { error } = await admin.from("businesses").delete().eq("id", id);
+    if (error) return json({ error: error.message }, 500);
+    for (const u of orphans) {
+      const { error: e } = await admin.auth.admin.deleteUser(u);
+      if (e) console.error("delete-business login", u, e.message);
+    }
+    return json({ ok: true, removedLogins: orphans.length });
+  }
   if (body.action === "users" || body.action === "save-user" || body.action === "remove-user") {
     const { data: own } = await admin.from("business_members").select("business_id").eq("user_id", user.id);
     const myBiz = (own ?? []).map((m) => m.business_id);

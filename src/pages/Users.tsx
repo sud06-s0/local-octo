@@ -1,9 +1,10 @@
 // src/pages/Users.tsx
 // Settings → Users (agency only): client logins across all of the agency's businesses. Add or edit a login, pick which
 // businesses it can open, and set each screen to Edit, View or Hide. Saved by the client-login edge function.
+// Delete business: removes a business and everything in it (and client logins that only had it); typed name to confirm.
 
 import { useEffect, useState } from 'react'
-import { Check, Copy, Eye, EyeOff, Loader2, Pencil, Plus, RefreshCw, UserRound } from 'lucide-react'
+import { Check, Copy, Eye, EyeOff, Loader2, Pencil, Plus, RefreshCw, Trash2, UserRound } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
 import { Modal } from '../components/ui/Modal'
 import { useToast } from '../components/ui/Toast'
@@ -37,7 +38,7 @@ const newPassword = () => {
 const ACCESS_STYLE: Record<Access, string> = { edit: 'bg-emerald-50 text-emerald-800', view: 'bg-sky-50 text-sky-800', hide: 'bg-canvas text-muted' }
 
 export default function Users() {
-  const { businesses, activeBusinessId } = useStore()
+  const { businesses, activeBusinessId, refreshBusinesses } = useStore()
   const toast = useToast()
   const [users, setUsers] = useState<UserRow[] | null>(null)
   const [error, setError] = useState('')
@@ -45,6 +46,26 @@ export default function Users() {
   const [saving, setSaving] = useState(false)
   const [shown, setShown] = useState<Record<string, boolean>>({})
   const [created, setCreated] = useState<{ email: string; password: string } | null>(null)
+  const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null)
+  const [typed, setTyped] = useState('')
+  const [deleteBusy, setDeleteBusy] = useState(false)
+
+  const deleteBusiness = async () => {
+    if (!deleting) return
+    setDeleteBusy(true)
+    try {
+      const r = await invokeFn<{ removedLogins: number }>('client-login', { action: 'delete-business', businessId: deleting.id, name: typed })
+      toast(`${deleting.name} deleted${r.removedLogins ? ` with ${r.removedLogins} client login${r.removedLogins === 1 ? '' : 's'}` : ''}`)
+      setDeleting(null)
+      setTyped('')
+      await refreshBusinesses()
+      void load()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not delete', 'error')
+    } finally {
+      setDeleteBusy(false)
+    }
+  }
 
   const load = () =>
     invokeFn<{ users: UserRow[] }>('client-login', { action: 'users' })
@@ -199,6 +220,33 @@ export default function Users() {
         )}
       </Card>
 
+      <Card className="p-0">
+        <div className="border-b border-line px-5 py-4">
+          <p className="text-lg font-semibold text-ink">Delete a business</p>
+          <p className="mt-0.5 text-sm text-muted">
+            Removes the business and everything in it: reviews, contacts, messages, posts, videos, photos, audits, reports and its Google connection. Client logins that only had this business are deleted too. This
+            can’t be undone — to bring it back, add it again and connect Google.
+          </p>
+        </div>
+        <ul className="divide-y divide-line">
+          {businesses.map((b) => (
+            <li key={b.id} className="flex items-center justify-between gap-3 px-5 py-3">
+              <span className="font-medium text-ink">{b.name}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setTyped('')
+                  setDeleting({ id: b.id, name: b.name })
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-sm font-medium text-red-700 hover:bg-red-50"
+              >
+                <Trash2 className="size-4" /> Delete
+              </button>
+            </li>
+          ))}
+        </ul>
+      </Card>
+
       {/* Add / edit */}
       <Modal
         open={!!draft}
@@ -343,6 +391,41 @@ export default function Users() {
             </Button>
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={!!deleting}
+        onClose={() => !deleteBusy && setDeleting(null)}
+        title={`Delete ${deleting?.name ?? ''}?`}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setDeleting(null)} disabled={deleteBusy}>
+              Cancel
+            </Button>
+            <button
+              type="button"
+              onClick={deleteBusiness}
+              disabled={deleteBusy || typed.trim().toLowerCase() !== (deleting?.name ?? '').trim().toLowerCase()}
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-red-600 px-4 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+            >
+              {deleteBusy ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />} Delete business
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm text-ink/80">
+          Everything for this business is deleted for good, including client logins that only had this business. To use it again later, add it as a new business and connect Google.
+        </p>
+        <p className="mt-4 text-sm font-medium text-ink">
+          Type <span className="font-semibold">{deleting?.name}</span> to confirm
+        </p>
+        <input
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          className="mt-2 h-10 w-full rounded-lg border border-line px-3 text-sm outline-none focus:border-red-500"
+          aria-label="Business name"
+          autoFocus
+        />
       </Modal>
     </div>
   )

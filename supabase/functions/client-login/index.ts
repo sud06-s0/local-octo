@@ -12,9 +12,14 @@
 //   { action: 'users' } → { users: [{ id, email, full_name, businessIds, permissions, password }] }
 //   { action: 'save-user', userId?, email, firstName, lastName, password?, businessIds, permissions } → { id, password? }
 //   { action: 'remove-user', userId } → { ok }   removes access to all of this agency's businesses
+// Settings → Delete business:
+//   { action: 'delete-business', businessId, name } → { ok, removedLogins }  deletes the business and everything in it
+//   (reviews, contacts, posts, videos, photos and their files, audits, Google connection…). Client logins that only had
+//   this business are deleted too. To bring it back, add it again and connect Google.
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
+import { removeFiles } from '../_shared/storage.ts'
 
 Deno.serve(async (req) => {
   const pre = preflight(req)
@@ -38,6 +43,52 @@ Deno.serve(async (req) => {
     name?: string
     email?: string
     password?: string
+  }
+
+  // ---- Settings → Delete business ----
+  if (body.action === 'delete-business') {
+    const id = String(body.businessId ?? '')
+    if (!id || !(await isMember(admin, user.id, id))) return json({ error: 'Not allowed' }, 403)
+    const { data: b } = await admin.from('businesses').select('name').eq('id', id).maybeSingle()
+    if (!b) return json({ error: 'Business not found' }, 404)
+    // Typed name must match, so a business is never deleted by a stray click
+    if (String(body.name ?? '').trim().toLowerCase() !== String(b.name).trim().toLowerCase()) return json({ error: 'The name does not match' }, 400)
+
+    // Files kept outside the database (Cloudflare R2 / Supabase Storage): best effort
+    const [{ data: photos }, { data: videos }, { data: posts }] = await Promise.all([
+      admin.from('business_photos').select('path, seo_path').eq('business_id', id),
+      admin.from('business_videos').select('video_path').eq('business_id', id),
+      admin.from('business_posts').select('image_path').eq('business_id', id),
+    ])
+    const files = [...(photos ?? []).flatMap((p) => [p.path, p.seo_path]), ...(videos ?? []).map((v) => v.video_path), ...(posts ?? []).map((p) => p.image_path)].filter(Boolean) as string[]
+    for (let i = 0; i < files.length; i += 100) {
+      try {
+        await removeFiles(admin, files.slice(i, i + 100))
+      } catch (e) {
+        console.error('delete-business files', String(e))
+      }
+    }
+
+    // Client logins whose only business is this one
+    const { data: members } = await admin.from('business_members').select('user_id').eq('business_id', id)
+    const memberIds = (members ?? []).map((m) => m.user_id as string).filter((u) => u !== user.id)
+    const { data: clients } = memberIds.length
+      ? await admin.from('profiles').select('id').in('id', memberIds).eq('account_type', 'client').eq('is_platform_admin', false)
+      : { data: [] }
+    const orphans: string[] = []
+    for (const c of clients ?? []) {
+      const { count } = await admin.from('business_members').select('business_id', { count: 'exact', head: true }).eq('user_id', c.id).neq('business_id', id)
+      if (!count) orphans.push(c.id as string)
+    }
+
+    // The business row; everything that belongs to it is deleted with it (on delete cascade)
+    const { error } = await admin.from('businesses').delete().eq('id', id)
+    if (error) return json({ error: error.message }, 500)
+    for (const u of orphans) {
+      const { error: e } = await admin.auth.admin.deleteUser(u)
+      if (e) console.error('delete-business login', u, e.message)
+    }
+    return json({ ok: true, removedLogins: orphans.length })
   }
 
   // ---- Settings → Users ----
