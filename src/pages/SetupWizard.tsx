@@ -600,9 +600,6 @@ export default function SetupWizard() {
                         Your rank now
                       </th>
                       <th className="px-4 py-2.5 font-medium">Why suggested</th>
-                      <th className="px-4 py-2.5 font-medium" title="Monthly times your profile was shown for this exact search (Google, last 3 months). Not search volume.">
-                        Searches that showed your profile
-                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -622,7 +619,6 @@ export default function SetupWizard() {
                           <td className={cn('px-4 py-2.5 font-medium', levelTone[i.level])}>{i.level === 'Unknown' ? '—' : i.level}</td>
                           <td className="px-4 py-2.5 text-ink/80">{i.rank != null ? `#${i.rank}` : i.level === 'Unknown' ? '—' : '20+'}</td>
                           <td className="px-4 py-2.5 text-muted">{i.why}</td>
-                          <td className="px-4 py-2.5 text-ink/80">{i.impressions != null ? i.impressions.toLocaleString('en-IN') : '—'}</td>
                         </tr>
                       )
                     })}
