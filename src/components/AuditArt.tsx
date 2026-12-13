@@ -1,7 +1,7 @@
 // src/components/AuditArt.tsx
 // The picture at the top of each failing-check card on Profile optimization (/business/optimize).
 // Drawn here (SVG / JSX), one per check key: rating badges, a keyword gauge, post / video / photo / website illustrations.
-import { AlertTriangle, Camera, Code2, FileText, Image as ImageIcon, MessageSquareReply, Newspaper, Play, Sparkles, Star, ToggleRight } from 'lucide-react'
+import { AlertTriangle, Camera, FileText, Image as ImageIcon, Newspaper, Play, Sparkles, Star, ToggleRight } from 'lucide-react'
 
 const AMBER = '#fbbf24'
 
@@ -83,38 +83,47 @@ export function AuditArt({ k, value, sub }: { k: string; value: string; sub: str
       return <Gauge pct={parseFloat(value)} />
     case 'replies':
       return (
-        <div className="flex items-center gap-4">
-          <Tile className="bg-white/10">
-            <MessageSquareReply className="size-7 text-white" />
-          </Tile>
-          <div className="text-left">
-            <p className="text-3xl font-semibold" style={{ color: AMBER }}>
-              {value}
-            </p>
-            <p className="text-xs text-white/60">{sub}</p>
+        <div className="w-60 rounded-lg bg-white p-2.5 text-left shadow">
+          <div className="flex items-center gap-2">
+            <span className="flex size-6 items-center justify-center rounded-full bg-violet-500 text-[10px] font-semibold text-white">R</span>
+            <span className="flex">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <Star key={i} className="size-3" style={{ color: AMBER }} fill="currentColor" strokeWidth={0} />
+              ))}
+            </span>
+          </div>
+          <span className="mt-1.5 block h-1.5 w-11/12 rounded bg-[#d9d9e3]" />
+          <span className="mt-1 block h-1.5 w-2/3 rounded bg-[#d9d9e3]" />
+          <div className="mt-2 flex items-center justify-between rounded-md border border-dashed border-rose-400 px-2 py-1">
+            <span className="text-[10px] font-medium text-rose-500">No reply yet</span>
+            <span className="rounded bg-[#1a73e8] px-1.5 py-0.5 text-[9px] font-semibold text-white">Reply</span>
           </div>
         </div>
       )
     case 'posts':
       return (
         <div className="flex items-center gap-4">
-          <Tile className="bg-[#4285f4]">
-            <Newspaper className="size-7 text-white" />
-          </Tile>
-          <Sparkles className="size-5 text-white/70" />
-          <div className="w-24 space-y-1.5 rounded-lg bg-white/10 p-2">
-            <span className="block h-8 rounded bg-white/20" />
-            <span className="block h-1.5 w-4/5 rounded bg-white/40" />
-            <span className="block h-1.5 w-3/5 rounded bg-white/25" />
+          <div className="w-40 overflow-hidden rounded-lg bg-white shadow">
+            <div className="flex h-14 items-center justify-center bg-gradient-to-br from-sky-200 to-indigo-200">
+              <ImageIcon className="size-6 text-indigo-500" />
+            </div>
+            <div className="space-y-1 p-2">
+              <span className="block h-1.5 w-4/5 rounded bg-[#c9c9d6]" />
+              <span className="block h-1.5 w-3/5 rounded bg-[#dcdce6]" />
+              <span className="mt-1.5 inline-block rounded bg-[#1a73e8] px-2 py-0.5 text-[9px] font-semibold text-white">Learn more</span>
+            </div>
           </div>
+          <span className="flex size-10 items-center justify-center rounded-full bg-white/15">
+            <Newspaper className="size-5 text-white" />
+          </span>
         </div>
       )
     case 'videos':
       return (
         <div className="flex items-center gap-5">
-          <Tile className="rounded-full bg-[#ef1c25]">
-            <Play className="ml-0.5 size-7 text-white" fill="currentColor" />
-          </Tile>
+          <span className="flex h-12 w-[4.25rem] items-center justify-center rounded-2xl bg-[#ff0000]">
+            <Play className="ml-0.5 size-6 text-white" fill="currentColor" />
+          </span>
           <span className="flex size-9 items-center justify-center rounded-full bg-white/15">
             <Sparkles className="size-5 text-white" />
           </span>
@@ -125,33 +134,42 @@ export function AuditArt({ k, value, sub }: { k: string; value: string; sub: str
       )
     case 'photos':
       return (
-        <div className="flex items-end gap-3">
-          <Tile className="-rotate-6 bg-white/10">
-            <ImageIcon className="size-7 text-white/80" />
-          </Tile>
-          <Tile className="bg-emerald-500">
-            <Camera className="size-7 text-white" />
-          </Tile>
-          <Tile className="rotate-6 bg-white/10">
-            <ImageIcon className="size-7 text-white/80" />
-          </Tile>
+        <div className="relative">
+          <div className="grid w-44 grid-cols-3 gap-1 rounded-lg bg-white p-1.5 shadow">
+            {['from-amber-200 to-orange-300', 'from-sky-200 to-blue-300', 'from-emerald-200 to-green-300', 'from-rose-200 to-pink-300', 'from-violet-200 to-purple-300', 'from-slate-200 to-slate-300'].map((g) => (
+              <span key={g} className={`flex h-10 items-center justify-center rounded bg-gradient-to-br ${g}`}>
+                <ImageIcon className="size-4 text-white/90" />
+              </span>
+            ))}
+          </div>
+          <span className="absolute -right-4 -bottom-3 flex size-10 items-center justify-center rounded-full border-4 border-[#1d2133] bg-emerald-500">
+            <Camera className="size-4 text-white" />
+          </span>
         </div>
       )
     case 'website':
       return (
-        <div className="w-44 overflow-hidden rounded-lg bg-white">
-          <div className="flex gap-1 bg-[#e8e8ef] px-2 py-1.5">
+        <div className="w-56 overflow-hidden rounded-lg bg-white shadow">
+          <div className="flex items-center gap-1 bg-[#e8e8ef] px-2 py-1.5">
             {['#f87171', '#fbbf24', '#34d399'].map((c) => (
               <span key={c} className="size-2 rounded-full" style={{ background: c }} />
             ))}
+            <span className="ml-2 h-2 flex-1 rounded bg-white" />
           </div>
-          <div className="flex items-center gap-2 p-2.5">
-            <Code2 className="size-6 text-brand-700" />
-            <div className="flex-1 space-y-1.5">
-              <span className="block h-1.5 rounded bg-[#d9d9e3]" />
-              <span className="block h-1.5 w-3/4 rounded bg-[#d9d9e3]" />
-              <span className="block h-1.5 w-1/2 rounded bg-amber-300" />
-            </div>
+          <div className="grid grid-cols-2 gap-1.5 p-2">
+            <span className="flex h-12 flex-col items-center justify-center rounded border border-dashed border-rose-400 text-[10px] font-semibold text-ink/70">
+              FAQs
+              <span className="text-[9px] font-medium text-rose-500">missing</span>
+            </span>
+            <span className="flex h-12 flex-col items-center justify-center rounded border border-dashed border-rose-400 text-[10px] font-semibold text-ink/70">
+              <span className="flex">
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <Star key={i} className="size-2.5" style={{ color: AMBER }} fill="currentColor" strokeWidth={0} />
+                ))}
+              </span>
+              Reviews
+              <span className="text-[9px] font-medium text-rose-500">missing</span>
+            </span>
           </div>
         </div>
       )
