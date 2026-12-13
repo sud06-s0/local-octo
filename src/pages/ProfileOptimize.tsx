@@ -517,8 +517,9 @@ export default function ProfileOptimize() {
                   <Sparkles className="size-6 text-brand-600" />
                 </div>
                 <div className="mt-4">
-                  {svcs.optimized ? (
-                    <GreatWork text="your services are already optimized!" edit={editing.services ? undefined : 'Edit Services'} onEdit={edit('services')} />
+                  {/* Services already on Google → green banner; suggestions and the current list open with Edit Services */}
+                  {(svcs.optimized || !!svcs.current?.length) && !editing.services ? (
+                    <GreatWork text="your services are already optimized!" edit="Edit Services" onEdit={edit('services')} />
                   ) : !svcs.suggested?.length ? (
                     <div className="flex items-center justify-between gap-3">
                       <p className="text-sm text-muted">No services to suggest right now.</p>
