@@ -698,8 +698,8 @@ export default function ProfileOptimize() {
         {/* Reviews to report */}
         <Step
           id="flags"
-          title="Reviews you can report to Google"
-          subtitle="These reviews may break Google’s review rules, so you may be able to get them removed. Open Google’s review tool, pick the review and choose the reason shown."
+          title="See all reviews that you can flag with Google as being against T&Cs"
+          subtitle="These reviews might break Google’s review rules, which means you might be able to get them taken down. Open Google’s review tool, pick the review and choose the reason shown."
           action={
             <a href={REPORT_URL} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-brand-700 px-3 text-sm font-medium text-brand-800 hover:bg-brand-50">
               Report on Google <ExternalLink className="size-3.5" />
@@ -717,19 +717,24 @@ export default function ProfileOptimize() {
               <GreatWork text="no reviews need reporting!" />
             )
           ) : (
-            <div className="space-y-3">
-              {flags.reviews.map((r) => (
-                <div key={r.id} className="flex flex-col gap-4 rounded-xl bg-amber-50 p-4 sm:flex-row">
-                  <Person r={r} />
-                  <div className="min-w-0 flex-1">
-                    <p className="flex items-center gap-1.5 font-semibold text-ink">
-                      <AlertTriangle className="size-4 text-amber-600" /> {r.reason}
-                    </p>
-                    <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-line rounded-lg border border-line bg-white p-3 text-sm text-ink/80">{r.text}</p>
+            <div className="rounded-xl bg-[#f1f6ff] p-4 sm:p-5">
+              <div className="flex justify-end">
+                <Sparkles className="size-6 text-brand-600" />
+              </div>
+              <div className="mt-1 space-y-5">
+                {flags.reviews.map((r) => (
+                  <div key={r.id} className="flex flex-col gap-5 rounded-lg bg-[#fdf6c3] p-5 sm:flex-row">
+                    <Person r={r} />
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-2 font-semibold text-ink">
+                        <AlertTriangle className="size-5 text-amber-500" fill="#fcd34d" /> {r.reason}
+                      </p>
+                      <p className="mt-3 h-24 resize-y overflow-y-auto whitespace-pre-line rounded border border-line bg-white px-2.5 py-2 text-[13px] leading-snug text-ink/90">{r.text}</p>
+                    </div>
                   </div>
-                </div>
-              ))}
-              {!!flags.pending && <p className="text-xs text-muted">{flags.pending} more reviews will be checked next time you open this page.</p>}
+                ))}
+              </div>
+              {!!flags.pending && <p className="mt-3 text-xs text-muted">{flags.pending} more reviews will be checked next time you open this page.</p>}
             </div>
           )}
         </Step>
