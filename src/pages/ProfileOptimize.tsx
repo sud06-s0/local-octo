@@ -44,6 +44,7 @@ type Toggles = { id: string; label: string; group: string; value: boolean | null
 type Links = { id: string; label: string; value: string }[]
 type Cat = { name: string; displayName: string }
 type Svc = { label: string; serviceTypeId: string | null }
+type SvcDesc = { label: string; description: string; suggested: string }
 
 const date = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
 // Google's own tool for reporting reviews (pick the business, then the review)
@@ -126,6 +127,9 @@ export default function ProfileOptimize() {
   const [catBusy, setCatBusy] = useState(false)
   const [svcs, setSvcs] = useState<{ connected: boolean; current?: Svc[]; suggested?: Svc[]; optimized?: boolean } | null>(null)
   const [svcBusy, setSvcBusy] = useState<string>('')
+  const [sdesc, setSdesc] = useState<{ connected: boolean; items?: SvcDesc[]; allDone?: boolean } | null>(null)
+  const [sdescEdits, setSdescEdits] = useState<Record<string, string>>({})
+  const [sdescBusy, setSdescBusy] = useState('')
   // Finished steps show a green banner; "Edit …" opens the step
   const [editing, setEditing] = useState<Record<string, boolean>>({})
   const edit = (k: string) => () => setEditing((e) => ({ ...e, [k]: true }))
@@ -150,6 +154,8 @@ export default function ProfileOptimize() {
     setAttrs(null)
     setCats(null)
     setSvcs(null)
+    setSdesc(null)
+    setSdescEdits({})
     setEditing({})
     setFlags(null)
     setReplies(null)
@@ -171,6 +177,7 @@ export default function ProfileOptimize() {
       })
       .catch(fail('categories'))
     call<typeof svcs>('services').then(setSvcs).catch(fail('services'))
+    call<typeof sdesc>('service_descriptions').then(setSdesc).catch(fail('sdesc'))
     call<typeof flags>('flags').then(setFlags).catch(fail('flags'))
     call<typeof replies>('replies').then(setReplies).catch(fail('replies'))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -283,6 +290,27 @@ export default function ProfileOptimize() {
       toast(e instanceof Error ? e.message : 'Could not update Google')
     } finally {
       setSvcBusy('')
+    }
+  }
+
+  const saveSdesc = async (key: string, labels: string[]) => {
+    const items = labels
+      .map((label) => {
+        const it = sdesc?.items?.find((x) => x.label === label)
+        return { label, description: (sdescEdits[label] ?? (it?.description || it?.suggested) ?? '').trim() }
+      })
+      .filter((x) => x.description)
+    if (!items.length) return toast('Write a description first')
+    setSdescBusy(key)
+    try {
+      await call('save_service_descriptions', { items })
+      setSdesc(await call<typeof sdesc>('service_descriptions'))
+      setSdescEdits((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !labels.includes(k))))
+      toast(items.length === 1 ? 'Description saved on Google' : `${items.length} descriptions saved on Google`)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not update Google')
+    } finally {
+      setSdescBusy('')
     }
   }
 
@@ -530,6 +558,58 @@ export default function ProfileOptimize() {
                     </div>
                   )}
                 </div>
+              )}
+            </div>
+          )}
+        </Step>
+
+        {/* Service descriptions */}
+        <Step id="service-descriptions" title="Service descriptions" subtitle="Below are your services without descriptions, along with a suggestion for each one. Edit any of them before saving.">
+          {errors.sdesc ? (
+            <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{errors.sdesc}</p>
+          ) : !sdesc ? (
+            <Spinner text="Writing descriptions for your services…" />
+          ) : !sdesc.connected ? (
+            notConnected
+          ) : !sdesc.items?.length ? (
+            <p className="text-sm text-muted">There are no services on Google yet — add them in Services above.</p>
+          ) : (
+            <div className="rounded-xl bg-[#f1f6ff] p-4 sm:p-5">
+              {sdesc.allDone && !editing.sdesc ? (
+                <GreatWork title="All of your services have descriptions!" edit="Edit Service Descriptions" onEdit={edit('sdesc')} />
+              ) : (
+                <>
+                  <div className="space-y-3">
+                    {sdesc.items
+                      .filter((x) => editing.sdesc || !x.description)
+                      .map((x) => {
+                        const v = sdescEdits[x.label] ?? (x.description || x.suggested)
+                        const changed = x.label in sdescEdits || !x.description
+                        return (
+                          <div key={x.label} className="rounded-lg border border-line bg-white p-4">
+                            <div className="flex items-center justify-between gap-3">
+                              <p className="font-semibold text-ink">{x.label}</p>
+                              {!x.description && <span className="flex items-center gap-1 text-xs font-medium text-brand-700"><Sparkles className="size-3.5" /> Suggested</span>}
+                            </div>
+                            <Textarea className="mt-2 min-h-20 text-sm" value={v} maxLength={300} onChange={(e) => setSdescEdits((s) => ({ ...s, [x.label]: e.target.value }))} aria-label={`Description for ${x.label}`} />
+                            <div className="mt-2 flex items-center justify-between gap-3">
+                              <span className="text-xs text-muted">{v.length}/300</span>
+                              <Button size="sm" icon={sdescBusy === x.label ? Loader2 : CheckCircle2} disabled={!!sdescBusy || !v.trim() || !changed} onClick={() => saveSdesc(x.label, [x.label])}>
+                                Save to Google
+                              </Button>
+                            </div>
+                          </div>
+                        )
+                      })}
+                  </div>
+                  {sdesc.items.filter((x) => !x.description).length > 1 && (
+                    <div className="mt-3 flex justify-end">
+                      <Button icon={sdescBusy === 'all' ? Loader2 : Sparkles} disabled={!!sdescBusy} onClick={() => saveSdesc('all', sdesc.items!.filter((x) => !x.description).map((x) => x.label))}>
+                        Save all to Google
+                      </Button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
