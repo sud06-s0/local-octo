@@ -5,12 +5,13 @@
 //  links (saved to Google), reviews that may break Google's rules (to report), and AI replies for unanswered reviews.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, Loader2, PencilLine, RefreshCw, Sparkles } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, Loader2, PencilLine, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { Avatar, Button, Card, Stars, Textarea, Toggle } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { invokeFn } from '../lib/supabase'
 import { AuditArt } from '../components/AuditArt'
+import { GreatWork } from '../components/GreatWork'
 import { cn } from '../lib/utils'
 
 interface Check {
@@ -41,6 +42,8 @@ interface ReviewRow {
 }
 type Toggles = { id: string; label: string; group: string; value: boolean | null }[]
 type Links = { id: string; label: string; value: string }[]
+type Cat = { name: string; displayName: string }
+type Svc = { label: string; serviceTypeId: string | null }
 
 const date = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
 // Google's own tool for reporting reviews (pick the business, then the review)
@@ -90,6 +93,20 @@ function Step({ id, title, subtitle, children, action }: { id: string; title: st
   )
 }
 
+// Red outlined "Delete" button (services, categories)
+function DeleteButton({ onClick, busy, disabled }: { onClick: () => void; busy?: boolean; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="inline-flex items-center gap-1.5 rounded-md border border-[#f43f5e] bg-white px-4 py-2 text-sm font-medium text-[#e11d48] hover:bg-rose-50 disabled:opacity-50"
+    >
+      {busy ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />} Delete
+    </button>
+  )
+}
+
 const Spinner = ({ text }: { text: string }) => (
   <p className="flex items-center gap-2 py-6 text-sm text-muted">
     <Loader2 className="size-4 animate-spin text-brand-700" /> {text}
@@ -103,7 +120,15 @@ export default function ProfileOptimize() {
   const call = useCallback(<T,>(action: string, extra: Record<string, unknown> = {}) => invokeFn<T>('optimize', { businessId: bid, action, ...extra }), [bid])
 
   const [summary, setSummary] = useState<Summary | null>(null)
-  const [desc, setDesc] = useState<{ connected: boolean; current?: string; suggested?: string } | null>(null)
+  const [desc, setDesc] = useState<{ connected: boolean; current?: string; suggested?: string; ok?: boolean } | null>(null)
+  const [cats, setCats] = useState<{ connected: boolean; current?: Cat[]; recommended?: Cat[] } | null>(null)
+  const [catList, setCatList] = useState<Cat[]>([])
+  const [catBusy, setCatBusy] = useState(false)
+  const [svcs, setSvcs] = useState<{ connected: boolean; current?: Svc[]; suggested?: Svc[]; optimized?: boolean } | null>(null)
+  const [svcBusy, setSvcBusy] = useState<string>('')
+  // Finished steps show a green banner; "Edit …" opens the step
+  const [editing, setEditing] = useState<Record<string, boolean>>({})
+  const edit = (k: string) => () => setEditing((e) => ({ ...e, [k]: true }))
   const [descText, setDescText] = useState('')
   const [descBusy, setDescBusy] = useState(false)
   const [attrs, setAttrs] = useState<{ connected: boolean; toggles?: Toggles; links?: Links } | null>(null)
@@ -123,6 +148,9 @@ export default function ProfileOptimize() {
     setSummary(null)
     setDesc(null)
     setAttrs(null)
+    setCats(null)
+    setSvcs(null)
+    setEditing({})
     setFlags(null)
     setReplies(null)
     setErrors({})
@@ -136,6 +164,13 @@ export default function ProfileOptimize() {
       })
       .catch(fail('description'))
     call<typeof attrs>('attributes').then(setAttrs).catch(fail('attributes'))
+    call<{ connected: boolean; current?: Cat[]; recommended?: Cat[] }>('categories')
+      .then((c) => {
+        setCats(c)
+        setCatList(c.current ?? [])
+      })
+      .catch(fail('categories'))
+    call<typeof svcs>('services').then(setSvcs).catch(fail('services'))
     call<typeof flags>('flags').then(setFlags).catch(fail('flags'))
     call<typeof replies>('replies').then(setReplies).catch(fail('replies'))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -225,6 +260,32 @@ export default function ProfileOptimize() {
     }
   }
 
+  const saveCats = async () => {
+    if (!catList.length) return toast('Keep at least one category')
+    setCatBusy(true)
+    try {
+      await call('save_categories', { categories: catList.map((c) => ({ name: c.name })) })
+      setCats((c) => c && { ...c, current: catList })
+      toast('Categories updated on Google')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not update Google')
+    } finally {
+      setCatBusy(false)
+    }
+  }
+  const changeServices = async (key: string, remove: string[], add: Svc[]) => {
+    setSvcBusy(key)
+    try {
+      await call('save_services', { remove, add })
+      setSvcs(await call<typeof svcs>('services'))
+      toast(remove.length ? 'Service removed on Google' : add.length > 1 ? 'Services added on Google' : 'Service added on Google')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not update Google')
+    } finally {
+      setSvcBusy('')
+    }
+  }
+
   const groupedToggles = useMemo(() => attrs?.toggles ?? [], [attrs])
   const togglesChanged = groupedToggles.some((t) => t.id in attrEdits)
   const linksChanged = (attrs?.links ?? []).some((l) => l.id in attrEdits)
@@ -309,7 +370,7 @@ export default function ProfileOptimize() {
           title="Business description"
           subtitle="A suggested Google description based on the business and its target keywords."
           action={
-            desc?.connected ? (
+            desc?.connected && !(desc.ok && desc.current && !editing.description) ? (
               <Button variant="outline" icon={descBusy ? Loader2 : RefreshCw} onClick={refreshDescription} disabled={descBusy}>
                 Write again
               </Button>
@@ -322,6 +383,8 @@ export default function ProfileOptimize() {
             <Spinner text="Writing a description with your keywords…" />
           ) : !desc.connected ? (
             notConnected
+          ) : desc.ok && desc.current && !editing.description ? (
+            <GreatWork text="your business description is perfect!" edit="Edit Description" onEdit={edit('description')} />
           ) : (
             <div className="grid gap-5 lg:grid-cols-2">
               <div>
@@ -349,13 +412,136 @@ export default function ProfileOptimize() {
           )}
         </Step>
 
+        {/* Categories */}
+        <Step id="categories" title="Business categories" subtitle="The categories Google uses to decide which searches show the business. The first one is the main category.">
+          {errors.categories ? (
+            <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{errors.categories}</p>
+          ) : !cats ? (
+            <Spinner text="Checking your categories…" />
+          ) : !cats.connected ? (
+            notConnected
+          ) : !!cats?.current?.length && (cats.recommended ?? []).every((r) => cats.current!.some((c) => c.name === r.name)) && !editing.categories ? (
+            <GreatWork text="your categories are already optimized!" edit="Edit Categories" onEdit={edit('categories')} />
+          ) : (
+            <div className="space-y-5">
+              <div className="rounded-xl bg-canvas p-4">
+                <p className="font-semibold text-ink">Your categories</p>
+                <div className="mt-2 divide-y divide-line border-t border-line">
+                  {catList.map((c, i) => (
+                    <div key={c.name} className="flex items-center justify-between gap-3 py-2.5">
+                      <span className="text-sm text-ink/80">
+                        {c.displayName}
+                        {i === 0 && <span className="ml-2 rounded bg-brand-50 px-1.5 py-0.5 text-xs font-medium text-brand-800">Main</span>}
+                      </span>
+                      <div className="flex gap-2">
+                        {i > 0 && (
+                          <button type="button" className="text-xs font-medium text-brand-700 hover:underline" onClick={() => setCatList([c, ...catList.filter((x) => x.name !== c.name)])}>
+                            Make main
+                          </button>
+                        )}
+                        <DeleteButton onClick={() => setCatList(catList.filter((x) => x.name !== c.name))} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {(cats.recommended ?? []).some((r) => !catList.some((c) => c.name === r.name)) && (
+                <div className="rounded-xl bg-[#f1f6ff] p-4">
+                  <p className="flex items-center gap-1.5 font-semibold text-ink">
+                    <Sparkles className="size-4 text-brand-700" /> Recommended categories to add
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {(cats.recommended ?? [])
+                      .filter((r) => !catList.some((c) => c.name === r.name))
+                      .map((r) => (
+                        <button key={r.name} type="button" onClick={() => setCatList([...catList, r])} className="rounded-lg border border-brand-200 bg-white px-3 py-1.5 text-sm text-brand-800 hover:bg-brand-50">
+                          + {r.displayName}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
+              <div className="flex justify-end">
+                <Button icon={catBusy ? Loader2 : CheckCircle2} onClick={saveCats} disabled={catBusy}>
+                  Save to Google
+                </Button>
+              </div>
+            </div>
+          )}
+        </Step>
+
+        {/* Services */}
+        <Step id="services" title="Services" subtitle="Please review the suggested services based on your business and target keywords.">
+          {errors.services ? (
+            <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{errors.services}</p>
+          ) : !svcs ? (
+            <Spinner text="Checking your services…" />
+          ) : !svcs.connected ? (
+            notConnected
+          ) : (
+            <div className="space-y-5">
+              <div className="rounded-xl bg-[#f1f6ff] p-4 sm:p-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-ink">Recommended services to add</p>
+                    <p className="text-sm text-muted">You can edit it before approving</p>
+                  </div>
+                  <Sparkles className="size-6 text-brand-600" />
+                </div>
+                <div className="mt-4">
+                  {svcs.optimized ? (
+                    <GreatWork text="your services are already optimized!" edit={editing.services ? undefined : 'Edit Services'} onEdit={edit('services')} />
+                  ) : !svcs.suggested?.length ? (
+                    <p className="text-sm text-muted">No services to suggest right now.</p>
+                  ) : (
+                    <>
+                      <div className="divide-y divide-line rounded-lg border border-line bg-white">
+                        {svcs.suggested.map((x) => (
+                          <div key={x.label} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                            <span className="text-sm text-ink">{x.label}</span>
+                            <Button size="sm" variant="outline" icon={svcBusy === `add:${x.label}` ? Loader2 : undefined} disabled={!!svcBusy} onClick={() => changeServices(`add:${x.label}`, [], [x])}>
+                              Add
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="mt-3 flex justify-end">
+                        <Button icon={svcBusy === 'all' ? Loader2 : Sparkles} disabled={!!svcBusy} onClick={() => changeServices('all', [], svcs.suggested ?? [])}>
+                          Add all to Google
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+              {(!svcs.optimized || editing.services) && (
+                <div className="rounded-xl bg-canvas p-4 sm:p-5">
+                  <p className="text-lg font-semibold text-ink">Your current services</p>
+                  {!svcs.current?.length ? (
+                    <p className="mt-2 text-sm text-muted">No services on Google yet.</p>
+                  ) : (
+                    <div className="mt-3 divide-y divide-line border-t border-line">
+                      {svcs.current.map((x) => (
+                        <div key={x.label} className="flex items-center justify-between gap-3 py-3">
+                          <span className="text-[15px] text-ink/70">{x.label}</span>
+                          <DeleteButton busy={svcBusy === `del:${x.label}`} disabled={!!svcBusy} onClick={() => changeServices(`del:${x.label}`, [x.label], [])} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </Step>
+
         {/* Attributes */}
         <Step
           id="attributes"
           title="Attributes"
           subtitle="Turn on every attribute that applies. Google shows these on the profile and uses them in search filters."
           action={
-            attrs?.connected && groupedToggles.length ? (
+            attrs?.connected && groupedToggles.length && (editing.attributes || togglesChanged || !groupedToggles.every((t) => t.value != null)) ? (
               <Button icon={attrBusy === 'toggles' ? Loader2 : Sparkles} onClick={() => saveAttrs('toggles')} disabled={!togglesChanged || !!attrBusy}>
                 Save
               </Button>
@@ -370,6 +556,8 @@ export default function ProfileOptimize() {
             notConnected
           ) : !groupedToggles.length ? (
             <p className="text-sm text-muted">Google offers no yes/no attributes for this business category.</p>
+          ) : groupedToggles.every((t) => t.value != null) && !togglesChanged && !editing.attributes ? (
+            <GreatWork text="your attributes are all answered!" edit="Edit Attributes" onEdit={edit('attributes')} />
           ) : (
             <div className="grid gap-x-6 gap-y-3 rounded-xl bg-canvas p-4 sm:grid-cols-2 lg:grid-cols-3">
               {groupedToggles.map((t) => {
@@ -394,7 +582,7 @@ export default function ProfileOptimize() {
           title="Social profiles"
           subtitle="Share your social profile and booking links with Google to help complete your profile."
           action={
-            attrs?.connected && attrs.links?.length ? (
+            attrs?.connected && attrs.links?.length && (editing.social || linksChanged || !attrs.links.every((l) => l.value)) ? (
               <Button icon={attrBusy === 'links' ? Loader2 : Sparkles} onClick={() => saveAttrs('links')} disabled={!linksChanged || !!attrBusy}>
                 Save
               </Button>
@@ -407,6 +595,8 @@ export default function ProfileOptimize() {
             notConnected
           ) : !attrs.links?.length ? (
             <p className="text-sm text-muted">Google offers no link fields for this business category.</p>
+          ) : attrs.links.every((l) => l.value) && !linksChanged && !editing.social ? (
+            <GreatWork text="your social profiles are all linked!" edit="Edit Social Profiles" onEdit={edit('social')} />
           ) : (
             <div className="space-y-2.5">
               {attrs.links.map((l) => (
@@ -441,7 +631,11 @@ export default function ProfileOptimize() {
           ) : !flags ? (
             <Spinner text="Checking low-rated reviews against Google’s rules…" />
           ) : !flags.reviews.length ? (
-            <p className="text-sm text-muted">No reviews look reportable.{flags.pending ? ` ${flags.pending} more will be checked next time you open this page.` : ''}</p>
+            flags.pending ? (
+              <p className="text-sm text-muted">No reviews look reportable. {flags.pending} more will be checked next time you open this page.</p>
+            ) : (
+              <GreatWork text="no reviews need reporting!" />
+            )
           ) : (
             <div className="space-y-3">
               {flags.reviews.map((r) => (
@@ -483,9 +677,7 @@ export default function ProfileOptimize() {
           ) : !replies ? (
             <Spinner text="Writing replies for unanswered reviews…" />
           ) : !replies.reviews.length ? (
-            <p className="flex items-center gap-2 text-sm text-emerald-800">
-              <CheckCircle2 className="size-4" /> Every review has a reply.
-            </p>
+            <GreatWork text="every review has a reply!" />
           ) : (
             <div className="space-y-4">
               {replies.reviews.map((r) => {

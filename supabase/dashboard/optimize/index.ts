@@ -970,13 +970,13 @@ async function description(admin, businessId, refresh) {
   let suggested = String(opt.description?.text ?? "");
   if (!suggested || refresh) {
     const cats = [l.categories?.primaryCategory?.displayName, ...(l.categories?.additionalCategories ?? []).map((c) => c.displayName)].filter(Boolean);
-    const services = (l.serviceItems ?? []).map((s) => s.freeFormServiceItem?.label?.displayName ?? s.structuredServiceItem?.description ?? "").filter(Boolean).slice(0, 30);
+    const services2 = (l.serviceItems ?? []).map((s) => s.freeFormServiceItem?.label?.displayName ?? s.structuredServiceItem?.description ?? "").filter(Boolean).slice(0, 30);
     const city = String(l.storefrontAddress?.locality ?? "");
     suggested = await groq3(
       [
         `Write the Google Business Profile description for "${l.title}"${city ? ` in ${city}` : ""}.`,
         cats.length ? `Categories: ${cats.join(", ")}` : "",
-        services.length ? `Services: ${services.join(", ")}` : "",
+        services2.length ? `Services: ${services2.join(", ")}` : "",
         current ? `Current description (keep its facts, improve it): ${current}` : "",
         keywords.length ? `Search keywords: ${keywords.join(", ")}` : "",
         profileLines(profile),
@@ -990,7 +990,7 @@ async function description(admin, businessId, refresh) {
     suggested = suggested.replace(/^["']|["']$/g, "").trim().slice(0, 750);
     await saveOptimize(admin, businessId, { description: { text: suggested, at: (/* @__PURE__ */ new Date()).toISOString() }, descriptionOk: ok });
   } else if (opt.descriptionOk !== ok) await saveOptimize(admin, businessId, { descriptionOk: ok });
-  return { connected: true, current, suggested, keywords };
+  return { connected: true, current, suggested, keywords, ok };
 }
 async function attributes(admin, businessId) {
   const loc = await location(admin, businessId);
@@ -1135,6 +1135,70 @@ async function saveCategories(admin, businessId, list) {
   });
   return { ok: true };
 }
+async function services(admin, businessId, refresh = false) {
+  const loc = await location(admin, businessId);
+  if (!loc) return { connected: false };
+  const l = await gbp(loc.token, `${INFO2}/${loc.name}?readMask=title,categories,serviceItems,profile`);
+  const cats = [l.categories?.primaryCategory, ...l.categories?.additionalCategories ?? []].filter(Boolean);
+  const types = /* @__PURE__ */ new Map();
+  for (const c of cats) for (const t of c.serviceTypes ?? []) if (t.serviceTypeId) types.set(String(t.serviceTypeId), { id: String(t.serviceTypeId), name: String(t.displayName ?? ""), category: String(c.displayName ?? "") });
+  const current = (l.serviceItems ?? []).map(
+    (x) => x.freeFormServiceItem ? { label: String(x.freeFormServiceItem.label?.displayName ?? ""), serviceTypeId: null } : { label: types.get(String(x.structuredServiceItem?.serviceTypeId ?? ""))?.name ?? String(x.structuredServiceItem?.serviceTypeId ?? ""), serviceTypeId: String(x.structuredServiceItem?.serviceTypeId ?? "") }
+  ).filter((x) => x.label);
+  const have = new Set(current.map((c) => c.label.toLowerCase()));
+  const { data: b } = await admin.from("businesses").select("optimize").eq("id", businessId).single();
+  const opt = b?.optimize ?? {};
+  let names = Array.isArray(opt.services?.suggested) ? opt.services.suggested : [];
+  if (!opt.services || refresh) {
+    const { keywords, profile } = await keywordsFor(admin, businessId);
+    const out = parseJson2(
+      await groq3(
+        [
+          `Business: "${l.title}". Google categories: ${cats.map((c) => c.displayName).join(", ") || "none"}.`,
+          l.profile?.description ? `About: ${String(l.profile.description).slice(0, 600)}` : "",
+          `Services on Google now: ${current.map((c) => c.label).join(", ") || "none"}.`,
+          `Services Google offers for these categories: ${[...types.values()].map((t) => t.name).join(", ") || "none"}.`,
+          keywords.length ? `Keywords it wants to rank for: ${keywords.join(", ")}` : "",
+          profileLines(profile),
+          "Suggest up to 8 services this business really offers that are missing from its Google services, using the keywords where they fit. Prefer the names Google offers.",
+          "Short names (2\u20135 words). Nothing already listed. Reply with a JSON array of strings only \u2014 [] if nothing is missing."
+        ].filter(Boolean).join("\n"),
+        500,
+        0.3
+      )
+    );
+    names = (Array.isArray(out) ? out : []).map((x) => String(x).trim()).filter(Boolean).slice(0, 8);
+    await saveOptimize(admin, businessId, { services: { suggested: names, at: (/* @__PURE__ */ new Date()).toISOString() } });
+  }
+  const byName = new Map([...types.values()].map((t) => [t.name.toLowerCase(), t.id]));
+  const suggested = names.filter((n) => !have.has(n.toLowerCase())).map((n) => ({ label: n, serviceTypeId: byName.get(n.toLowerCase()) ?? null }));
+  return { connected: true, current, suggested, optimized: current.length > 0 && suggested.length === 0 };
+}
+async function saveServices(admin, businessId, remove, add) {
+  const loc = await location(admin, businessId);
+  if (!loc) throw new Error("Connect Google first");
+  const l = await gbp(loc.token, `${INFO2}/${loc.name}?readMask=categories,serviceItems`);
+  const cats = [l.categories?.primaryCategory, ...l.categories?.additionalCategories ?? []].filter(Boolean);
+  const names = /* @__PURE__ */ new Map();
+  for (const c of cats) for (const t of c.serviceTypes ?? []) if (t.serviceTypeId) names.set(String(t.serviceTypeId), String(t.displayName ?? ""));
+  const label = (x) => x.freeFormServiceItem ? String(x.freeFormServiceItem.label?.displayName ?? "") : names.get(String(x.structuredServiceItem?.serviceTypeId ?? "")) ?? "";
+  const gone = new Set(remove.map((r) => r.toLowerCase()));
+  const items = (l.serviceItems ?? []).filter((x) => !gone.has(label(x).toLowerCase()));
+  const have = new Set(items.map((x) => label(x).toLowerCase()));
+  const primary = String(l.categories?.primaryCategory?.name ?? "");
+  for (const a of add) {
+    const n = String(a.label ?? "").trim().slice(0, 140);
+    if (!n || have.has(n.toLowerCase())) continue;
+    have.add(n.toLowerCase());
+    if (a.serviceTypeId && names.has(a.serviceTypeId)) items.push({ structuredServiceItem: { serviceTypeId: a.serviceTypeId } });
+    else if (primary) items.push({ freeFormServiceItem: { category: primary, label: { displayName: n, languageCode: "en" } } });
+  }
+  await gbp(loc.token, `${INFO2}/${loc.name}?updateMask=serviceItems`, { method: "PATCH", body: JSON.stringify({ serviceItems: items }) });
+  const { data: b } = await admin.from("businesses").select("optimize").eq("id", businessId).single();
+  const sug = (b?.optimize?.services?.suggested ?? []).filter((n) => !have.has(n.toLowerCase()));
+  await saveOptimize(admin, businessId, { services: { suggested: sug, at: (/* @__PURE__ */ new Date()).toISOString() } });
+  return { ok: true };
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
@@ -1177,6 +1241,10 @@ Deno.serve(async (req) => {
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : void 0));
       case "keyword_city":
         return json(await keywordCity(admin, businessId, String(input.city ?? "")));
+      case "services":
+        return json(await services(admin, businessId, !!input.refresh));
+      case "save_services":
+        return json(await saveServices(admin, businessId, (input.remove ?? []).map(String), Array.isArray(input.add) ? input.add : []));
       case "categories":
         return json(await categories(admin, businessId));
       case "save_categories":
