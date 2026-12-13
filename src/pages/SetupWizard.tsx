@@ -1,6 +1,6 @@
 // src/pages/SetupWizard.tsx
 // Onboarding for a newly added business (/setup): one step at a time, with the business header and a progress bar.
-//  Configurations: 1 Logo → 2 Target keywords (3–8; at most 3 Hard and 5 Easy/Average; 8 recommended from city volume,
+//  Configurations: 1 Logo → 2 Target keywords (3–8; at most 3 Hard and 5 Easy/Average; 8 marked Recommended from city volume,
 //    local difficulty and current rank — optimize keyword_ideas / keyword_more / keyword_city) → 3 Important cities → 4 Audit area (circle)
 //  Optimize Profile: 5 Description with the chosen keywords → 6 Business categories → 7 Social profiles
 //  Done: business added.
@@ -144,11 +144,7 @@ export default function SetupWizard() {
     setStepError('')
     if (step === 'keywords' && !ideas)
       call<KwView>('keyword_ideas')
-        .then((r) => {
-          showKw(r)
-          // Nothing chosen yet → start with the recommended 8
-          setPicked((p) => (p.length ? p : r.keywords.filter((k) => k.recommended).map((k) => k.keyword).slice(0, MAX_KW)))
-        })
+        .then(showKw)
         .catch((e) => {
           setIdeas([])
           setIdeasError(e instanceof Error ? e.message : 'Could not load ideas')
@@ -392,7 +388,7 @@ export default function SetupWizard() {
           <>
             <p className="text-lg font-semibold text-ink">Target keywords</p>
             <p className="mt-1 text-sm text-muted">
-              Pick 3 to 8 keywords to rank for: at most {MAX_HARD} Hard and {MAX_EASY} Easy or Average. The 8 recommended ones are ticked — main category, services and quick wins.
+              Pick 3 to 8 keywords to rank for: at most {MAX_HARD} Hard and {MAX_EASY} Easy or Average. Keywords marked Recommended are the best mix of main category, services and quick wins.
             </p>
             <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
               <p className="font-semibold text-ink">
