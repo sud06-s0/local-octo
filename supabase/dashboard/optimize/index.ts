@@ -999,7 +999,7 @@ async function attributes(admin, businessId) {
   const meta = [];
   let page = "";
   for (let i = 0; i < 5; i++) {
-    const r = await gbp(loc.token, `${INFO2}/attributes?parent=${id}&languageCode=en&pageSize=200${page ? `&pageToken=${page}` : ""}`);
+    const r = await gbp(loc.token, `${INFO2}/attributes?parent=${id}&pageSize=200${page ? `&pageToken=${page}` : ""}`);
     meta.push(...r.attributeMetadata ?? []);
     page = r.nextPageToken ?? "";
     if (!page) break;

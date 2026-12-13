@@ -282,7 +282,8 @@ async function attributes(admin: SupabaseClient, businessId: string) {
   const meta: Any[] = []
   let page = ''
   for (let i = 0; i < 5; i++) {
-    const r = await gbp(loc.token, `${INFO}/attributes?parent=${id}&languageCode=en&pageSize=200${page ? `&pageToken=${page}` : ''}`)
+    // With parent set, Google rejects languageCode / regionCode / categoryName / showAll ("Request contains an invalid argument")
+    const r = await gbp(loc.token, `${INFO}/attributes?parent=${id}&pageSize=200${page ? `&pageToken=${page}` : ''}`)
     meta.push(...((r.attributeMetadata ?? []) as Any[]))
     page = r.nextPageToken ?? ''
     if (!page) break
