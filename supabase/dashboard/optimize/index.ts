@@ -213,9 +213,11 @@ var DEFAULT_RULES = {
   easyMaxNearby: 10,
   // …and fewer than 10 matching competitors within nearbyKm
   hardReviewMultiple: 3,
-  // Hard: top 3 have more than 3× the business's reviews,
+  // Hard: top 3 have more than 3× the business's reviews, and either an exact category match,
   denseNearby: 10,
-  // an exact category match, and 10+ matching competitors nearby
+  // 10+ matching competitors nearby,
+  hardVolume: 1e3,
+  // or 1,000+ searches a month in the city
   nearbyKm: 3,
   quickWinFrom: 4,
   quickWinTo: 10,
@@ -584,7 +586,17 @@ async function localDifficulty(admin, businessId, bz, keywords) {
   }
   return out;
 }
-function view(s, city) {
+function levelFor(l, volume, reviews) {
+  if (!l || l.level === "Unknown" || l.top3Reviews == null) return "Unknown";
+  const R = rules();
+  if (l.rank != null && l.rank <= R.easyRank) return "Easy";
+  const top = l.top3Reviews;
+  const nearby = l.nearby ?? 0;
+  if (top > R.hardReviewMultiple * Math.max(reviews, 1) && (l.categoryMatch || nearby >= R.denseNearby || (volume ?? 0) >= R.hardVolume)) return "Hard";
+  if ((top === 0 || reviews >= R.easyReviewShare * top) && nearby < R.easyMaxNearby) return "Easy";
+  return "Average";
+}
+function view(s, city, reviews) {
   const R = rules();
   const vol = s.volumes[city];
   const sent = s.candidates.slice(0, s.sent);
@@ -594,7 +606,7 @@ function view(s, city) {
     const volume = vol ? vol.values[c.keyword] ?? null : null;
     if (vol && !volume) continue;
     const l = s.local[c.keyword];
-    const level = l?.level ?? "Unknown";
+    const level = levelFor(l, volume, reviews);
     const quick = l?.rank != null && l.rank >= R.quickWinFrom && l.rank <= R.quickWinTo;
     const why = quick ? `Quick win: you're #${l.rank} now` : l?.rank != null && l.rank <= 3 ? `${c.why}; you're already top 3` : c.why;
     const score = (volume ?? Math.max(1, c.impressions ?? 1)) * (c.relevance === "primary" ? 1 : 0.6) * ease[level];
@@ -632,6 +644,10 @@ function view(s, city) {
     checked: s.sent,
     total: s.candidates.length
   };
+}
+async function reviewCount(admin, businessId) {
+  const { data } = await admin.from("businesses").select("google_review_count").eq("id", businessId).maybeSingle();
+  return Number(data?.google_review_count ?? 0);
 }
 async function loadState(admin, businessId) {
   const { data } = await admin.from("businesses").select("optimize").eq("id", businessId).maybeSingle();
@@ -689,7 +705,7 @@ async function keywordIdeas(admin, businessId, city, refresh = false) {
     await check(admin, businessId, s, c, 0, s.sent);
     await saveState(admin, businessId, s);
   }
-  return view(s, c);
+  return view(s, c, await reviewCount(admin, businessId));
 }
 async function keywordMore(admin, businessId, city) {
   const s = await loadState(admin, businessId);
@@ -700,7 +716,7 @@ async function keywordMore(admin, businessId, city) {
   await check(admin, businessId, s, c, from, s.sent);
   if (c !== s.city) await check(admin, businessId, s, s.city, from, s.sent);
   await saveState(admin, businessId, s);
-  return view(s, c);
+  return view(s, c, await reviewCount(admin, businessId));
 }
 async function keywordCity(admin, businessId, city) {
   const s = await loadState(admin, businessId);
@@ -709,7 +725,7 @@ async function keywordCity(admin, businessId, city) {
   if (!s.cityOptions.includes(name)) s.cityOptions.push(name);
   await check(admin, businessId, s, name, 0, s.sent);
   await saveState(admin, businessId, s);
-  return view(s, name);
+  return view(s, name, await reviewCount(admin, businessId));
 }
 
 // supabase/functions/optimize/index.ts

@@ -9,7 +9,8 @@
 //  3. City volume: DataForSEO Google Ads search volume for the city — 25 keywords first, then 10 more per request.
 //     Results are saved per business and city, so opening onboarding again doesn't pay again.
 //  4. Local difficulty from Google Maps near the business: top 3 results' reviews / rating / category, matching
-//     competitors within 3 km, and the business's own rank (latest audit grid, else this Maps search).
+//     competitors within 3 km, and the business's own rank (latest audit grid, else this Maps search). The level is
+//     worked out each time the list is shown (levelFor), so rule changes apply to saved results without paying again.
 //  5. Opportunity = volume × relevance (primary 1.0, secondary 0.6) × ease (Easy 1.0, Average 0.6, Hard 0.3);
 //     8 recommended: 1–2 main category, 3–4 services, 1–2 quick wins (rank 4–10), at most 3 Hard and 5 Easy/Average.
 // Secrets: DATAFORSEO_LOGIN, DATAFORSEO_PASSWORD (volume), GOOGLE_PLACES_API_KEY, GROQ_API_KEY,
@@ -37,8 +38,9 @@ const DEFAULT_RULES = {
   easyRank: 10, // already in the top 10 → Easy
   easyReviewShare: 0.5, // or at least 50% of the top 3's average reviews…
   easyMaxNearby: 10, // …and fewer than 10 matching competitors within nearbyKm
-  hardReviewMultiple: 3, // Hard: top 3 have more than 3× the business's reviews,
-  denseNearby: 10, // an exact category match, and 10+ matching competitors nearby
+  hardReviewMultiple: 3, // Hard: top 3 have more than 3× the business's reviews, and either an exact category match,
+  denseNearby: 10, // 10+ matching competitors nearby,
+  hardVolume: 1000, // or 1,000+ searches a month in the city
   nearbyKm: 3,
   quickWinFrom: 4,
   quickWinTo: 10,
@@ -535,7 +537,21 @@ export interface KwRow {
   recommended: boolean
 }
 
-function view(s: KwState, city: string) {
+/** Easy: already top 10, or ≥50% of the top 3's reviews with fewer than 10 similar businesses within 3 km.
+ *  Hard: top 3 have more than 3× the reviews and (same category, or 10+ similar nearby, or 1,000+ city searches).
+ *  Average: in between. */
+function levelFor(l: Local | undefined, volume: number | null, reviews: number): Level {
+  if (!l || l.level === 'Unknown' || l.top3Reviews == null) return 'Unknown'
+  const R = rules()
+  if (l.rank != null && l.rank <= R.easyRank) return 'Easy'
+  const top = l.top3Reviews
+  const nearby = l.nearby ?? 0
+  if (top > R.hardReviewMultiple * Math.max(reviews, 1) && (l.categoryMatch || nearby >= R.denseNearby || (volume ?? 0) >= R.hardVolume)) return 'Hard'
+  if ((top === 0 || reviews >= R.easyReviewShare * top) && nearby < R.easyMaxNearby) return 'Easy'
+  return 'Average'
+}
+
+function view(s: KwState, city: string, reviews: number) {
   const R = rules()
   const vol = s.volumes[city]
   const sent = s.candidates.slice(0, s.sent)
@@ -546,7 +562,7 @@ function view(s: KwState, city: string) {
     // No search volume → not a real search (hidden), unless volume isn't available at all
     if (vol && !volume) continue
     const l = s.local[c.keyword]
-    const level = l?.level ?? 'Unknown'
+    const level = levelFor(l, volume, reviews)
     const quick = l?.rank != null && l.rank >= R.quickWinFrom && l.rank <= R.quickWinTo
     const why = quick ? `Quick win: you're #${l!.rank} now` : l?.rank != null && l.rank <= 3 ? `${c.why}; you're already top 3` : c.why
     const score = (volume ?? Math.max(1, c.impressions ?? 1)) * (c.relevance === 'primary' ? 1 : 0.6) * ease[level]
@@ -590,6 +606,11 @@ function view(s: KwState, city: string) {
 }
 
 /* ---------------- actions ---------------- */
+
+async function reviewCount(admin: SupabaseClient, businessId: string) {
+  const { data } = await admin.from('businesses').select('google_review_count').eq('id', businessId).maybeSingle()
+  return Number(data?.google_review_count ?? 0)
+}
 
 async function loadState(admin: SupabaseClient, businessId: string): Promise<KwState | null> {
   const { data } = await admin.from('businesses').select('optimize').eq('id', businessId).maybeSingle()
@@ -655,7 +676,7 @@ export async function keywordIdeas(admin: SupabaseClient, businessId: string, ci
     await check(admin, businessId, s, c, 0, s.sent)
     await saveState(admin, businessId, s)
   }
-  return view(s, c)
+  return view(s, c, await reviewCount(admin, businessId))
 }
 
 /** 10 more keywords (volume + difficulty) for the chosen city. */
@@ -669,7 +690,7 @@ export async function keywordMore(admin: SupabaseClient, businessId: string, cit
   // The default city's volume too, so the main list stays complete
   if (c !== s.city) await check(admin, businessId, s, s.city, from, s.sent)
   await saveState(admin, businessId, s)
-  return view(s, c)
+  return view(s, c, await reviewCount(admin, businessId))
 }
 
 /** Add a city to the selector (its volume is fetched for the keywords already checked). */
@@ -680,5 +701,5 @@ export async function keywordCity(admin: SupabaseClient, businessId: string, cit
   if (!s.cityOptions.includes(name)) s.cityOptions.push(name)
   await check(admin, businessId, s, name, 0, s.sent)
   await saveState(admin, businessId, s)
-  return view(s, name)
+  return view(s, name, await reviewCount(admin, businessId))
 }
