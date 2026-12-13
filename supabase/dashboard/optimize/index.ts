@@ -197,11 +197,526 @@ async function draftReply(admin, review) {
   return text;
 }
 
-// supabase/functions/optimize/index.ts
+// supabase/functions/_shared/keywordResearch.ts
+var FIRST_BATCH = 25;
+var MORE_BATCH = 10;
+var MAX_CANDIDATES = 100;
+var RECOMMEND = 8;
+var MAX_HARD = 3;
+var MAX_EASY = 5;
 var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
+var DEFAULT_RULES = {
+  easyRank: 10,
+  // already in the top 10 → Easy
+  easyReviewShare: 0.5,
+  // or at least 50% of the top 3's average reviews…
+  easyMaxNearby: 10,
+  // …and fewer than 10 matching competitors within nearbyKm
+  hardReviewMultiple: 3,
+  // Hard: top 3 have more than 3× the business's reviews,
+  denseNearby: 10,
+  // an exact category match, and 10+ matching competitors nearby
+  nearbyKm: 3,
+  quickWinFrom: 4,
+  quickWinTo: 10,
+  searchRadiusM: 5e3
+};
+function rules() {
+  try {
+    return { ...DEFAULT_RULES, ...JSON.parse(Deno.env.get("KEYWORD_RULES") || "{}") };
+  } catch {
+    return DEFAULT_RULES;
+  }
+}
+async function placesApi(path, fields, init = {}) {
+  const key = Deno.env.get("GOOGLE_PLACES_API_KEY");
+  if (!key) throw new Error("GOOGLE_PLACES_API_KEY is not set in Supabase secrets");
+  const res = await fetch(`https://places.googleapis.com/v1/${path}`, { ...init, headers: { "Content-Type": "application/json", "X-Goog-Api-Key": key, "X-Goog-FieldMask": fields } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message ?? `Google Places HTTP ${res.status}`);
+  return body;
+}
+async function groq2(prompt2, maxTokens) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model,
+      temperature: 0.1,
+      max_completion_tokens: maxTokens,
+      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+      messages: [{ role: "user", content: prompt2 }]
+    }),
+    signal: AbortSignal.timeout(45e3)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
+  return String(body?.choices?.[0]?.message?.content ?? "").trim();
+}
+var parseJson = (s) => {
+  const a = s.search(/[[{]/);
+  const z = Math.max(s.lastIndexOf("}"), s.lastIndexOf("]"));
+  if (a < 0 || z <= a) return null;
+  try {
+    return JSON.parse(s.slice(a, z + 1));
+  } catch {
+    return null;
+  }
+};
+var clean = (s) => s.toLowerCase().replace(/[&+]/g, " and ").replace(/[^\p{L}\p{N}\s'-]/gu, " ").replace(/\s+/g, " ").trim();
+var km = (a, b) => {
+  const r = (x) => x * Math.PI / 180;
+  const d = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.sqrt(d));
+};
+var GENERIC = new Set(
+  "the and of in at for near me best top local new india pvt ltd private limited llp inc co company services service solutions agency studio centre center clinic shop store hub group enterprises enterprise associates international global digital media marketing india bangalore bengaluru".split(
+    " "
+  )
+);
+var JOB_OR_RESEARCH = /\b(salary|salaries|jobs?|vacanc(y|ies)|hiring|careers?|internships?|resume|how to|what is|what are|meaning|definition|define|wiki|pdf|free download|course fees?|syllabus|business plan|franchise cost)\b/;
+function isJunk(k) {
+  if (k.length < 3 || k.length > 70) return true;
+  if (/(https?|www\.|\.(com|in|net|org|io|co|xyz|buzz|top|site|online|shop|info|biz|club|live|app)\b)/.test(k)) return true;
+  if (/\.[a-z]{2,}/.test(k)) return true;
+  if (/[^\p{L}\p{N}\s'-]/u.test(k)) return true;
+  if (/^[\d\s-]+$/.test(k)) return true;
+  const words = k.split(" ");
+  if (words.length > 7) return true;
+  for (const w of words) {
+    if (w.length >= 4 && /^[a-z]+$/.test(w) && !/[aeiouy]/.test(w)) return true;
+    if (/[bcdfghjklmnpqrstvwxz]{5,}/.test(w)) return true;
+    const run = w.match(/[bcdfghjklmnpqrstvwxz]{4,}/)?.[0];
+    if (run && /[xqzjvw].*[xqzjvw]|(.)\1/.test(run)) return true;
+  }
+  return false;
+}
+var TLD = /\b(com|in|net|org|io|co|xyz|buzz|top|site|online|shop|info|biz|club|live|app|vip|bet|win)$/;
+function isJunkRaw(k) {
+  const t = k.trim().toLowerCase();
+  return /https?:|www\.|\.[a-z]{2,}(\b|$)/.test(t) || /\p{Extended_Pictographic}/u.test(t) || TLD.test(t);
+}
+function nameTokens(name) {
+  return clean(name).split(" ").filter((w) => w.length >= 3 && !GENERIC.has(w));
+}
+async function websiteTerms(url) {
+  if (!url) return [];
+  try {
+    const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (LocalOctoBot)" }, signal: AbortSignal.timeout(8e3), redirect: "follow" });
+    if (!res.ok) return [];
+    const html = (await res.text()).slice(0, 4e5);
+    const out = [];
+    const strip = (s) => s.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&[a-z#0-9]+;/g, " ");
+    const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+    if (title) out.push(...strip(title).split(/[|\-–—:]/));
+    for (const m of html.matchAll(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/gi)) out.push(strip(m[1]));
+    const host = new URL(res.url || url).host;
+    for (const m of html.matchAll(/<a\s[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+      try {
+        const u = new URL(m[1], res.url || url);
+        if (u.host !== host) continue;
+      } catch {
+        continue;
+      }
+      out.push(strip(m[2]));
+    }
+    return [...new Set(out.map(clean).filter((t) => t.split(" ").length >= 1 && t.split(" ").length <= 5 && t.length >= 4))].slice(0, 60);
+  } catch {
+    return [];
+  }
+}
+async function basics(admin, businessId) {
+  const { data: b } = await admin.from("businesses").select("name, place_id").eq("id", businessId).single();
+  if (!b?.place_id) throw new Error("This business has no Google place yet");
+  const p = await placesApi(`places/${b.place_id}?languageCode=en`, "location,primaryTypeDisplayName,addressComponents,userRatingCount,websiteUri");
+  const comp = (t) => String((p.addressComponents ?? []).find((c) => (c.types ?? []).includes(t))?.longText ?? "");
+  const out = {
+    name: String(b.name ?? ""),
+    placeId: String(b.place_id),
+    lat: p.location?.latitude ?? null,
+    lng: p.location?.longitude ?? null,
+    reviews: Number(p.userRatingCount ?? 0),
+    city: comp("locality"),
+    state: comp("administrative_area_level_1"),
+    area: comp("sublocality_level_1") || comp("sublocality") || comp("neighborhood"),
+    categories: p.primaryTypeDisplayName?.text ? [String(p.primaryTypeDisplayName.text)] : [],
+    services: [],
+    website: String(p.websiteUri ?? ""),
+    impressions: /* @__PURE__ */ new Map(),
+    token: null,
+    location: null
+  };
+  try {
+    const { token, conn } = await accessTokenFor(admin, businessId);
+    if (conn.location_name) {
+      out.token = token;
+      out.location = String(conn.location_name);
+      const l = await gbp(token, `${INFO}/${conn.location_name}?readMask=title,categories,serviceItems,websiteUri`);
+      const cats = [l.categories?.primaryCategory, ...l.categories?.additionalCategories ?? []].filter(Boolean);
+      if (cats.length) out.categories = cats.map((c) => String(c.displayName ?? "")).filter(Boolean);
+      const typeNames = /* @__PURE__ */ new Map();
+      for (const c of cats) for (const t of c?.serviceTypes ?? []) if (t.serviceTypeId) typeNames.set(t.serviceTypeId, t.displayName);
+      out.services = (l.serviceItems ?? []).map((s) => s.freeFormServiceItem ? String(s.freeFormServiceItem.label?.displayName ?? "") : String(typeNames.get(s.structuredServiceItem?.serviceTypeId ?? "") ?? "")).filter(Boolean);
+      if (l.websiteUri) out.website = String(l.websiteUri);
+      const now = /* @__PURE__ */ new Date();
+      const end = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const start = new Date(end.getFullYear(), end.getMonth() - 2, 1);
+      const q = new URLSearchParams({
+        "monthlyRange.startMonth.year": String(start.getFullYear()),
+        "monthlyRange.startMonth.month": String(start.getMonth() + 1),
+        "monthlyRange.endMonth.year": String(end.getFullYear()),
+        "monthlyRange.endMonth.month": String(end.getMonth() + 1),
+        pageSize: "100"
+      });
+      const r = await gbp(token, `https://businessprofileperformance.googleapis.com/v1/${conn.location_name}/searchkeywords/impressions/monthly?${q}`).catch(() => ({}));
+      for (const k of r.searchKeywordsCounts ?? []) {
+        const kw = clean(String(k.searchKeyword ?? ""));
+        const n = Number(k.insightsValue?.value ?? k.insightsValue?.threshold ?? 0);
+        if (kw) out.impressions.set(kw, Math.round(n / 3));
+      }
+    }
+  } catch {
+  }
+  return out;
+}
+async function competitors(bz) {
+  if (bz.lat == null || bz.lng == null || !bz.categories[0]) return { categories: [], names: [] };
+  try {
+    const r = await placesApi("places:searchText", "places.id,places.displayName,places.primaryTypeDisplayName", {
+      method: "POST",
+      body: JSON.stringify({ textQuery: bz.categories[0], languageCode: "en", regionCode: "IN", pageSize: 10, locationBias: { circle: { center: { latitude: bz.lat, longitude: bz.lng }, radius: 5e3 } } })
+    });
+    const top = (r.places ?? []).filter((x) => x.id !== bz.placeId).slice(0, 5);
+    return {
+      categories: top.map((x) => String(x.primaryTypeDisplayName?.text ?? "")).filter(Boolean),
+      names: (r.places ?? []).filter((x) => x.id !== bz.placeId).map((x) => String(x.displayName?.text ?? "")).filter(Boolean)
+    };
+  } catch {
+    return { categories: [], names: [] };
+  }
+}
+async function buildCandidates(bz, notes) {
+  const comp = await competitors(bz);
+  const site = await websiteTerms(bz.website);
+  const city = bz.city;
+  const area = bz.area || city;
+  const raw = /* @__PURE__ */ new Map();
+  const add = (k, c) => {
+    if (isJunkRaw(k)) return;
+    const x = clean(k);
+    if (x && !raw.has(x)) raw.set(x, { keyword: x, impressions: bz.impressions.get(x) ?? null, ...c });
+  };
+  bz.categories.forEach((c, i) => {
+    const relevance = i === 0 ? "primary" : "secondary";
+    const why = i === 0 ? "Matches your main category" : `Matches your category: ${c}`;
+    add(c, { relevance, kind: "category", why });
+    add(`${c} near me`, { relevance, kind: "category", why });
+    if (area) add(`${c} in ${area}`, { relevance, kind: "category", why });
+    if (city) add(`best ${c} in ${city}`, { relevance, kind: "category", why });
+  });
+  for (const s of bz.services) {
+    const why = `Matches your service: ${s}`;
+    add(s, { relevance: "secondary", kind: "service", why });
+    add(`${s} near me`, { relevance: "secondary", kind: "service", why });
+    if (city) add(`${s} in ${city}`, { relevance: "secondary", kind: "service", why });
+  }
+  for (const c of comp.categories) add(c, { relevance: "secondary", kind: "competitor", why: "Category used by your top competitors" });
+  for (const t of site) add(t, { relevance: "secondary", kind: "website", why: "From your website" });
+  for (const [k] of bz.impressions) add(k, { relevance: "secondary", kind: "search", why: "People already find you with it" });
+  const own = nameTokens(bz.name);
+  const ownFull = clean(bz.name);
+  const rivalTokens = new Set(comp.names.flatMap(nameTokens).filter((w) => w.length >= 4));
+  const rivalFull = comp.names.map(clean).filter((n) => n.length >= 4);
+  const offered = new Set([...bz.categories, ...bz.services].flatMap((x) => clean(x).split(" ")));
+  let brandImpressions = 0;
+  const kept = [];
+  for (const c of raw.values()) {
+    const words = c.keyword.split(" ");
+    if (c.keyword.includes(ownFull) || words.some((w) => own.includes(w) && !offered.has(w))) {
+      brandImpressions += c.impressions ?? 0;
+      continue;
+    }
+    if (rivalFull.some((n) => c.keyword.includes(n)) || words.some((w) => rivalTokens.has(w) && !offered.has(w))) continue;
+    if (isJunk(c.keyword) || JOB_OR_RESEARCH.test(c.keyword)) continue;
+    kept.push(c);
+  }
+  const checkList = kept.filter((c) => c.kind !== "category" && c.kind !== "service");
+  let verdicts = {};
+  if (checkList.length) {
+    try {
+      const out = parseJson(
+        await groq2(
+          [
+            `Business: "${bz.name}"${city ? ` in ${city}` : ""}.`,
+            `Main Google category: ${bz.categories[0] || "unknown"}. Other categories: ${bz.categories.slice(1).join(", ") || "none"}.`,
+            `Services: ${bz.services.join(", ") || "not listed"}.`,
+            notes ? `Notes from the business: ${notes.slice(0, 800)}` : "",
+            'For each search phrase below, answer "primary" if it is a search for the main category, "secondary" if it is a search for another category or service this business offers, or "drop" if the business does not offer it, it is a brand or business name, a job / salary / how-to / research search, or not a real search.',
+            'Reply with a JSON object {"phrase": "primary|secondary|drop"} only.',
+            JSON.stringify(checkList.map((c) => c.keyword))
+          ].filter(Boolean).join("\n"),
+          3e3
+        )
+      );
+      if (out && typeof out === "object" && !Array.isArray(out)) verdicts = out;
+    } catch (e) {
+      console.error("keyword relevance", String(e));
+    }
+  }
+  const final = [];
+  for (const c of kept) {
+    if (c.kind === "category" || c.kind === "service") {
+      final.push(c);
+      continue;
+    }
+    const v = String(verdicts[c.keyword] ?? (Object.keys(verdicts).length ? "drop" : "secondary")).toLowerCase();
+    if (v === "drop") continue;
+    final.push(v === "primary" ? { ...c, relevance: "primary", why: c.kind === "search" ? "People already find you with it" : "Matches your main category" } : c);
+  }
+  const order = { category: 0, service: 1, search: 2, competitor: 3, website: 4 };
+  final.sort(
+    (a, z) => Number(z.relevance === "primary") - Number(a.relevance === "primary") || order[a.kind] - order[z.kind] || (z.impressions ?? -1) - (a.impressions ?? -1) || a.keyword.split(" ").length - z.keyword.split(" ").length
+  );
+  return { candidates: final.slice(0, MAX_CANDIDATES), brand: { keyword: ownFull, impressions: brandImpressions } };
+}
+var dfsAuth = () => {
+  const login = Deno.env.get("DATAFORSEO_LOGIN");
+  const password = Deno.env.get("DATAFORSEO_PASSWORD");
+  if (!login || !password) throw new Error("DataForSEO is not set up yet (DATAFORSEO_LOGIN / DATAFORSEO_PASSWORD secrets)");
+  return `Basic ${btoa(`${login}:${password}`)}`;
+};
+var indiaLocations = null;
+var ALIASES = { bangalore: "bengaluru", bombay: "mumbai", calcutta: "kolkata", madras: "chennai", gurgaon: "gurugram", mysore: "mysuru", trivandrum: "thiruvananthapuram" };
+async function resolveLocation(city, state) {
+  if (!indiaLocations) {
+    const res = await fetch("https://api.dataforseo.com/v3/keywords_data/google_ads/locations/in", { headers: { Authorization: dfsAuth() }, signal: AbortSignal.timeout(3e4) });
+    const body = await res.json().catch(() => ({}));
+    indiaLocations = ((body?.tasks ?? [])[0]?.result ?? []).map((l) => ({ code: Number(l.location_code), name: String(l.location_name ?? ""), type: String(l.location_type ?? "") }));
+  }
+  const norm = (x) => {
+    const v = x.toLowerCase().trim();
+    return ALIASES[v] ?? v;
+  };
+  const c = norm(city);
+  const st = norm(state);
+  if (c && c !== "india") {
+    const hits = indiaLocations.filter((l) => l.type === "City" && norm(l.name.split(",")[0]) === c);
+    const hit = hits.find((l) => !st || norm(l.name.split(",")[1] ?? "") === st) ?? hits[0];
+    if (hit) return { code: hit.code, label: hit.name.split(",")[0] };
+  }
+  if (st) {
+    const hit = indiaLocations.find((l) => l.type === "State" && norm(l.name.split(",")[0]) === st);
+    if (hit) return { code: hit.code, label: hit.name.split(",")[0] };
+  }
+  return { code: 2356, label: "India" };
+}
+async function cityVolume(keywords, city, state) {
+  const auth = dfsAuth();
+  const loc = await resolveLocation(city, state);
+  const res = await fetch("https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: auth },
+    body: JSON.stringify([{ keywords: keywords.map((k) => k.slice(0, 80)), location_code: loc.code, language_code: "en" }]),
+    signal: AbortSignal.timeout(6e4)
+  });
+  const body = await res.json().catch(() => ({}));
+  const task = (body?.tasks ?? [])[0];
+  console.log("dataforseo", loc.label, loc.code, keywords.length, res.status, task?.status_code, task?.status_message, "cost", task?.cost ?? body?.cost);
+  if (!res.ok || task?.status_code !== 2e4) throw new Error(`DataForSEO: ${task?.status_message || body?.status_message || `HTTP ${res.status}`}`);
+  const values = {};
+  for (const r of task.result ?? []) values[clean(String(r.keyword ?? ""))] = r.search_volume == null ? null : Number(r.search_volume);
+  for (const k of keywords) if (!(k in values)) values[k] = null;
+  return { label: loc.label, values };
+}
+async function localDifficulty(admin, businessId, bz, keywords) {
+  const R = rules();
+  const { data: audit } = await admin.from("business_audits").select("report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  const gridRank = /* @__PURE__ */ new Map();
+  for (const k of audit?.report?.keywords ?? []) if (k?.keyword && k.center) gridRank.set(clean(String(k.keyword)), Number(k.center));
+  const one = async (keyword) => {
+    const unknown = { level: "Unknown", rank: null, rankFrom: null, top3Reviews: null, top3Rating: null, nearby: null, categoryMatch: false };
+    if (bz.lat == null || bz.lng == null) return unknown;
+    try {
+      const r = await placesApi("places:searchText", "places.id,places.userRatingCount,places.rating,places.primaryTypeDisplayName,places.location", {
+        method: "POST",
+        body: JSON.stringify({ textQuery: keyword, languageCode: "en", regionCode: "IN", pageSize: 20, locationBias: { circle: { center: { latitude: bz.lat, longitude: bz.lng }, radius: R.searchRadiusM } } })
+      });
+      const list = r.places ?? [];
+      const at = list.findIndex((x) => x.id === bz.placeId);
+      const fromGrid = gridRank.get(keyword);
+      const rank = fromGrid != null && fromGrid <= 20 ? fromGrid : at >= 0 ? at + 1 : null;
+      const others = list.filter((x) => x.id !== bz.placeId);
+      const top3 = others.slice(0, 3);
+      const head = keyword.replace(/\b(near me|best|top|in [\p{L}\s]+)$/u, "").replace(/\b(near me|best|top)\b/g, "").trim();
+      const matches = (x) => {
+        const cat = clean(String(x.primaryTypeDisplayName?.text ?? ""));
+        return !!cat && (head.includes(cat) || cat.includes(head) || cat.split(" ").some((w) => w.length >= 4 && head.split(" ").includes(w)));
+      };
+      const top3Reviews = top3.length ? top3.reduce((a, x) => a + Number(x.userRatingCount ?? 0), 0) / top3.length : 0;
+      const top3Rating = top3.length ? top3.reduce((a, x) => a + Number(x.rating ?? 0), 0) / top3.length : null;
+      const categoryMatch = top3.length > 0 && top3.filter(matches).length >= 2;
+      const nearby = others.filter((x) => x.location && matches(x) && km({ lat: bz.lat, lng: bz.lng }, { lat: x.location.latitude, lng: x.location.longitude }) <= R.nearbyKm).length;
+      let level = "Average";
+      if (rank != null && rank <= R.easyRank || (top3Reviews > 0 ? bz.reviews >= R.easyReviewShare * top3Reviews : true) && nearby < R.easyMaxNearby) level = "Easy";
+      else if (top3Reviews > R.hardReviewMultiple * Math.max(bz.reviews, 1) && categoryMatch && nearby >= R.denseNearby) level = "Hard";
+      return {
+        level,
+        rank,
+        rankFrom: fromGrid != null && fromGrid <= 20 ? "audit" : at >= 0 ? "maps" : null,
+        top3Reviews: Math.round(top3Reviews),
+        top3Rating: top3Rating == null ? null : Math.round(top3Rating * 10) / 10,
+        nearby,
+        categoryMatch
+      };
+    } catch (e) {
+      console.error("keyword difficulty", keyword, String(e));
+      return unknown;
+    }
+  };
+  const out = {};
+  for (let i = 0; i < keywords.length; i += 6) {
+    const part = keywords.slice(i, i + 6);
+    const res = await Promise.all(part.map(one));
+    part.forEach((k, j) => out[k] = res[j]);
+  }
+  return out;
+}
+function view(s, city) {
+  const R = rules();
+  const vol = s.volumes[city];
+  const sent = s.candidates.slice(0, s.sent);
+  const ease = { Easy: 1, Average: 0.6, Hard: 0.3, Unknown: 0.5 };
+  const rows = [];
+  for (const c of sent) {
+    const volume = vol ? vol.values[c.keyword] ?? null : null;
+    if (vol && !volume) continue;
+    const l = s.local[c.keyword];
+    const level = l?.level ?? "Unknown";
+    const quick = l?.rank != null && l.rank >= R.quickWinFrom && l.rank <= R.quickWinTo;
+    const why = quick ? `Quick win: you're #${l.rank} now` : l?.rank != null && l.rank <= 3 ? `${c.why}; you're already top 3` : c.why;
+    const score = (volume ?? Math.max(1, c.impressions ?? 1)) * (c.relevance === "primary" ? 1 : 0.6) * ease[level];
+    rows.push({ keyword: c.keyword, volume, level, rank: l?.rank ?? null, impressions: c.impressions, why, relevance: c.relevance, kind: c.kind, score: Math.round(score), recommended: false });
+  }
+  rows.sort((a, z) => z.score - a.score);
+  const picked = /* @__PURE__ */ new Set();
+  let hard = 0;
+  let easy = 0;
+  const take = (r) => {
+    if (picked.has(r.keyword) || picked.size >= RECOMMEND) return false;
+    if (r.level === "Hard" ? hard >= MAX_HARD : easy >= MAX_EASY) return false;
+    picked.add(r.keyword);
+    if (r.level === "Hard") hard++;
+    else easy++;
+    return true;
+  };
+  const fill = (list, n) => {
+    let got = 0;
+    for (const r of list) if (got < n && take(r)) got++;
+  };
+  fill(rows.filter((r) => r.relevance === "primary" && r.kind === "category"), 2);
+  fill(rows.filter((r) => r.kind === "service" || r.relevance === "secondary" && r.kind === "category"), 4);
+  fill(rows.filter((r) => r.rank != null && r.rank >= R.quickWinFrom && r.rank <= R.quickWinTo), 2);
+  fill(rows, RECOMMEND);
+  for (const r of rows) r.recommended = picked.has(r.keyword);
+  return {
+    city,
+    cityLabel: vol?.label ?? city,
+    cityOptions: s.cityOptions,
+    keywords: rows,
+    brand: s.brand,
+    more: s.sent < s.candidates.length,
+    volumeError: vol ? "" : s.volumeError || "",
+    checked: s.sent,
+    total: s.candidates.length
+  };
+}
+async function loadState(admin, businessId) {
+  const { data } = await admin.from("businesses").select("optimize").eq("id", businessId).maybeSingle();
+  const s = data?.optimize?.kw;
+  return s?.v === 1 ? s : null;
+}
+async function saveState(admin, businessId, s) {
+  const { data } = await admin.from("businesses").select("optimize").eq("id", businessId).maybeSingle();
+  await admin.from("businesses").update({ optimize: { ...data?.optimize ?? {}, kw: s } }).eq("id", businessId);
+}
+async function check(admin, businessId, s, city, from, to, bz) {
+  const batch = s.candidates.slice(from, to).map((c) => c.keyword);
+  if (!batch.length) return;
+  const cur = s.volumes[city];
+  const needVol = batch.filter((k) => !cur || !(k in cur.values));
+  if (needVol.length) {
+    try {
+      const v = await cityVolume(needVol, city, city === s.city ? s.state : "");
+      s.volumes[city] = { label: v.label, values: { ...cur?.values ?? {}, ...v.values } };
+      s.volumeError = "";
+    } catch (e) {
+      s.volumeError = e instanceof Error ? e.message : "Search volume is not available";
+      console.error("keyword volume", s.volumeError);
+    }
+  }
+  const vol = s.volumes[city];
+  const needLocal = batch.filter((k) => !s.local[k] && (!vol || (vol.values[k] ?? 0) > 0));
+  if (needLocal.length) Object.assign(s.local, await localDifficulty(admin, businessId, bz ?? await basics(admin, businessId), needLocal));
+}
+async function keywordIdeas(admin, businessId, city, refresh = false) {
+  let s = refresh ? null : await loadState(admin, businessId);
+  if (!s) {
+    const bz = await basics(admin, businessId);
+    const profile = await loadProfile(admin, businessId);
+    const { candidates, brand } = await buildCandidates(bz, profile.notes);
+    s = {
+      v: 1,
+      at: (/* @__PURE__ */ new Date()).toISOString(),
+      city: bz.city || bz.state || "India",
+      state: bz.state,
+      area: bz.area,
+      cityOptions: [...new Set([bz.city, ...profile.cities, "India"].filter(Boolean))],
+      primary: bz.categories[0] ?? "",
+      brand,
+      candidates,
+      sent: Math.min(FIRST_BATCH, candidates.length),
+      volumes: {},
+      local: {}
+    };
+    await check(admin, businessId, s, s.city, 0, s.sent, bz);
+    await saveState(admin, businessId, s);
+  }
+  const c = city && s.cityOptions.includes(city) ? city : s.city;
+  if (c !== s.city && !s.volumes[c]) {
+    await check(admin, businessId, s, c, 0, s.sent);
+    await saveState(admin, businessId, s);
+  }
+  return view(s, c);
+}
+async function keywordMore(admin, businessId, city) {
+  const s = await loadState(admin, businessId);
+  if (!s) return keywordIdeas(admin, businessId, city);
+  const c = city && s.cityOptions.includes(city) ? city : s.city;
+  const from = s.sent;
+  s.sent = Math.min(s.candidates.length, s.sent + MORE_BATCH);
+  await check(admin, businessId, s, c, from, s.sent);
+  if (c !== s.city) await check(admin, businessId, s, s.city, from, s.sent);
+  await saveState(admin, businessId, s);
+  return view(s, c);
+}
+async function keywordCity(admin, businessId, city) {
+  const s = await loadState(admin, businessId);
+  const name = String(city ?? "").trim().slice(0, 60);
+  if (!s || !name) return keywordIdeas(admin, businessId);
+  if (!s.cityOptions.includes(name)) s.cityOptions.push(name);
+  await check(admin, businessId, s, name, 0, s.sent);
+  await saveState(admin, businessId, s);
+  return view(s, name);
+}
+
+// supabase/functions/optimize/index.ts
+var INFO2 = "https://mybusinessbusinessinformation.googleapis.com/v1";
 var DAY = 864e5;
 var FLAG_REASONS = ["Off topic", "Spam", "Conflict of interest", "Profanity", "Bullying or harassment", "Discrimination or hate speech", "Personal information"];
-async function groq2(prompt2, maxTokens, temperature = 0.5) {
+async function groq3(prompt2, maxTokens, temperature = 0.5) {
   const key = Deno.env.get("GROQ_API_KEY");
   if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
@@ -221,7 +736,7 @@ async function groq2(prompt2, maxTokens, temperature = 0.5) {
   if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
   return String(body?.choices?.[0]?.message?.content ?? "").trim();
 }
-var parseJson = (s) => {
+var parseJson2 = (s) => {
   const a = s.search(/[[{]/);
   const z = Math.max(s.lastIndexOf("}"), s.lastIndexOf("]"));
   if (a < 0 || z <= a) return null;
@@ -388,7 +903,7 @@ async function summary(admin, businessId) {
 async function description(admin, businessId, refresh) {
   const loc = await location(admin, businessId);
   if (!loc) return { connected: false };
-  const l = await gbp(loc.token, `${INFO}/${loc.name}?readMask=title,profile,categories,serviceItems,storefrontAddress`);
+  const l = await gbp(loc.token, `${INFO2}/${loc.name}?readMask=title,profile,categories,serviceItems,storefrontAddress`);
   const current = String(l.profile?.description ?? "");
   const { profile, keywords } = await keywordsFor(admin, businessId);
   const { data: b } = await admin.from("businesses").select("optimize").eq("id", businessId).single();
@@ -399,7 +914,7 @@ async function description(admin, businessId, refresh) {
     const cats = [l.categories?.primaryCategory?.displayName, ...(l.categories?.additionalCategories ?? []).map((c) => c.displayName)].filter(Boolean);
     const services = (l.serviceItems ?? []).map((s) => s.freeFormServiceItem?.label?.displayName ?? s.structuredServiceItem?.description ?? "").filter(Boolean).slice(0, 30);
     const city = String(l.storefrontAddress?.locality ?? "");
-    suggested = await groq2(
+    suggested = await groq3(
       [
         `Write the Google Business Profile description for "${l.title}"${city ? ` in ${city}` : ""}.`,
         cats.length ? `Categories: ${cats.join(", ")}` : "",
@@ -426,12 +941,12 @@ async function attributes(admin, businessId) {
   const meta = [];
   let page = "";
   for (let i = 0; i < 5; i++) {
-    const r = await gbp(loc.token, `${INFO}/attributes?parent=${id}&languageCode=en&pageSize=200${page ? `&pageToken=${page}` : ""}`);
+    const r = await gbp(loc.token, `${INFO2}/attributes?parent=${id}&languageCode=en&pageSize=200${page ? `&pageToken=${page}` : ""}`);
     meta.push(...r.attributeMetadata ?? []);
     page = r.nextPageToken ?? "";
     if (!page) break;
   }
-  const cur = await gbp(loc.token, `${INFO}/${id}/attributes`);
+  const cur = await gbp(loc.token, `${INFO2}/${id}/attributes`);
   const values = new Map((cur.attributes ?? []).map((a) => [String(a.name), a]));
   const usable = meta.filter((m) => !m.deprecated);
   const toggles = usable.filter((m) => m.valueType === "BOOL").map((m) => ({ id: String(m.parent), label: String(m.displayName ?? m.parent), group: String(m.groupDisplayName ?? ""), value: values.get(m.parent)?.values?.[0] ?? null }));
@@ -453,7 +968,7 @@ async function saveAttributes(admin, businessId, input) {
     if (!uri) return null;
     return { name: n, valueType: "URL", uriValues: [{ uri: /^https?:\/\//i.test(uri) ? uri : `https://${uri}` }] };
   }).filter(Boolean);
-  await gbp(loc.token, `${INFO}/${loc.name}/attributes?attributeMask=${encodeURIComponent(names.join(","))}`, {
+  await gbp(loc.token, `${INFO2}/${loc.name}/attributes?attributeMask=${encodeURIComponent(names.join(","))}`, {
     method: "PATCH",
     body: JSON.stringify({ name: `${loc.name}/attributes`, attributes: attrs })
   });
@@ -468,8 +983,8 @@ async function flags(admin, businessId, refresh) {
   const todo = reviews.filter((r) => !(r.id in saved)).slice(0, 60);
   for (let i = 0; i < todo.length; i += 15) {
     const batch = todo.slice(i, i + 15);
-    const out = parseJson(
-      await groq2(
+    const out = parseJson2(
+      await groq3(
         `You check Google reviews of "${b?.name ?? "a business"}" against Google's review content policy, to find reviews the owner can report for removal.
 Reasons Google accepts: ${FLAG_REASONS.join("; ")}.
 A review is NOT reportable just because it is negative, unfair or harsh about the service. Only choose a reason when the text clearly fits it: e.g. naming and insulting individual staff = Bullying or harassment; slurs or attacks on a group = Discrimination or hate speech; not about an experience with this business = Off topic; ads, links or repeated text = Spam; swearing = Profanity; phone numbers, addresses or other private details of a person = Personal information; written by a competitor or ex-employee = Conflict of interest.
@@ -516,94 +1031,14 @@ async function replies(admin, businessId) {
     waiting: open.filter((r) => !r.reply_text).length
   };
 }
-async function placesApi(path, fields, init = {}) {
-  const key = Deno.env.get("GOOGLE_PLACES_API_KEY");
-  if (!key) throw new Error("GOOGLE_PLACES_API_KEY is not set in Supabase secrets");
-  const res = await fetch(`https://places.googleapis.com/v1/${path}`, { ...init, headers: { "Content-Type": "application/json", "X-Goog-Api-Key": key, "X-Goog-FieldMask": fields } });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body?.error?.message ?? `Google Places HTTP ${res.status}`);
-  return body;
-}
-async function keywordIdeas(admin, businessId) {
-  const { data: b } = await admin.from("businesses").select("name, address, place_id").eq("id", businessId).single();
-  if (!b?.place_id) throw new Error("This business has no Google place yet");
-  const p = await placesApi(`places/${b.place_id}?languageCode=en`, "location,primaryTypeDisplayName,types,addressComponents");
-  const lat = p.location?.latitude;
-  const lng = p.location?.longitude;
-  const category = String(p.primaryTypeDisplayName?.text ?? "");
-  const city = String((p.addressComponents ?? []).find((c) => (c.types ?? []).includes("locality"))?.longText ?? "");
-  const impressions = /* @__PURE__ */ new Map();
-  try {
-    const { token, conn } = await accessTokenFor(admin, businessId);
-    if (conn.location_name) {
-      const now = /* @__PURE__ */ new Date();
-      const end = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const start = new Date(end.getFullYear(), end.getMonth() - 2, 1);
-      const q = new URLSearchParams({
-        "monthlyRange.startMonth.year": String(start.getFullYear()),
-        "monthlyRange.startMonth.month": String(start.getMonth() + 1),
-        "monthlyRange.endMonth.year": String(end.getFullYear()),
-        "monthlyRange.endMonth.month": String(end.getMonth() + 1),
-        pageSize: "50"
-      });
-      const r = await gbp(token, `https://businessprofileperformance.googleapis.com/v1/${conn.location_name}/searchkeywords/impressions/monthly?${q}`);
-      for (const k of r.searchKeywordsCounts ?? []) {
-        const kw = String(k.searchKeyword ?? "").trim().toLowerCase();
-        const n = Number(k.insightsValue?.value ?? k.insightsValue?.threshold ?? 0);
-        if (kw) impressions.set(kw, Math.round(n / 3));
-      }
-    }
-  } catch {
-  }
-  const { profile } = await keywordsFor(admin, businessId);
-  const ai = parseJson(
-    await groq2(
-      [
-        `List 16 Google Maps search phrases that people use to find a business like "${b.name}"${category ? ` (${category})` : ""}${city ? ` in ${city}` : ""}.`,
-        profileLines(profile),
-        'Mix broad ones (e.g. "digital marketing agency"), service ones and local ones with the area or "near me". Lowercase, 2 to 5 words, no business names.',
-        "Reply with a JSON array of strings only."
-      ].filter(Boolean).join("\n"),
-      700,
-      0.4
-    )
-  );
-  const ideas = /* @__PURE__ */ new Set();
-  for (const k of [...impressions.keys()].slice(0, 10)) if (!k.includes((b.name ?? "").toLowerCase().split(" ")[0])) ideas.add(k);
-  for (const k of Array.isArray(ai) ? ai : []) {
-    const x = String(k).trim().toLowerCase();
-    if (x && x.length <= 60) ideas.add(x);
-  }
-  const list = [...ideas].slice(0, 20);
-  const rate = async (keyword) => {
-    if (lat == null || lng == null) return null;
-    try {
-      const r = await placesApi("places:searchText", "places.id,places.userRatingCount", {
-        method: "POST",
-        body: JSON.stringify({ textQuery: keyword, languageCode: "en", regionCode: "IN", pageSize: 10, locationBias: { circle: { center: { latitude: lat, longitude: lng }, radius: 5e3 } } })
-      });
-      const counts = (r.places ?? []).map((x) => Number(x.userRatingCount ?? 0)).sort((a, z) => a - z);
-      if (!counts.length) return { level: "Low", median: 0, rank: null };
-      const median = counts[Math.floor(counts.length / 2)];
-      const rank = (r.places ?? []).findIndex((x) => x.id === b.place_id);
-      return { level: median >= 250 ? "Hard" : median >= 60 ? "Average" : "Low", median, rank: rank === -1 ? null : rank + 1 };
-    } catch {
-      return null;
-    }
-  };
-  const rated = await Promise.all(list.map(async (k) => ({ keyword: k, impressions: impressions.get(k) ?? null, ...await rate(k) ?? { level: "Unknown", median: null, rank: null } })));
-  const order = { Hard: 0, Average: 1, Low: 2, Unknown: 3 };
-  rated.sort((x, y) => (y.impressions ?? -1) - (x.impressions ?? -1) || order[x.level] - order[y.level]);
-  return { city, category, keywords: rated };
-}
 async function categories(admin, businessId) {
   const loc = await location(admin, businessId);
   if (!loc) return { connected: false };
-  const l = await gbp(loc.token, `${INFO}/${loc.name}?readMask=title,categories,storefrontAddress,profile`);
+  const l = await gbp(loc.token, `${INFO2}/${loc.name}?readMask=title,categories,storefrontAddress,profile`);
   const cur = [l.categories?.primaryCategory, ...l.categories?.additionalCategories ?? []].filter(Boolean).map((c) => ({ name: String(c.name), displayName: String(c.displayName ?? c.name) }));
   const { keywords, profile } = await keywordsFor(admin, businessId);
-  const out = parseJson(
-    await groq2(
+  const out = parseJson2(
+    await groq3(
       [
         `Business: "${l.title}". Current Google categories: ${cur.map((c) => c.displayName).join(", ") || "none"}.`,
         l.profile?.description ? `About: ${String(l.profile.description).slice(0, 600)}` : "",
@@ -621,7 +1056,7 @@ async function categories(admin, businessId) {
   const found = [];
   for (const n of names) {
     try {
-      const r = await gbp(loc.token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=5&filter=${encodeURIComponent(`displayname=${n}`)}`);
+      const r = await gbp(loc.token, `${INFO2}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=5&filter=${encodeURIComponent(`displayname=${n}`)}`);
       const hit = (r.categories ?? []).find((c) => String(c.displayName).toLowerCase() === n.toLowerCase()) ?? (r.categories ?? [])[0];
       if (hit && !found.some((f) => f.name === hit.name)) found.push({ name: String(hit.name), displayName: String(hit.displayName) });
     } catch {
@@ -633,10 +1068,10 @@ async function categories(admin, businessId) {
 async function saveCategories(admin, businessId, list) {
   const loc = await location(admin, businessId);
   if (!loc) throw new Error("Connect Google first");
-  const clean = list.filter((c) => /^(categories\/)?gcid:/.test(String(c.name))).slice(0, 10);
-  if (!clean.length) throw new Error("Choose at least one category");
-  const [primary, ...rest] = clean;
-  await gbp(loc.token, `${INFO}/${loc.name}?updateMask=categories`, {
+  const clean2 = list.filter((c) => /^(categories\/)?gcid:/.test(String(c.name))).slice(0, 10);
+  if (!clean2.length) throw new Error("Choose at least one category");
+  const [primary, ...rest] = clean2;
+  await gbp(loc.token, `${INFO2}/${loc.name}?updateMask=categories`, {
     method: "PATCH",
     body: JSON.stringify({ categories: { primaryCategory: { name: primary.name }, additionalCategories: rest.map((c) => ({ name: c.name })) } })
   });
@@ -665,7 +1100,7 @@ Deno.serve(async (req) => {
         if (text.length > 750) return json({ error: "Google allows 750 characters at most" }, 400);
         const loc = await location(admin, businessId);
         if (!loc) return json({ error: "Connect Google first" }, 400);
-        await gbp(loc.token, `${INFO}/${loc.name}?updateMask=profile.description`, { method: "PATCH", body: JSON.stringify({ profile: { description: text } }) });
+        await gbp(loc.token, `${INFO2}/${loc.name}?updateMask=profile.description`, { method: "PATCH", body: JSON.stringify({ profile: { description: text } }) });
         const { keywords } = await keywordsFor(admin, businessId);
         await saveOptimize(admin, businessId, { descriptionOk: keywords.slice(0, 3).some((k) => usesKeyword(text, k)) || !keywords.length });
         return json({ ok: true });
@@ -675,7 +1110,11 @@ Deno.serve(async (req) => {
       case "save_attributes":
         return json(await saveAttributes(admin, businessId, input.values ?? {}));
       case "keyword_ideas":
-        return json(await keywordIdeas(admin, businessId));
+        return json(await keywordIdeas(admin, businessId, input.city ? String(input.city) : void 0, !!input.refresh));
+      case "keyword_more":
+        return json(await keywordMore(admin, businessId, input.city ? String(input.city) : void 0));
+      case "keyword_city":
+        return json(await keywordCity(admin, businessId, String(input.city ?? "")));
       case "categories":
         return json(await categories(admin, businessId));
       case "save_categories":

@@ -1,6 +1,7 @@
 // src/pages/SetupWizard.tsx
 // Onboarding for a newly added business (/setup): one step at a time, with the business header and a progress bar.
-//  Configurations: 1 Logo → 2 Target keywords (3–8; at most 3 Hard and 5 Average/Low) → 3 Important cities → 4 Audit area (circle)
+//  Configurations: 1 Logo → 2 Target keywords (3–8; at most 3 Hard and 5 Easy/Average; 8 recommended from city volume,
+//    local difficulty and current rank — optimize keyword_ideas / keyword_more / keyword_city) → 3 Important cities → 4 Audit area (circle)
 //  Optimize Profile: 5 Description with the chosen keywords → 6 Business categories → 7 Social profiles
 //  Done: business added.
 // Keywords, cities and area go to businesses.profile_settings (same as the Business page); the logo to post and video
@@ -22,13 +23,26 @@ interface CatsData {
   current?: { name: string; displayName: string }[]
   recommended?: { name: string; displayName: string }[]
 }
-type Level = 'Hard' | 'Average' | 'Low' | 'Unknown'
+type Level = 'Hard' | 'Average' | 'Easy' | 'Unknown'
 interface Idea {
   keyword: string
-  impressions: number | null
+  volume: number | null
   level: Level
-  median: number | null
   rank: number | null
+  impressions: number | null
+  why: string
+  recommended: boolean
+}
+interface KwView {
+  city: string
+  cityLabel: string
+  cityOptions: string[]
+  keywords: Idea[]
+  brand: { keyword: string; impressions: number }
+  more: boolean
+  volumeError: string
+  checked: number
+  total: number
 }
 const STEPS = ['logo', 'keywords', 'cities', 'area', 'description', 'categories', 'social', 'done'] as const
 type Step = (typeof STEPS)[number]
@@ -38,7 +52,8 @@ const MAX_KW = 8
 const MAX_HARD = 3
 const MAX_EASY = 5
 const MAX_CITIES = 3
-const levelTone: Record<Level, string> = { Hard: 'text-red-700', Average: 'text-amber-700', Low: 'text-emerald-700', Unknown: 'text-muted' }
+const levelTone: Record<Level, string> = { Hard: 'text-red-700', Average: 'text-amber-700', Easy: 'text-emerald-700', Unknown: 'text-muted' }
+const about = (n: number) => `about ${n.toLocaleString('en-IN')}`
 
 function Ring({ value }: { value: number | null }) {
   const v = Math.max(0, Math.min(100, value ?? 0))
@@ -67,6 +82,9 @@ export default function SetupWizard() {
   const [logo, setLogo] = useState('')
   const [ideas, setIdeas] = useState<Idea[] | null>(null)
   const [ideasError, setIdeasError] = useState('')
+  const [kw, setKw] = useState<Omit<KwView, 'keywords'> | null>(null)
+  const [kwBusy, setKwBusy] = useState<'' | 'more' | 'city'>('')
+  const [newCity, setNewCity] = useState('')
   const [picked, setPicked] = useState<string[]>([])
   const [ownKw, setOwnKw] = useState('')
   const [cities, setCities] = useState<string[]>([])
@@ -126,8 +144,12 @@ export default function SetupWizard() {
     if (!bid) return
     setStepError('')
     if (step === 'keywords' && !ideas)
-      call<{ keywords: Idea[] }>('keyword_ideas')
-        .then((r) => setIdeas(r.keywords))
+      call<KwView>('keyword_ideas')
+        .then((r) => {
+          showKw(r)
+          // Nothing chosen yet → start with the recommended 8
+          setPicked((p) => (p.length ? p : r.keywords.filter((k) => k.recommended).map((k) => k.keyword).slice(0, MAX_KW)))
+        })
         .catch((e) => {
           setIdeas([])
           setIdeasError(e instanceof Error ? e.message : 'Could not load ideas')
@@ -170,6 +192,24 @@ export default function SetupWizard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, bid, !!settings])
 
+  // Keyword research view (own added keywords stay in the list)
+  const showKw = (r: KwView) => {
+    const { keywords, ...rest } = r
+    setKw(rest)
+    setIdeasError(r.volumeError || '')
+    setIdeas((cur) => [...keywords, ...(cur ?? []).filter((i) => i.level === 'Unknown' && !i.volume && !keywords.some((k) => k.keyword === i.keyword) && picked.includes(i.keyword))])
+  }
+  const kwAction = async (action: string, extra: Any, mode: 'more' | 'city') => {
+    setKwBusy(mode)
+    try {
+      showKw(await call<KwView>(action, extra))
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not load keywords', 'error')
+    } finally {
+      setKwBusy('')
+    }
+  }
+
   // Keyword rules
   const levelOf = (k: string): Level => ideas?.find((i) => i.keyword === k)?.level ?? 'Unknown'
   const hard = picked.filter((k) => levelOf(k) === 'Hard').length
@@ -181,13 +221,13 @@ export default function SetupWizard() {
   }
   const togglePick = (k: string) => {
     if (picked.includes(k)) return setPicked(picked.filter((x) => x !== k))
-    if (!canPick(k)) return toast(picked.length >= MAX_KW ? `Up to ${MAX_KW} keywords` : levelOf(k) === 'Hard' ? `Up to ${MAX_HARD} Hard keywords` : `Up to ${MAX_EASY} Average or Low keywords`, 'error')
+    if (!canPick(k)) return toast(picked.length >= MAX_KW ? `Up to ${MAX_KW} keywords` : levelOf(k) === 'Hard' ? `Up to ${MAX_HARD} Hard keywords` : `Up to ${MAX_EASY} Easy or Average keywords`, 'error')
     setPicked([...picked, k])
   }
   const addOwn = () => {
     const k = ownKw.trim().toLowerCase()
     if (!k) return
-    if (!ideas?.some((i) => i.keyword === k)) setIdeas([{ keyword: k, impressions: null, level: 'Unknown', median: null, rank: null }, ...(ideas ?? [])])
+    if (!ideas?.some((i) => i.keyword === k)) setIdeas([{ keyword: k, volume: null, level: 'Unknown', rank: null, impressions: null, why: 'Added by you', recommended: false }, ...(ideas ?? [])])
     setOwnKw('')
     if (!picked.includes(k)) {
       if (picked.length >= MAX_KW || easy >= MAX_EASY) toast('Added to the list — remove one to select it', 'error')
@@ -352,25 +392,70 @@ export default function SetupWizard() {
         {step === 'keywords' && (
           <>
             <p className="text-lg font-semibold text-ink">Target keywords</p>
-            <p className="mt-1 text-sm text-muted">Pick 3 to 8 keywords to rank for: at most {MAX_HARD} Hard and {MAX_EASY} Average or Low. Users who target 3–8 keywords rank faster.</p>
-            <p className="mt-4 font-semibold text-ink">
-              Pick from these or add your own ({picked.length} selected · {hard}/{MAX_HARD} Hard · {easy}/{MAX_EASY} Average or Low)
+            <p className="mt-1 text-sm text-muted">
+              Pick 3 to 8 keywords to rank for: at most {MAX_HARD} Hard and {MAX_EASY} Easy or Average. The 8 recommended ones are ticked — main category, services and quick wins.
             </p>
+            <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
+              <p className="font-semibold text-ink">
+                {picked.length} selected · {hard}/{MAX_HARD} Hard · {easy}/{MAX_EASY} Easy or Average
+              </p>
+              {kw && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="text-sm text-muted" htmlFor="kw-city">
+                    Searches in
+                  </label>
+                  <select
+                    id="kw-city"
+                    value={kw.city}
+                    disabled={!!kwBusy}
+                    onChange={(e) => kwAction('keyword_ideas', { city: e.target.value }, 'city')}
+                    className="h-9 rounded-lg border border-line bg-white px-2 text-sm"
+                  >
+                    {kw.cityOptions.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <Input value={newCity} onChange={(e) => setNewCity(e.target.value)} placeholder="Another city" className="h-9 w-36" />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!newCity.trim() || !!kwBusy}
+                    onClick={() => {
+                      const c = newCity.trim()
+                      setNewCity('')
+                      void kwAction('keyword_city', { city: c }, 'city')
+                    }}
+                  >
+                    Add city
+                  </Button>
+                  {kwBusy === 'city' && <Loader2 className="size-4 animate-spin text-brand-700" />}
+                </div>
+              )}
+            </div>
             {!ideas ? (
               <p className="flex items-center gap-2 py-8 text-sm text-muted">
-                <Loader2 className="size-4 animate-spin text-brand-700" /> Finding keywords and checking how hard each one is on Google Maps…
+                <Loader2 className="size-4 animate-spin text-brand-700" /> Finding keywords, checking searches in your city and how hard each one is on Google Maps… (about a minute the first time)
               </p>
             ) : (
-              <div className="mt-3 max-h-[28rem] overflow-y-auto rounded-xl border border-line">
-                <table className="w-full text-sm">
+              <div className="mt-3 max-h-[30rem] overflow-auto rounded-xl border border-line">
+                <table className="w-full min-w-[760px] text-sm">
                   <thead className="sticky top-0 bg-[#f1f1f5] text-left text-[#5b5b6e]">
                     <tr>
                       <th className="px-4 py-2.5 font-medium">Keyword</th>
-                      <th className="px-4 py-2.5 font-medium" title="From the reviews of the top 10 businesses Google Maps shows for it near you">
-                        Ranking Difficulty
+                      <th className="px-4 py-2.5 font-medium" title="Google searches a month across the whole city (DataForSEO). Neighbourhood figures aren't available.">
+                        Searches/month in {kw?.cityLabel ?? 'your city'}
                       </th>
-                      <th className="px-4 py-2.5 font-medium" title="Monthly times this profile was shown for the search (Google, last 3 months)">
-                        Your monthly impressions
+                      <th className="px-4 py-2.5 font-medium" title="From the top 3 Google Maps results near you: their reviews and category, and how many similar businesses are within 3 km">
+                        Difficulty
+                      </th>
+                      <th className="px-4 py-2.5 font-medium" title="Your Google Maps position for it now (latest audit, else a Maps search from your location)">
+                        Your rank now
+                      </th>
+                      <th className="px-4 py-2.5 font-medium">Why suggested</th>
+                      <th className="px-4 py-2.5 font-medium" title="Monthly times your profile was shown for this exact search (Google, last 3 months). Not search volume.">
+                        Searches that showed your profile
                       </th>
                     </tr>
                   </thead>
@@ -384,15 +469,32 @@ export default function SetupWizard() {
                             <label className="flex cursor-pointer items-center gap-2.5 font-medium text-ink">
                               <input type="checkbox" checked={on} onChange={() => togglePick(i.keyword)} className="size-4 accent-brand-700" />
                               {i.keyword}
+                              {i.recommended && <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">Recommended</span>}
                             </label>
                           </td>
-                          <td className={cn('px-4 py-2.5 font-medium', levelTone[i.level])}>{i.level}</td>
+                          <td className="px-4 py-2.5 text-ink/80">{i.volume ? about(i.volume) : '—'}</td>
+                          <td className={cn('px-4 py-2.5 font-medium', levelTone[i.level])}>{i.level === 'Unknown' ? '—' : i.level}</td>
+                          <td className="px-4 py-2.5 text-ink/80">{i.rank != null ? `#${i.rank}` : i.level === 'Unknown' ? '—' : '20+'}</td>
+                          <td className="px-4 py-2.5 text-muted">{i.why}</td>
                           <td className="px-4 py-2.5 text-ink/80">{i.impressions != null ? i.impressions.toLocaleString('en-IN') : '—'}</td>
                         </tr>
                       )
                     })}
                   </tbody>
                 </table>
+              </div>
+            )}
+            {kw && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                <p>
+                  Search numbers are for the whole of {kw.cityLabel}: Google decides location from where people are, so there's no neighbourhood volume — any area figure is an estimate.
+                  {kw.brand.impressions > 0 && ` Searches for your own name ("${kw.brand.keyword}") showed your profile about ${kw.brand.impressions.toLocaleString('en-IN')} times a month — you'll rank for those anyway.`}
+                </p>
+                {kw.more && (
+                  <Button size="sm" variant="outline" icon={kwBusy === 'more' ? Loader2 : Plus} disabled={!!kwBusy} onClick={() => kwAction('keyword_more', { city: kw.city }, 'more')}>
+                    {kwBusy === 'more' ? 'Checking 10 more…' : 'Show 10 more keywords'}
+                  </Button>
+                )}
               </div>
             )}
             {ideasError && <p className="mt-2 text-sm text-amber-700">{ideasError}</p>}
