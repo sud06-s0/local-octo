@@ -1,13 +1,17 @@
 // src/components/GoogleConnectFlow.tsx
 // Mounted once in the app layout. Handles the ?google=… return from Google sign-in on any page,
 // and owns the "Choose your Google business" picker (open it with openGooglePicker()).
+// After a business is linked to Google, it opens the onboarding steps (/setup) if that business
+// has no keywords saved yet (a business already set up just stays where it is).
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { MapPin } from 'lucide-react'
+import { useNavigate } from 'react-router'
 import { Button } from './ui/primitives'
 import { Modal } from './ui/Modal'
 import { useStore } from '../store/AppStore'
 import { useToast } from './ui/Toast'
+import { db } from '../lib/supabase'
 import { cn } from '../lib/utils'
 import type { GbpLocation } from '../types'
 
@@ -19,8 +23,12 @@ export function openGooglePicker() {
 }
 
 export function GoogleConnectFlow() {
-  const { googleLocations, selectGoogleLocation, syncGoogleReviews, refreshGoogle } = useStore()
+  const { googleLocations, selectGoogleLocation, syncGoogleReviews, refreshGoogle, activeBusinessId } = useStore()
   const toast = useToast()
+  const navigate = useNavigate()
+  // Ref so the one-time "back from Google" effect sees the current business, not the one at first render
+  const bidRef = useRef(activeBusinessId)
+  bidRef.current = activeBusinessId
   const [open, setOpen] = useState(false)
   const [locations, setLocations] = useState<GbpLocation[] | null>(null)
   const [chosen, setChosen] = useState('')
@@ -34,6 +42,15 @@ export function GoogleConnectFlow() {
       toast(e instanceof Error ? e.message : 'Google sync failed', 'error')
     }
   }, [syncGoogleReviews, toast])
+
+  // New business from Google → straight into the onboarding steps
+  const startSetup = useCallback(async () => {
+    const bid = bidRef.current
+    if (!bid) return
+    const { data } = await db().from('businesses').select('profile_settings').eq('id', bid).maybeSingle()
+    const kws = (data?.profile_settings as { keywords?: string[] } | null)?.keywords
+    if (!kws?.length && window.location.pathname !== '/setup') navigate('/setup')
+  }, [navigate])
 
   const openPicker = useCallback(async () => {
     setOpen(true)
@@ -65,6 +82,7 @@ export function GoogleConnectFlow() {
       await refreshGoogle()
       if (status === 'connected') {
         toast('Google Business Profile connected')
+        void startSetup()
         await sync()
       } else if (status === 'choose') {
         void openPicker()
@@ -93,6 +111,7 @@ export function GoogleConnectFlow() {
                 await selectGoogleLocation(loc)
                 setOpen(false)
                 toast(`Linked to ${loc.title}`)
+                void startSetup()
                 await sync()
               } catch (e) {
                 toast(e instanceof Error ? e.message : 'Could not link this business', 'error')
