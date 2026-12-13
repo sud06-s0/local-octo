@@ -53,7 +53,6 @@ const MAX_HARD = 3
 const MAX_EASY = 5
 const MAX_CITIES = 3
 const levelTone: Record<Level, string> = { Hard: 'text-red-700', Average: 'text-amber-700', Easy: 'text-emerald-700', Unknown: 'text-muted' }
-const about = (n: number) => `about ${n.toLocaleString('en-IN')}`
 
 function Ring({ value }: { value: number | null }) {
   const v = Math.max(0, Math.min(100, value ?? 0))
@@ -472,7 +471,7 @@ export default function SetupWizard() {
                               {i.recommended && <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">Recommended</span>}
                             </label>
                           </td>
-                          <td className="px-4 py-2.5 text-ink/80">{i.volume ? about(i.volume) : '—'}</td>
+                          <td className="px-4 py-2.5 text-ink/80">{i.volume ? i.volume.toLocaleString('en-IN') : '—'}</td>
                           <td className={cn('px-4 py-2.5 font-medium', levelTone[i.level])}>{i.level === 'Unknown' ? '—' : i.level}</td>
                           <td className="px-4 py-2.5 text-ink/80">{i.rank != null ? `#${i.rank}` : i.level === 'Unknown' ? '—' : '20+'}</td>
                           <td className="px-4 py-2.5 text-muted">{i.why}</td>
