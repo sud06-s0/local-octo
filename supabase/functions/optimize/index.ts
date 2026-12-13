@@ -8,7 +8,8 @@
 //  - flags { refresh? }              → 1–3★ reviews that may break Google's review rules, with the reason (AI, saved per review)
 //  - replies                         → unanswered reviews with an AI reply (saved as draft) that uses the business's keywords
 //  - ignore_reply { reviewId } / ignore_all { reviewIds }
-//  Onboarding: keyword_ideas { city?, refresh? } (first 25: city volume, difficulty, rank, why; saved), keyword_more { city? } (10 more),
+//  Onboarding: keyword_candidates { refresh? } (found keywords to review, no DataForSEO), keyword_submit { keywords } (chosen list;
+//    first 25: city volume, difficulty, rank, why; saved), keyword_ideas { city? } (the checked list), keyword_more { city? } (10 more),
 //    keyword_city { city } (volume for another city) — see _shared/keywordResearch.ts; categories (current + recommended), save_categories { categories }
 // Google calls use the business's Google connection (business.manage). Replies are approved with google-business → reply.
 
@@ -17,7 +18,7 @@ import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
 import { draftReply } from '../_shared/replyAi.ts'
-import { keywordCity, keywordIdeas, keywordMore } from '../_shared/keywordResearch.ts'
+import { keywordCandidates, keywordCity, keywordIdeas, keywordMore, keywordSubmit } from '../_shared/keywordResearch.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -498,7 +499,11 @@ Deno.serve(async (req) => {
       case 'save_attributes':
         return json(await saveAttributes(admin, businessId, input.values ?? {}))
       case 'keyword_ideas':
-        return json(await keywordIdeas(admin, businessId, input.city ? String(input.city) : undefined, !!input.refresh))
+        return json(await keywordIdeas(admin, businessId, input.city ? String(input.city) : undefined))
+      case 'keyword_candidates':
+        return json(await keywordCandidates(admin, businessId, !!input.refresh))
+      case 'keyword_submit':
+        return json(await keywordSubmit(admin, businessId, Array.isArray(input.keywords) ? input.keywords.map(String) : []))
       case 'keyword_more':
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : undefined))
       case 'keyword_city':

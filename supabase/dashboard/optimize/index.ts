@@ -478,7 +478,7 @@ async function buildCandidates(bz, notes) {
     if (v === "drop") continue;
     final.push(v === "primary" ? { ...c, relevance: "primary", why: c.kind === "search" ? "People already find you with it" : "Matches your main category" } : c);
   }
-  const order = { category: 0, service: 1, search: 2, competitor: 3, website: 4 };
+  const order = { custom: 0, category: 0, service: 1, search: 2, competitor: 3, website: 4 };
   final.sort(
     (a, z) => Number(z.relevance === "primary") - Number(a.relevance === "primary") || order[a.kind] - order[z.kind] || (z.impressions ?? -1) - (a.impressions ?? -1) || a.keyword.split(" ").length - z.keyword.split(" ").length
   );
@@ -677,29 +677,64 @@ async function check(admin, businessId, s, city, from, to, bz) {
   const needLocal = batch.filter((k) => !s.local[k] && (!vol || (vol.values[k] ?? 0) > 0));
   if (needLocal.length) Object.assign(s.local, await localDifficulty(admin, businessId, bz ?? await basics(admin, businessId), needLocal));
 }
-async function keywordIdeas(admin, businessId, city, refresh = false) {
-  let s = refresh ? null : await loadState(admin, businessId);
-  if (!s) {
-    const bz = await basics(admin, businessId);
-    const profile = await loadProfile(admin, businessId);
-    const { candidates, brand } = await buildCandidates(bz, profile.notes);
-    s = {
-      v: 1,
-      at: (/* @__PURE__ */ new Date()).toISOString(),
-      city: bz.city || bz.state || "India",
-      state: bz.state,
-      area: bz.area,
-      cityOptions: [...new Set([bz.city, ...profile.cities, "India"].filter(Boolean))],
-      primary: bz.categories[0] ?? "",
-      brand,
-      candidates,
-      sent: Math.min(FIRST_BATCH, candidates.length),
-      volumes: {},
-      local: {}
-    };
-    await check(admin, businessId, s, s.city, 0, s.sent, bz);
-    await saveState(admin, businessId, s);
+async function ensureState(admin, businessId, refresh = false) {
+  const saved = refresh ? null : await loadState(admin, businessId);
+  if (saved) return saved;
+  const bz = await basics(admin, businessId);
+  const profile = await loadProfile(admin, businessId);
+  const { candidates, brand } = await buildCandidates(bz, profile.notes);
+  const s = {
+    v: 1,
+    at: (/* @__PURE__ */ new Date()).toISOString(),
+    city: bz.city || bz.state || "India",
+    state: bz.state,
+    area: bz.area,
+    cityOptions: [...new Set([bz.city, ...profile.cities, "India"].filter(Boolean))],
+    primary: bz.categories[0] ?? "",
+    brand,
+    pool: candidates,
+    approved: false,
+    candidates: [],
+    sent: 0,
+    volumes: {},
+    local: {}
+  };
+  await saveState(admin, businessId, s);
+  return s;
+}
+async function keywordCandidates(admin, businessId, refresh = false) {
+  const s = await ensureState(admin, businessId, refresh);
+  const approved = s.approved !== false;
+  const pool = s.pool ?? s.candidates;
+  const chosen = new Set(s.candidates.map((c) => c.keyword));
+  const all = [...s.candidates.filter((c) => c.kind === "custom" && !pool.some((p) => p.keyword === c.keyword)), ...pool];
+  return {
+    approved,
+    city: s.city,
+    candidates: all.map((c) => ({ keyword: c.keyword, kind: c.kind, relevance: c.relevance, why: c.why, impressions: c.impressions, selected: approved ? chosen.has(c.keyword) : true }))
+  };
+}
+async function keywordSubmit(admin, businessId, keywords) {
+  const s = await ensureState(admin, businessId);
+  const known = new Map([...s.pool ?? [], ...s.candidates].map((c) => [c.keyword, c]));
+  const list = [];
+  for (const raw of keywords ?? []) {
+    const k = clean(String(raw ?? "")).slice(0, 80);
+    if (!k || list.some((c) => c.keyword === k)) continue;
+    list.push(known.get(k) ?? { keyword: k, relevance: "secondary", kind: "custom", why: "Added by you", impressions: null });
+    if (list.length >= MAX_CANDIDATES) break;
   }
+  if (!list.length) throw new Error("Choose at least one keyword");
+  s.candidates = list;
+  s.approved = true;
+  s.sent = Math.min(FIRST_BATCH, list.length);
+  await check(admin, businessId, s, s.city, 0, s.sent);
+  await saveState(admin, businessId, s);
+  return view(s, s.city, await reviewCount(admin, businessId));
+}
+async function keywordIdeas(admin, businessId, city) {
+  const s = await loadState(admin, businessId);
+  if (!s || s.approved === false) throw new Error("Choose the keywords to check first");
   const c = city && s.cityOptions.includes(city) ? city : s.city;
   if (c !== s.city && !s.volumes[c]) {
     await check(admin, businessId, s, c, 0, s.sent);
@@ -709,7 +744,7 @@ async function keywordIdeas(admin, businessId, city, refresh = false) {
 }
 async function keywordMore(admin, businessId, city) {
   const s = await loadState(admin, businessId);
-  if (!s) return keywordIdeas(admin, businessId, city);
+  if (!s || s.approved === false) throw new Error("Choose the keywords to check first");
   const c = city && s.cityOptions.includes(city) ? city : s.city;
   const from = s.sent;
   s.sent = Math.min(s.candidates.length, s.sent + MORE_BATCH);
@@ -721,7 +756,8 @@ async function keywordMore(admin, businessId, city) {
 async function keywordCity(admin, businessId, city) {
   const s = await loadState(admin, businessId);
   const name = String(city ?? "").trim().slice(0, 60);
-  if (!s || !name) return keywordIdeas(admin, businessId);
+  if (!s || s.approved === false) throw new Error("Choose the keywords to check first");
+  if (!name) return keywordIdeas(admin, businessId);
   if (!s.cityOptions.includes(name)) s.cityOptions.push(name);
   await check(admin, businessId, s, name, 0, s.sent);
   await saveState(admin, businessId, s);
@@ -1126,7 +1162,11 @@ Deno.serve(async (req) => {
       case "save_attributes":
         return json(await saveAttributes(admin, businessId, input.values ?? {}));
       case "keyword_ideas":
-        return json(await keywordIdeas(admin, businessId, input.city ? String(input.city) : void 0, !!input.refresh));
+        return json(await keywordIdeas(admin, businessId, input.city ? String(input.city) : void 0));
+      case "keyword_candidates":
+        return json(await keywordCandidates(admin, businessId, !!input.refresh));
+      case "keyword_submit":
+        return json(await keywordSubmit(admin, businessId, Array.isArray(input.keywords) ? input.keywords.map(String) : []));
       case "keyword_more":
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : void 0));
       case "keyword_city":

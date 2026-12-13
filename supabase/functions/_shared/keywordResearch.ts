@@ -6,6 +6,8 @@
 //  2. Filter: own name (tracked separately as brand searches), competitor names, domain-like / emoji / random-letter
 //     strings, job and research searches, and anything the business doesn't offer (AI check against its categories
 //     and services). Terms with no search volume are hidden once DataForSEO answers.
+//  Review: the found keywords are shown grouped (main category, services, …) to tick / untick and add custom ones
+//     (keyword_candidates); nothing goes to DataForSEO until the list is submitted (keyword_submit).
 //  3. City volume: DataForSEO Google Ads search volume for the city — 25 keywords first, then 10 more per request.
 //     Results are saved per business and city, so opening onboarding again doesn't pay again.
 //  4. Local difficulty from Google Maps near the business: top 3 results' reviews / rating / category, matching
@@ -23,7 +25,7 @@ import { loadProfile } from './profile.ts'
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 export type Level = 'Easy' | 'Average' | 'Hard' | 'Unknown'
 type Relevance = 'primary' | 'secondary'
-type Kind = 'category' | 'service' | 'search' | 'website' | 'competitor'
+type Kind = 'category' | 'service' | 'search' | 'website' | 'competitor' | 'custom'
 
 const FIRST_BATCH = 25
 const MORE_BATCH = 10
@@ -79,8 +81,10 @@ export interface KwState {
   cityOptions: string[]
   primary: string
   brand: { keyword: string; impressions: number }
-  candidates: Candidate[]
-  sent: number // how many candidates have been sent for volume
+  pool?: Candidate[] // every keyword found (shown for review before anything goes to DataForSEO)
+  approved?: boolean // false until the chosen list is submitted (older saved lists have no flag = approved)
+  candidates: Candidate[] // the chosen list, in order
+  sent: number // how many of the chosen list have been sent for volume
   volumes: Record<string, { label: string; values: Record<string, number | null> }> // per city
   local: Record<string, Local>
   volumeError?: string
@@ -395,7 +399,7 @@ async function buildCandidates(bz: Basics, notes: string) {
   }
 
   // Order for the volume batches: main category, services, real searches, then the rest
-  const order: Record<Kind, number> = { category: 0, service: 1, search: 2, competitor: 3, website: 4 }
+  const order: Record<Kind, number> = { custom: 0, category: 0, service: 1, search: 2, competitor: 3, website: 4 }
   final.sort(
     (a, z) =>
       Number(z.relevance === 'primary') - Number(a.relevance === 'primary') ||
@@ -647,30 +651,72 @@ async function check(admin: SupabaseClient, businessId: string, s: KwState, city
   if (needLocal.length) Object.assign(s.local, await localDifficulty(admin, businessId, bz ?? (await basics(admin, businessId)), needLocal))
 }
 
-/** First open: builds candidates and checks the first 25 (saved; later opens are free). refresh rebuilds. */
-export async function keywordIdeas(admin: SupabaseClient, businessId: string, city?: string, refresh = false) {
-  let s = refresh ? null : await loadState(admin, businessId)
-  if (!s) {
-    const bz = await basics(admin, businessId)
-    const profile = await loadProfile(admin, businessId)
-    const { candidates, brand } = await buildCandidates(bz, profile.notes)
-    s = {
-      v: 1,
-      at: new Date().toISOString(),
-      city: bz.city || bz.state || 'India',
-      state: bz.state,
-      area: bz.area,
-      cityOptions: [...new Set([bz.city, ...profile.cities, 'India'].filter(Boolean))],
-      primary: bz.categories[0] ?? '',
-      brand,
-      candidates,
-      sent: Math.min(FIRST_BATCH, candidates.length),
-      volumes: {},
-      local: {},
-    }
-    await check(admin, businessId, s, s.city, 0, s.sent, bz)
-    await saveState(admin, businessId, s)
+/** Saved state, or the found keywords built fresh (no DataForSEO yet). refresh rebuilds. */
+async function ensureState(admin: SupabaseClient, businessId: string, refresh = false): Promise<KwState> {
+  const saved = refresh ? null : await loadState(admin, businessId)
+  if (saved) return saved
+  const bz = await basics(admin, businessId)
+  const profile = await loadProfile(admin, businessId)
+  const { candidates, brand } = await buildCandidates(bz, profile.notes)
+  const s: KwState = {
+    v: 1,
+    at: new Date().toISOString(),
+    city: bz.city || bz.state || 'India',
+    state: bz.state,
+    area: bz.area,
+    cityOptions: [...new Set([bz.city, ...profile.cities, 'India'].filter(Boolean))],
+    primary: bz.categories[0] ?? '',
+    brand,
+    pool: candidates,
+    approved: false,
+    candidates: [],
+    sent: 0,
+    volumes: {},
+    local: {},
   }
+  await saveState(admin, businessId, s)
+  return s
+}
+
+/** The found keywords for review, grouped by where they came from. Nothing is sent to DataForSEO here. */
+export async function keywordCandidates(admin: SupabaseClient, businessId: string, refresh = false) {
+  const s = await ensureState(admin, businessId, refresh)
+  const approved = s.approved !== false
+  const pool = s.pool ?? s.candidates
+  const chosen = new Set(s.candidates.map((c) => c.keyword))
+  const all = [...s.candidates.filter((c) => c.kind === 'custom' && !pool.some((p) => p.keyword === c.keyword)), ...pool]
+  return {
+    approved,
+    city: s.city,
+    candidates: all.map((c) => ({ keyword: c.keyword, kind: c.kind, relevance: c.relevance, why: c.why, impressions: c.impressions, selected: approved ? chosen.has(c.keyword) : true })),
+  }
+}
+
+/** The chosen list (ticked + custom, in order): saved, then the first 25 are checked (volume + difficulty). */
+export async function keywordSubmit(admin: SupabaseClient, businessId: string, keywords: string[]) {
+  const s = await ensureState(admin, businessId)
+  const known = new Map([...(s.pool ?? []), ...s.candidates].map((c) => [c.keyword, c]))
+  const list: Candidate[] = []
+  for (const raw of keywords ?? []) {
+    const k = clean(String(raw ?? '')).slice(0, 80)
+    if (!k || list.some((c) => c.keyword === k)) continue
+    list.push(known.get(k) ?? { keyword: k, relevance: 'secondary', kind: 'custom', why: 'Added by you', impressions: null })
+    if (list.length >= MAX_CANDIDATES) break
+  }
+  if (!list.length) throw new Error('Choose at least one keyword')
+  s.candidates = list
+  s.approved = true
+  s.sent = Math.min(FIRST_BATCH, list.length)
+  // Keywords checked before keep their numbers (only new ones are paid for)
+  await check(admin, businessId, s, s.city, 0, s.sent)
+  await saveState(admin, businessId, s)
+  return view(s, s.city, await reviewCount(admin, businessId))
+}
+
+/** The checked list (after submit) for a city; a city not checked yet gets its volume now. */
+export async function keywordIdeas(admin: SupabaseClient, businessId: string, city?: string) {
+  const s = await loadState(admin, businessId)
+  if (!s || s.approved === false) throw new Error('Choose the keywords to check first')
   const c = city && s.cityOptions.includes(city) ? city : s.city
   if (c !== s.city && !s.volumes[c]) {
     await check(admin, businessId, s, c, 0, s.sent)
@@ -682,7 +728,7 @@ export async function keywordIdeas(admin: SupabaseClient, businessId: string, ci
 /** 10 more keywords (volume + difficulty) for the chosen city. */
 export async function keywordMore(admin: SupabaseClient, businessId: string, city?: string) {
   const s = await loadState(admin, businessId)
-  if (!s) return keywordIdeas(admin, businessId, city)
+  if (!s || s.approved === false) throw new Error('Choose the keywords to check first')
   const c = city && s.cityOptions.includes(city) ? city : s.city
   const from = s.sent
   s.sent = Math.min(s.candidates.length, s.sent + MORE_BATCH)
@@ -697,7 +743,8 @@ export async function keywordMore(admin: SupabaseClient, businessId: string, cit
 export async function keywordCity(admin: SupabaseClient, businessId: string, city: string) {
   const s = await loadState(admin, businessId)
   const name = String(city ?? '').trim().slice(0, 60)
-  if (!s || !name) return keywordIdeas(admin, businessId)
+  if (!s || s.approved === false) throw new Error('Choose the keywords to check first')
+  if (!name) return keywordIdeas(admin, businessId)
   if (!s.cityOptions.includes(name)) s.cityOptions.push(name)
   await check(admin, businessId, s, name, 0, s.sent)
   await saveState(admin, businessId, s)

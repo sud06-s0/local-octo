@@ -1,6 +1,7 @@
 // src/pages/SetupWizard.tsx
 // Onboarding for a newly added business (/setup): one step at a time, with the business header and a progress bar.
-//  Configurations: 1 Logo → 2 Target keywords (3–8; at most 3 Hard and 5 Easy/Average; 8 marked Recommended from city volume,
+//  Configurations: 1 Logo → 2 Target keywords (review the found keywords grouped by source, untick / add custom, then
+//    check volume; the results table has no add-keyword box) (3–8; at most 3 Hard and 5 Easy/Average; 8 marked Recommended from city volume,
 //    local difficulty and current rank — optimize keyword_ideas / keyword_more / keyword_city) → 3 Important cities → 4 Audit area (circle)
 //  Optimize Profile: 5 Description with the chosen keywords → 6 Business categories → 7 Social profiles
 //  Done: business added.
@@ -33,6 +34,25 @@ interface Idea {
   why: string
   recommended: boolean
 }
+type Kind = 'category' | 'service' | 'search' | 'website' | 'competitor' | 'custom'
+interface PoolItem {
+  keyword: string
+  kind: Kind
+  relevance: 'primary' | 'secondary'
+  why: string
+  impressions: number | null
+  selected: boolean
+}
+// Groups on the review list, in this order
+const GROUPS: { id: string; label: string; match: (p: PoolItem) => boolean }[] = [
+  { id: 'custom', label: 'Added by you', match: (p) => p.kind === 'custom' },
+  { id: 'main', label: 'Main category', match: (p) => p.kind === 'category' && p.relevance === 'primary' },
+  { id: 'cats', label: 'Other categories', match: (p) => p.kind === 'category' && p.relevance === 'secondary' },
+  { id: 'services', label: 'Services', match: (p) => p.kind === 'service' },
+  { id: 'search', label: 'Searches that showed your profile', match: (p) => p.kind === 'search' },
+  { id: 'competitor', label: "Competitors' categories", match: (p) => p.kind === 'competitor' },
+  { id: 'website', label: 'From your website', match: (p) => p.kind === 'website' },
+]
 interface KwView {
   city: string
   cityLabel: string
@@ -84,6 +104,11 @@ export default function SetupWizard() {
   const [kw, setKw] = useState<Omit<KwView, 'keywords'> | null>(null)
   const [kwBusy, setKwBusy] = useState<'' | 'more' | 'city'>('')
   const [newCity, setNewCity] = useState('')
+  // Keyword step: 'review' (choose what goes to DataForSEO) → 'results' (volume / difficulty table)
+  const [kwStage, setKwStage] = useState<'review' | 'results' | null>(null)
+  const [pool, setPool] = useState<PoolItem[] | null>(null)
+  const [poolSel, setPoolSel] = useState<string[]>([])
+  const [submitting, setSubmitting] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
   const [ownKw, setOwnKw] = useState('')
   const [cities, setCities] = useState<string[]>([])
@@ -142,12 +167,19 @@ export default function SetupWizard() {
   useEffect(() => {
     if (!bid) return
     setStepError('')
-    if (step === 'keywords' && !ideas)
-      call<KwView>('keyword_ideas')
-        .then(showKw)
+    if (step === 'keywords' && !pool)
+      call<{ approved: boolean; candidates: PoolItem[] }>('keyword_candidates')
+        .then(async (r) => {
+          setPool(r.candidates)
+          setPoolSel(r.candidates.filter((c) => c.selected).map((c) => c.keyword))
+          if (!r.approved) return setKwStage('review')
+          showKw(await call<KwView>('keyword_ideas'))
+          setKwStage('results')
+        })
         .catch((e) => {
-          setIdeas([])
-          setIdeasError(e instanceof Error ? e.message : 'Could not load ideas')
+          setPool((p) => p ?? [])
+          setKwStage((k) => k ?? 'review')
+          setIdeasError(e instanceof Error ? e.message : 'Could not load keywords')
         })
     if (step === 'description' && !desc && googleReady)
       call<{ connected: boolean; current?: string; suggested?: string }>('description', { refresh: true })
@@ -187,12 +219,12 @@ export default function SetupWizard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, bid, !!settings])
 
-  // Keyword research view (own added keywords stay in the list)
+  // Keyword research results
   const showKw = (r: KwView) => {
     const { keywords, ...rest } = r
     setKw(rest)
     setIdeasError(r.volumeError || '')
-    setIdeas((cur) => [...keywords, ...(cur ?? []).filter((i) => i.level === 'Unknown' && !i.volume && !keywords.some((k) => k.keyword === i.keyword) && picked.includes(i.keyword))])
+    setIdeas(keywords)
   }
   const kwAction = async (action: string, extra: Any, mode: 'more' | 'city') => {
     setKwBusy(mode)
@@ -219,14 +251,28 @@ export default function SetupWizard() {
     if (!canPick(k)) return toast(picked.length >= MAX_KW ? `Up to ${MAX_KW} keywords` : levelOf(k) === 'Hard' ? `Up to ${MAX_HARD} Hard keywords` : `Up to ${MAX_EASY} Easy or Average keywords`, 'error')
     setPicked([...picked, k])
   }
-  const addOwn = () => {
-    const k = ownKw.trim().toLowerCase()
+  // Review list: tick / untick, add custom, then send the chosen list for volume
+  const togglePool = (k: string) => setPoolSel((sel) => (sel.includes(k) ? sel.filter((x) => x !== k) : [...sel, k]))
+  const addCustom = () => {
+    const k = ownKw.trim().toLowerCase().replace(/\s+/g, ' ')
     if (!k) return
-    if (!ideas?.some((i) => i.keyword === k)) setIdeas([{ keyword: k, volume: null, level: 'Unknown', rank: null, impressions: null, why: 'Added by you', recommended: false }, ...(ideas ?? [])])
     setOwnKw('')
-    if (!picked.includes(k)) {
-      if (picked.length >= MAX_KW || easy >= MAX_EASY) toast('Added to the list — remove one to select it', 'error')
-      else setPicked([...picked, k])
+    if (!pool?.some((p) => p.keyword === k)) setPool([{ keyword: k, kind: 'custom', relevance: 'secondary', why: 'Added by you', impressions: null, selected: true }, ...(pool ?? [])])
+    if (!poolSel.includes(k)) setPoolSel([...poolSel, k])
+  }
+  const submitKeywords = async () => {
+    const order = [...(pool ?? [])].sort((a, z) => Number(z.kind === 'custom') - Number(a.kind === 'custom'))
+    const keywords = order.filter((p) => poolSel.includes(p.keyword)).map((p) => p.keyword)
+    if (!keywords.length) return toast('Choose at least one keyword', 'error')
+    setSubmitting(true)
+    try {
+      showKw(await call<KwView>('keyword_submit', { keywords }))
+      setPicked((p) => p.filter((k) => keywords.includes(k)))
+      setKwStage('results')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not check keywords', 'error')
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -384,9 +430,97 @@ export default function SetupWizard() {
           </>
         )}
 
-        {step === 'keywords' && (
+        {step === 'keywords' && kwStage !== 'results' && (
           <>
-            <p className="text-lg font-semibold text-ink">Target keywords</p>
+            <p className="text-lg font-semibold text-ink">Choose keywords to check</p>
+            <p className="mt-1 text-sm text-muted">
+              These keywords were found from your categories, services, website, competitors and Google searches. Untick any you don't want, add your own, then check search
+              volume. The first 25 are checked now, and you can check 10 more at a time after that.
+            </p>
+            {!pool ? (
+              <p className="flex items-center gap-2 py-8 text-sm text-muted">
+                <Loader2 className="size-4 animate-spin text-brand-700" /> Finding keywords from your profile, website and competitors…
+              </p>
+            ) : (
+              <>
+                <div className="mt-4 flex gap-2">
+                  <Input value={ownKw} onChange={(e) => setOwnKw(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addCustom()} placeholder="Add your own keyword" className="max-w-sm" />
+                  <Button icon={Plus} variant="outline" onClick={addCustom}>
+                    Add keyword
+                  </Button>
+                </div>
+                <div className="mt-4 max-h-[30rem] space-y-4 overflow-auto pr-1">
+                  {GROUPS.map((g) => {
+                    const items = pool.filter(g.match)
+                    if (!items.length) return null
+                    const allOn = items.every((p) => poolSel.includes(p.keyword))
+                    return (
+                      <div key={g.id}>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-sm font-semibold text-ink">
+                            {g.label} <span className="font-normal text-muted">({items.filter((p) => poolSel.includes(p.keyword)).length}/{items.length})</span>
+                          </p>
+                          <button
+                            type="button"
+                            className="text-xs font-medium text-brand-700 hover:underline"
+                            onClick={() =>
+                              setPoolSel((sel) => (allOn ? sel.filter((k) => !items.some((p) => p.keyword === k)) : [...new Set([...sel, ...items.map((p) => p.keyword)])]))
+                            }
+                          >
+                            {allOn ? 'Untick all' : 'Tick all'}
+                          </button>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {items.map((p) => {
+                            const on = poolSel.includes(p.keyword)
+                            return (
+                              <label
+                                key={p.keyword}
+                                title={p.impressions != null ? `Showed your profile about ${p.impressions} times a month` : undefined}
+                                className={cn(
+                                  'inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm',
+                                  on ? 'border-brand-300 bg-brand-50 text-brand-900' : 'border-line bg-white text-muted line-through',
+                                )}
+                              >
+                                <input type="checkbox" checked={on} onChange={() => togglePool(p.keyword)} className="size-3.5 accent-brand-700" />
+                                {p.keyword}
+                              </label>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+                {ideasError && <p className="mt-2 text-sm text-amber-700">{ideasError}</p>}
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                  <p className="text-sm text-muted">
+                    {poolSel.length} keywords chosen · {Math.min(25, poolSel.length)} will be checked now
+                  </p>
+                  <div className="flex gap-2">
+                    {ideas && (
+                      <Button variant="outline" onClick={() => setKwStage('results')} disabled={submitting}>
+                        Back to results
+                      </Button>
+                    )}
+                    <Button icon={submitting ? Loader2 : undefined} onClick={submitKeywords} disabled={submitting || !poolSel.length}>
+                      {submitting ? 'Checking search volume…' : 'Check search volume'}
+                    </Button>
+                  </div>
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {step === 'keywords' && kwStage === 'results' && (
+          <>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <p className="text-lg font-semibold text-ink">Target keywords</p>
+              <Button size="sm" variant="outline" onClick={() => setKwStage('review')}>
+                Edit keyword list
+              </Button>
+            </div>
             <p className="mt-1 text-sm text-muted">
               Pick 3 to 8 keywords to rank for: at most {MAX_HARD} Hard and {MAX_EASY} Easy or Average. Keywords marked Recommended are the best mix of main category, services and quick wins.
             </p>
@@ -493,13 +627,6 @@ export default function SetupWizard() {
               </div>
             )}
             {ideasError && <p className="mt-2 text-sm text-amber-700">{ideasError}</p>}
-            <p className="mt-5 font-semibold text-ink">Or, add your own keywords:</p>
-            <div className="mt-2 flex gap-2">
-              <Input value={ownKw} onChange={(e) => setOwnKw(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addOwn()} placeholder="Add keyword" className="max-w-sm" />
-              <Button icon={Plus} onClick={addOwn}>
-                Add keyword
-              </Button>
-            </div>
           </>
         )}
 
