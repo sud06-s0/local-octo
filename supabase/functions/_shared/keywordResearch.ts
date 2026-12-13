@@ -563,8 +563,8 @@ function view(s: KwState, city: string, reviews: number) {
   const rows: KwRow[] = []
   for (const c of sent) {
     const volume = vol ? (vol.values[c.keyword] ?? null) : null
-    // No search volume → not a real search (hidden), unless volume isn't available at all
-    if (vol && !volume) continue
+    // No search volume → not a real search (hidden), unless volume isn't available at all; your own keywords always show
+    if (vol && !volume && c.kind !== 'custom') continue
     const l = s.local[c.keyword]
     const level = levelFor(l, volume, reviews)
     const quick = l?.rank != null && l.rank >= R.quickWinFrom && l.rank <= R.quickWinTo
@@ -647,7 +647,8 @@ async function check(admin: SupabaseClient, businessId: string, s: KwState, city
   }
   // Difficulty only for keywords people search (or all of them when volume isn't available)
   const vol = s.volumes[city]
-  const needLocal = batch.filter((k) => !s.local[k] && (!vol || (vol.values[k] ?? 0) > 0))
+  const custom = new Set(s.candidates.filter((c) => c.kind === 'custom').map((c) => c.keyword))
+  const needLocal = batch.filter((k) => !s.local[k] && (!vol || (vol.values[k] ?? 0) > 0 || custom.has(k)))
   if (needLocal.length) Object.assign(s.local, await localDifficulty(admin, businessId, bz ?? (await basics(admin, businessId)), needLocal))
 }
 

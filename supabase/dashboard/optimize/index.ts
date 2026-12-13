@@ -604,7 +604,7 @@ function view(s, city, reviews) {
   const rows = [];
   for (const c of sent) {
     const volume = vol ? vol.values[c.keyword] ?? null : null;
-    if (vol && !volume) continue;
+    if (vol && !volume && c.kind !== "custom") continue;
     const l = s.local[c.keyword];
     const level = levelFor(l, volume, reviews);
     const quick = l?.rank != null && l.rank >= R.quickWinFrom && l.rank <= R.quickWinTo;
@@ -674,7 +674,8 @@ async function check(admin, businessId, s, city, from, to, bz) {
     }
   }
   const vol = s.volumes[city];
-  const needLocal = batch.filter((k) => !s.local[k] && (!vol || (vol.values[k] ?? 0) > 0));
+  const custom = new Set(s.candidates.filter((c) => c.kind === "custom").map((c) => c.keyword));
+  const needLocal = batch.filter((k) => !s.local[k] && (!vol || (vol.values[k] ?? 0) > 0 || custom.has(k)));
   if (needLocal.length) Object.assign(s.local, await localDifficulty(admin, businessId, bz ?? await basics(admin, businessId), needLocal));
 }
 async function ensureState(admin, businessId, refresh = false) {
