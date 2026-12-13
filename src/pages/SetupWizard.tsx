@@ -111,6 +111,8 @@ export default function SetupWizard() {
   const [poolSel, setPoolSel] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [removed, setRemoved] = useState<string[]>([]) // unticked by you: not checked later either
+  const [checkCity, setCheckCity] = useState('') // city chosen on the review step
+  const [checkCities, setCheckCities] = useState<string[]>([])
   const [picked, setPicked] = useState<string[]>([])
   const [ownKw, setOwnKw] = useState('')
   const [cities, setCities] = useState<string[]>([])
@@ -170,8 +172,10 @@ export default function SetupWizard() {
     if (!bid) return
     setStepError('')
     if (step === 'keywords' && !pool)
-      call<{ approved: boolean; candidates: PoolItem[] }>('keyword_candidates')
+      call<{ approved: boolean; candidates: PoolItem[]; city: string; cityOptions: string[] }>('keyword_candidates')
         .then(async (r) => {
+          setCheckCity(r.city)
+          setCheckCities(r.cityOptions ?? [r.city])
           setPool(r.candidates)
           setPoolSel(r.candidates.filter((c) => c.selected).map((c) => c.keyword))
           if (!r.approved) return setKwStage('review')
@@ -220,6 +224,12 @@ export default function SetupWizard() {
       .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, bid, !!settings])
+
+  // A city used for keyword searches also goes into "Important cities" (step 3)
+  const rememberCity = (c: string) => {
+    if (!c || c === 'India') return
+    setCities((cur) => (cur.some((x) => x.toLowerCase() === c.toLowerCase()) || cur.length >= MAX_CITIES ? cur : [...cur, c]))
+  }
 
   // Keyword research results
   const showKw = (r: KwView) => {
@@ -280,7 +290,8 @@ export default function SetupWizard() {
     if (!keywords.length) return toast('Choose at least one keyword', 'error')
     setSubmitting(true)
     try {
-      showKw(await call<KwView>('keyword_submit', { keywords, later }))
+      showKw(await call<KwView>('keyword_submit', { keywords, later, city: checkCity }))
+      rememberCity(checkCity)
       setPicked((p) => p.filter((k) => keywords.includes(k)))
       setKwStage('results')
     } catch (e) {
@@ -457,7 +468,46 @@ export default function SetupWizard() {
               </p>
             ) : (
               <>
-                <div className="mt-4 flex gap-2">
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <label className="text-sm font-medium text-ink" htmlFor="check-city">
+                    Check searches in
+                  </label>
+                  <select id="check-city" value={checkCity} onChange={(e) => setCheckCity(e.target.value)} className="h-9 rounded-lg border border-line bg-white px-2 text-sm">
+                    {checkCities.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <Input
+                    value={newCity}
+                    onChange={(e) => setNewCity(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter') return
+                      const c = newCity.trim()
+                      if (!c) return
+                      setNewCity('')
+                      setCheckCities((cur) => (cur.includes(c) ? cur : [...cur, c]))
+                      setCheckCity(c)
+                    }}
+                    placeholder="Another city"
+                    className="h-9 w-40"
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!newCity.trim()}
+                    onClick={() => {
+                      const c = newCity.trim()
+                      setNewCity('')
+                      setCheckCities((cur) => (cur.includes(c) ? cur : [...cur, c]))
+                      setCheckCity(c)
+                    }}
+                  >
+                    Add city
+                  </Button>
+                </div>
+                <div className="mt-3 flex gap-2">
                   <Input value={ownKw} onChange={(e) => setOwnKw(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addCustom()} placeholder="Add your own keyword" className="max-w-sm" />
                   <Button icon={Plus} variant="outline" onClick={addCustom}>
                     Add keyword
@@ -571,6 +621,7 @@ export default function SetupWizard() {
                     onClick={() => {
                       const c = newCity.trim()
                       setNewCity('')
+                      rememberCity(c)
                       void kwAction('keyword_city', { city: c }, 'city')
                     }}
                   >

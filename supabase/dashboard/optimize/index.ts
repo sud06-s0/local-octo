@@ -715,13 +715,13 @@ async function keywordCandidates(admin, businessId, refresh = false) {
     candidates: all.map((c, i) => ({ keyword: c.keyword, kind: c.kind, relevance: c.relevance, why: c.why, impressions: c.impressions, selected: approved ? chosen.has(c.keyword) : i < FIRST_BATCH }))
   };
 }
-async function keywordSubmit(admin, businessId, keywords, later = []) {
+async function keywordSubmit(admin, businessId, keywords, later = [], city = "") {
   const s = await ensureState(admin, businessId);
-  const known = new Map([...s.pool ?? [], ...s.candidates].map((c) => [c.keyword, c]));
+  const known = new Map([...s.pool ?? [], ...s.candidates].map((c2) => [c2.keyword, c2]));
   const list = [];
   const push = (raw) => {
     const k = clean(String(raw ?? "")).slice(0, 80);
-    if (!k || list.some((c) => c.keyword === k) || list.length >= MAX_CANDIDATES) return;
+    if (!k || list.some((c2) => c2.keyword === k) || list.length >= MAX_CANDIDATES) return;
     list.push(known.get(k) ?? { keyword: k, relevance: "secondary", kind: "custom", why: "Added by you", impressions: null });
   };
   for (const k of (keywords ?? []).slice(0, FIRST_BATCH)) push(k);
@@ -731,9 +731,11 @@ async function keywordSubmit(admin, businessId, keywords, later = []) {
   s.candidates = list;
   s.approved = true;
   s.sent = now;
-  await check(admin, businessId, s, s.city, 0, s.sent);
+  const c = String(city ?? "").trim().slice(0, 60) || s.city;
+  if (!s.cityOptions.includes(c)) s.cityOptions.push(c);
+  await check(admin, businessId, s, c, 0, s.sent);
   await saveState(admin, businessId, s);
-  return view(s, s.city, await reviewCount(admin, businessId));
+  return view(s, c, await reviewCount(admin, businessId));
 }
 async function keywordIdeas(admin, businessId, city) {
   const s = await loadState(admin, businessId);
@@ -1169,7 +1171,7 @@ Deno.serve(async (req) => {
       case "keyword_candidates":
         return json(await keywordCandidates(admin, businessId, !!input.refresh));
       case "keyword_submit":
-        return json(await keywordSubmit(admin, businessId, Array.isArray(input.keywords) ? input.keywords.map(String) : [], Array.isArray(input.later) ? input.later.map(String) : []));
+        return json(await keywordSubmit(admin, businessId, Array.isArray(input.keywords) ? input.keywords.map(String) : [], Array.isArray(input.later) ? input.later.map(String) : [], input.city ? String(input.city) : ""));
       case "keyword_more":
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : void 0));
       case "keyword_city":

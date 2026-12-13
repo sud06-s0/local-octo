@@ -695,7 +695,7 @@ export async function keywordCandidates(admin: SupabaseClient, businessId: strin
 
 /** keywords: the ticked ones (max 50), checked now (volume + difficulty). later: the found ones left unticked (not removed by
  *  you), in order — "Show 10 more" checks these 10 at a time. */
-export async function keywordSubmit(admin: SupabaseClient, businessId: string, keywords: string[], later: string[] = []) {
+export async function keywordSubmit(admin: SupabaseClient, businessId: string, keywords: string[], later: string[] = [], city = '') {
   const s = await ensureState(admin, businessId)
   const known = new Map([...(s.pool ?? []), ...s.candidates].map((c) => [c.keyword, c]))
   const list: Candidate[] = []
@@ -711,10 +711,13 @@ export async function keywordSubmit(admin: SupabaseClient, businessId: string, k
   s.candidates = list
   s.approved = true
   s.sent = now
+  // The city chosen on the review step (added to the selector if new)
+  const c = String(city ?? '').trim().slice(0, 60) || s.city
+  if (!s.cityOptions.includes(c)) s.cityOptions.push(c)
   // Keywords checked before keep their numbers (only new ones are paid for)
-  await check(admin, businessId, s, s.city, 0, s.sent)
+  await check(admin, businessId, s, c, 0, s.sent)
   await saveState(admin, businessId, s)
-  return view(s, s.city, await reviewCount(admin, businessId))
+  return view(s, c, await reviewCount(admin, businessId))
 }
 
 /** The checked list (after submit) for a city; a city not checked yet gets its volume now. */
