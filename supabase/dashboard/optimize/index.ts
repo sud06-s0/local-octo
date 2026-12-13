@@ -198,7 +198,7 @@ async function draftReply(admin, review) {
 }
 
 // supabase/functions/_shared/keywordResearch.ts
-var FIRST_BATCH = 25;
+var FIRST_BATCH = 50;
 var MORE_BATCH = 10;
 var MAX_CANDIDATES = 100;
 var RECOMMEND = 8;

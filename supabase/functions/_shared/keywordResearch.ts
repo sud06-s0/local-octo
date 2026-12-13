@@ -8,7 +8,7 @@
 //     and services). Terms with no search volume are hidden once DataForSEO answers.
 //  Review: the found keywords are shown grouped (main category, services, …) to tick / untick and add custom ones
 //     (keyword_candidates); nothing goes to DataForSEO until the list is submitted (keyword_submit).
-//  3. City volume: DataForSEO Google Ads search volume for the city — 25 keywords first, then 10 more per request.
+//  3. City volume: DataForSEO Google Ads search volume for the city — 50 keywords first, then 10 more per request.
 //     Results are saved per business and city, so opening onboarding again doesn't pay again.
 //  4. Local difficulty from Google Maps near the business: top 3 results' reviews / rating / category, matching
 //     competitors within 3 km, and the business's own rank (latest audit grid, else this Maps search). The level is
@@ -27,7 +27,7 @@ export type Level = 'Easy' | 'Average' | 'Hard' | 'Unknown'
 type Relevance = 'primary' | 'secondary'
 type Kind = 'category' | 'service' | 'search' | 'website' | 'competitor' | 'custom'
 
-const FIRST_BATCH = 25
+const FIRST_BATCH = 50
 const MORE_BATCH = 10
 const MAX_CANDIDATES = 100
 const RECOMMEND = 8
@@ -692,7 +692,7 @@ export async function keywordCandidates(admin: SupabaseClient, businessId: strin
   }
 }
 
-/** The chosen list (ticked + custom, in order): saved, then the first 25 are checked (volume + difficulty). */
+/** The chosen list (ticked + custom, in order): saved, then the first 50 are checked (volume + difficulty). */
 export async function keywordSubmit(admin: SupabaseClient, businessId: string, keywords: string[]) {
   const s = await ensureState(admin, businessId)
   const known = new Map([...(s.pool ?? []), ...s.candidates].map((c) => [c.keyword, c]))

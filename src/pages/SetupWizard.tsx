@@ -435,7 +435,7 @@ export default function SetupWizard() {
             <p className="text-lg font-semibold text-ink">Choose keywords to check</p>
             <p className="mt-1 text-sm text-muted">
               These keywords were found from your categories, services, website, competitors and Google searches. Untick any you don't want, add your own, then check search
-              volume. The first 25 are checked now, and you can check 10 more at a time after that.
+              volume. The first 50 are checked now, and you can check 10 more at a time after that.
             </p>
             {!pool ? (
               <p className="flex items-center gap-2 py-8 text-sm text-muted">
@@ -495,7 +495,7 @@ export default function SetupWizard() {
                 {ideasError && <p className="mt-2 text-sm text-amber-700">{ideasError}</p>}
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
                   <p className="text-sm text-muted">
-                    {poolSel.length} keywords chosen · {Math.min(25, poolSel.length)} will be checked now
+                    {poolSel.length} keywords chosen · {Math.min(50, poolSel.length)} will be checked now
                   </p>
                   <div className="flex gap-2">
                     {ideas && (
