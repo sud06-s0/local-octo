@@ -6,7 +6,7 @@
 //   info { id }                -> { status: 'open' | 'pick' | 'done' | 'expired' | 'missing', agency, names? }
 //   start { id, returnUrl }    -> { url }  Google sign-in; Google comes back to google-oauth, then to returnUrl
 //   locations { id }           -> { locations }  after Google sign-in, when the account has several profiles
-//   finish { id, locations: [{ accountName, locationName }] } -> { names }
+//   finish { id, locations: [{ accountName, locationName }] } -> { names, ids }
 
 import { adminClient, getUser, isAgency } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
@@ -75,8 +75,8 @@ Deno.serve(async (req) => {
 
     if (action === 'info') {
       if (inv.used_at) {
-        const { data: biz } = inv.business_ids.length ? await admin.from('businesses').select('name').in('id', inv.business_ids) : { data: [] as Any[] }
-        return json({ status: 'done', agency: brandName(), names: (biz ?? []).map((b: Any) => b.name) })
+        const { data: biz } = inv.business_ids.length ? await admin.from('businesses').select('id, name').in('id', inv.business_ids) : { data: [] as Any[] }
+        return json({ status: 'done', agency: brandName(), names: (biz ?? []).map((b: Any) => b.name), ids: (biz ?? []).map((b: Any) => b.id) })
       }
       if (!inviteOpen(inv)) return json({ status: 'expired', agency: brandName() })
       return json({ status: canPick(inv) ? 'pick' : 'open', agency: brandName(), email: canPick(inv) ? inv.google_email : undefined })
@@ -101,8 +101,8 @@ Deno.serve(async (req) => {
       const picked = all.filter((l) => want.includes(`${l.accountName}|${l.locationName}`))
       if (!picked.length) return json({ error: 'Pick at least one business' }, 400)
       if (picked.length > 25) return json({ error: 'Pick up to 25 businesses at a time' }, 400)
-      const { names } = await finishInvite(admin, inv, picked)
-      return json({ ok: true, names })
+      const { ids, names } = await finishInvite(admin, inv, picked)
+      return json({ ok: true, names, ids })
     }
     return json({ error: 'Unknown action' }, 400)
   } catch (e) {

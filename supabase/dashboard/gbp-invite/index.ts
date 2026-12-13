@@ -1,7 +1,5 @@
 // supabase/dashboard/gbp-invite/index.ts
-// Self-contained copy of supabase/functions/gbp-invite for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: gbp-invite   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -319,8 +317,8 @@ Deno.serve(async (req) => {
     if (!inv) return json({ status: "missing", agency: brandName() });
     if (action === "info") {
       if (inv.used_at) {
-        const { data: biz } = inv.business_ids.length ? await admin.from("businesses").select("name").in("id", inv.business_ids) : { data: [] };
-        return json({ status: "done", agency: brandName(), names: (biz ?? []).map((b) => b.name) });
+        const { data: biz } = inv.business_ids.length ? await admin.from("businesses").select("id, name").in("id", inv.business_ids) : { data: [] };
+        return json({ status: "done", agency: brandName(), names: (biz ?? []).map((b) => b.name), ids: (biz ?? []).map((b) => b.id) });
       }
       if (!inviteOpen(inv)) return json({ status: "expired", agency: brandName() });
       return json({ status: canPick(inv) ? "pick" : "open", agency: brandName(), email: canPick(inv) ? inv.google_email : void 0 });
@@ -340,8 +338,8 @@ Deno.serve(async (req) => {
       const picked = all.filter((l) => want.includes(`${l.accountName}|${l.locationName}`));
       if (!picked.length) return json({ error: "Pick at least one business" }, 400);
       if (picked.length > 25) return json({ error: "Pick up to 25 businesses at a time" }, 400);
-      const { names } = await finishInvite(admin, inv, picked);
-      return json({ ok: true, names });
+      const { ids, names } = await finishInvite(admin, inv, picked);
+      return json({ ok: true, names, ids });
     }
     return json({ error: "Unknown action" }, 400);
   } catch (e) {
