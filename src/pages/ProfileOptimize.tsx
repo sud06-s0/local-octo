@@ -520,7 +520,14 @@ export default function ProfileOptimize() {
                   {svcs.optimized ? (
                     <GreatWork text="your services are already optimized!" edit={editing.services ? undefined : 'Edit Services'} onEdit={edit('services')} />
                   ) : !svcs.suggested?.length ? (
-                    <p className="text-sm text-muted">No services to suggest right now.</p>
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-sm text-muted">No services to suggest right now.</p>
+                      {!editing.services && (
+                        <Button variant="outline" onClick={edit('services')}>
+                          Edit Services
+                        </Button>
+                      )}
+                    </div>
                   ) : (
                     <>
                       <div className="divide-y divide-line rounded-lg border border-line bg-white">
@@ -533,7 +540,12 @@ export default function ProfileOptimize() {
                           </div>
                         ))}
                       </div>
-                      <div className="mt-3 flex justify-end">
+                      <div className="mt-3 flex justify-end gap-2">
+                        {!editing.services && (
+                          <Button variant="outline" onClick={edit('services')}>
+                            Edit Services
+                          </Button>
+                        )}
                         <Button icon={svcBusy === 'all' ? Loader2 : Sparkles} disabled={!!svcBusy} onClick={() => changeServices('all', [], svcs.suggested ?? [])}>
                           Add all to Google
                         </Button>
@@ -542,7 +554,7 @@ export default function ProfileOptimize() {
                   )}
                 </div>
               </div>
-              {(!svcs.optimized || editing.services) && (
+              {editing.services && (
                 <div className="rounded-xl bg-canvas p-4 sm:p-5">
                   <p className="text-lg font-semibold text-ink">Your current services</p>
                   {!svcs.current?.length ? (
