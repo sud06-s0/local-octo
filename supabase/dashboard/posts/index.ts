@@ -287,9 +287,35 @@ async function gbpImport(admin, businessId, opts) {
   return { imported, failed, available: photos.length, alreadyImported: photos.length - fresh.length, remaining: Math.max(0, fresh.length - imported - failed) };
 }
 
-// supabase/functions/posts/index.ts
-var TRUST_PER_WEEK = 2;
+// supabase/functions/_shared/plan.ts
+var IST_MS = 5.5 * 36e5;
 var POST_HOUR_IST = 11;
+var DEFAULT_POSTS_PER_WEEK = 3;
+function weekdays(perWeek, shift = 0) {
+  const n = Math.min(7, Math.max(1, Math.round(perWeek) || 1));
+  const fromMonday = [...new Set(Array.from({ length: n }, (_, i) => (Math.round(i * 7 / n) + shift) % 7))];
+  return fromMonday.map((d) => (d + 1) % 7).sort((a, b) => a - b);
+}
+function istDate(t) {
+  const x = new Date(t.getTime() + IST_MS);
+  return { y: x.getUTCFullYear(), m: x.getUTCMonth(), d: x.getUTCDate(), dow: x.getUTCDay(), hour: x.getUTCHours() };
+}
+function istAt(y, m, d, hour) {
+  return new Date(Date.UTC(y, m, d, hour) - IST_MS);
+}
+function postSlots(after, perWeek, count) {
+  const days = new Set(weekdays(perWeek));
+  const out = [];
+  const s = istDate(after);
+  for (let i = 1; out.length < count && i < 400; i++) {
+    const t = istAt(s.y, s.m, s.d + i, POST_HOUR_IST);
+    if (days.has(istDate(t).dow)) out.push(t);
+  }
+  return out;
+}
+
+// supabase/functions/posts/index.ts
+var TRUST_PER_WEEK = DEFAULT_POSTS_PER_WEEK;
 var CTA_TYPES = ["LEARN_MORE", "BOOK", "ORDER", "SHOP", "SIGN_UP", "CALL"];
 async function groq(prompt, maxTokens) {
   const key = Deno.env.get("GROQ_API_KEY");
@@ -329,18 +355,7 @@ function parseJson(text) {
     return null;
   }
 }
-function slots(after, perWeek, count) {
-  const gap = 7 / Math.max(1, Math.min(7, perWeek));
-  const out = [];
-  const start = new Date(after.getTime() + 5.5 * 36e5);
-  start.setUTCHours(0, 0, 0, 0);
-  let t = start.getTime() + 864e5 + POST_HOUR_IST * 36e5 - 5.5 * 36e5;
-  for (let i = 0; i < count; i++) {
-    out.push(new Date(t));
-    t += Math.round(gap) * 864e5;
-  }
-  return out;
-}
+var slots = (after, perWeek, count) => postSlots(after, perWeek, count);
 async function context(admin, businessId) {
   const [{ data: b }, { data: audit }, { data: reviews }, profile] = await Promise.all([
     admin.from("businesses").select("id, name, address, website, post_settings").eq("id", businessId).maybeSingle(),

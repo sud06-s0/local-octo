@@ -17,7 +17,23 @@ interface Alert {
   to: 'me' | 'people'
   emails: string[]
 }
+type ReportSection = 'performance' | 'reviews' | 'work' | 'ranking'
+interface ReportCfg {
+  on: boolean
+  to: 'me' | 'people'
+  emails: string[]
+  subject: string
+  intro: string
+  sections: Record<ReportSection, boolean>
+}
+const REPORT_SECTIONS: [ReportSection, string][] = [
+  ['performance', 'Google performance — profile views, calls, website clicks, direction requests'],
+  ['reviews', 'Reviews — new Google reviews and their average rating'],
+  ['work', 'Work done — posts, photos, videos, FAQs and review replies'],
+  ['ranking', 'Ranking — average Google Maps position from the latest audit'],
+]
 interface Value {
+  report: ReportCfg
   updates: { on: boolean; everyDays: number; ask: 'me' | 'other' | 'both'; askEmails: string[]; copy: 'nobody' | 'me' | 'other' | 'both'; copyEmails: string[] }
   alerts: Record<AlertKey, Alert>
 }
@@ -31,6 +47,14 @@ const ALERTS: [AlertKey, string, string][] = [
   ['weeklySummary', 'Weekly Summary of Automations', 'Posts, replies, videos, photos and new reviews from the last 7 days'],
 ]
 const DEFAULTS: Value = {
+  report: {
+    on: true,
+    to: 'me',
+    emails: [],
+    subject: 'Your monthly report',
+    intro: 'Here is how your Google Business Profile did over the last 30 days.',
+    sections: { performance: true, reviews: true, work: true, ranking: true },
+  },
   updates: { on: true, everyDays: 10, ask: 'me', askEmails: [], copy: 'me', copyEmails: [] },
   alerts: Object.fromEntries(ALERTS.map(([k]) => [k, { on: true, to: 'me', emails: [] }])) as unknown as Record<AlertKey, Alert>,
 }
@@ -104,6 +128,7 @@ export default function AccountManager() {
         if (error) toast(error.message.includes('account_manager') ? 'Run the SQL for Account Manager first' : error.message, 'error')
         const s = (data?.account_manager ?? {}) as Partial<Value>
         const next: Value = {
+          report: { ...DEFAULTS.report, ...(s.report ?? {}), sections: { ...DEFAULTS.report.sections, ...(s.report?.sections ?? {}) } },
           updates: { ...DEFAULTS.updates, ...(s.updates ?? {}) },
           alerts: Object.fromEntries(ALERTS.map(([k]) => [k, { ...DEFAULTS.alerts[k], ...(s.alerts?.[k] ?? {}) }])) as unknown as Record<AlertKey, Alert>,
         }
@@ -119,6 +144,7 @@ export default function AccountManager() {
       v.updates.on && v.updates.ask !== 'me' && !v.updates.askEmails.length && 'who to ask',
       v.updates.on && (v.updates.copy === 'other' || v.updates.copy === 'both') && !v.updates.copyEmails.length && 'who gets a copy',
       ...ALERTS.filter(([k]) => v.alerts[k].on && v.alerts[k].to === 'people' && !v.alerts[k].emails.length).map(([, t]) => t),
+      v.report.on && v.report.to === 'people' && !v.report.emails.length && 'Monthly report',
     ].filter(Boolean)
     if (needs.length) return toast(`Add an email for: ${needs.join(', ')}`, 'error')
     setBusy('save')
@@ -159,6 +185,7 @@ export default function AccountManager() {
     )
   const set = (patch: Partial<Value>) => setV({ ...v, ...patch })
   const setU = (patch: Partial<Value['updates']>) => set({ updates: { ...v.updates, ...patch } })
+  const setR = (patch: Partial<ReportCfg>) => set({ report: { ...v.report, ...patch } })
   const setA = (k: AlertKey, patch: Partial<Alert>) => set({ alerts: { ...v.alerts, [k]: { ...v.alerts[k], ...patch } } })
   const dirty = JSON.stringify(v) !== saved
   const box = 'rounded-xl border border-sky-100 bg-sky-50/60 p-5'
@@ -215,6 +242,46 @@ export default function AccountManager() {
                 </div>
               </div>
             </>
+          )}
+        </div>
+
+        {/* Monthly report (the plan: every 30 days) */}
+        <div className={box}>
+          <label className="flex items-center gap-2.5 text-[17px] font-semibold text-ink">
+            <input type="checkbox" checked={v.report.on} onChange={(e) => setR({ on: e.target.checked })} className="size-4 accent-brand-700" />
+            Monthly report
+          </label>
+          <p className="ml-6.5 mt-0.5 pl-0.5 text-xs text-muted">Emailed every 30 days. Choose what it says and which sections go in. It shows on the Calendar.</p>
+          {v.report.on && (
+            <div className="mt-3 space-y-4 border-t border-line pt-3">
+              <div>
+                <p className="font-semibold text-ink">Who should get it?</p>
+                <div className="mt-1">
+                  <Radio name="report" checked={v.report.to === 'me'} onChange={() => setR({ to: 'me' })}>Me ({me})</Radio>
+                  <Radio name="report" checked={v.report.to === 'people'} onChange={() => setR({ to: 'people' })}>Multiple people (e.g. the client)</Radio>
+                  {v.report.to === 'people' && <Emails value={v.report.emails} onChange={(emails) => setR({ emails })} />}
+                </div>
+              </div>
+              <label className="block">
+                <span className="font-semibold text-ink">Subject</span>
+                <input value={v.report.subject} onChange={(e) => setR({ subject: e.target.value.slice(0, 120) })} className="mt-1 h-10 w-full rounded-lg border border-line bg-white px-3 text-sm text-ink" />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-ink">Opening lines</span>
+                <textarea value={v.report.intro} onChange={(e) => setR({ intro: e.target.value.slice(0, 1000) })} rows={3} className="mt-1 w-full rounded-lg border border-line bg-white p-3 text-sm text-ink" />
+              </label>
+              <div>
+                <p className="font-semibold text-ink">What goes in</p>
+                <div className="mt-1 space-y-1.5">
+                  {REPORT_SECTIONS.map(([k, label]) => (
+                    <label key={k} className="flex cursor-pointer items-start gap-2.5 text-sm text-ink">
+                      <input type="checkbox" checked={v.report.sections[k]} onChange={(e) => setR({ sections: { ...v.report.sections, [k]: e.target.checked } })} className="mt-0.5 size-4 accent-brand-700" />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
           )}
         </div>
 

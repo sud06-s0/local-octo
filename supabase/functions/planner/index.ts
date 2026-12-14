@@ -1,0 +1,138 @@
+// supabase/functions/planner/index.ts
+// Content plan jobs that have no other home. Called hourly by cron-job.org with header `x-cron-secret: <CRON_SECRET>`.
+//  1. Automatic review replies (businesses.ai.autoPostPositive = "Automatic replies"): reviews are synced from
+//     Google, then every review without a reply (any rating) from the last 30 days gets an AI reply posted on Google —
+//     so each review is answered within about an hour, well inside the plan's 24 hours. Ignored reviews are skipped.
+//     Off → nothing is posted automatically.
+//  2. Weekly FAQ (businesses.widget_settings.autoFaq): on Thursdays (India time, from 10 AM) one new FAQ is written
+//     and added to the website FAQ widget, if none was added in the last 6 days.
+// See _shared/plan.ts for the plan. Secrets: CRON_SECRET, GROQ_API_KEY (+ the AI provider used for replies).
+import { adminClient } from '../_shared/supabase.ts'
+import { json, preflight, safeEqual } from '../_shared/http.ts'
+import { postReply, syncReviews } from '../_shared/gbp.ts'
+import { draftReply } from '../_shared/replyAi.ts'
+import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
+import { FAQ_WEEKDAY, istDate } from '../_shared/plan.ts'
+import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
+
+type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+const DAY = 86_400_000
+const MAX_REPLIES_PER_RUN = 10
+
+async function groq(prompt: string, maxTokens: number): Promise<string> {
+  const key = Deno.env.get('GROQ_API_KEY')
+  if (!key) throw new Error('GROQ_API_KEY is not set')
+  const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model,
+      temperature: 0.7,
+      max_completion_tokens: maxTokens,
+      ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
+      messages: [{ role: 'user', content: prompt }],
+    }),
+    signal: AbortSignal.timeout(40_000),
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
+  return String(body?.choices?.[0]?.message?.content ?? '').trim()
+}
+
+/* ---------------- automatic review replies ---------------- */
+
+async function autoReplies(admin: SupabaseClient) {
+  const { data: biz } = await admin.from('businesses').select('id, optimize').eq('ai->>autoPostPositive', 'true').limit(300)
+  let posted = 0
+  for (const b of biz ?? []) {
+    if (posted >= MAX_REPLIES_PER_RUN * 3) break
+    try {
+      await syncReviews(admin, b.id)
+    } catch (e) {
+      console.error('planner sync', b.id, String(e))
+      continue // not connected to Google: nothing to reply to
+    }
+    const ignored = new Set<string>(((b.optimize as Any)?.ignoredReplies ?? []) as string[])
+    const { data: rows } = await admin
+      .from('reviews')
+      .select('id, business_id, author, rating, text, reply_text, reply_source, google_review_id')
+      .eq('business_id', b.id)
+      .or('reply_text.is.null,reply_source.eq.draft')
+      .gte('review_created_at', new Date(Date.now() - 30 * DAY).toISOString())
+      .order('review_created_at', { ascending: true })
+      .limit(MAX_REPLIES_PER_RUN)
+    for (const r of rows ?? []) {
+      if (ignored.has(r.id) || !r.google_review_id || String(r.google_review_id).startsWith('places/')) continue
+      try {
+        const text = r.reply_source === 'draft' && r.reply_text ? String(r.reply_text) : await draftReply(admin, r)
+        await postReply(admin, b.id, r.id, text)
+        posted++
+      } catch (e) {
+        console.error('planner reply', r.id, String(e))
+      }
+    }
+  }
+  return posted
+}
+
+/* ---------------- weekly FAQ ---------------- */
+
+async function weeklyFaqs(admin: SupabaseClient) {
+  const now = istDate(new Date())
+  if (now.dow !== FAQ_WEEKDAY || now.hour < 10) return 0
+  const { data: biz } = await admin.from('businesses').select('id, name, address').eq('widget_settings->>autoFaq', 'true').limit(300)
+  let added = 0
+  for (const b of biz ?? []) {
+    if (added >= 10) break
+    const { data: faqs } = await admin.from('faqs').select('question, position, created_at').eq('business_id', b.id).order('position', { ascending: true }).limit(200)
+    const list = faqs ?? []
+    if (list.some((f) => Date.now() - new Date(f.created_at).getTime() < 6 * DAY)) continue
+    try {
+      const [profile, { data: audit }] = await Promise.all([
+        loadProfile(admin, b.id),
+        admin.from('business_audits').select('keywords, report').eq('business_id', b.id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+      ])
+      const keywords = pickKeywords(profile, (audit?.keywords as string[] | null) ?? null, 10)
+      const category = String((audit?.report as Any)?.business?.category ?? '')
+      // A different keyword each week
+      const focus = keywords.length ? keywords[list.length % keywords.length] : ''
+      const raw = await groq(
+        [
+          `Write ONE new FAQ for the website of "${b.name}"${category ? ` (${category})` : ''}, ${b.address ?? ''}.`,
+          trainingLines(profile, ['faqs']),
+          `Already on the site (do not repeat or rephrase): ${list.map((f) => f.question).join(' | ') || '(none)'}`,
+          focus ? `The FAQ must contain this search phrase word for word, in the question or the answer: "${focus}".` : '',
+          'A question real customers ask before choosing this kind of business here; a helpful, factual answer in 2–3 sentences. No prices or promises that are not given above (say "contact us for details" instead). No markdown.',
+          'Reply with JSON only: {"question": "...", "answer": "..."}',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        700,
+      )
+      const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as { question?: string; answer?: string }
+      const question = String(j.question ?? '').trim().slice(0, 300)
+      const answer = String(j.answer ?? '').trim().slice(0, 2000)
+      if (!question || !answer) continue
+      const position = list.length ? Math.max(...list.map((f) => Number(f.position) || 0)) + 1 : 0
+      const { error } = await admin.from('faqs').insert({ business_id: b.id, question, answer, position })
+      if (error) throw new Error(error.message)
+      added++
+    } catch (e) {
+      console.error('planner faq', b.id, String(e))
+    }
+  }
+  return added
+}
+
+Deno.serve(async (req) => {
+  const pre = preflight(req)
+  if (pre) return pre
+  const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
+  const secret = Deno.env.get('CRON_SECRET') ?? ''
+  if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
+  const admin = adminClient()
+  const replies = await autoReplies(admin).catch((e) => (console.error('planner replies', String(e)), 0))
+  const faqs = await weeklyFaqs(admin).catch((e) => (console.error('planner faqs', String(e)), 0))
+  return json({ replies, faqs })
+})

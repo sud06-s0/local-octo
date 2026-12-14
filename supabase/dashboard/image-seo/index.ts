@@ -219,6 +219,22 @@ function pickKeywords(profile, auditKeywords, max = 5) {
   return out.slice(0, max);
 }
 
+// supabase/functions/_shared/plan.ts
+var IST_MS = 5.5 * 36e5;
+var DEFAULT_PHOTOS_PER_WEEK = 3;
+function weekdays(perWeek, shift = 0) {
+  const n = Math.min(7, Math.max(1, Math.round(perWeek) || 1));
+  const fromMonday = [...new Set(Array.from({ length: n }, (_, i) => (Math.round(i * 7 / n) + shift) % 7))];
+  return fromMonday.map((d) => (d + 1) % 7).sort((a, b) => a - b);
+}
+function istDate(t) {
+  const x = new Date(t.getTime() + IST_MS);
+  return { y: x.getUTCFullYear(), m: x.getUTCMonth(), d: x.getUTCDate(), dow: x.getUTCDay(), hour: x.getUTCHours() };
+}
+function isPhotoDay(now, perWeek) {
+  return weekdays(perWeek, 1).includes(istDate(now).dow);
+}
+
 // supabase/functions/image-seo/index.ts
 var BATCH = 8;
 var COLS = "id, business_id, url, path, source, notes, seo_description, seo_filename, seo_path, seo_url, geo_lat, geo_lng, optimized_at, gbp_uploaded_media, seo_error, created_at";
@@ -446,11 +462,15 @@ async function optimize(admin, businessId, photoIds, limit = BATCH, uploadNow = 
   for (let i = 0; i < photos.length; i += 3) results.push(...await Promise.all(photos.slice(i, i + 3).map((p) => optimizeOne(admin, p, ctx, conn, uploadNow))));
   return { optimized: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results };
 }
-var uploadGap = (perWeek) => Math.round(7 / Math.min(7, Math.max(1, Number(perWeek) || 2)));
 async function dripUpload(admin, businessId, perWeek) {
   const { data: last } = await admin.from("business_photos").select("gbp_uploaded_at").eq("business_id", businessId).neq("source", "gbp").not("gbp_uploaded_at", "is", null).order("gbp_uploaded_at", { ascending: false }).limit(1).maybeSingle();
-  const gapDays = uploadGap(perWeek);
-  if (last?.gbp_uploaded_at && Date.now() - new Date(last.gbp_uploaded_at).getTime() < gapDays * 864e5 - 36e5) return false;
+  const now = /* @__PURE__ */ new Date();
+  if (!isPhotoDay(now, Number(perWeek) || DEFAULT_PHOTOS_PER_WEEK) || istDate(now).hour < 12) return false;
+  if (last?.gbp_uploaded_at) {
+    const a = istDate(new Date(last.gbp_uploaded_at));
+    const b = istDate(now);
+    if (a.y === b.y && a.m === b.m && a.d === b.d) return false;
+  }
   const { data: p } = await admin.from("business_photos").select("id, seo_url, seo_description").eq("business_id", businessId).neq("source", "gbp").is("gbp_uploaded_media", null).is("seo_error", null).not("seo_url", "is", null).order("optimized_at", { ascending: true }).limit(1).maybeSingle();
   if (!p) return false;
   const conn = await googleFor(admin, businessId);
@@ -539,6 +559,5 @@ Deno.serve(async (req) => {
 export {
   geotag,
   readExisting,
-  slug,
-  uploadGap
+  slug
 };

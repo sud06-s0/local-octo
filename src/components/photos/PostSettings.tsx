@@ -47,7 +47,7 @@ export const POST_DEFAULTS: PostSettingsValue = {
   approval: 'no',
   reviewPosts: true,
   frequency: 'trust',
-  perWeek: 2,
+  perWeek: 3,
   ctaType: 'LEARN_MORE',
   ctaUrl: '',
   logoUrl: '',
@@ -192,7 +192,7 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
             <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-[15px]">
               <input type="radio" name="freq" checked={v.frequency === 'trust'} onChange={() => set('frequency', 'trust')} className="mt-1 size-4 accent-white" />
               <span>
-                Recommended — 2 posts a week
+                Recommended — 3 posts a week (Mon, Wed, Sat)
                 <span className="block text-sm text-white/85">A steady rhythm Google likes, without repeating photos too fast.</span>
               </span>
             </label>

@@ -11,8 +11,8 @@
 //        Google photos that already have a description on Google, and JPEGs that already carry a geotag + description
 // Cron (cron-job.org, every 15 minutes, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
 //   -> for businesses with automatic Image SEO on, optimizes new photos. With "Upload to Google" on too, photos go up
-//      on a steady schedule — one every round(7 ÷ image_seo.perWeek) days (default 2 a week), oldest optimized first —
-//      so the Calendar can show past and planned uploads. (Optimizing by hand still uploads straight away.)
+//      on the plan's photo days (image_seo.perWeek, default 3 a week: Tue, Thu, Sun — see _shared/plan.ts), one per
+//      day from noon India time, oldest optimized first. (Optimizing by hand still uploads straight away.)
 // Secrets: GROQ_API_KEY (optional GROQ_VISION_MODEL), CRON_SECRET. Uses the existing Google connection.
 
 import piexif from 'npm:piexifjs@1.0.6'
@@ -22,6 +22,7 @@ import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { getFile, putFile, removeFiles } from '../_shared/storage.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
+import { DEFAULT_PHOTOS_PER_WEEK, isPhotoDay, istDate } from '../_shared/plan.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -295,10 +296,7 @@ async function optimize(admin: SupabaseClient, businessId: string, photoIds?: st
   return { optimized: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results }
 }
 
-/** Days between scheduled uploads: 7 ÷ uploads a week, rounded (2 a week → every 4 days). */
-export const uploadGap = (perWeek?: number) => Math.round(7 / Math.min(7, Math.max(1, Number(perWeek) || 2)))
-
-/** Scheduled upload: one optimized photo (oldest first) when the gap since the last upload has passed. */
+/** Scheduled upload: on a photo day (from noon India time), one optimized photo (oldest first) if none went up today. */
 async function dripUpload(admin: SupabaseClient, businessId: string, perWeek?: number) {
   const { data: last } = await admin
     .from('business_photos')
@@ -309,8 +307,13 @@ async function dripUpload(admin: SupabaseClient, businessId: string, perWeek?: n
     .order('gbp_uploaded_at', { ascending: false })
     .limit(1)
     .maybeSingle()
-  const gapDays = uploadGap(perWeek)
-  if (last?.gbp_uploaded_at && Date.now() - new Date(last.gbp_uploaded_at).getTime() < gapDays * 86_400_000 - 3600_000) return false
+  const now = new Date()
+  if (!isPhotoDay(now, Number(perWeek) || DEFAULT_PHOTOS_PER_WEEK) || istDate(now).hour < 12) return false
+  if (last?.gbp_uploaded_at) {
+    const a = istDate(new Date(last.gbp_uploaded_at))
+    const b = istDate(now)
+    if (a.y === b.y && a.m === b.m && a.d === b.d) return false // already one today
+  }
   const { data: p } = await admin
     .from('business_photos')
     .select('id, seo_url, seo_description')

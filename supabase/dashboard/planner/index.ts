@@ -1,0 +1,413 @@
+// supabase/dashboard/planner/index.ts
+// @ts-nocheck
+// supabase/functions/_shared/supabase.ts
+import { createClient } from "npm:@supabase/supabase-js@2";
+function secretKey() {
+  const raw = Deno.env.get("SUPABASE_SECRET_KEYS");
+  if (raw) {
+    try {
+      const keys = JSON.parse(raw);
+      const key = keys.default ?? Object.values(keys)[0];
+      if (key) return key;
+    } catch {
+    }
+  }
+  const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!legacy) throw new Error("No Supabase secret key in environment");
+  return legacy;
+}
+function adminClient() {
+  return createClient(Deno.env.get("SUPABASE_URL"), secretKey(), {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+}
+
+// supabase/functions/_shared/http.ts
+var corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-api-key, x-cron-secret",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+};
+function json(body, status = 200, extra = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json", ...extra }
+  });
+}
+function preflight(req) {
+  return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
+}
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// supabase/functions/_shared/gbp.ts
+var COLORS = ["#9a4dff", "#7b2ff2", "#b06cff", "#5a1fb0", "#8233ea", "#3d1a7a", "#a866ff", "#6b3fa0"];
+var STARS = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
+function oauthConfig() {
+  const clientId = Deno.env.get("GOOGLE_OAUTH_CLIENT_ID") ?? "";
+  const clientSecret = Deno.env.get("GOOGLE_OAUTH_CLIENT_SECRET") ?? "";
+  if (!clientId || !clientSecret) throw new Error("GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET are not set in Supabase secrets");
+  return { clientId, clientSecret };
+}
+async function tokenRequest(params) {
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(params)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(body?.error_description || body?.error || `Google token HTTP ${res.status}`);
+    err.code = body?.error;
+    throw err;
+  }
+  return body;
+}
+var GoogleDisconnected = class extends Error {
+};
+async function accessTokenFor(admin, businessId) {
+  const { data: conn } = await admin.from("google_connections").select("*").eq("business_id", businessId).maybeSingle();
+  if (!conn) throw new GoogleDisconnected("Google Business Profile is not connected");
+  const { clientId, clientSecret } = oauthConfig();
+  try {
+    const t = await tokenRequest({ refresh_token: conn.refresh_token, client_id: clientId, client_secret: clientSecret, grant_type: "refresh_token" });
+    return { token: t.access_token, conn };
+  } catch (e) {
+    if (e.code === "invalid_grant") {
+      await admin.from("google_connections").delete().eq("business_id", businessId);
+      throw new GoogleDisconnected("Google access was removed. Connect Google again.");
+    }
+    throw e;
+  }
+}
+async function gbp(token, url, init = {}) {
+  const res = await fetch(url, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...init.headers ?? {} } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message || `Google Business Profile HTTP ${res.status}`);
+  return body;
+}
+async function syncReviews(admin, businessId) {
+  const { token, conn } = await accessTokenFor(admin, businessId);
+  if (!conn.account_name || !conn.location_name) throw new Error("Choose which Google business to use first");
+  const base = `https://mybusiness.googleapis.com/v4/${conn.account_name}/${conn.location_name}/reviews`;
+  const reviews = [];
+  let page = "";
+  let average = null;
+  let total = null;
+  for (let i = 0; i < 40; i++) {
+    const body = await gbp(token, `${base}?pageSize=50${page ? `&pageToken=${page}` : ""}`);
+    reviews.push(...body.reviews ?? []);
+    average = body.averageRating ?? average;
+    total = body.totalReviewCount ?? total;
+    page = body.nextPageToken ?? "";
+    if (!page) break;
+  }
+  await admin.from("reviews").delete().eq("business_id", businessId).like("google_review_id", "places/%");
+  const { data: existing } = await admin.from("reviews").select("google_review_id").eq("business_id", businessId).not("google_review_id", "is", null);
+  const known = new Set((existing ?? []).map((r) => r.google_review_id));
+  const rows = reviews.filter((r) => r.reviewId && STARS[r.starRating]).map((r, i) => ({
+    business_id: businessId,
+    google_review_id: r.reviewId,
+    author: r.reviewer?.isAnonymous ? "Google user" : r.reviewer?.displayName || "Google user",
+    author_photo_url: r.reviewer?.profilePhotoUrl ?? null,
+    avatar_color: COLORS[i % COLORS.length],
+    rating: STARS[r.starRating],
+    text: r.comment ?? "",
+    url: "",
+    review_created_at: r.createTime ?? (/* @__PURE__ */ new Date()).toISOString(),
+    // The reply that is live on Google is the truth
+    reply_text: r.reviewReply?.comment ?? null,
+    reply_source: r.reviewReply ? "google" : null,
+    reply_at: r.reviewReply?.updateTime ?? null
+  }));
+  const { data: local } = await admin.from("reviews").select("google_review_id, reply_text, reply_source, reply_at").eq("business_id", businessId).in("reply_source", ["draft", "app"]);
+  const localMap = new Map((local ?? []).map((d) => [d.google_review_id, d]));
+  for (const row of rows) {
+    const d = localMap.get(row.google_review_id);
+    if (!d) continue;
+    if (!row.reply_text && d.reply_source === "draft") Object.assign(row, { reply_text: d.reply_text, reply_source: "draft", reply_at: d.reply_at });
+    else if (row.reply_text && d.reply_source === "app" && d.reply_text?.trim() === row.reply_text.trim()) row.reply_source = "app";
+  }
+  for (let i = 0; i < rows.length; i += 200) {
+    const { error } = await admin.from("reviews").upsert(rows.slice(i, i + 200), { onConflict: "business_id,google_review_id" });
+    if (error) throw new Error(error.message);
+  }
+  const added = known.size ? rows.filter((r) => !known.has(r.google_review_id)).length : 0;
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  await admin.from("businesses").update({ google_rating: average, google_review_count: total, google_synced_at: now }).eq("id", businessId);
+  await admin.from("google_connections").update({ last_sync_at: now }).eq("business_id", businessId);
+  if (added) {
+    await admin.from("notifications").insert({
+      business_id: businessId,
+      type: "new_review",
+      title: `${added} new Google review${added > 1 ? "s" : ""}`,
+      body: "Synced from your Google Business Profile."
+    });
+  }
+  return { synced: rows.length, added, rating: average, total };
+}
+async function postReply(admin, businessId, reviewRowId, comment) {
+  const { data: review } = await admin.from("reviews").select("id, google_review_id").eq("id", reviewRowId).eq("business_id", businessId).maybeSingle();
+  if (!review?.google_review_id || review.google_review_id.startsWith("places/")) throw new Error("Sync reviews from Google first, then reply");
+  const { token, conn } = await accessTokenFor(admin, businessId);
+  if (!conn.account_name || !conn.location_name) throw new Error("Choose which Google business to use first");
+  const res = await gbp(token, `https://mybusiness.googleapis.com/v4/${conn.account_name}/${conn.location_name}/reviews/${review.google_review_id}/reply`, {
+    method: "PUT",
+    body: JSON.stringify({ comment })
+  });
+  const at = res.updateTime ?? (/* @__PURE__ */ new Date()).toISOString();
+  await admin.from("reviews").update({ reply_text: comment, reply_source: "app", reply_at: at }).eq("id", review.id);
+  return { at };
+}
+
+// supabase/functions/_shared/profile.ts
+var TRAINING_AREAS = {
+  general: "All writing",
+  posts: "Posts",
+  review_replies: "Review replies",
+  faqs: "FAQs",
+  images: "Images",
+  service_descriptions: "Service descriptions",
+  suggested_reviews: "Suggested reviews",
+  video_narration: "Video narration",
+  video_description: "Video description",
+  website: "Website",
+  reports: "Reports"
+};
+var PERSONALITY = [
+  { id: "style", label: "Writing style", low: "organic and natural", high: "SEO-optimised and keyword-rich" },
+  { id: "education", label: "Reading level", low: "very simple words a 5th-grader understands", high: "advanced, expert vocabulary" },
+  { id: "elegance", label: "Elegance", low: "casual and friendly", high: "refined and elegant" },
+  { id: "humor", label: "Humor", low: "serious", high: "light-hearted with gentle humour" },
+  { id: "enthusiasm", label: "Energy", low: "calm and understated", high: "energetic and enthusiastic" }
+];
+async function loadProfile(admin, businessId) {
+  const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
+  const p = data?.profile_settings ?? {};
+  const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
+  const t = p.training ?? {};
+  const training = {
+    notes: (Array.isArray(t.notes) ? t.notes : []).map((n) => ({ area: String(n?.area ?? ""), text: String(n?.text ?? "").trim().slice(0, 2e3) })).filter((n) => n.text),
+    website: String(t.website ?? "").trim().slice(0, 4e3),
+    personality: Object.fromEntries(Object.entries(t.personality ?? {}).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v)))
+  };
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
+}
+function trainingLines(profile, areas = []) {
+  const t = profile.training;
+  const tone = PERSONALITY.map((x) => {
+    const v = t.personality[x.id];
+    if (v == null || v === 5) return "";
+    const strong = v <= 2 || v >= 8;
+    return `${x.label}: ${strong ? "very " : "somewhat "}${v < 5 ? x.low : x.high}`;
+  }).filter(Boolean);
+  const notes = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
+  return [
+    t.website ? `About the business (summary of its website and profile \u2014 use these facts, never invent others): ${t.website.slice(0, 1800)}` : "",
+    tone.length ? `Tone of voice: ${tone.join("; ")}.` : "",
+    ...notes.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
+  ].filter(Boolean).join("\n");
+}
+function pickKeywords(profile, auditKeywords, max = 5) {
+  const out = [];
+  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  return out.slice(0, max);
+}
+function rotate(keywords, start, n = 1) {
+  if (!keywords.length) return [];
+  const at = (Math.floor(start) % keywords.length + keywords.length) % keywords.length;
+  return Array.from({ length: Math.min(n, keywords.length) }, (_, i) => keywords[(at + i) % keywords.length]);
+}
+var randomStart = () => Math.floor(Math.random() * 1e3);
+
+// supabase/functions/_shared/replyAi.ts
+function prompt(business, author, rating, text, keywords, extra = "") {
+  return [
+    `You write replies to Google reviews for a local business called "${business}".`,
+    `Write a reply to this ${rating}-star review by ${author}.`,
+    text ? `Review text: """${text.slice(0, 2e3)}"""` : "The review has a rating but no text.",
+    "Rules: 2-3 sentences, warm and professional, use the reviewer's first name once, mention the business name once.",
+    rating <= 3 ? "Apologise sincerely, do not argue or admit legal fault, and invite them to contact the business directly to make it right." : "Thank them specifically for what they mentioned.",
+    keywords.length ? rating <= 3 ? `Work in this search phrase once, word for word, naturally and without sounding like an advert: "${keywords[0]}".` : `Work in ${keywords.length > 1 ? "1 or 2 of these search phrases" : "this search phrase"} word for word, naturally: ${keywords.map((k) => `"${k}"`).join(", ")}.` : "",
+    "Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only.",
+    extra
+  ].filter(Boolean).join("\n");
+}
+async function gemini(p) {
+  const key = Deno.env.get("GEMINI_API_KEY");
+  if (!key) throw new Error("GEMINI_API_KEY is not set");
+  const model = Deno.env.get("GEMINI_MODEL") || "gemini-2.5-flash";
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify({ contents: [{ parts: [{ text: p }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 300 } }),
+    signal: AbortSignal.timeout(25e3)
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body?.error?.message ?? `Gemini HTTP ${res.status}`);
+  return (body?.candidates?.[0]?.content?.parts ?? []).map((x) => x.text ?? "").join("").trim();
+}
+async function groq(p) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set");
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model,
+      temperature: 0.7,
+      max_completion_tokens: 1024,
+      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+      messages: [{ role: "user", content: p }]
+    }),
+    signal: AbortSignal.timeout(25e3)
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
+  return String(body?.choices?.[0]?.message?.content ?? "").trim();
+}
+async function openai(p) {
+  const key = Deno.env.get("OPENAI_API_KEY");
+  if (!key) throw new Error("OPENAI_API_KEY is not set");
+  const model = Deno.env.get("OPENAI_MODEL") || "gpt-4o-mini";
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model, temperature: 0.7, max_tokens: 300, messages: [{ role: "user", content: p }] }),
+    signal: AbortSignal.timeout(25e3)
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body?.error?.message ?? `OpenAI HTTP ${res.status}`);
+  return String(body?.choices?.[0]?.message?.content ?? "").trim();
+}
+async function draftReply(admin, review) {
+  const { data: b } = await admin.from("businesses").select("name, ai").eq("id", review.business_id).maybeSingle();
+  const businessName = b?.ai?.nickname || b?.name || "our business";
+  const [profile, { data: audit }] = await Promise.all([
+    loadProfile(admin, review.business_id),
+    admin.from("business_audits").select("keywords").eq("business_id", review.business_id).order("created_at", { ascending: false }).limit(1).maybeSingle()
+  ]);
+  const keywords = rotate(pickKeywords(profile, audit?.keywords, 10), randomStart(), 2);
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]));
+  const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
+  const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
+  if (!text) throw new Error("Empty reply from AI");
+  return text;
+}
+
+// supabase/functions/_shared/plan.ts
+var IST_MS = 5.5 * 36e5;
+var FAQ_WEEKDAY = 4;
+function istDate(t) {
+  const x = new Date(t.getTime() + IST_MS);
+  return { y: x.getUTCFullYear(), m: x.getUTCMonth(), d: x.getUTCDate(), dow: x.getUTCDay(), hour: x.getUTCHours() };
+}
+
+// supabase/functions/planner/index.ts
+var DAY = 864e5;
+var MAX_REPLIES_PER_RUN = 10;
+async function groq2(prompt2, maxTokens) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set");
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model,
+      temperature: 0.7,
+      max_completion_tokens: maxTokens,
+      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+      messages: [{ role: "user", content: prompt2 }]
+    }),
+    signal: AbortSignal.timeout(4e4)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
+  return String(body?.choices?.[0]?.message?.content ?? "").trim();
+}
+async function autoReplies(admin) {
+  const { data: biz } = await admin.from("businesses").select("id, optimize").eq("ai->>autoPostPositive", "true").limit(300);
+  let posted = 0;
+  for (const b of biz ?? []) {
+    if (posted >= MAX_REPLIES_PER_RUN * 3) break;
+    try {
+      await syncReviews(admin, b.id);
+    } catch (e) {
+      console.error("planner sync", b.id, String(e));
+      continue;
+    }
+    const ignored = new Set(b.optimize?.ignoredReplies ?? []);
+    const { data: rows } = await admin.from("reviews").select("id, business_id, author, rating, text, reply_text, reply_source, google_review_id").eq("business_id", b.id).or("reply_text.is.null,reply_source.eq.draft").gte("review_created_at", new Date(Date.now() - 30 * DAY).toISOString()).order("review_created_at", { ascending: true }).limit(MAX_REPLIES_PER_RUN);
+    for (const r of rows ?? []) {
+      if (ignored.has(r.id) || !r.google_review_id || String(r.google_review_id).startsWith("places/")) continue;
+      try {
+        const text = r.reply_source === "draft" && r.reply_text ? String(r.reply_text) : await draftReply(admin, r);
+        await postReply(admin, b.id, r.id, text);
+        posted++;
+      } catch (e) {
+        console.error("planner reply", r.id, String(e));
+      }
+    }
+  }
+  return posted;
+}
+async function weeklyFaqs(admin) {
+  const now = istDate(/* @__PURE__ */ new Date());
+  if (now.dow !== FAQ_WEEKDAY || now.hour < 10) return 0;
+  const { data: biz } = await admin.from("businesses").select("id, name, address").eq("widget_settings->>autoFaq", "true").limit(300);
+  let added = 0;
+  for (const b of biz ?? []) {
+    if (added >= 10) break;
+    const { data: faqs } = await admin.from("faqs").select("question, position, created_at").eq("business_id", b.id).order("position", { ascending: true }).limit(200);
+    const list = faqs ?? [];
+    if (list.some((f) => Date.now() - new Date(f.created_at).getTime() < 6 * DAY)) continue;
+    try {
+      const [profile, { data: audit }] = await Promise.all([
+        loadProfile(admin, b.id),
+        admin.from("business_audits").select("keywords, report").eq("business_id", b.id).order("created_at", { ascending: false }).limit(1).maybeSingle()
+      ]);
+      const keywords = pickKeywords(profile, audit?.keywords ?? null, 10);
+      const category = String(audit?.report?.business?.category ?? "");
+      const focus = keywords.length ? keywords[list.length % keywords.length] : "";
+      const raw = await groq2(
+        [
+          `Write ONE new FAQ for the website of "${b.name}"${category ? ` (${category})` : ""}, ${b.address ?? ""}.`,
+          trainingLines(profile, ["faqs"]),
+          `Already on the site (do not repeat or rephrase): ${list.map((f) => f.question).join(" | ") || "(none)"}`,
+          focus ? `The FAQ must contain this search phrase word for word, in the question or the answer: "${focus}".` : "",
+          'A question real customers ask before choosing this kind of business here; a helpful, factual answer in 2\u20133 sentences. No prices or promises that are not given above (say "contact us for details" instead). No markdown.',
+          'Reply with JSON only: {"question": "...", "answer": "..."}'
+        ].filter(Boolean).join("\n"),
+        700
+      );
+      const j = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+      const question = String(j.question ?? "").trim().slice(0, 300);
+      const answer = String(j.answer ?? "").trim().slice(0, 2e3);
+      if (!question || !answer) continue;
+      const position = list.length ? Math.max(...list.map((f) => Number(f.position) || 0)) + 1 : 0;
+      const { error } = await admin.from("faqs").insert({ business_id: b.id, question, answer, position });
+      if (error) throw new Error(error.message);
+      added++;
+    } catch (e) {
+      console.error("planner faq", b.id, String(e));
+    }
+  }
+  return added;
+}
+Deno.serve(async (req) => {
+  const pre = preflight(req);
+  if (pre) return pre;
+  const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
+  const secret = Deno.env.get("CRON_SECRET") ?? "";
+  if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
+  const admin = adminClient();
+  const replies = await autoReplies(admin).catch((e) => (console.error("planner replies", String(e)), 0));
+  const faqs = await weeklyFaqs(admin).catch((e) => (console.error("planner faqs", String(e)), 0));
+  return json({ replies, faqs });
+});

@@ -12,6 +12,7 @@ import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
 import { useToast } from '../components/ui/Toast'
 import { db, functionsBase, invokeFn } from '../lib/supabase'
+import { AutoSwitch } from '../components/AutoSwitch'
 import { cn } from '../lib/utils'
 import { SiteBuilder } from '../components/site/SiteBuilder'
 import { OptionCards } from '../components/ui/OptionCards'
@@ -175,7 +176,12 @@ export default function Website() {
   const saveSettings = async () => {
     if (!activeBusinessId) return
     setSaving(true)
-    const { error } = await db().from('businesses').update({ widget_settings: all }).eq('id', activeBusinessId)
+    // Keep other keys in widget_settings (e.g. autoFaq, saved by its own switch)
+    const { data: cur } = await db().from('businesses').select('widget_settings').eq('id', activeBusinessId).maybeSingle()
+    const { error } = await db()
+      .from('businesses')
+      .update({ widget_settings: { ...((cur?.widget_settings as Record<string, unknown>) ?? {}), ...all } })
+      .eq('id', activeBusinessId)
     setSaving(false)
     if (error) return toast(error.message)
     setSavedAll(JSON.stringify(all))
@@ -349,6 +355,14 @@ export default function Website() {
 
             {sub === 'content' && tab === 'faq' && (
               <div>
+                <AutoSwitch
+                  businessId={activeBusinessId!}
+                  column="widget_settings"
+                  field="autoFaq"
+                  title="A new FAQ every week"
+                  on="On — every Thursday one new FAQ (with one of your keywords) is written and added here."
+                  off="Off — FAQs are only added when you write or generate them."
+                />
                 <div className="mb-3 flex flex-wrap gap-2">
                   <Button size="sm" icon={Plus} onClick={() => setEditing({ id: null, question: '', answer: '' })}>
                     Add FAQ

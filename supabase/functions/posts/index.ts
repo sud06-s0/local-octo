@@ -16,12 +16,12 @@ import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
 import { gbpImport } from '../_shared/gbpPhotos.ts'
+import { DEFAULT_POSTS_PER_WEEK, postSlots } from '../_shared/plan.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
 
-const TRUST_PER_WEEK = 2
-const POST_HOUR_IST = 11 // posts go out around 11 AM India time
+const TRUST_PER_WEEK = DEFAULT_POSTS_PER_WEEK // the plan: 3 a week (Mon, Wed, Sat)
 const CTA_TYPES = ['LEARN_MORE', 'BOOK', 'ORDER', 'SHOP', 'SIGN_UP', 'CALL']
 
 /* ---------------- helpers ---------------- */
@@ -66,20 +66,8 @@ function parseJson(text: string): Any {
   }
 }
 
-/** Next posting slots after `after`, spread over the week (perWeek posts a week, 11 AM IST). */
-export function slots(after: Date, perWeek: number, count: number): Date[] {
-  const gap = 7 / Math.max(1, Math.min(7, perWeek))
-  const out: Date[] = []
-  // start from tomorrow 11 AM IST (05:30 UTC)
-  const start = new Date(after.getTime() + 5.5 * 3600_000)
-  start.setUTCHours(0, 0, 0, 0)
-  let t = start.getTime() + 86_400_000 + POST_HOUR_IST * 3600_000 - 5.5 * 3600_000
-  for (let i = 0; i < count; i++) {
-    out.push(new Date(t))
-    t += Math.round(gap) * 86_400_000
-  }
-  return out
-}
+/** Next posting slots after `after`: the plan's weekdays (3 a week → Mon, Wed, Sat), 11 AM IST. See _shared/plan.ts. */
+export const slots = (after: Date, perWeek: number, count: number): Date[] => postSlots(after, perWeek, count)
 
 async function context(admin: SupabaseClient, businessId: string) {
   const [{ data: b }, { data: audit }, { data: reviews }, profile] = await Promise.all([

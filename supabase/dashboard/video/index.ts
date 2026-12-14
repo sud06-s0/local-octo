@@ -55,6 +55,20 @@ function json(body, status = 200, extra = {}) {
 function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
 }
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// supabase/functions/_shared/plan.ts
+var IST_MS = 5.5 * 36e5;
+var VIDEO_DAYS = [5, 20];
+function istDate(t) {
+  const x = new Date(t.getTime() + IST_MS);
+  return { y: x.getUTCFullYear(), m: x.getUTCMonth(), d: x.getUTCDate(), dow: x.getUTCDay(), hour: x.getUTCHours() };
+}
 
 // supabase/functions/_shared/profile.ts
 var TRAINING_AREAS = {
@@ -285,15 +299,76 @@ async function sendToRenderer(admin, videoId) {
     await admin.from("business_videos").update({ status: "failed", error: `Renderer unreachable: ${String(e)}`.slice(0, 500), updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", videoId).eq("status", "rendering");
   }
 }
+async function startRender(admin, videoId, music) {
+  const { data: b0 } = await admin.from("business_videos").select("business_id").eq("id", videoId).maybeSingle();
+  const { data: b } = await admin.from("businesses").select("video_settings").eq("id", b0?.business_id ?? "").maybeSingle();
+  const settings = { ...b?.video_settings ?? {} };
+  const choice = String(music ?? settings.musicTrackId ?? "");
+  delete settings.musicUrl;
+  if (choice) {
+    const { data: tracks } = await admin.from("music_tracks").select("id, url");
+    const list = tracks ?? [];
+    const track = choice === "random" ? list[Math.floor(Math.random() * list.length)] : list.find((t) => t.id === choice);
+    if (track) settings.musicUrl = track.url;
+  }
+  await admin.from("business_videos").update({ status: "rendering", error: null, settings, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", videoId);
+  const job = sendToRenderer(admin, videoId);
+  if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(job);
+  else await job;
+}
+async function planVideo(admin, businessId, userId) {
+  const ctx = await context(admin, businessId);
+  await describeNew(admin, businessId, ctx.name, ctx.category);
+  const { data } = await admin.from("business_photos").select("id, url, notes, last_used_at, created_at").eq("business_id", businessId).order("created_at", { ascending: false }).limit(400);
+  const count = Math.min(8, Math.max(3, Number(ctx.settings.photosPerVideo) || 5));
+  const { theme, picked } = pickPhotos(data ?? [], count);
+  if (picked.length < 2) throw new Error("Upload at least 2 good photos first.");
+  const script = await writeScript(ctx, picked, theme);
+  const { data: row, error } = await admin.from("business_videos").insert({
+    business_id: businessId,
+    status: "draft",
+    theme,
+    title: script.title,
+    description: script.description,
+    scenes: picked.map((p, i) => ({ photoId: p.id, url: p.url, text: script.lines[i] })),
+    settings: ctx.settings,
+    created_by: userId
+  }).select("*").single();
+  if (error) throw new Error(error.message);
+  await admin.from("business_photos").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", picked.map((p) => p.id));
+  return row;
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
   if (req.method !== "POST") return json({ error: "Use POST" }, 405);
   const admin = adminClient();
+  const input = await req.json().catch(() => ({}));
+  if (input.action === "cron") {
+    const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
+    const secret = Deno.env.get("CRON_SECRET") ?? "";
+    if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
+    const today = istDate(/* @__PURE__ */ new Date());
+    if (!VIDEO_DAYS.includes(today.d) || today.hour < 10) return json({ made: 0, reason: "not a video day" });
+    const { data: biz } = await admin.from("businesses").select("id").eq("video_settings->>auto", "true").limit(200);
+    let made = 0;
+    for (const b of biz ?? []) {
+      if (made >= 2) break;
+      const { count } = await admin.from("business_videos").select("id", { count: "exact", head: true }).eq("business_id", b.id).gte("created_at", new Date(Date.now() - 7 * 864e5).toISOString());
+      if (count) continue;
+      try {
+        const v = await planVideo(admin, b.id, null);
+        if (Deno.env.get("VIDEO_RENDER_URL") && Deno.env.get("VIDEO_RENDER_SECRET")) await startRender(admin, v.id);
+        made++;
+      } catch (e) {
+        console.error("auto video", b.id, String(e));
+      }
+    }
+    return json({ made });
+  }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
   if (!await isAgency(admin, user.id)) return json({ error: "Videos are available to agency logins only for now" }, 403);
-  const input = await req.json().catch(() => ({}));
   try {
     if (input.action === "render") {
       const { data: v } = await admin.from("business_videos").select("id, business_id, status, updated_at").eq("id", input.videoId ?? "").maybeSingle();
@@ -302,20 +377,7 @@ Deno.serve(async (req) => {
       const stuck = v.status === "rendering" && Date.now() - new Date(v.updated_at).getTime() > STUCK_MS;
       if (v.status === "rendering" && !stuck || v.status === "posted") return json({ error: `This video is ${v.status}` }, 409);
       if (!Deno.env.get("VIDEO_RENDER_URL") || !Deno.env.get("VIDEO_RENDER_SECRET")) return json({ error: "VIDEO_RENDER_URL / VIDEO_RENDER_SECRET are not set in Supabase secrets" }, 500);
-      const { data: b } = await admin.from("businesses").select("video_settings").eq("id", v.business_id).maybeSingle();
-      const settings = { ...b?.video_settings ?? {} };
-      const choice = String(input.music ?? settings.musicTrackId ?? "");
-      delete settings.musicUrl;
-      if (choice) {
-        const { data: tracks } = await admin.from("music_tracks").select("id, url");
-        const list = tracks ?? [];
-        const track = choice === "random" ? list[Math.floor(Math.random() * list.length)] : list.find((t) => t.id === choice);
-        if (track) settings.musicUrl = track.url;
-      }
-      await admin.from("business_videos").update({ status: "rendering", error: null, settings, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", v.id);
-      const job = sendToRenderer(admin, v.id);
-      if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(job);
-      else await job;
+      await startRender(admin, v.id, input.music);
       return json({ ok: true, status: "rendering" });
     }
     const businessId = input.businessId ?? "";
@@ -324,25 +386,13 @@ Deno.serve(async (req) => {
     const ctx = await context(admin, businessId);
     if (input.action === "describe") return json(await describeNew(admin, businessId, ctx.name, ctx.category));
     if (input.action === "plan") {
-      await describeNew(admin, businessId, ctx.name, ctx.category);
-      const { data } = await admin.from("business_photos").select("id, url, notes, last_used_at, created_at").eq("business_id", businessId).order("created_at", { ascending: false }).limit(400);
-      const count = Math.min(8, Math.max(3, Number(ctx.settings.photosPerVideo) || 5));
-      const { theme, picked } = pickPhotos(data ?? [], count);
-      if (picked.length < 2) return json({ error: "Upload at least 2 good photos first." }, 400);
-      const script = await writeScript(ctx, picked, theme);
-      const { data: row, error } = await admin.from("business_videos").insert({
-        business_id: businessId,
-        status: "draft",
-        theme,
-        title: script.title,
-        description: script.description,
-        scenes: picked.map((p, i) => ({ photoId: p.id, url: p.url, text: script.lines[i] })),
-        settings: ctx.settings,
-        created_by: user.id
-      }).select("*").single();
-      if (error) throw new Error(error.message);
-      await admin.from("business_photos").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", picked.map((p) => p.id));
-      return json({ video: row });
+      try {
+        return json({ video: await planVideo(admin, businessId, user.id) });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (msg.startsWith("Upload at least")) return json({ error: msg }, 400);
+        throw e;
+      }
     }
     return json({ error: "Unknown action" }, 400);
   } catch (e) {

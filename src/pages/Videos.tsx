@@ -10,6 +10,7 @@ import { Badge, Button, Card, Input, PageHeader, Textarea } from '../components/
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
+import { AutoSwitch } from '../components/AutoSwitch'
 import { VideoSettings } from '../components/videos/VideoSettings'
 import { MusicPicker, useTracks } from '../components/videos/Music'
 
@@ -289,6 +290,17 @@ export default function Videos() {
     <div className="w-full">
       <PageHeader className="[&_h1]:text-[20px]" title="Automate Video Creation" subtitle="Short videos with voiceover made from your photos, for the Google Business Profile." />
 
+      {activeBusinessId && (
+        <AutoSwitch
+          key={`auto-${activeBusinessId}`}
+          businessId={activeBusinessId}
+          column="video_settings"
+          field="auto"
+          title="Automatic videos"
+          on="On — a new video is made on the 5th and 20th of each month (2 a month). Approval settings still apply."
+          off="Off — videos are only made when you click Create."
+        />
+      )}
       {activeBusinessId && <VideoSettings key={activeBusinessId} businessId={activeBusinessId} />}
 
       <Card className="mb-6 flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">

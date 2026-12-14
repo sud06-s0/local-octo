@@ -119,7 +119,7 @@ export async function loadSetup(businessId: string, settings: Settings, google: 
       title: 'Review Settings',
       to: '/messaging',
       items: [
-        { label: 'AI replies to positive reviews', value: settings.ai.autoPostPositive ? 'Fully automated' : 'Approval required', ok: settings.ai.autoPostPositive, recommended: 'Fully automated' },
+        { label: 'Automatic review replies (all ratings)', value: settings.ai.autoPostPositive ? 'On — within 24 hours' : 'Approval required', ok: settings.ai.autoPostPositive, recommended: 'Fully automated' },
         { label: 'Review requests', value: s.active ? 'Running' : 'Paused', ok: s.active, recommended: 'Running' },
         { label: 'Channels', value: (['whatsapp', 'sms', 'email'] as const).filter((c) => ch[c]).map((c) => ({ whatsapp: 'WhatsApp', sms: 'SMS', email: 'Email' })[c]).join(', ') || 'None', ok: ch.whatsapp, recommended: 'WhatsApp on' },
         { label: 'Photo Boost (photo with the customer’s name)', value: yes(m.personalizedImage), ok: m.personalizedImage, recommended: 'On' },

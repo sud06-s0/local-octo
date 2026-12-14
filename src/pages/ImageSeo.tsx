@@ -266,17 +266,17 @@ export default function ImageSeo() {
           <div className="flex flex-col gap-2 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="font-medium text-ink">How often a photo goes up to Google</p>
-              <p className="text-sm text-ink/70">Automatic uploads go out steadily (oldest optimized first) and show on the Calendar. Optimizing by hand still uploads straight away.</p>
+              <p className="text-sm text-ink/70">Automatic uploads go out on the plan's photo days (3 a week: Tue, Thu, Sun), oldest optimized first, and show on the Calendar. Optimizing by hand still uploads straight away.</p>
             </div>
             <select
-              value={settings.perWeek ?? 2}
+              value={settings.perWeek ?? 3}
               onChange={(e) => setSetting('perWeek', Number(e.target.value))}
               className="h-10 rounded-lg border border-line bg-white px-3 text-sm text-ink"
               aria-label="Photos uploaded to Google per week"
             >
               {[1, 2, 3, 4, 5, 6, 7].map((n) => (
                 <option key={n} value={n}>
-                  {n} photo{n === 1 ? '' : 's'} a week{n === 2 ? ' (recommended)' : ''}
+                  {n} photo{n === 1 ? '' : 's'} a week{n === 3 ? ' (recommended)' : ''}
                 </option>
               ))}
             </select>

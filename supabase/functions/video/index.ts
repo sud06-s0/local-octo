@@ -4,10 +4,15 @@
 //   { action: 'plan', businessId }      -> picks photos (one theme, least used first), writes the script,
 //                                          title and description with Groq, saves a 'draft' video
 //   { action: 'render', videoId }       -> sends the video to the video-render service on Google Cloud Run
-// Secrets: GROQ_API_KEY, VIDEO_RENDER_URL, VIDEO_RENDER_SECRET (optional: GROQ_MODEL, GROQ_VISION_MODEL)
+// Cron (cron-job.org, hourly, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
+//   -> automatic videos (video_settings.auto): on the plan's video days (the 5th and 20th, India time, from 10 AM)
+//      plans and renders one video if none was made in the last 7 days. Approval (video_settings.approval) still
+//      applies after rendering. See _shared/plan.ts.
+// Secrets: GROQ_API_KEY, VIDEO_RENDER_URL, VIDEO_RENDER_SECRET, CRON_SECRET (optional: GROQ_MODEL, GROQ_VISION_MODEL)
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
-import { json, preflight } from '../_shared/http.ts'
+import { json, preflight, safeEqual } from '../_shared/http.ts'
+import { istDate, VIDEO_DAYS } from '../_shared/plan.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
 
@@ -236,6 +241,54 @@ async function sendToRenderer(admin: SupabaseClient, videoId: string) {
   }
 }
 
+/* ---------------- plan + render (used by the app and by the cron) ---------------- */
+
+async function startRender(admin: SupabaseClient, videoId: string, music?: string) {
+  const { data: b0 } = await admin.from('business_videos').select('business_id').eq('id', videoId).maybeSingle()
+  const { data: b } = await admin.from('businesses').select('video_settings').eq('id', b0?.business_id ?? '').maybeSingle()
+  const settings: Record<string, Any> = { ...((b?.video_settings as Record<string, Any>) ?? {}) }
+  // Background music: this video's choice (if given) else the business default; 'random' picks from the library
+  const choice = String(music ?? settings.musicTrackId ?? '')
+  delete settings.musicUrl
+  if (choice) {
+    const { data: tracks } = await admin.from('music_tracks').select('id, url')
+    const list = (tracks ?? []) as { id: string; url: string }[]
+    const track = choice === 'random' ? list[Math.floor(Math.random() * list.length)] : list.find((t) => t.id === choice)
+    if (track) settings.musicUrl = track.url
+  }
+  await admin.from('business_videos').update({ status: 'rendering', error: null, settings, updated_at: new Date().toISOString() }).eq('id', videoId)
+  const job = sendToRenderer(admin, videoId)
+  if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(job)
+  else await job
+}
+
+async function planVideo(admin: SupabaseClient, businessId: string, userId: string | null) {
+  const ctx = await context(admin, businessId)
+  await describeNew(admin, businessId, ctx.name, ctx.category)
+  const { data } = await admin.from('business_photos').select('id, url, notes, last_used_at, created_at').eq('business_id', businessId).order('created_at', { ascending: false }).limit(400)
+  const count = Math.min(8, Math.max(3, Number(ctx.settings.photosPerVideo) || 5))
+  const { theme, picked } = pickPhotos((data ?? []) as Photo[], count)
+  if (picked.length < 2) throw new Error('Upload at least 2 good photos first.')
+  const script = await writeScript(ctx, picked, theme)
+  const { data: row, error } = await admin
+    .from('business_videos')
+    .insert({
+      business_id: businessId,
+      status: 'draft',
+      theme,
+      title: script.title,
+      description: script.description,
+      scenes: picked.map((p, i) => ({ photoId: p.id, url: p.url, text: script.lines[i] })),
+      settings: ctx.settings,
+      created_by: userId,
+    })
+    .select('*')
+    .single()
+  if (error) throw new Error(error.message)
+  await admin.from('business_photos').update({ last_used_at: new Date().toISOString() }).in('id', picked.map((p) => p.id))
+  return row
+}
+
 /* ---------------- handler ---------------- */
 
 Deno.serve(async (req) => {
@@ -243,10 +296,35 @@ Deno.serve(async (req) => {
   if (pre) return pre
   if (req.method !== 'POST') return json({ error: 'Use POST' }, 405)
   const admin = adminClient()
+  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; videoId?: string; music?: string }
+
+  // Automatic videos on the plan's video days (5th, 20th): one video per business, at most one per 7 days
+  if (input.action === 'cron') {
+    const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
+    const secret = Deno.env.get('CRON_SECRET') ?? ''
+    if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
+    const today = istDate(new Date())
+    if (!VIDEO_DAYS.includes(today.d) || today.hour < 10) return json({ made: 0, reason: 'not a video day' })
+    const { data: biz } = await admin.from('businesses').select('id').eq('video_settings->>auto', 'true').limit(200)
+    let made = 0
+    for (const b of biz ?? []) {
+      if (made >= 2) break // a couple per run; the next hourly run picks up the rest
+      const { count } = await admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString())
+      if (count) continue
+      try {
+        const v = await planVideo(admin, b.id, null)
+        if (Deno.env.get('VIDEO_RENDER_URL') && Deno.env.get('VIDEO_RENDER_SECRET')) await startRender(admin, v.id)
+        made++
+      } catch (e) {
+        console.error('auto video', b.id, String(e))
+      }
+    }
+    return json({ made })
+  }
+
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
   if (!(await isAgency(admin, user.id))) return json({ error: 'Videos are available to agency logins only for now' }, 403)
-  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; videoId?: string }
 
   try {
     if (input.action === 'render') {
@@ -257,24 +335,7 @@ Deno.serve(async (req) => {
       const stuck = v.status === 'rendering' && Date.now() - new Date(v.updated_at).getTime() > STUCK_MS
       if ((v.status === 'rendering' && !stuck) || v.status === 'posted') return json({ error: `This video is ${v.status}` }, 409)
       if (!Deno.env.get('VIDEO_RENDER_URL') || !Deno.env.get('VIDEO_RENDER_SECRET')) return json({ error: 'VIDEO_RENDER_URL / VIDEO_RENDER_SECRET are not set in Supabase secrets' }, 500)
-      const { data: b } = await admin.from('businesses').select('video_settings').eq('id', v.business_id).maybeSingle()
-      const settings: Record<string, Any> = { ...((b?.video_settings as Record<string, Any>) ?? {}) }
-      // Background music: this video's choice (if given) else the business default; 'random' picks from the library
-      const choice = String(input.music ?? settings.musicTrackId ?? '')
-      delete settings.musicUrl
-      if (choice) {
-        const { data: tracks } = await admin.from('music_tracks').select('id, url')
-        const list = (tracks ?? []) as { id: string; url: string }[]
-        const track = choice === 'random' ? list[Math.floor(Math.random() * list.length)] : list.find((t) => t.id === choice)
-        if (track) settings.musicUrl = track.url
-      }
-      await admin
-        .from('business_videos')
-        .update({ status: 'rendering', error: null, settings, updated_at: new Date().toISOString() })
-        .eq('id', v.id)
-      const job = sendToRenderer(admin, v.id)
-      if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(job)
-      else await job
+      await startRender(admin, v.id, input.music)
       return json({ ok: true, status: 'rendering' })
     }
 
@@ -286,34 +347,13 @@ Deno.serve(async (req) => {
     if (input.action === 'describe') return json(await describeNew(admin, businessId, ctx.name, ctx.category))
 
     if (input.action === 'plan') {
-      await describeNew(admin, businessId, ctx.name, ctx.category)
-      const { data } = await admin
-        .from('business_photos')
-        .select('id, url, notes, last_used_at, created_at')
-        .eq('business_id', businessId)
-        .order('created_at', { ascending: false })
-        .limit(400)
-      const count = Math.min(8, Math.max(3, Number(ctx.settings.photosPerVideo) || 5))
-      const { theme, picked } = pickPhotos((data ?? []) as Photo[], count)
-      if (picked.length < 2) return json({ error: 'Upload at least 2 good photos first.' }, 400)
-      const script = await writeScript(ctx, picked, theme)
-      const { data: row, error } = await admin
-        .from('business_videos')
-        .insert({
-          business_id: businessId,
-          status: 'draft',
-          theme,
-          title: script.title,
-          description: script.description,
-          scenes: picked.map((p, i) => ({ photoId: p.id, url: p.url, text: script.lines[i] })),
-          settings: ctx.settings,
-          created_by: user.id,
-        })
-        .select('*')
-        .single()
-      if (error) throw new Error(error.message)
-      await admin.from('business_photos').update({ last_used_at: new Date().toISOString() }).in('id', picked.map((p) => p.id))
-      return json({ video: row })
+      try {
+        return json({ video: await planVideo(admin, businessId, user.id) })
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (msg.startsWith('Upload at least')) return json({ error: msg }, 400)
+        throw e
+      }
     }
 
     return json({ error: 'Unknown action' }, 400)

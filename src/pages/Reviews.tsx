@@ -271,14 +271,14 @@ export default function Reviews() {
         </div>
         <div className="mt-5 flex items-center justify-between gap-4 border-b border-line pb-5">
           <div>
-            <p className="text-[15px] font-medium">Auto-post AI replies to 4–5 star reviews</p>
-            <p className="text-xs text-muted">Off, AI replies are still drafted — they just wait below for your approval.</p>
+            <p className="text-[15px] font-medium">Automatic replies (all ratings)</p>
+            <p className="text-xs text-ink/70">On: every new review (any rating) gets an AI reply posted on Google within 24 hours. Off: nothing is posted automatically — drafts wait for your approval.</p>
           </div>
           <Toggle
             checked={state.settings.ai.autoPostPositive}
             onChange={(v) => {
               updateSettings('ai', { autoPostPositive: v })
-              toast(v ? 'AI replies will auto-post to 4–5 star reviews' : 'AI replies will wait for your approval')
+              toast(v ? 'Automatic replies on — every new review gets a reply within 24 hours' : 'Automatic replies off — replies wait for your approval')
             }}
             label="Auto-post AI replies"
           />

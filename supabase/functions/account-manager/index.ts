@@ -9,6 +9,9 @@
 //  needImages     no photos uploaded in the last 30 days                        (at most weekly)
 //  profileChange  the Google profile's name, phone, website, description, hours or categories changed (daily check)
 //  weeklySummary  what was done in the last 7 days                              (weekly)
+//  report         the monthly report, every 30 days (the plan): you choose the subject, the opening lines and which
+//                 sections go in — Google performance (calls, website clicks, directions, views), reviews,
+//                 work done, ranking. Settings in account_manager.report.
 // Email: Gmail SMTP (GMAIL_USER + GMAIL_APP_PASSWORD, optional GMAIL_FROM). Links use APP_URL (default review.localocto.com).
 
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
@@ -30,8 +33,17 @@ interface Alert {
   to: 'me' | 'people'
   emails: string[]
 }
+interface ReportCfg {
+  on: boolean
+  to: 'me' | 'people'
+  emails: string[]
+  subject?: string
+  intro?: string
+  sections?: Partial<Record<'performance' | 'reviews' | 'work' | 'ranking', boolean>>
+}
 interface AM {
   me?: string
+  report?: ReportCfg
   updates?: { on: boolean; everyDays: number; ask: 'me' | 'other' | 'both'; askEmails: string[]; copy: 'nobody' | 'me' | 'other' | 'both'; copyEmails: string[] }
   alerts?: Partial<Record<AlertKey, Alert>>
   sent?: Record<string, string>
@@ -87,6 +99,43 @@ async function profileSnapshot(admin: SupabaseClient, businessId: string): Promi
     }
   } catch (e) {
     console.error('account-manager profile', businessId, String(e))
+    return null
+  }
+}
+
+/** Google performance totals for the last 30 days (Google's newest 2 days are not ready yet). null if not available. */
+async function performance30(admin: SupabaseClient, businessId: string) {
+  try {
+    const { token, conn } = await accessTokenFor(admin, businessId)
+    if (!conn.location_name) return null
+    const end = new Date(Date.now() - 2 * DAY)
+    const start = new Date(end.getTime() - 29 * DAY)
+    const q = new URLSearchParams({
+      'dailyRange.startDate.year': String(start.getUTCFullYear()),
+      'dailyRange.startDate.month': String(start.getUTCMonth() + 1),
+      'dailyRange.startDate.day': String(start.getUTCDate()),
+      'dailyRange.endDate.year': String(end.getUTCFullYear()),
+      'dailyRange.endDate.month': String(end.getUTCMonth() + 1),
+      'dailyRange.endDate.day': String(end.getUTCDate()),
+    })
+    for (const m of ['CALL_CLICKS', 'WEBSITE_CLICKS', 'BUSINESS_DIRECTION_REQUESTS', 'BUSINESS_IMPRESSIONS_DESKTOP_SEARCH', 'BUSINESS_IMPRESSIONS_MOBILE_SEARCH', 'BUSINESS_IMPRESSIONS_DESKTOP_MAPS', 'BUSINESS_IMPRESSIONS_MOBILE_MAPS'])
+      q.append('dailyMetrics', m)
+    const body = await gbp(token, `https://businessprofileperformance.googleapis.com/v1/${conn.location_name}:fetchMultiDailyMetricsTimeSeries?${q}`)
+    const t = { calls: 0, website: 0, directions: 0, views: 0 }
+    for (const g of (body?.multiDailyMetricTimeSeries ?? []) as Any[])
+      for (const series of (g?.dailyMetricTimeSeries ?? []) as Any[]) {
+        const metric = String(series?.dailyMetric ?? '')
+        for (const v of (series?.timeSeries?.datedValues ?? []) as Any[]) {
+          const n = Number(v?.value ?? 0) || 0
+          if (metric === 'CALL_CLICKS') t.calls += n
+          else if (metric === 'WEBSITE_CLICKS') t.website += n
+          else if (metric === 'BUSINESS_DIRECTION_REQUESTS') t.directions += n
+          else t.views += n
+        }
+      }
+    return t
+  } catch (e) {
+    console.error('account-manager performance', businessId, String(e))
     return null
   }
 }
@@ -195,6 +244,44 @@ async function runBusiness(admin: SupabaseClient, b: Any, force: boolean) {
     await mail(alertTo(am, A.weeklySummary), name, 'Weekly summary of automations', 'Your week with Local Octo', [`Google posts published: ${posts}`, `Review replies sent: ${replies}`, `Videos posted: ${videos}`, `Photos uploaded: ${photos7}`, `New Google reviews: ${reviews}`], { label: 'See the calendar', url: `${app}/automation/calendar` })
     sent.weeklySummary = new Date().toISOString()
     done.push('weeklySummary')
+  }
+
+  // Monthly report (every 30 days)
+  const rc = am.report
+  const rTo = uniq(rc?.to === 'people' ? rc.emails ?? [] : [am.me ?? ''])
+  if (rc?.on && rTo.length && due('report', 30 * DAY)) {
+    const sec = { performance: true, reviews: true, work: true, ranking: true, ...(rc.sections ?? {}) }
+    const m = since(30 * DAY)
+    const lines: string[] = []
+    if (rc.intro?.trim()) lines.push(...rc.intro.trim().split(/\n+/).map((l) => l.trim()).filter(Boolean))
+    if (sec.performance) {
+      const p = await performance30(admin, b.id)
+      if (p) lines.push(`On Google (last 30 days): ${p.views.toLocaleString('en-IN')} profile views · ${p.calls} calls · ${p.website} website clicks · ${p.directions} direction requests.`)
+    }
+    if (sec.reviews) {
+      const { data: rv } = await admin.from('reviews').select('rating').eq('business_id', b.id).gte('review_created_at', m)
+      const n = rv?.length ?? 0
+      const avg = n ? (rv!.reduce((a, r) => a + Number(r.rating), 0) / n).toFixed(1) : null
+      lines.push(`Reviews: ${n} new Google review${n === 1 ? '' : 's'}${avg ? `, average ${avg}★` : ''}.`)
+    }
+    if (sec.work) {
+      const [posts, photos, videos, faqs, replies] = await Promise.all([
+        count(admin.from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).eq('status', 'published').gte('published_at', m)),
+        count(admin.from('business_photos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).neq('source', 'gbp').gte('gbp_uploaded_at', m)),
+        count(admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).eq('status', 'posted').gte('updated_at', m)),
+        count(admin.from('faqs').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', m)),
+        count(admin.from('reviews').select('id', { count: 'exact', head: true }).eq('business_id', b.id).eq('reply_source', 'app').gte('reply_at', m)),
+      ])
+      lines.push(`Work done: ${posts} Google posts · ${photos} photos uploaded · ${videos} videos · ${faqs} FAQs · ${replies} review replies.`)
+    }
+    if (sec.ranking) {
+      const { data: au } = await admin.from('business_audits').select('report, created_at').eq('business_id', b.id).order('created_at', { ascending: false }).limit(1).maybeSingle()
+      const r = Number((au?.report as Any)?.searchRank)
+      if (Number.isFinite(r) && r > 0) lines.push(`Google Maps ranking: #${r > 20 ? '20+' : r} on average for your main keywords (latest audit, ${new Date(au!.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}).`)
+    }
+    await mail(rTo, name, rc.subject?.trim() || 'Your monthly report', rc.subject?.trim() || `Your month with Local Octo`, lines.length ? lines : ['Your monthly report is ready.'], { label: 'Open the full report', url: `${app}/reports` })
+    sent.report = new Date().toISOString()
+    done.push('report')
   }
 
   await admin.from('businesses').update({ account_manager: { ...am, sent, ...(snapshot ? { snapshot } : {}) } }).eq('id', b.id)
