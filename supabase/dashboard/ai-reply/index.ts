@@ -56,7 +56,7 @@ function preflight(req) {
 async function loadMap(admin, businessId) {
   const [{ data: rows }, { data: items }] = await Promise.all([
     admin.from("content_map_rows").select("id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url").eq("business_id", businessId).order("position"),
-    admin.from("content_map_items").select("id, row_id, kind, text, answer, last_used_at").eq("business_id", businessId)
+    admin.from("content_map_items").select("id, row_id, kind, text, answer, photo_id, last_used_at").eq("business_id", businessId)
   ]);
   const list = (rows ?? []).filter((r) => r.keyword?.trim());
   return list.length ? { rows: list, items: items ?? [] } : null;
@@ -239,7 +239,7 @@ async function draftReply(admin, review) {
   const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
   if (!text) throw new Error("Empty reply from AI");
   if (row)
-    await recordUses(admin, review.business_id, "reply", [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: "", angle: "review reply", fact: null, proof: null, question: null, cta: null }], [review.id ?? null]).catch(() => null);
+    await recordUses(admin, review.business_id, "reply", [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: "", angle: "review reply", fact: null, proof: null, question: null, cta: null, photoIds: [] }], [review.id ?? null]).catch(() => null);
   return text;
 }
 

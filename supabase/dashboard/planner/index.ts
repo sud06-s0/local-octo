@@ -189,7 +189,7 @@ var ANGLES = ["customer question", "customer result", "how it works", "behind th
 async function loadMap(admin, businessId) {
   const [{ data: rows }, { data: items }] = await Promise.all([
     admin.from("content_map_rows").select("id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url").eq("business_id", businessId).order("position"),
-    admin.from("content_map_items").select("id, row_id, kind, text, answer, last_used_at").eq("business_id", businessId)
+    admin.from("content_map_items").select("id, row_id, kind, text, answer, photo_id, last_used_at").eq("business_id", businessId)
   ]);
   const list = (rows ?? []).filter((r) => r.keyword?.trim());
   return list.length ? { rows: list, items: items ?? [] } : null;
@@ -213,7 +213,8 @@ async function pickBriefs(admin, businessId, kind, n, map) {
     const areas = row.target_areas ?? [];
     const area = [...areas].sort((a, b) => (rowUses.find((u) => u.area === a)?.created_at ?? "").localeCompare(rowUses.find((u) => u.area === b)?.created_at ?? ""))[0] ?? "";
     const facts = its.filter((i) => i.kind === "fact" && !factTaken.has(i.id));
-    const proofs = its.filter((i) => i.kind === "proof" && !proofTaken.has(i.id));
+    const proofs = its.filter((i) => i.kind === "proof" && !i.photo_id && !proofTaken.has(i.id));
+    const photoIds = its.filter((i) => i.kind === "proof" && i.photo_id).map((i) => String(i.photo_id));
     const answered = its.filter((i) => i.kind === "question" && i.answer?.trim());
     const can = (a) => a === "customer question" ? answered.length > 0 : a === "customer result" ? proofs.length > 0 : a === "local" ? !!area : a === "offer or season" ? facts.some((f) => /offer|discount|free|festival|season|%/i.test(f.text)) : true;
     const recent = rowUses.slice(0, 5).map((u) => u.angle);
@@ -232,7 +233,8 @@ async function pickBriefs(admin, businessId, kind, n, map) {
       fact,
       proof,
       question,
-      cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null
+      cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null,
+      photoIds
     });
     uses.unshift({ row_id: row.id, area, angle, created_at: (/* @__PURE__ */ new Date()).toISOString() });
   }
@@ -452,7 +454,7 @@ async function draftReply(admin, review) {
   const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
   if (!text) throw new Error("Empty reply from AI");
   if (row)
-    await recordUses(admin, review.business_id, "reply", [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: "", angle: "review reply", fact: null, proof: null, question: null, cta: null }], [review.id ?? null]).catch(() => null);
+    await recordUses(admin, review.business_id, "reply", [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: "", angle: "review reply", fact: null, proof: null, question: null, cta: null, photoIds: [] }], [review.id ?? null]).catch(() => null);
   return text;
 }
 
@@ -537,7 +539,7 @@ async function writeBlogPost(admin, businessId, auto) {
     admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
     admin.from("blog_posts").select("title, slug, keyword").eq("business_id", businessId).order("published_at", { ascending: false }).limit(200),
     admin.from("reviews").select("text, rating").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(6),
-    admin.from("business_photos").select("url, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(60)
+    admin.from("business_photos").select("id, url, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(60)
   ]);
   if (!biz) throw new Error("Business not found");
   const audit = auditRow?.report ?? null;
@@ -554,7 +556,7 @@ async function writeBlogPost(admin, businessId, auto) {
     `This article is about the service "${brief.service}" for people in ${(brief.row.target_areas ?? []).join(", ") || "the area"}. Use the main area in the title if it fits.`,
     rowItems.some((i) => i.kind === "fact") ? `True facts about this service (use them; never invent others): ${rowItems.filter((i) => i.kind === "fact").map((i) => i.text).join(" | ")}` : "No facts about prices or timings are given: do not state any.",
     rowItems.some((i) => i.kind === "question" && i.answer) ? `Real customer questions with the business's answers (answer them in the article): ${rowItems.filter((i) => i.kind === "question" && i.answer).map((i) => `Q: ${i.text} A: ${i.answer}`).join(" | ")}` : rowItems.some((i) => i.kind === "question") ? `Questions customers ask (cover them without inventing facts): ${rowItems.filter((i) => i.kind === "question").map((i) => i.text).join(" | ")}` : "",
-    rowItems.some((i) => i.kind === "proof") ? `Real proof (mention in your own words): ${rowItems.filter((i) => i.kind === "proof").map((i) => i.text).join(" | ")}` : "",
+    rowItems.some((i) => i.kind === "proof" && !i.photo_id) ? `Real proof (mention in your own words): ${rowItems.filter((i) => i.kind === "proof" && !i.photo_id).map((i) => i.text).join(" | ")}` : "",
     brief.cta ? `The closing section invites readers to "${brief.cta.label}".` : ""
   ].filter(Boolean).join("\n") : "";
   const facts = await gbpFacts(admin, businessId, audit);
@@ -585,7 +587,7 @@ async function writeBlogPost(admin, businessId, auto) {
   for (let n = 2; taken.has(slug); n++) slug = `${base.slice(0, 85)}-${n}`;
   const pics = photos ?? [];
   const ws = brief ? `${brief.service}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, "")) : [];
-  const match = ws.length ? pics.find((p) => ws.some((w) => String(p.notes?.caption ?? "").toLowerCase().includes(w))) : void 0;
+  const match = (brief ? pics.find((p) => brief.photoIds.includes(p.id)) : void 0) ?? (ws.length ? pics.find((p) => ws.some((w) => String(p.notes?.caption ?? "").toLowerCase().includes(w))) : void 0);
   const image_url = match ? match.url : pics.length ? String(pics[existing.length % pics.length].url) : null;
   const { data, error } = await admin.from("blog_posts").insert({
     business_id: businessId,

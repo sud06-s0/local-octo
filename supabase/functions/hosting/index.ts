@@ -254,8 +254,8 @@ const serviceWords = (service: string) => service.toLowerCase().split(/[^a-z]+/)
 async function servicePage(admin: SupabaseClient, businessId: string, p: { slug: string; row_id: string; content: Any }): Promise<ServicePage> {
   const [{ data: row }, { data: items }, { data: photos }] = await Promise.all([
     admin.from('content_map_rows').select('keyword, gbp_service, target_areas, cta_label, cta_url').eq('id', p.row_id).maybeSingle(),
-    admin.from('content_map_items').select('kind, text, answer, review_id').eq('row_id', p.row_id),
-    admin.from('business_photos').select('url, seo_url, seo_description, notes').eq('business_id', businessId).order('created_at', { ascending: false }).limit(300),
+    admin.from('content_map_items').select('kind, text, answer, review_id, photo_id').eq('row_id', p.row_id),
+    admin.from('business_photos').select('id, url, seo_url, seo_description, notes').eq('business_id', businessId).order('created_at', { ascending: false }).limit(300),
   ])
   const c = p.content ?? {}
   const service = String(row?.gbp_service || row?.keyword || c.service || '')
@@ -265,7 +265,10 @@ async function servicePage(admin: SupabaseClient, businessId: string, p: { slug:
   const ws = serviceWords(service)
   const usable = ((photos ?? []) as Any[]).filter((ph) => ph.notes?.usable !== false)
   const shows = (ph: Any) => ws.some((w) => `${ph.seo_description ?? ''} ${ph.notes?.caption ?? ''} ${(ph.notes?.tags ?? []).join(' ')}`.toLowerCase().includes(w))
-  const pics = [...usable.filter(shows), ...usable.filter((ph) => !shows(ph))].slice(0, 9)
+  // Photos linked to this keyword first, then ones whose description shows the service, then the rest
+  const linked = new Set(its.filter((i) => i.photo_id).map((i) => i.photo_id))
+  const rank = (ph: Any) => (linked.has(ph.id) ? 0 : shows(ph) ? 1 : 2)
+  const pics = [...usable].sort((a, b) => rank(a) - rank(b)).slice(0, 9)
   return {
     slug: p.slug,
     service,
@@ -300,14 +303,14 @@ async function groq(prompt: string, maxTokens: number): Promise<string> {
 
 /** Writes (or rewrites) the page for one Content Map row. */
 async function writePage(admin: SupabaseClient, businessId: string, row: Any, site: Any, taken: Set<string>) {
-  const { data: items } = await admin.from('content_map_items').select('kind, text, answer').eq('row_id', row.id)
+  const { data: items } = await admin.from('content_map_items').select('kind, text, answer, photo_id').eq('row_id', row.id)
   const its = (items ?? []) as Any[]
   const brand = (site.content as SiteContent)?.brand ?? ({} as Any)
   const service = String(row.gbp_service || row.keyword)
   const areas = (row.target_areas ?? []) as string[]
   const facts = its.filter((i) => i.kind === 'fact').map((i) => i.text)
   const qa = its.filter((i) => i.kind === 'question').map((i) => (i.answer ? `Q: ${i.text} A: ${i.answer}` : `Q: ${i.text}`))
-  const proof = its.filter((i) => i.kind === 'proof').map((i) => i.text)
+  const proof = its.filter((i) => i.kind === 'proof' && !i.photo_id).map((i) => i.text)
   const allowed = [facts.join(' '), qa.join(' '), proof.join(' '), brand.address ?? '', brand.phone ?? '', (brand.hours ?? []).map((h: Any) => `${h.day} ${h.time}`).join(' ')].join(' ')
   const prompt = (note = '') =>
     [

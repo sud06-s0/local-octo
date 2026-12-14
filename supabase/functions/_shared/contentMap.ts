@@ -32,6 +32,7 @@ export interface MapItem {
   kind: 'fact' | 'question' | 'proof'
   text: string
   answer: string
+  photo_id?: string | null
   last_used_at: string | null
 }
 export interface ContentMap {
@@ -48,6 +49,7 @@ export interface Brief {
   proof: MapItem | null
   question: MapItem | null // with an answer
   cta: { label: string; url: string } | null
+  photoIds: string[] // photos linked to this row (proof), used first
 }
 
 export const ANGLES = ['customer question', 'customer result', 'how it works', 'behind the scenes', 'who it is for', 'local', 'offer or season'] as const
@@ -55,7 +57,7 @@ export const ANGLES = ['customer question', 'customer result', 'how it works', '
 export async function loadMap(admin: SupabaseClient, businessId: string): Promise<ContentMap | null> {
   const [{ data: rows }, { data: items }] = await Promise.all([
     admin.from('content_map_rows').select('id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url').eq('business_id', businessId).order('position'),
-    admin.from('content_map_items').select('id, row_id, kind, text, answer, last_used_at').eq('business_id', businessId),
+    admin.from('content_map_items').select('id, row_id, kind, text, answer, photo_id, last_used_at').eq('business_id', businessId),
   ])
   const list = ((rows ?? []) as MapRow[]).filter((r) => r.keyword?.trim())
   return list.length ? { rows: list, items: (items ?? []) as MapItem[] } : null
@@ -85,7 +87,8 @@ export async function pickBriefs(admin: SupabaseClient, businessId: string, kind
     const area = [...areas].sort((a, b) => (rowUses.find((u) => u.area === a)?.created_at ?? '').localeCompare(rowUses.find((u) => u.area === b)?.created_at ?? ''))[0] ?? ''
     // Angle: next one not in this row's last 5 that this row has material for
     const facts = its.filter((i) => i.kind === 'fact' && !factTaken.has(i.id))
-    const proofs = its.filter((i) => i.kind === 'proof' && !proofTaken.has(i.id))
+    const proofs = its.filter((i) => i.kind === 'proof' && !i.photo_id && !proofTaken.has(i.id))
+    const photoIds = its.filter((i) => i.kind === 'proof' && i.photo_id).map((i) => String(i.photo_id))
     const answered = its.filter((i) => i.kind === 'question' && i.answer?.trim())
     const can = (a: string) =>
       a === 'customer question' ? answered.length > 0 : a === 'customer result' ? proofs.length > 0 : a === 'local' ? !!area : a === 'offer or season' ? facts.some((f) => /offer|discount|free|festival|season|%/i.test(f.text)) : true
@@ -106,6 +109,7 @@ export async function pickBriefs(admin: SupabaseClient, businessId: string, kind
       proof,
       question,
       cta: row.cta_url ? { label: row.cta_label || 'Learn more', url: row.cta_url } : row.page_url ? { label: row.cta_label || 'Learn more', url: row.page_url } : null,
+      photoIds,
     })
     // Count this pick so the next brief in the same batch moves on
     uses.unshift({ row_id: row.id, area, angle, created_at: new Date().toISOString() })

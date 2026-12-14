@@ -278,7 +278,7 @@ async function planVideo(admin: SupabaseClient, businessId: string, userId: stri
   if (brief) {
     const ws = brief.service.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, ''))
     const shows = (p: Photo) => ws.some((w) => `${p.notes?.caption ?? ''} ${(p.notes?.tags ?? []).join(' ')}`.toLowerCase().includes(w))
-    const own = pickPhotos(all.filter(shows), count)
+    const own = pickPhotos(all.filter((p) => brief.photoIds.includes(p.id) || shows(p)), count)
     if (own.picked.length >= 2) {
       theme = brief.service
       picked = [...own.picked, ...picked.filter((p) => !own.picked.includes(p))].slice(0, count)

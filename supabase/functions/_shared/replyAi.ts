@@ -109,6 +109,6 @@ export async function draftReply(admin: SupabaseClient, review: { id?: string; b
   const text = provider === 'groq' ? await groq(p) : provider === 'openai' ? await openai(p) : await gemini(p)
   if (!text) throw new Error('Empty reply from AI')
   if (row)
-    await recordUses(admin, review.business_id, 'reply', [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: '', angle: 'review reply', fact: null, proof: null, question: null, cta: null }], [review.id ?? null]).catch(() => null)
+    await recordUses(admin, review.business_id, 'reply', [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: '', angle: 'review reply', fact: null, proof: null, question: null, cta: null, photoIds: [] }], [review.id ?? null]).catch(() => null)
   return text
 }

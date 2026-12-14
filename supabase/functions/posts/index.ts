@@ -148,7 +148,9 @@ async function generate(admin: SupabaseClient, businessId: string, userId: strin
     const brief = review ? null : briefAt.get(i) ?? null
     // A photo that shows this row's service, when there is one
     let photo = p
-    if (brief) {
+    const own = brief ? usable.find((u: Any) => !taken.has(u.id) && brief.photoIds.includes(u.id)) : undefined
+    if (own) photo = own
+    else if (brief) {
       const ws = `${brief.service} ${brief.keyword}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4)
       const match = usable.find((u: Any) => !taken.has(u.id) && ws.some((w) => `${u.notes?.caption ?? ''} ${(u.notes?.tags ?? []).join(' ')}`.toLowerCase().includes(w.replace(/(ing|ers|er|s)$/, ''))))
       if (match) photo = match

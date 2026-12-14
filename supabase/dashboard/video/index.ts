@@ -143,7 +143,7 @@ var ANGLES = ["customer question", "customer result", "how it works", "behind th
 async function loadMap(admin, businessId) {
   const [{ data: rows }, { data: items }] = await Promise.all([
     admin.from("content_map_rows").select("id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url").eq("business_id", businessId).order("position"),
-    admin.from("content_map_items").select("id, row_id, kind, text, answer, last_used_at").eq("business_id", businessId)
+    admin.from("content_map_items").select("id, row_id, kind, text, answer, photo_id, last_used_at").eq("business_id", businessId)
   ]);
   const list = (rows ?? []).filter((r) => r.keyword?.trim());
   return list.length ? { rows: list, items: items ?? [] } : null;
@@ -167,7 +167,8 @@ async function pickBriefs(admin, businessId, kind, n, map) {
     const areas = row.target_areas ?? [];
     const area = [...areas].sort((a, b) => (rowUses.find((u) => u.area === a)?.created_at ?? "").localeCompare(rowUses.find((u) => u.area === b)?.created_at ?? ""))[0] ?? "";
     const facts = its.filter((i) => i.kind === "fact" && !factTaken.has(i.id));
-    const proofs = its.filter((i) => i.kind === "proof" && !proofTaken.has(i.id));
+    const proofs = its.filter((i) => i.kind === "proof" && !i.photo_id && !proofTaken.has(i.id));
+    const photoIds = its.filter((i) => i.kind === "proof" && i.photo_id).map((i) => String(i.photo_id));
     const answered = its.filter((i) => i.kind === "question" && i.answer?.trim());
     const can = (a) => a === "customer question" ? answered.length > 0 : a === "customer result" ? proofs.length > 0 : a === "local" ? !!area : a === "offer or season" ? facts.some((f) => /offer|discount|free|festival|season|%/i.test(f.text)) : true;
     const recent = rowUses.slice(0, 5).map((u) => u.angle);
@@ -186,7 +187,8 @@ async function pickBriefs(admin, businessId, kind, n, map) {
       fact,
       proof,
       question,
-      cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null
+      cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null,
+      photoIds
     });
     uses.unshift({ row_id: row.id, area, angle, created_at: (/* @__PURE__ */ new Date()).toISOString() });
   }
@@ -413,7 +415,7 @@ async function planVideo(admin, businessId, userId) {
   if (brief) {
     const ws = brief.service.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, ""));
     const shows = (p) => ws.some((w) => `${p.notes?.caption ?? ""} ${(p.notes?.tags ?? []).join(" ")}`.toLowerCase().includes(w));
-    const own = pickPhotos(all.filter(shows), count);
+    const own = pickPhotos(all.filter((p) => brief.photoIds.includes(p.id) || shows(p)), count);
     if (own.picked.length >= 2) {
       theme = brief.service;
       picked = [...own.picked, ...picked.filter((p) => !own.picked.includes(p))].slice(0, count);

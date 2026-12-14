@@ -109,7 +109,7 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
     admin.from('blog_posts').select('title, slug, keyword').eq('business_id', businessId).order('published_at', { ascending: false }).limit(200),
     admin.from('reviews').select('text, rating').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(6),
-    admin.from('business_photos').select('url, notes').eq('business_id', businessId).order('created_at', { ascending: false }).limit(60),
+    admin.from('business_photos').select('id, url, notes').eq('business_id', businessId).order('created_at', { ascending: false }).limit(60),
   ])
   if (!biz) throw new Error('Business not found')
   const audit = (auditRow?.report as Any) ?? null
@@ -138,7 +138,7 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
           : rowItems.some((i) => i.kind === 'question')
             ? `Questions customers ask (cover them without inventing facts): ${rowItems.filter((i) => i.kind === 'question').map((i) => i.text).join(' | ')}`
             : '',
-        rowItems.some((i) => i.kind === 'proof') ? `Real proof (mention in your own words): ${rowItems.filter((i) => i.kind === 'proof').map((i) => i.text).join(' | ')}` : '',
+        rowItems.some((i) => i.kind === 'proof' && !i.photo_id) ? `Real proof (mention in your own words): ${rowItems.filter((i) => i.kind === 'proof' && !i.photo_id).map((i) => i.text).join(' | ')}` : '',
         brief.cta ? `The closing section invites readers to "${brief.cta.label}".` : '',
       ]
         .filter(Boolean)
@@ -186,9 +186,9 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
   for (let n = 2; taken.has(slug); n++) slug = `${base.slice(0, 85)}-${n}`
 
   // A photo of the business, a different one each time (one showing the map row's service when there is one)
-  const pics = (photos ?? []) as { url: string; notes?: { caption?: string } }[]
+  const pics = (photos ?? []) as { id: string; url: string; notes?: { caption?: string } }[]
   const ws = brief ? `${brief.service}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, '')) : []
-  const match = ws.length ? pics.find((p) => ws.some((w) => String(p.notes?.caption ?? '').toLowerCase().includes(w))) : undefined
+  const match = (brief ? pics.find((p) => brief.photoIds.includes(p.id)) : undefined) ?? (ws.length ? pics.find((p) => ws.some((w) => String(p.notes?.caption ?? '').toLowerCase().includes(w))) : undefined)
   const image_url = match ? match.url : pics.length ? String(pics[existing.length % pics.length].url) : null
 
   const { data, error } = await admin

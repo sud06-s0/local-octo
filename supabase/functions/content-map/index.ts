@@ -7,7 +7,8 @@
 //        and proof: reviews that mention the row's service (marked "Review"). Nothing is invented as a fact.
 //   { action: 'fill', businessId, rowId } → fills a row's empty fields (category, service, page, areas, button) and adds
 //        questions, stated facts and proof the same way — for a row added by hand. Filled fields are never overwritten.
-//   { action: 'proof', businessId, rowId } → adds reviews that mention this row's service as proof (skips ones already there)
+//   { action: 'proof', businessId, rowId } → adds reviews that mention this row's service as proof, and photos whose
+//        description shows the service (skips ones already there)
 // Tables: content_map_rows, content_map_items. Secrets: GROQ_API_KEY.
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
@@ -105,7 +106,26 @@ async function addProof(admin: SupabaseClient, businessId: string, row: Any, pla
     return { row_id: row.id, business_id: businessId, kind: 'proof', text: `${first} (${r.rating}★): "${text.length > 300 ? `${text.slice(0, 297)}…` : text}"`, source: 'review', review_id: r.id }
   })
   if (pick.length) await admin.from('content_map_items').insert(pick)
-  return pick.length
+  return pick.length + (await addPhotos(admin, businessId, row, words))
+}
+
+/** Photos whose description / caption / tags show this row's service → photo proof (up to 6 per run). */
+async function addPhotos(admin: SupabaseClient, businessId: string, row: Any, words: string[]) {
+  const { data: photos } = await admin.from('business_photos').select('id, seo_description, notes').eq('business_id', businessId).order('created_at', { ascending: false }).limit(400)
+  const { data: have } = await admin.from('content_map_items').select('photo_id').eq('row_id', row.id).not('photo_id', 'is', null)
+  const linked = new Set((have ?? []).map((h) => h.photo_id))
+  const hits = ((photos ?? []) as Any[])
+    .filter((p) => !linked.has(p.id) && p.notes?.usable !== false)
+    .filter((p) => {
+      const t = `${p.seo_description ?? ''} ${p.notes?.caption ?? ''} ${(p.notes?.tags ?? []).join(' ')}`.toLowerCase()
+      return words.some((w) => t.includes(w.replace(/(ing|ers|er|s)$/, '')))
+    })
+    .slice(0, 6)
+  if (!hits.length) return 0
+  await admin.from('content_map_items').insert(
+    hits.map((p) => ({ row_id: row.id, business_id: businessId, kind: 'proof', text: String(p.seo_description || p.notes?.caption || 'Photo').slice(0, 300), source: 'photo', photo_id: p.id })),
+  )
+  return hits.length
 }
 
 const slug = (s: string) =>

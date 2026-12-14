@@ -7,15 +7,24 @@
 // content_map_rows / content_map_items, members' RLS). Confirm map = the sign-off (confirmed_at on every row).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ArrowLeft, Check, CheckCircle2, Loader2, Map as MapIcon, MessageCircleQuestion, Plus, Quote, Save, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Check, CheckCircle2, ImageIcon, Loader2, Map as MapIcon, MessageCircleQuestion, Plus, Quote, Save, Search, Sparkles, Trash2, Upload, X } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
 import { useToast } from '../components/ui/Toast'
+import { Modal } from '../components/ui/Modal'
+import { toJpegWithSize } from '../lib/image'
+import { uploadFile } from '../lib/storage'
 import { useStore } from '../store/AppStore'
 import { db, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
 
 type Kind = 'fact' | 'question' | 'proof'
-type Source = 'manual' | 'onboarding' | 'review' | 'call' | 'whatsapp' | 'profile' | 'ai'
+type Source = 'manual' | 'onboarding' | 'review' | 'call' | 'whatsapp' | 'profile' | 'ai' | 'photo'
+export interface LibPhoto {
+  id: string
+  url: string
+  seo_description: string | null
+  notes: { caption?: string } | null
+}
 interface Row {
   id: string
   keyword: string
@@ -36,6 +45,7 @@ interface Item {
   text: string
   answer: string
   source: Source
+  photo_id: string | null
   last_used_at: string | null
 }
 interface Options {
@@ -45,7 +55,7 @@ interface Options {
   website: string
 }
 
-const SOURCE_LABEL: Record<Source, string> = { manual: 'Added', onboarding: 'Onboarding', review: 'Review', call: 'Call note', whatsapp: 'WhatsApp', profile: 'Google profile — check', ai: 'Suggested — check' }
+const SOURCE_LABEL: Record<Source, string> = { manual: 'Added', onboarding: 'Onboarding', review: 'Review', call: 'Call note', whatsapp: 'WhatsApp', profile: 'Google profile — check', ai: 'Suggested — check', photo: 'Matched photo' }
 const SOURCE_CLS: Record<Source, string> = {
   manual: 'bg-slate-100 text-slate-900',
   onboarding: 'bg-slate-100 text-slate-900',
@@ -54,10 +64,11 @@ const SOURCE_CLS: Record<Source, string> = {
   whatsapp: 'bg-emerald-100 text-emerald-900',
   profile: 'bg-amber-100 text-amber-950',
   ai: 'bg-amber-100 text-amber-950',
+  photo: 'bg-sky-100 text-sky-900',
 }
 const ADD_SOURCES: Source[] = ['manual', 'call', 'whatsapp', 'review', 'onboarding']
 const ROW_COLS = 'id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url, position, confirmed_at'
-const ITEM_COLS = 'id, row_id, kind, text, answer, source, last_used_at'
+const ITEM_COLS = 'id, row_id, kind, text, answer, source, photo_id, last_used_at'
 const Missing = () => <span className="ml-1.5 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-800">Missing</span>
 const field = 'w-full rounded-lg border border-line bg-white px-3 py-2 text-[15px] text-ink outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-100'
 
@@ -71,6 +82,7 @@ function ItemList({
   onSave,
   onDelete,
   extra,
+  middle,
 }: {
   title: string
   icon: typeof Quote
@@ -81,6 +93,7 @@ function ItemList({
   onSave: (id: string, patch: Partial<Item>) => Promise<void>
   onDelete: (id: string) => Promise<void>
   extra?: React.ReactNode
+  middle?: React.ReactNode
 }) {
   const [text, setText] = useState('')
   const [answer, setAnswer] = useState('')
@@ -104,7 +117,7 @@ function ItemList({
       <div className="mb-1 flex items-center justify-between gap-2">
         <p className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
           <Icon className="size-4 text-brand-700" /> {title} <span className="font-normal text-ink/60">({items.length})</span>
-          {!items.length && <Missing />}
+          {!items.length && !middle && <Missing />}
         </p>
         {extra}
       </div>
@@ -168,6 +181,7 @@ function ItemList({
           </li>
         ))}
       </ul>
+      {middle}
       <div className="mt-3 space-y-1.5 border-t border-line pt-3">
         <span className="block text-xs font-semibold text-ink/70">{kind === 'fact' ? 'New fact' : kind === 'question' ? 'New question' : 'New proof'}</span>
         <textarea
@@ -202,6 +216,124 @@ function ItemList({
   )
 }
 
+function PhotoProof({
+  businessId,
+  rowId,
+  linked,
+  library,
+  onLinked,
+  onUnlinked,
+  onLibrary,
+}: {
+  businessId: string
+  rowId: string
+  linked: Item[]
+  library: LibPhoto[]
+  onLinked: (items: Item[]) => void
+  onUnlinked: (id: string) => void
+  onLibrary: (p: LibPhoto) => void
+}) {
+  const toast = useToast()
+  const [picking, setPicking] = useState(false)
+  const [uploading, setUploading] = useState(0)
+  const byId = new Map(library.map((p) => [p.id, p]))
+  const linkedIds = new Set(linked.map((i) => i.photo_id))
+  const label = (p: LibPhoto) => String(p.seo_description || p.notes?.caption || 'Photo').slice(0, 300)
+  const link = async (ps: LibPhoto[]) => {
+    const fresh = ps.filter((p) => !linkedIds.has(p.id))
+    if (!fresh.length) return
+    const { data, error } = await db()
+      .from('content_map_items')
+      .insert(fresh.map((p) => ({ row_id: rowId, business_id: businessId, kind: 'proof', text: label(p), source: 'manual', photo_id: p.id })))
+      .select(ITEM_COLS)
+    if (error) return toast(error.message.includes('photo_id') ? 'Run the SQL for Content Map photos first (20261215000004)' : error.message, 'error')
+    onLinked((data ?? []) as Item[])
+  }
+  const unlink = async (item: Item) => {
+    const { error } = await db().from('content_map_items').delete().eq('id', item.id)
+    if (error) return toast(error.message, 'error')
+    onUnlinked(item.id)
+  }
+  const upload = async (files: FileList | null) => {
+    const list = [...(files ?? [])].filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name)).slice(0, 12)
+    if (!list.length) return
+    setUploading(list.length)
+    const added: LibPhoto[] = []
+    for (const f of list) {
+      try {
+        const { blob, width, height } = await toJpegWithSize(f)
+        const { path, url } = await uploadFile(businessId, `photos/${crypto.randomUUID()}.jpg`, blob, 'image/jpeg')
+        const { data, error } = await db().from('business_photos').insert({ business_id: businessId, path, url, width, height, size_bytes: blob.size, source: 'app' }).select('id, url, seo_description, notes').single()
+        if (error) throw new Error(error.message)
+        onLibrary(data as LibPhoto)
+        added.push(data as LibPhoto)
+      } catch (e) {
+        toast(e instanceof Error ? e.message : 'Upload failed', 'error')
+      } finally {
+        setUploading((n) => n - 1)
+      }
+    }
+    await link(added)
+  }
+
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <p className="flex items-center gap-1.5 text-sm font-semibold text-ink">
+        <ImageIcon className="size-4 text-brand-700" /> Photos ({linked.length})
+      </p>
+      <p className="mb-2 text-xs text-ink/70">Photos that show this service. Used first for this keyword’s posts, videos, blog and service page.</p>
+      {linked.length > 0 && (
+        <div className="mb-2 grid grid-cols-3 gap-2">
+          {linked.map((i) => {
+            const p = i.photo_id ? byId.get(i.photo_id) : undefined
+            return (
+              <div key={i.id} className="group relative aspect-square overflow-hidden rounded-lg border border-line bg-white" title={i.text}>
+                {p ? <img src={p.url} alt={i.text} loading="lazy" className="size-full object-cover" /> : <span className="flex size-full items-center justify-center p-1 text-center text-xs text-ink/60">Photo</span>}
+                <button onClick={() => unlink(i)} aria-label="Remove photo" className="absolute right-1 top-1 rounded-full bg-white/95 p-1 text-ink shadow hover:text-red-700">
+                  <X className="size-3.5" />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
+      <div className="flex gap-2">
+        <Button size="sm" variant="outline" icon={ImageIcon} onClick={() => setPicking(true)} disabled={!library.length} className="flex-1">
+          Pick photos
+        </Button>
+        <label className={cn('inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-sm font-medium text-ink hover:bg-canvas', uploading > 0 && 'pointer-events-none opacity-60')}>
+          {uploading > 0 ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />} {uploading > 0 ? `Uploading ${uploading}…` : 'Upload'}
+          <input type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
+        </label>
+      </div>
+      <Modal open={picking} onClose={() => setPicking(false)} title="Photos that show this service" size="xl" footer={<Button onClick={() => setPicking(false)}>Done</Button>}>
+        <p className="mb-3 text-[15px] text-ink/80">Tap a photo to link it to this keyword; tap again to remove it.</p>
+        <div className="grid max-h-[60vh] grid-cols-3 gap-2 overflow-y-auto sm:grid-cols-5">
+          {library.map((p) => {
+            const on = linkedIds.has(p.id)
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => (on ? unlink(linked.find((i) => i.photo_id === p.id)!) : link([p]))}
+                className={cn('relative aspect-square overflow-hidden rounded-lg ring-2', on ? 'ring-brand-600' : 'ring-transparent hover:ring-brand-200')}
+                title={label(p)}
+              >
+                <img src={p.url} alt={label(p)} loading="lazy" className="size-full object-cover" />
+                {on && (
+                  <span className="absolute right-1 top-1 rounded-full bg-brand-700 p-0.5 text-white">
+                    <Check className="size-4" />
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      </Modal>
+    </div>
+  )
+}
+
 export function RowCard({
   businessId,
   row,
@@ -210,6 +342,8 @@ export function RowCard({
   onChanged,
   filling,
   onFill,
+  library = [],
+  onLibrary = () => {},
 }: {
   businessId: string
   row: Row
@@ -218,6 +352,8 @@ export function RowCard({
   onChanged: (row: Row | null, items?: Item[]) => void
   filling?: boolean
   onFill: () => void
+  library?: LibPhoto[]
+  onLibrary?: (p: LibPhoto) => void
 }) {
   const toast = useToast()
   const [v, setV] = useState<Row>(row)
@@ -289,14 +425,16 @@ export function RowCard({
       setFinding(false)
     }
   }
-  const of = (k: Kind) => items.filter((i) => i.row_id === row.id && i.kind === k)
+  const of = (k: Kind) => items.filter((i) => i.row_id === row.id && i.kind === k && (k !== 'proof' || !i.photo_id))
+  const photoItems = items.filter((i) => i.row_id === row.id && i.kind === 'proof' && i.photo_id)
   const emptyFields = !row.category || !row.gbp_service || !row.page_url || !row.target_areas.length || !row.cta_label
   const unanswered = of('question').filter((q) => !q.answer).length
   const ask = [
     !of('fact').length && 'Facts — ask the client for prices, timings, who does the work, equipment, certifications and results for this service.',
     !of('question').length && 'Customer questions — ask what customers usually ask on calls or WhatsApp about this service.',
     unanswered > 0 && `Answers — ${unanswered} customer question${unanswered === 1 ? ' has' : 's have'} no answer yet (needed for FAQs).`,
-    !of('proof').length && 'Proof — no review mentions this service yet. Ask happy customers of this service for a review, or add a result.',
+    !of('proof').length && !photoItems.length && 'Proof — no review or photo shows this service yet. Ask happy customers of this service for a review, or add photos of it.',
+    !photoItems.length && of('proof').length > 0 && 'Photos — none linked to this service yet. Pick or upload photos that show it.',
   ].filter(Boolean) as string[]
   const listId = `cmap-${row.id}`
 
@@ -418,6 +556,7 @@ export function RowCard({
           onAdd={addItem('proof')}
           onSave={saveItem}
           onDelete={deleteItem}
+          middle={<PhotoProof businessId={businessId} rowId={row.id} linked={photoItems} library={library} onLibrary={onLibrary} onLinked={(added) => onChanged(row, [...items, ...added])} onUnlinked={(id) => onChanged(row, items.filter((i) => i.id !== id))} />}
           extra={
             <button onClick={findProof} disabled={finding} className="inline-flex items-center gap-1 text-sm font-medium text-brand-800 hover:underline disabled:opacity-50">
               {finding ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />} Find in reviews
@@ -435,6 +574,7 @@ export default function ContentMap() {
   const [rows, setRows] = useState<Row[] | null>(null)
   const [items, setItems] = useState<Item[]>([])
   const [options, setOptions] = useState<Options | null>(null)
+  const [library, setLibrary] = useState<LibPhoto[]>([])
   const [drafting, setDrafting] = useState(false)
   const [filling, setFilling] = useState<string[]>([]) // row ids being filled
   const [newKw, setNewKw] = useState<string | null>(null) // Add row: the keyword being typed
@@ -442,10 +582,12 @@ export default function ContentMap() {
 
   const load = async () => {
     if (!activeBusinessId) return
-    const [r, i] = await Promise.all([
+    const [r, i, ph] = await Promise.all([
       db().from('content_map_rows').select(ROW_COLS).eq('business_id', activeBusinessId).order('position'),
       db().from('content_map_items').select(ITEM_COLS).eq('business_id', activeBusinessId).order('created_at'),
+      db().from('business_photos').select('id, url, seo_description, notes').eq('business_id', activeBusinessId).order('created_at', { ascending: false }).limit(500),
     ])
+    setLibrary((ph.data ?? []) as LibPhoto[])
     if (r.error) {
       toast(r.error.message.includes('content_map') ? 'Run the SQL for the Content Map first (20261215000001)' : r.error.message, 'error')
       setRows([])
@@ -612,6 +754,8 @@ export default function ContentMap() {
                 items={items.filter((i) => i.row_id === r.id)}
                 options={options}
                 filling={filling.includes(r.id)}
+                library={library}
+                onLibrary={(p) => setLibrary((cur) => [p, ...cur])}
                 onFill={() => fill(r.id)}
                 onChanged={(next, nextItems) => {
                   if (!next) {

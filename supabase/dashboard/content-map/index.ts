@@ -229,7 +229,21 @@ async function addProof(admin, businessId, row, places, max = 5) {
     return { row_id: row.id, business_id: businessId, kind: "proof", text: `${first} (${r.rating}\u2605): "${text.length > 300 ? `${text.slice(0, 297)}\u2026` : text}"`, source: "review", review_id: r.id };
   });
   if (pick.length) await admin.from("content_map_items").insert(pick);
-  return pick.length;
+  return pick.length + await addPhotos(admin, businessId, row, words);
+}
+async function addPhotos(admin, businessId, row, words) {
+  const { data: photos } = await admin.from("business_photos").select("id, seo_description, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(400);
+  const { data: have } = await admin.from("content_map_items").select("photo_id").eq("row_id", row.id).not("photo_id", "is", null);
+  const linked = new Set((have ?? []).map((h) => h.photo_id));
+  const hits = (photos ?? []).filter((p) => !linked.has(p.id) && p.notes?.usable !== false).filter((p) => {
+    const t = `${p.seo_description ?? ""} ${p.notes?.caption ?? ""} ${(p.notes?.tags ?? []).join(" ")}`.toLowerCase();
+    return words.some((w) => t.includes(w.replace(/(ing|ers|er|s)$/, "")));
+  }).slice(0, 6);
+  if (!hits.length) return 0;
+  await admin.from("content_map_items").insert(
+    hits.map((p) => ({ row_id: row.id, business_id: businessId, kind: "proof", text: String(p.seo_description || p.notes?.caption || "Photo").slice(0, 300), source: "photo", photo_id: p.id }))
+  );
+  return hits.length;
 }
 var slug = (s) => s.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").slice(0, 60);
 async function context(admin, businessId) {
