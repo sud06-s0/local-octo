@@ -125,6 +125,24 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
     toast('Post settings saved')
   }
 
+  // Automatic posting saves as soon as it's switched (only this field; the rest waits for Save settings)
+  const [autoBusy, setAutoBusy] = useState(false)
+  const toggleAuto = async (on: boolean) => {
+    setAutoBusy(true)
+    setV((cur) => ({ ...cur, auto: on }))
+    const { data, error: readErr } = await db().from('businesses').select('post_settings').eq('id', businessId).maybeSingle()
+    const stored = ((data?.post_settings as Record<string, unknown> | null) ?? {}) as Record<string, unknown>
+    const { error } = readErr ? { error: readErr } : await db().from('businesses').update({ post_settings: { ...stored, auto: on } }).eq('id', businessId)
+    setAutoBusy(false)
+    if (error) {
+      setV((cur) => ({ ...cur, auto: !on }))
+      return toast(error.message, 'error')
+    }
+    // Keep other unsaved edits marked as unsaved, but not this switch
+    setSaved((prev) => JSON.stringify({ ...JSON.parse(prev), auto: on }))
+    toast(on ? 'Automatic posting is on' : 'Automatic posting is off')
+  }
+
   const customCtas = v.ctas.filter((c) => !PRESET_CTAS.includes(c))
   const [uploading, setUploading] = useState(false)
   const uploadLogo = async (file: File) => {
@@ -157,10 +175,11 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
               <span className="mt-0.5 block text-sm text-ink/75">
                 {v.auto
                   ? 'On — posts are written ahead of time and published on schedule. The Calendar shows what is planned.'
-                  : 'Off — nothing is posted by itself. Generate posts yourself; scheduled posts wait until this is on.'}
+                  : 'Off — nothing is posted by itself. Generate posts yourself; scheduled posts wait until this is on.'}{' '}
+                <span className="text-ink/60">Saves as soon as you switch it.</span>
               </span>
             </span>
-            <input type="checkbox" role="switch" checked={v.auto} onChange={(e) => set('auto', e.target.checked)} className="peer sr-only" />
+            <input type="checkbox" role="switch" checked={v.auto} disabled={autoBusy} onChange={(e) => toggleAuto(e.target.checked)} className="peer sr-only" />
             <span className="relative mt-1 h-6 w-11 shrink-0 rounded-full bg-[#d4d4dd] transition-colors peer-checked:bg-brand-700 after:absolute after:top-0.5 after:left-0.5 after:size-5 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:after:translate-x-5" />
           </label>
           <div className="rounded-xl bg-brand-700 p-5 text-white">
