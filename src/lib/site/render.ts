@@ -1,6 +1,7 @@
 // src/lib/site/render.ts
 // Renders SiteContent to one self-contained, mobile-responsive HTML page (inline CSS, a little vanilla JS).
-// No DOM APIs here, so the same function can later run on the server for hosting.
+// No DOM APIs here, so the same function runs on the server for hosting (supabase/functions/hosting): there it also
+// renders the blog pages (/blog, /blog/<slug>) and a 404 page in the same template, plus canonical / noindex tags.
 // editable = true adds section outlines + "Edit …" buttons that post { lo: 'select', section } to the parent (editor).
 
 import type { Img, SectionId, SiteContent } from './types'
@@ -150,12 +151,86 @@ if(b){e.preventDefault();e.stopPropagation();parent.postMessage({lo:'select',sec
 window.addEventListener('message',function(e){if(!e.data||e.data.lo!=='highlight')return;document.querySelectorAll('.lo-sel').forEach(function(x){x.classList.remove('lo-sel')});var el=document.querySelector('[data-section="'+e.data.section+'"]');if(el){el.classList.add('lo-sel');if(e.data.scroll)el.scrollIntoView({behavior:'smooth',block:'start'})}});
 document.querySelectorAll('form').forEach(function(f){f.addEventListener('submit',function(e){e.preventDefault()})});
 `
+const BLOG_CSS = `
+.blogpage{padding:56px 0 72px}.post-card{display:block;color:inherit;text-decoration:none}.post-card .more{color:var(--p);font-weight:700}
+.article{max-width:780px}.article h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.2;margin:14px 0 6px}
+.article h2{font-family:var(--hf);font-weight:var(--hw);font-size:1.45rem;margin:30px 0 8px}.article p,.article li{font-size:1.07rem;line-height:1.75}.article ul{padding-left:22px}
+.article .hero-pic{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r);margin:20px 0 10px}.article .back{color:var(--p);font-weight:700;text-decoration:none}
+`
 const SITE_JS = `
 var bg=document.querySelector('.burger'),nv=document.querySelector('.nav');if(bg&&nv){bg.addEventListener('click',function(){nv.classList.toggle('open')});nv.querySelectorAll('a').forEach(function(a){a.addEventListener('click',function(){nv.classList.remove('open')})})}
 document.querySelectorAll('.pager').forEach(function(p){var g=p.previousElementSibling;p.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var n=b.getAttribute('data-go');g.querySelectorAll('[data-page]').forEach(function(x){x.hidden=x.getAttribute('data-page')!==n});p.querySelectorAll('button').forEach(function(x){x.classList.toggle('on',x===b)})})});
 `
 
-export function renderSite(c: SiteContent, opts: { editable?: boolean } = {}): string {
+export interface BlogCard {
+  slug: string
+  title: string
+  excerpt: string
+  image_url: string | null
+  published_at: string
+}
+export interface BlogArticle {
+  slug: string
+  title: string
+  meta_description: string
+  body: string
+  image_url: string | null
+  published_at: string
+}
+export type SitePage = { kind: 'home' } | { kind: 'blog'; posts: BlogCard[] } | { kind: 'post'; post: BlogArticle } | { kind: 'notfound' }
+
+export interface RenderOpts {
+  editable?: boolean
+  page?: SitePage
+  /** Adds a Blog link to the menu (the site has articles). */
+  hasBlog?: boolean
+  /** Full URL of this page on its live domain. */
+  canonical?: string
+  /** Preview address: keep it out of Google. */
+  noindex?: boolean
+}
+
+const dayLabel = (iso: string) => {
+  const d = new Date(iso)
+  return isNaN(+d) ? '' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
+}
+/** Article text: paragraphs (blank line), "## " subheadings, "- " bullets. Escaped. */
+function articleBody(text: string) {
+  let out = ''
+  for (const block of String(text ?? '').split(/\n{2,}/)) {
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean)
+    let para: string[] = []
+    let list: string[] = []
+    const flush = () => {
+      if (para.length) out += `<p>${esc(para.join(' '))}</p>`
+      if (list.length) out += `<ul>${list.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`
+      para = []
+      list = []
+    }
+    for (const l of lines) {
+      if (/^#{1,6}\s+/.test(l)) {
+        flush()
+        out += `<h2>${esc(l.replace(/^#{1,6}\s+/, ''))}</h2>`
+      } else if (/^[-*•]\s+/.test(l)) {
+        if (para.length) {
+          out += `<p>${esc(para.join(' '))}</p>`
+          para = []
+        }
+        list.push(l.replace(/^[-*•]\s+/, ''))
+      } else {
+        if (list.length) flush()
+        para.push(l)
+      }
+    }
+    flush()
+  }
+  return out
+}
+
+export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
+  const page: SitePage = opts.page ?? { kind: 'home' }
+  const home = page.kind === 'home'
+  const to = (id: string) => (home ? `#${id}` : `/#${id}`) // section links from a blog page go back to the home page
   const t = THEMES[c.template] ?? THEMES.warm
   const primary = /^#[0-9a-f]{6}$/i.test(c.brand.primary) ? c.brand.primary : t.primary
   const b = c.brand
@@ -171,12 +246,12 @@ export function renderSite(c: SiteContent, opts: { editable?: boolean } = {}): s
   }
   const head = (s: { eyebrow?: string; title?: string; subtitle?: string }) =>
     `<div class="head">${s.eyebrow ? `<div class="eyebrow">${esc(s.eyebrow)}</div>` : ''}${s.title ? `<h2>${esc(s.title)}</h2>` : ''}${s.subtitle ? `<p class="muted">${esc(s.subtitle)}</p>` : ''}</div>`
-  const callHref = b.phone ? `tel:${tel(b.phone)}` : '#contact'
+  const callHref = b.phone ? `tel:${tel(b.phone)}` : to('contact')
 
   const nav = shown
     .filter((id) => id !== 'hero')
-    .map((id) => `<a href="#${id}">${esc(id === 'news' ? 'News' : SECTION_LABELS[id])}</a>`)
-    .join('')
+    .map((id) => `<a href="${to(id)}">${esc(id === 'news' ? 'News' : SECTION_LABELS[id])}</a>`)
+    .join('') + (opts.hasBlog ? `<a href="/blog">Blog</a>` : '')
 
   const parts: Record<SectionId, () => string> = {
     hero: () => {
@@ -267,9 +342,50 @@ ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referre
     },
   }
 
-  const body = c.order.filter(visible).map((id) => parts[id]?.() ?? '').join('\n')
+  let body = ''
+  let title = c.seo.title || b.name
+  let description = c.seo.description
+  let ogImage = c.hero.image?.url ?? ''
+  const extraLd: unknown[] = []
+  if (page.kind === 'home') body = c.order.filter(visible).map((id) => parts[id]?.() ?? '').join('\n')
+  else if (page.kind === 'blog') {
+    title = `Blog | ${b.name}`
+    description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ''}.`
+    body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: 'Blog' })}${
+      page.posts.length
+        ? `<div class="grid3">${page.posts
+            .map(
+              (p) =>
+                `<a class="card news post-card" href="/blog/${esc(p.slug)}">${p.image_url ? `<img src="${url(p.image_url)}" alt="${esc(p.title)}" loading="lazy" decoding="async">` : ''}<div class="body"><small>${esc(dayLabel(p.published_at))}</small><h3>${esc(p.title)}</h3><p>${esc(p.excerpt)}</p><span class="more">Read more →</span></div></a>`,
+            )
+            .join('')}</div>`
+        : '<p class="muted">No articles yet.</p>'
+    }</div></section>`
+  } else if (page.kind === 'post') {
+    const p = page.post
+    title = `${p.title} | ${b.name}`
+    description = p.meta_description
+    if (p.image_url) ogImage = p.image_url
+    body = `<article class="blogpage"><div class="wrap article"><a class="back" href="/blog">← All articles</a><h1>${esc(p.title)}</h1><small class="muted">${esc(dayLabel(p.published_at))}</small>${
+      p.image_url ? `<img class="hero-pic" src="${url(p.image_url)}" alt="${esc(p.title)}" decoding="async">` : ''
+    }${articleBody(p.body)}<p style="margin-top:28px"><a class="btn" href="${callHref}">📞 ${esc(c.hero.ctaLabel || 'Call Now')}</a></p></div></article>`
+    extraLd.push({
+      '@context': 'https://schema.org',
+      '@type': 'BlogPosting',
+      headline: p.title,
+      description: p.meta_description,
+      image: p.image_url || undefined,
+      datePublished: p.published_at,
+      author: { '@type': 'Organization', name: b.name },
+      publisher: { '@type': 'Organization', name: b.name },
+      mainEntityOfPage: opts.canonical || undefined,
+    })
+  } else {
+    title = `Page not found | ${b.name}`
+    body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: 'Page not found', subtitle: 'The page you are looking for is not here.' })}<a class="btn" href="/">Go to the home page</a></div></section>`
+  }
 
-  const header = `<header class="hdr" data-section="header">${editBtn('header')}<div class="wrap"><a class="brand" href="#hero">${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="${esc(b.name)} logo">` : ''}<b>${esc(b.name)}</b></a><nav class="nav">${nav}</nav>${b.phone ? `<a class="btn call" href="${callHref}">Call Now</a>` : ''}<button class="burger" type="button" aria-label="Menu">☰</button></div></header>`
+  const header = `<header class="hdr" data-section="header">${editBtn('header')}<div class="wrap"><a class="brand" href="${home ? '#hero' : '/'}">${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="${esc(b.name)} logo">` : ''}<b>${esc(b.name)}</b></a><nav class="nav">${nav}</nav>${b.phone ? `<a class="btn call" href="${callHref}">Call Now</a>` : ''}<button class="burger" type="button" aria-label="Menu">☰</button></div></header>`
 
   const socials = [
     ['Facebook', b.socials.facebook],
@@ -278,7 +394,7 @@ ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referre
   ].filter(([, u]) => u)
   const footer = `<footer data-section="footer">${editBtn('footer')}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ''}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ''}${b.address ? `<li>${esc(b.address)}</li>` : ''}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join('')}</ul></div>
-<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero').map((id) => `<li><a href="#${id}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}</ul></div></div>
+<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero').map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}${opts.hasBlog ? '<li><a href="/blog">Blog</a></li>' : ''}</ul></div></div>
 <div class="copy">© ${new Date().getFullYear()} ${esc(b.name)}. All rights reserved.</div></div></footer>`
 
   const schema = {
@@ -297,16 +413,16 @@ ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referre
     areaServed: c.areas.places.length ? c.areas.places : undefined,
     sameAs: socials.map(([, u]) => u).filter(Boolean),
   }
-  const faqSchema = c.faqs.items.length && visible('faqs')
+  const faqSchema = home && c.faqs.items.length && visible('faqs')
     ? { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) }
     : null
   const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, '\\u003c')}</script>`
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(c.seo.title || b.name)}</title><meta name="description" content="${esc(c.seo.description)}">
-<meta property="og:type" content="website"><meta property="og:title" content="${esc(c.seo.title || b.name)}"><meta property="og:description" content="${esc(c.seo.description)}">${c.hero.image ? `<meta property="og:image" content="${url(c.hero.image.url)}">` : ''}<meta name="twitter:card" content="summary_large_image">
+<title>${esc(title)}</title><meta name="description" content="${esc(description)}">${opts.noindex || page.kind === 'notfound' ? '<meta name="robots" content="noindex,nofollow">' : ''}${opts.canonical ? `<link rel="canonical" href="${esc(opts.canonical)}">` : ''}
+<meta property="og:type" content="${page.kind === 'post' ? 'article' : 'website'}"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">${ogImage ? `<meta property="og:image" content="${url(ogImage)}">` : ''}${opts.canonical ? `<meta property="og:url" content="${esc(opts.canonical)}">` : ''}<meta name="twitter:card" content="summary_large_image">
 ${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ''}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet">
-<style>${css(t, primary)}${ed ? EDIT_CSS : ''}</style>${ld(schema)}${faqSchema ? ld(faqSchema) : ''}</head>
+<style>${css(t, primary)}${BLOG_CSS}${ed ? EDIT_CSS : ''}</style>${ld(schema)}${faqSchema ? ld(faqSchema) : ''}${extraLd.map(ld).join('')}</head>
 <body>${header}<main>${body}</main>${footer}${b.phone ? `<a class="btn callbar" href="${callHref}">📞 Call Now</a>` : ''}
 <script>${SITE_JS}${ed ? EDIT_JS : ''}</script></body></html>`
 }

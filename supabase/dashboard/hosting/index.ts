@@ -1,0 +1,787 @@
+// supabase/dashboard/hosting/index.ts
+// @ts-nocheck
+// supabase/functions/_shared/supabase.ts
+import { createClient } from "npm:@supabase/supabase-js@2";
+function secretKey() {
+  const raw = Deno.env.get("SUPABASE_SECRET_KEYS");
+  if (raw) {
+    try {
+      const keys = JSON.parse(raw);
+      const key = keys.default ?? Object.values(keys)[0];
+      if (key) return key;
+    } catch {
+    }
+  }
+  const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!legacy) throw new Error("No Supabase secret key in environment");
+  return legacy;
+}
+function adminClient() {
+  return createClient(Deno.env.get("SUPABASE_URL"), secretKey(), {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+}
+async function getUser(req, admin) {
+  const token = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  const { data, error } = await admin.auth.getUser(token);
+  if (error || !data.user) return null;
+  return data.user;
+}
+async function isMember(admin, userId, businessId) {
+  const [{ data: member }, { data: profile }] = await Promise.all([
+    admin.from("business_members").select("user_id").eq("business_id", businessId).eq("user_id", userId).maybeSingle(),
+    admin.from("profiles").select("is_platform_admin").eq("id", userId).maybeSingle()
+  ]);
+  return !!member || !!profile?.is_platform_admin;
+}
+async function isAgency(admin, userId) {
+  const { data } = await admin.from("profiles").select("account_type, is_platform_admin").eq("id", userId).maybeSingle();
+  return data?.account_type === "agency" || !!data?.is_platform_admin;
+}
+function functionsUrl() {
+  return `${Deno.env.get("SUPABASE_URL")}/functions/v1`;
+}
+
+// supabase/functions/_shared/http.ts
+var corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-api-key, x-cron-secret",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+};
+function json(body, status = 200, extra = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json", ...extra }
+  });
+}
+function preflight(req) {
+  return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
+}
+
+// src/lib/site/types.ts
+var SECTION_LABELS = {
+  header: "Header",
+  hero: "Hero",
+  about: "About",
+  services: "Services",
+  gallery: "Gallery",
+  areas: "Service Areas",
+  reviews: "Reviews",
+  faqs: "FAQs",
+  news: "News",
+  contact: "Contact",
+  footer: "Footer"
+};
+
+// src/lib/site/themes.ts
+var THEMES = {
+  warm: {
+    id: "warm",
+    name: "Warm Classic",
+    blurb: "Cream and earthy brown with serif headings. Calm and trustworthy, great for schools and clinics.",
+    fonts: "family=Libre+Baskerville:wght@400;700&family=Ubuntu:wght@400;500;700",
+    heading: "'Libre Baskerville', Georgia, serif",
+    body: "'Ubuntu', system-ui, sans-serif",
+    bg: "#fdfaf3",
+    alt: "#f8f1e6",
+    surface: "#fffdf8",
+    text: "#26301f",
+    muted: "#626855",
+    primary: "#8a4b23",
+    onPrimary: "#ffffff",
+    accent: "#3f5a3a",
+    line: "#eadfcc",
+    radius: 22,
+    heroLayout: "split",
+    headerStyle: "light",
+    headingWeight: 700,
+    eyebrowCase: "upper",
+    shadow: "0 10px 30px rgba(60,40,10,.08)",
+    dark: false
+  },
+  modern: {
+    id: "modern",
+    name: "Modern Clean",
+    blurb: "Crisp white with a bold blue accent and rounded cards. Clear and professional for any business.",
+    fonts: "family=Plus+Jakarta+Sans:wght@500;700;800&family=Inter:wght@400;500;600",
+    heading: "'Plus Jakarta Sans', system-ui, sans-serif",
+    body: "'Inter', system-ui, sans-serif",
+    bg: "#ffffff",
+    alt: "#f5f7fb",
+    surface: "#ffffff",
+    text: "#111827",
+    muted: "#4b5563",
+    primary: "#2563eb",
+    onPrimary: "#ffffff",
+    accent: "#0ea5e9",
+    line: "#e5e7eb",
+    radius: 16,
+    heroLayout: "split",
+    headerStyle: "light",
+    headingWeight: 800,
+    eyebrowCase: "upper",
+    shadow: "0 12px 32px rgba(17,24,39,.08)",
+    dark: false
+  },
+  bold: {
+    id: "bold",
+    name: "Bold Night",
+    blurb: "Dark, high-contrast with a bright yellow accent and a full-photo hero. Stands out for gyms, salons and restaurants.",
+    fonts: "family=Archivo:wght@500;700;900&family=Inter:wght@400;500;600",
+    heading: "'Archivo', system-ui, sans-serif",
+    body: "'Inter', system-ui, sans-serif",
+    bg: "#0f1115",
+    alt: "#151922",
+    surface: "#1b2029",
+    text: "#f4f4f5",
+    muted: "#b4b8c2",
+    primary: "#facc15",
+    onPrimary: "#111111",
+    accent: "#38bdf8",
+    line: "#2a303b",
+    radius: 14,
+    heroLayout: "overlay",
+    headerStyle: "dark",
+    headingWeight: 900,
+    eyebrowCase: "upper",
+    shadow: "0 12px 30px rgba(0,0,0,.35)",
+    dark: true
+  },
+  fresh: {
+    id: "fresh",
+    name: "Fresh Green",
+    blurb: "Light mint with friendly rounded type and a centred hero. Warm and welcoming for kids, nature and wellness.",
+    fonts: "family=Poppins:wght@500;600;700&family=Nunito:wght@400;600;700",
+    heading: "'Poppins', system-ui, sans-serif",
+    body: "'Nunito', system-ui, sans-serif",
+    bg: "#f4fbf6",
+    alt: "#e9f6ee",
+    surface: "#ffffff",
+    text: "#12321f",
+    muted: "#4a6656",
+    primary: "#15803d",
+    onPrimary: "#ffffff",
+    accent: "#f59e0b",
+    line: "#d3eadb",
+    radius: 28,
+    heroLayout: "centered",
+    headerStyle: "light",
+    headingWeight: 700,
+    eyebrowCase: "none",
+    shadow: "0 14px 34px rgba(21,128,61,.10)",
+    dark: false
+  },
+  elegant: {
+    id: "elegant",
+    name: "Minimal Elegant",
+    blurb: "Black, white and gold with large serif type and thin lines. Premium feel for boutiques, studios and consultants.",
+    fonts: "family=Playfair+Display:wght@500;700&family=Lato:wght@400;700",
+    heading: "'Playfair Display', Georgia, serif",
+    body: "'Lato', system-ui, sans-serif",
+    bg: "#fbfaf7",
+    alt: "#f3f1ec",
+    surface: "#ffffff",
+    text: "#141414",
+    muted: "#5c5a55",
+    primary: "#141414",
+    onPrimary: "#ffffff",
+    accent: "#b08d57",
+    line: "#e4e0d7",
+    radius: 4,
+    heroLayout: "stacked",
+    headerStyle: "light",
+    headingWeight: 500,
+    eyebrowCase: "upper",
+    shadow: "none",
+    dark: false
+  }
+};
+var TEMPLATE_IDS = Object.keys(THEMES);
+
+// src/lib/site/render.ts
+var esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+var url = (u) => {
+  const s = String(u ?? "").trim();
+  return /^(https?:|tel:|mailto:|#|\/)/i.test(s) ? esc(s) : "";
+};
+var tel = (p) => p.replace(/[^\d+]/g, "");
+var stars = (n) => "\u2605\u2605\u2605\u2605\u2605".slice(0, Math.round(n)) + "\u2606\u2606\u2606\u2606\u2606".slice(0, 5 - Math.round(n));
+var initial = (s) => esc((s.trim()[0] ?? "?").toUpperCase());
+function hexToRgb(hex) {
+  const m = hex.replace("#", "").match(/^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : null;
+}
+function readableOn(hex) {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return "#ffffff";
+  const [r, g, b] = rgb.map((v) => v / 255);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 ? "#111111" : "#ffffff";
+}
+function img(i, cls = "", loading = "lazy") {
+  if (!i?.url) return "";
+  return `<img src="${url(i.url)}" alt="${esc(i.alt)}" class="${cls}" loading="${loading}" decoding="async">`;
+}
+function css(t, primary) {
+  const onP = primary === t.primary ? t.onPrimary : readableOn(primary);
+  const eyebrow = t.eyebrowCase === "upper" ? "text-transform:uppercase;letter-spacing:.16em;font-size:.78rem;" : "font-size:.95rem;";
+  return `
+:root{--bg:${t.bg};--alt:${t.alt};--surface:${t.surface};--text:${t.text};--muted:${t.muted};--p:${primary};--onp:${onP};--accent:${t.accent};--line:${t.line};--r:${t.radius}px;--shadow:${t.shadow};--hf:${t.heading};--bf:${t.body};--hw:${t.headingWeight}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font-family:var(--bf);font-size:17px;line-height:1.65;-webkit-text-size-adjust:100%}
+img{max-width:100%;display:block}a{color:inherit}
+.wrap{width:min(1180px,100% - 40px);margin-inline:auto}
+h1,h2,h3{font-family:var(--hf);font-weight:var(--hw);line-height:1.15;margin:0 0 .5em;letter-spacing:${t.id === "elegant" ? "0" : "-.01em"}}
+h1{font-size:clamp(2.1rem,5.4vw,3.6rem)}h2{font-size:clamp(1.7rem,3.6vw,2.5rem)}h3{font-size:1.2rem}
+p{margin:0 0 1em}.muted{color:var(--muted)}
+.eyebrow{display:inline-flex;align-items:center;gap:.5em;color:var(--p);font-weight:700;margin-bottom:.9em;${eyebrow}}
+${t.dark ? "" : `.eyebrow{color:${t.id === "elegant" ? t.accent : "var(--p)"}}`}
+section{padding:clamp(56px,8vw,96px) 0;position:relative}section.alt{background:var(--alt)}
+.head{max-width:720px;margin-bottom:clamp(28px,4vw,44px)}${t.heroLayout === "centered" || t.id === "elegant" ? ".head{margin-inline:auto;text-align:center}" : ""}
+.btn{display:inline-flex;align-items:center;gap:.55em;background:var(--p);color:var(--onp);text-decoration:none;font-weight:700;padding:.85em 1.5em;border-radius:${t.radius >= 20 ? "999px" : "calc(var(--r) / 1.5)"};border:2px solid var(--p);transition:transform .15s,opacity .15s;font-family:var(--bf);font-size:1rem;cursor:pointer}
+.btn:hover{transform:translateY(-1px);opacity:.92}.btn.ghost{background:transparent;color:var(--p)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
+/* header */
+.hdr{position:sticky;top:0;z-index:50;background:${t.headerStyle === "dark" ? "rgba(15,17,21,.92)" : `color-mix(in srgb, ${t.bg} 92%, transparent)`};backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.hdr .wrap{display:flex;align-items:center;gap:20px;min-height:76px}
+.brand{display:flex;align-items:center;gap:12px;text-decoration:none;min-width:0}
+.brand img{height:48px;width:auto;max-width:120px;object-fit:contain;border-radius:10px;background:#fff;padding:3px}
+.brand b{font-family:var(--hf);font-size:1.15rem;line-height:1.2;font-weight:var(--hw)}
+.nav{display:flex;flex-wrap:wrap;gap:4px 20px;margin-left:auto;align-items:center}
+.nav a{text-decoration:none;font-weight:500;font-size:.98rem;opacity:.85}.nav a:hover{opacity:1;color:var(--p)}
+.hdr .btn{padding:.65em 1.2em;white-space:nowrap}.nav a{white-space:nowrap}
+.burger{display:none;margin-left:auto;background:none;border:1px solid var(--line);border-radius:10px;padding:8px 10px;color:var(--text);font-size:1.2rem;cursor:pointer}
+@media(max-width:1120px){.nav{display:none;position:absolute;left:0;right:0;top:100%;flex-direction:column;align-items:stretch;gap:0;background:var(--surface);border-bottom:1px solid var(--line);padding:8px 20px 16px}
+.nav.open{display:flex}.nav a{padding:12px 0;border-bottom:1px solid var(--line)}.burger{display:block;margin-left:0}.hdr .btn.call{margin-left:auto}}
+@media(max-width:640px){.hdr .btn.call{display:none}.burger{margin-left:auto}}
+/* hero */
+.hero{padding-top:clamp(40px,6vw,80px)}
+.hero .grid{display:grid;grid-template-columns:1.05fr 1fr;gap:clamp(28px,5vw,64px);align-items:center}
+.hero p.lead{font-size:1.12rem;color:var(--muted);max-width:560px}
+.badges{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px;padding:0;list-style:none}
+.badges li{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:.4em .9em;font-size:.88rem;font-weight:600}
+.badges li::before{content:"\u2713 ";color:var(--p)}
+.hero-img img{width:100%;aspect-ratio:4/4.3;object-fit:cover;border-radius:${t.id === "warm" ? "120px 22px 120px 22px" : "var(--r)"};box-shadow:var(--shadow)}
+.hero.overlay{padding:0;min-height:clamp(520px,82vh,760px);display:flex;align-items:center;color:#fff}
+.hero.overlay .bgimg{position:absolute;inset:0}.hero.overlay .bgimg img{width:100%;height:100%;object-fit:cover}
+.hero.overlay .bgimg::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(0,0,0,.82),rgba(0,0,0,.35))}
+.hero.overlay .wrap{position:relative;z-index:1;padding:90px 0}.hero.overlay p.lead{color:#e8e8ea}.hero.overlay .badges li{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.2)}
+.hero.centered{text-align:center}.hero.centered p.lead{margin-inline:auto}.hero.centered .badges{justify-content:center}
+.hero.centered .hero-img{margin-top:40px}.hero.centered .hero-img img{aspect-ratio:16/7;border-radius:var(--r)}
+.hero.stacked .hero-img img{aspect-ratio:16/6.5;border-radius:0}.hero.stacked .txt{text-align:center;max-width:820px;margin:40px auto 0}.hero.stacked p.lead{margin-inline:auto}.hero.stacked .badges{justify-content:center}
+@media(max-width:860px){.hero .grid{grid-template-columns:1fr}.hero-img img{aspect-ratio:4/3;border-radius:var(--r)}.hero.centered .hero-img img,.hero.stacked .hero-img img{aspect-ratio:4/3}}
+/* about */
+.two{display:grid;grid-template-columns:1fr 1.4fr;gap:clamp(28px,5vw,72px);align-items:start}
+.two .pic img{border-radius:var(--r);aspect-ratio:4/5;object-fit:cover;width:100%}
+@media(max-width:860px){.two{grid-template-columns:1fr}}
+/* cards grid */
+.grid3{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:24px}
+.svc img{width:100%;aspect-ratio:16/10;object-fit:cover}.svc .body{padding:22px}.svc p{color:var(--muted);margin:0}
+/* gallery */
+.gal{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.gal img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:calc(var(--r) * .7)}
+.gal [data-page]{display:contents}.gal [hidden]{display:none}
+.pager{display:flex;justify-content:center;gap:10px;margin-top:26px}
+.pager button{width:42px;height:42px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--text);font-weight:700;cursor:pointer}
+.pager button.on{background:var(--p);color:var(--onp);border-color:var(--p)}
+@media(max-width:860px){.gal{grid-template-columns:repeat(2,1fr)}}
+/* areas */
+.chips{display:flex;flex-wrap:wrap;gap:10px;padding:0;list-style:none}
+.chips li{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:.5em 1em;font-weight:600;font-size:.95rem}
+.chips li::before{content:"\u{1F4CD} ";font-size:.85em}
+/* reviews */
+.rv{display:flex;gap:20px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:14px}
+.rv .card{flex:0 0 min(340px,85%);scroll-snap-align:start;padding:22px}
+.rv .who{display:flex;gap:12px;align-items:center;margin-bottom:10px}
+.rv .av{width:44px;height:44px;border-radius:999px;object-fit:cover;background:var(--p);color:var(--onp);display:flex;align-items:center;justify-content:center;font-weight:700}
+.rv small{color:var(--muted)}.rv .st{color:#f5a524;letter-spacing:2px;margin-bottom:8px}
+.rv p{display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden;color:var(--muted)}
+.score{display:flex;align-items:center;gap:12px;margin-bottom:22px}.score b{font-size:2.2rem;font-family:var(--hf)}
+/* faqs */
+.faq{max-width:860px}${t.heroLayout === "centered" || t.id === "elegant" ? ".faq{margin-inline:auto}" : ""}
+.faq details{border-bottom:1px solid var(--line);padding:18px 0}.faq summary{cursor:pointer;font-weight:700;font-size:1.06rem;list-style:none;display:flex;justify-content:space-between;gap:16px}
+.faq summary::after{content:"+";color:var(--p);font-size:1.4rem;line-height:1}.faq details[open] summary::after{content:"\u2212"}
+.faq details p{margin:12px 0 0;color:var(--muted)}
+/* news */
+.news img{width:100%;aspect-ratio:16/10;object-fit:cover}.news .body{padding:20px}.news small{color:var(--muted)}.news p{color:var(--muted);display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.news a.more{color:var(--p);font-weight:700;text-decoration:none}
+/* contact */
+.contact{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.form{padding:26px;display:grid;gap:14px}.form input,.form textarea{width:100%;border:1px solid var(--line);border-radius:calc(var(--r) / 2);padding:13px 14px;font:inherit;background:${t.dark ? "#0f1115" : "#fff"};color:var(--text)}
+.info{padding:26px}.info p{margin:0 0 14px}.info b{display:block;font-size:.85rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.map{margin-top:28px;border-radius:var(--r);overflow:hidden;border:1px solid var(--line)}.map iframe{display:block;width:100%;height:340px;border:0}
+@media(max-width:860px){.contact{grid-template-columns:1fr}}
+/* footer */
+footer{background:${t.dark ? "#0a0c10" : t.id === "elegant" ? "#141414" : `color-mix(in srgb, ${primary} 14%, ${t.bg})`};color:${t.dark || t.id === "elegant" ? "#e7e7e7" : "var(--text)"};padding:56px 0 28px;font-size:.95rem}
+footer .cols{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:32px}footer a{text-decoration:none;opacity:.85}footer a:hover{opacity:1}
+footer .copy{margin-top:36px;padding-top:18px;border-top:1px solid ${t.dark || t.id === "elegant" ? "#2a2a2a" : "var(--line)"};opacity:.75;font-size:.85rem}
+footer ul{list-style:none;padding:0;margin:0;display:grid;gap:6px}
+@media(max-width:760px){footer .cols{grid-template-columns:1fr}}
+.callbar{display:none}@media(max-width:640px){.callbar{display:flex;position:fixed;left:12px;right:12px;bottom:12px;z-index:60;justify-content:center;box-shadow:0 10px 30px rgba(0,0,0,.25)}body{padding-bottom:76px}}
+`;
+}
+var EDIT_CSS = `
+[data-section]{position:relative}
+[data-section]:hover{outline:2px solid #9b30d9;outline-offset:-2px}
+[data-section].lo-sel{outline:3px solid #9b30d9;outline-offset:-3px}
+.lo-edit{position:absolute;top:14px;right:14px;z-index:70;background:#fff;color:#9b30d9;border:1.5px solid #9b30d9;border-radius:999px;padding:6px 14px;font:600 13px Inter,system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.15);opacity:0;transition:opacity .15s}
+[data-section]:hover>.lo-edit,[data-section].lo-sel>.lo-edit{opacity:1}
+.callbar{display:none!important}
+`;
+var EDIT_JS = `
+document.addEventListener('click',function(e){var b=e.target.closest('.lo-edit');var a=e.target.closest('a');if(a&&!b){var h=a.getAttribute('href')||'';if(h.charAt(0)!=='#'){e.preventDefault()}}
+if(b){e.preventDefault();e.stopPropagation();parent.postMessage({lo:'select',section:b.getAttribute('data-s')},'*')}});
+window.addEventListener('message',function(e){if(!e.data||e.data.lo!=='highlight')return;document.querySelectorAll('.lo-sel').forEach(function(x){x.classList.remove('lo-sel')});var el=document.querySelector('[data-section="'+e.data.section+'"]');if(el){el.classList.add('lo-sel');if(e.data.scroll)el.scrollIntoView({behavior:'smooth',block:'start'})}});
+document.querySelectorAll('form').forEach(function(f){f.addEventListener('submit',function(e){e.preventDefault()})});
+`;
+var BLOG_CSS = `
+.blogpage{padding:56px 0 72px}.post-card{display:block;color:inherit;text-decoration:none}.post-card .more{color:var(--p);font-weight:700}
+.article{max-width:780px}.article h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.2;margin:14px 0 6px}
+.article h2{font-family:var(--hf);font-weight:var(--hw);font-size:1.45rem;margin:30px 0 8px}.article p,.article li{font-size:1.07rem;line-height:1.75}.article ul{padding-left:22px}
+.article .hero-pic{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r);margin:20px 0 10px}.article .back{color:var(--p);font-weight:700;text-decoration:none}
+`;
+var SITE_JS = `
+var bg=document.querySelector('.burger'),nv=document.querySelector('.nav');if(bg&&nv){bg.addEventListener('click',function(){nv.classList.toggle('open')});nv.querySelectorAll('a').forEach(function(a){a.addEventListener('click',function(){nv.classList.remove('open')})})}
+document.querySelectorAll('.pager').forEach(function(p){var g=p.previousElementSibling;p.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var n=b.getAttribute('data-go');g.querySelectorAll('[data-page]').forEach(function(x){x.hidden=x.getAttribute('data-page')!==n});p.querySelectorAll('button').forEach(function(x){x.classList.toggle('on',x===b)})})});
+`;
+var dayLabel = (iso) => {
+  const d = new Date(iso);
+  return isNaN(+d) ? "" : d.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
+};
+function articleBody(text2) {
+  let out = "";
+  for (const block of String(text2 ?? "").split(/\n{2,}/)) {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    let para = [];
+    let list = [];
+    const flush = () => {
+      if (para.length) out += `<p>${esc(para.join(" "))}</p>`;
+      if (list.length) out += `<ul>${list.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`;
+      para = [];
+      list = [];
+    };
+    for (const l of lines) {
+      if (/^#{1,6}\s+/.test(l)) {
+        flush();
+        out += `<h2>${esc(l.replace(/^#{1,6}\s+/, ""))}</h2>`;
+      } else if (/^[-*•]\s+/.test(l)) {
+        if (para.length) {
+          out += `<p>${esc(para.join(" "))}</p>`;
+          para = [];
+        }
+        list.push(l.replace(/^[-*•]\s+/, ""));
+      } else {
+        if (list.length) flush();
+        para.push(l);
+      }
+    }
+    flush();
+  }
+  return out;
+}
+function renderSite(c, opts = {}) {
+  const page = opts.page ?? { kind: "home" };
+  const home = page.kind === "home";
+  const to = (id) => home ? `#${id}` : `/#${id}`;
+  const t = THEMES[c.template] ?? THEMES.warm;
+  const primary = /^#[0-9a-f]{6}$/i.test(c.brand.primary) ? c.brand.primary : t.primary;
+  const b = c.brand;
+  const ed = !!opts.editable;
+  const editBtn = (id) => ed ? `<button class="lo-edit" data-s="${id}" type="button">Edit ${esc(SECTION_LABELS[id] ?? id)}</button>` : "";
+  const visible = (id) => !c.hidden.includes(id);
+  const shown = c.order.filter(visible);
+  let altToggle = false;
+  const sec = (id, inner, extraCls = "") => {
+    altToggle = id === "hero" ? false : !altToggle;
+    const cls = [id === "hero" ? "hero" : "", altToggle && id !== "hero" ? "alt" : "", extraCls].filter(Boolean).join(" ");
+    return `<section id="${id}" class="${cls}" data-section="${id}">${editBtn(id)}${inner}</section>`;
+  };
+  const head = (s) => `<div class="head">${s.eyebrow ? `<div class="eyebrow">${esc(s.eyebrow)}</div>` : ""}${s.title ? `<h2>${esc(s.title)}</h2>` : ""}${s.subtitle ? `<p class="muted">${esc(s.subtitle)}</p>` : ""}</div>`;
+  const callHref = b.phone ? `tel:${tel(b.phone)}` : to("contact");
+  const nav = shown.filter((id) => id !== "hero").map((id) => `<a href="${to(id)}">${esc(id === "news" ? "News" : SECTION_LABELS[id])}</a>`).join("") + (opts.hasBlog ? `<a href="/blog">Blog</a>` : "");
+  const parts = {
+    hero: () => {
+      const h = c.hero;
+      const txt = `${h.eyebrow ? `<div class="eyebrow">${esc(h.eyebrow)}</div>` : ""}<h1>${esc(h.title)}</h1>${h.subtitle ? `<p class="lead">${esc(h.subtitle)}</p>` : ""}<a class="btn" href="${callHref}">\u{1F4DE} ${esc(h.ctaLabel || "Call Now")}</a>${h.badges.length ? `<ul class="badges">${h.badges.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}`;
+      if (t.heroLayout === "overlay") return sec("hero", `<div class="bgimg">${img(h.image, "", "eager")}</div><div class="wrap"><div style="max-width:700px">${txt}</div></div>`, "overlay");
+      if (t.heroLayout === "centered") return sec("hero", `<div class="wrap"><div style="max-width:820px;margin:0 auto">${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, "", "eager")}</div>` : ""}</div>`, "centered");
+      if (t.heroLayout === "stacked") return sec("hero", `${h.image ? `<div class="hero-img">${img(h.image, "", "eager")}</div>` : ""}<div class="wrap"><div class="txt">${txt}</div></div>`, "stacked");
+      return sec("hero", `<div class="wrap grid"><div>${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, "", "eager")}</div>` : ""}</div>`);
+    },
+    about: () => {
+      const a = c.about;
+      return sec(
+        "about",
+        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(a.image)}</div>` : ""}</div><div>${a.paragraphs.map((p) => `<p>${esc(p)}</p>`).join("")}</div></div>`
+      );
+    },
+    services: () => {
+      const s = c.services;
+      if (!s.items.length) return "";
+      return sec(
+        "services",
+        `<div class="wrap">${head(s)}<div class="grid3">${s.items.map((i) => `<article class="card svc">${img(i.image)}<div class="body"><h3>${esc(i.title)}</h3><p>${esc(i.text)}</p></div></article>`).join("")}</div></div>`
+      );
+    },
+    gallery: () => {
+      const g = c.gallery;
+      if (!g.images.length) return "";
+      const per = 8;
+      const pages = Math.ceil(g.images.length / per);
+      const grid = [...Array(pages).keys()].map((p) => `<div data-page="${p + 1}"${p ? " hidden" : ""}>${g.images.slice(p * per, p * per + per).map((i) => img(i)).join("")}</div>`).join("");
+      const pager = pages > 1 ? `<div class="pager">${[...Array(pages).keys()].map((p) => `<button type="button" data-go="${p + 1}"${p ? "" : ' class="on"'}>${p + 1}</button>`).join("")}</div>` : "";
+      return sec("gallery", `<div class="wrap">${head(g)}<div class="gal">${grid}</div>${pager}</div>`);
+    },
+    areas: () => {
+      const a = c.areas;
+      if (!a.places.length) return "";
+      return sec(
+        "areas",
+        `<div class="wrap two">${a.image ? `<div class="pic">${img(a.image)}</div>` : "<div></div>"}<div>${head(a)}<ul class="chips">${a.places.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></div></div>`
+      );
+    },
+    reviews: () => {
+      const r = c.reviews;
+      if (!r.items.length) return "";
+      const score = r.rating ? `<div class="score"><b>${esc(r.rating.toFixed(1))}</b><div><div style="color:#f5a524;letter-spacing:2px">${stars(r.rating)}</div><small class="muted">${r.count ? `${esc(r.count)} Google reviews` : "Google reviews"}</small></div></div>` : "";
+      return sec(
+        "reviews",
+        `<div class="wrap">${head(r)}${score}<div class="rv">${r.items.map(
+          (i) => `<article class="card"><div class="who">${i.photo ? `<img class="av" src="${url(i.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="av">${initial(i.author)}</span>`}<div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`
+        ).join("")}</div>${b.reviewUrl ? `<p style="margin-top:22px"><a class="btn ghost" href="${url(b.reviewUrl)}" target="_blank" rel="noopener">See all reviews</a></p>` : ""}</div>`
+      );
+    },
+    faqs: () => {
+      const f = c.faqs;
+      if (!f.items.length) return "";
+      return sec("faqs", `<div class="wrap">${head(f)}<div class="faq">${f.items.map((i) => `<details><summary>${esc(i.q)}</summary><p>${esc(i.a)}</p></details>`).join("")}</div></div>`);
+    },
+    news: () => {
+      const n = c.news;
+      if (!n.items.length) return "";
+      return sec(
+        "news",
+        `<div class="wrap">${head(n)}<div class="grid3">${n.items.map(
+          (i) => `<article class="card news">${img(i.image)}<div class="body">${i.date ? `<small>${esc(i.date)}</small>` : ""}<h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>${i.url ? `<a class="more" href="${url(i.url)}" target="_blank" rel="noopener">Learn more \u2192</a>` : ""}</div></article>`
+        ).join("")}</div></div>`
+      );
+    },
+    contact: () => {
+      const k = c.contact;
+      const mapSrc = b.lat != null && b.lng != null ? `https://www.google.com/maps?q=${b.lat},${b.lng}&z=15&output=embed` : b.address ? `https://www.google.com/maps?q=${encodeURIComponent(`${b.name}, ${b.address}`)}&z=15&output=embed` : "";
+      return sec(
+        "contact",
+        `<div class="wrap">${head(k)}<div class="contact"><form class="card form" data-lo-form><input name="name" placeholder="Your name" required><input name="phone" type="tel" placeholder="Phone number" required><input name="email" type="email" placeholder="Email (optional)"><textarea name="message" rows="4" placeholder="How can we help?"></textarea><button class="btn" type="submit">Send enquiry</button></form>
+<div class="card info">${b.phone ? `<p><b>Phone</b><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></p>` : ""}${b.email ? `<p><b>Email</b><a href="mailto:${esc(b.email)}">${esc(b.email)}</a></p>` : ""}${b.address ? `<p><b>Address</b>${esc(b.address)}</p>` : ""}${b.hours.length ? `<p><b>Hours</b>${b.hours.map((h) => `${esc(h.day)}: ${esc(h.time)}`).join("<br>")}</p>` : ""}${k.note ? `<p class="muted">${esc(k.note)}</p>` : ""}</div></div>
+${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Map"></iframe></div>` : ""}</div>`
+      );
+    }
+  };
+  let body = "";
+  let title = c.seo.title || b.name;
+  let description = c.seo.description;
+  let ogImage = c.hero.image?.url ?? "";
+  const extraLd = [];
+  if (page.kind === "home") body = c.order.filter(visible).map((id) => parts[id]?.() ?? "").join("\n");
+  else if (page.kind === "blog") {
+    title = `Blog | ${b.name}`;
+    description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ""}.`;
+    body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: "Blog" })}${page.posts.length ? `<div class="grid3">${page.posts.map(
+      (p) => `<a class="card news post-card" href="/blog/${esc(p.slug)}">${p.image_url ? `<img src="${url(p.image_url)}" alt="${esc(p.title)}" loading="lazy" decoding="async">` : ""}<div class="body"><small>${esc(dayLabel(p.published_at))}</small><h3>${esc(p.title)}</h3><p>${esc(p.excerpt)}</p><span class="more">Read more \u2192</span></div></a>`
+    ).join("")}</div>` : '<p class="muted">No articles yet.</p>'}</div></section>`;
+  } else if (page.kind === "post") {
+    const p = page.post;
+    title = `${p.title} | ${b.name}`;
+    description = p.meta_description;
+    if (p.image_url) ogImage = p.image_url;
+    body = `<article class="blogpage"><div class="wrap article"><a class="back" href="/blog">\u2190 All articles</a><h1>${esc(p.title)}</h1><small class="muted">${esc(dayLabel(p.published_at))}</small>${p.image_url ? `<img class="hero-pic" src="${url(p.image_url)}" alt="${esc(p.title)}" decoding="async">` : ""}${articleBody(p.body)}<p style="margin-top:28px"><a class="btn" href="${callHref}">\u{1F4DE} ${esc(c.hero.ctaLabel || "Call Now")}</a></p></div></article>`;
+    extraLd.push({
+      "@context": "https://schema.org",
+      "@type": "BlogPosting",
+      headline: p.title,
+      description: p.meta_description,
+      image: p.image_url || void 0,
+      datePublished: p.published_at,
+      author: { "@type": "Organization", name: b.name },
+      publisher: { "@type": "Organization", name: b.name },
+      mainEntityOfPage: opts.canonical || void 0
+    });
+  } else {
+    title = `Page not found | ${b.name}`;
+    body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: "Page not found", subtitle: "The page you are looking for is not here." })}<a class="btn" href="/">Go to the home page</a></div></section>`;
+  }
+  const header = `<header class="hdr" data-section="header">${editBtn("header")}<div class="wrap"><a class="brand" href="${home ? "#hero" : "/"}">${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="${esc(b.name)} logo">` : ""}<b>${esc(b.name)}</b></a><nav class="nav">${nav}</nav>${b.phone ? `<a class="btn call" href="${callHref}">Call Now</a>` : ""}<button class="burger" type="button" aria-label="Menu">\u2630</button></div></header>`;
+  const socials = [
+    ["Facebook", b.socials.facebook],
+    ["Instagram", b.socials.instagram],
+    ["YouTube", b.socials.youtube]
+  ].filter(([, u]) => u);
+  const footer = `<footer data-section="footer">${editBtn("footer")}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ""}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
+<div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ""}${b.address ? `<li>${esc(b.address)}</li>` : ""}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join("")}</ul></div>
+<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== "hero").map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join("")}${opts.hasBlog ? '<li><a href="/blog">Blog</a></li>' : ""}</ul></div></div>
+<div class="copy">\xA9 ${(/* @__PURE__ */ new Date()).getFullYear()} ${esc(b.name)}. All rights reserved.</div></div></footer>`;
+  const schema = {
+    "@context": "https://schema.org",
+    "@type": "LocalBusiness",
+    name: b.name,
+    description: c.seo.description,
+    telephone: b.phone || void 0,
+    email: b.email || void 0,
+    image: c.hero.image?.url || void 0,
+    logo: b.logoUrl || void 0,
+    address: b.address ? { "@type": "PostalAddress", streetAddress: b.address, addressLocality: b.city || void 0 } : void 0,
+    geo: b.lat != null && b.lng != null ? { "@type": "GeoCoordinates", latitude: b.lat, longitude: b.lng } : void 0,
+    hasMap: b.mapsUrl || void 0,
+    aggregateRating: c.reviews.rating && c.reviews.count ? { "@type": "AggregateRating", ratingValue: c.reviews.rating, reviewCount: c.reviews.count } : void 0,
+    areaServed: c.areas.places.length ? c.areas.places : void 0,
+    sameAs: socials.map(([, u]) => u).filter(Boolean)
+  };
+  const faqSchema = home && c.faqs.items.length && visible("faqs") ? { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) } : null;
+  const ld = (o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, "\\u003c")}</script>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)}</title><meta name="description" content="${esc(description)}">${opts.noindex || page.kind === "notfound" ? '<meta name="robots" content="noindex,nofollow">' : ""}${opts.canonical ? `<link rel="canonical" href="${esc(opts.canonical)}">` : ""}
+<meta property="og:type" content="${page.kind === "post" ? "article" : "website"}"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">${ogImage ? `<meta property="og:image" content="${url(ogImage)}">` : ""}${opts.canonical ? `<meta property="og:url" content="${esc(opts.canonical)}">` : ""}<meta name="twitter:card" content="summary_large_image">
+${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ""}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet">
+<style>${css(t, primary)}${BLOG_CSS}${ed ? EDIT_CSS : ""}</style>${ld(schema)}${faqSchema ? ld(faqSchema) : ""}${extraLd.map(ld).join("")}</head>
+<body>${header}<main>${body}</main>${footer}${b.phone ? `<a class="btn callbar" href="${callHref}">\u{1F4DE} Call Now</a>` : ""}
+<script>${SITE_JS}${ed ? EDIT_JS : ""}</script></body></html>`;
+}
+
+// supabase/functions/hosting/index.ts
+var BASE = "localoctosites.com";
+var ORIGIN = `sites.${BASE}`;
+var WORKER = "localocto-sites";
+var RESERVED = /* @__PURE__ */ new Set(["www", "sites", "app", "api", "admin", "mail", "blog", "preview", "static"]);
+async function cf(path, init = {}) {
+  const token = Deno.env.get("CLOUDFLARE_API_TOKEN");
+  if (!token) throw new Error("CLOUDFLARE_API_TOKEN is not set");
+  const res = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${token}`, ...init.body && typeof init.body === "string" ? { "Content-Type": "application/json" } : {}, ...init.headers ?? {} },
+    signal: AbortSignal.timeout(3e4)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.success === false) {
+    const msg = (body.errors ?? []).map((e) => e.message).join("; ") || `Cloudflare HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return body;
+}
+var zone = () => {
+  const z = Deno.env.get("CLOUDFLARE_ZONE_ID");
+  if (!z) throw new Error("CLOUDFLARE_ZONE_ID is not set");
+  return z;
+};
+var WORKER_JS = `// localocto-sites \u2014 uploaded by the Local Octo hosting function (action 'setup'). Do not edit in the dashboard.
+export default {
+  async fetch(request, env, ctx) {
+    const u = new URL(request.url)
+    if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405 })
+    const cache = caches.default
+    const key = new Request(u.origin + u.pathname, { method: 'GET' })
+    const hit = await cache.match(key)
+    if (hit) return hit
+    let d = null
+    try {
+      const r = await fetch(env.API, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'serve', host: u.hostname, path: u.pathname }) })
+      d = await r.json()
+    } catch (e) {}
+    if (!d || !d.status) return new Response('This website is temporarily unavailable. Please try again in a minute.', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8', 'retry-after': '60' } })
+    if (d.location) return new Response(null, { status: d.status, headers: { location: d.location + (u.search || ''), 'cache-control': 'public, max-age=300' } })
+    const res = new Response(request.method === 'HEAD' ? null : d.body, { status: d.status, headers: d.headers || {} })
+    if (d.status === 200) {
+      res.headers.set('cache-control', 'public, max-age=300')
+      ctx.waitUntil(cache.put(key, res.clone()))
+    }
+    return res
+  },
+}
+`;
+async function setupWorker() {
+  const account = Deno.env.get("CLOUDFLARE_ACCOUNT_ID");
+  if (!account) throw new Error("CLOUDFLARE_ACCOUNT_ID is not set");
+  const form = new FormData();
+  form.append(
+    "metadata",
+    new Blob([JSON.stringify({ main_module: "worker.js", compatibility_date: "2024-11-01", bindings: [{ type: "plain_text", name: "API", text: `${functionsUrl()}/hosting` }] })], { type: "application/json" })
+  );
+  form.append("worker.js", new Blob([WORKER_JS], { type: "application/javascript+module" }), "worker.js");
+  await cf(`/accounts/${account}/workers/scripts/${WORKER}`, { method: "PUT", body: form });
+  const routes = (await cf(`/zones/${zone()}/workers/routes`)).result;
+  const route = routes.find((r) => r.pattern === "*/*");
+  if (!route) await cf(`/zones/${zone()}/workers/routes`, { method: "POST", body: JSON.stringify({ pattern: "*/*", script: WORKER }) });
+  else if (route.script !== WORKER) await cf(`/zones/${zone()}/workers/routes/${route.id}`, { method: "PUT", body: JSON.stringify({ pattern: "*/*", script: WORKER }) });
+  return { worker: WORKER, route: "*/*" };
+}
+var xmlEsc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+var html = (body, status = 200, extra = {}) => ({ status, headers: { "content-type": "text/html; charset=utf-8", ...extra }, body });
+var text = (body, type = "text/plain; charset=utf-8", extra = {}) => ({ status: 200, headers: { "content-type": type, ...extra }, body });
+var plain404 = () => html('<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><title>Not found</title><p style="font:16px system-ui;padding:40px">This website is not available.</p>', 404);
+async function serve(admin, rawHost, rawPath) {
+  const host = String(rawHost ?? "").toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+  const path = ("/" + String(rawPath ?? "/").replace(/^\/+/, "")).replace(/\/{2,}/g, "/");
+  const cols = "business_id, content, slug, published, domain, apex, domain_status";
+  let site = null;
+  let preview = false;
+  if (!/^[a-z0-9.-]{1,253}$/.test(host)) return plain404();
+  if (host === BASE || host === `www.${BASE}` || host === ORIGIN) return plain404();
+  if (host.endsWith(`.${BASE}`)) {
+    const slug = host.slice(0, -(BASE.length + 1));
+    if (!/^[a-z0-9-]{1,63}$/.test(slug)) return plain404();
+    const { data } = await admin.from("business_sites").select(cols).eq("slug", slug).maybeSingle();
+    site = data;
+    preview = true;
+    if (site?.published && site.domain && site.domain_status === "active") return { status: 301, location: `https://${site.domain}${path}` };
+  } else {
+    const { data } = await admin.from("business_sites").select(cols).or(`domain.eq.${host},apex.eq.${host}`).maybeSingle();
+    site = data;
+    if (site && site.apex === host && site.domain && site.domain !== host) return { status: 301, location: `https://${site.domain}${path}` };
+  }
+  if (!site?.published) return plain404();
+  const origin = `https://${preview ? host : site.domain}`;
+  const robotsHeader = preview ? { "x-robots-tag": "noindex, nofollow" } : {};
+  const content = site.content;
+  if (path === "/robots.txt")
+    return text(preview ? "User-agent: *\nDisallow: /\n" : `User-agent: *
+Allow: /
+
+Sitemap: ${origin}/sitemap.xml
+`, "text/plain; charset=utf-8", robotsHeader);
+  const { data: postRows } = await admin.from("blog_posts").select("slug, title, excerpt, image_url, published_at").eq("business_id", site.business_id).lte("published_at", (/* @__PURE__ */ new Date()).toISOString()).order("published_at", { ascending: false }).limit(200);
+  const posts = postRows ?? [];
+  const hasBlog = posts.length > 0;
+  if (path === "/sitemap.xml") {
+    const urls = [`${origin}/`, ...hasBlog ? [`${origin}/blog`] : [], ...posts.map((p) => `${origin}/blog/${p.slug}`)];
+    const lastmod = (i) => i >= (hasBlog ? 2 : 1) ? `<lastmod>${posts[i - 2]?.published_at?.slice(0, 10) ?? ""}</lastmod>` : "";
+    return text(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((u, i) => `<url><loc>${xmlEsc(u)}</loc>${lastmod(i)}</url>`).join("")}</urlset>
+`,
+      "application/xml; charset=utf-8",
+      robotsHeader
+    );
+  }
+  const opts = { hasBlog, noindex: preview };
+  if (path === "/" || path === "/index.html") return html(renderSite(content, { ...opts, canonical: `${origin}/` }), 200, robotsHeader);
+  if (path === "/blog" || path === "/blog/") return html(renderSite(content, { ...opts, page: { kind: "blog", posts }, canonical: `${origin}/blog` }), 200, robotsHeader);
+  const m = path.match(/^\/blog\/([a-z0-9-]{1,90})\/?$/);
+  if (m) {
+    const { data: post } = await admin.from("blog_posts").select("slug, title, meta_description, body, image_url, published_at").eq("business_id", site.business_id).eq("slug", m[1]).maybeSingle();
+    if (post) return html(renderSite(content, { ...opts, page: { kind: "post", post }, canonical: `${origin}/blog/${m[1]}` }), 200, robotsHeader);
+  }
+  return html(renderSite(content, { ...opts, page: { kind: "notfound" } }), 404, { "x-robots-tag": "noindex" });
+}
+var slugify = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "site";
+async function uniqueSlug(admin, base, businessId) {
+  let slug = RESERVED.has(base) ? `${base}-site` : base;
+  for (let n = 2; n < 200; n++) {
+    const { data } = await admin.from("business_sites").select("business_id").eq("slug", slug).neq("business_id", businessId).maybeSingle();
+    if (!data) return slug;
+    slug = `${base.slice(0, 36)}-${n}`;
+  }
+  return `${base.slice(0, 30)}-${crypto.randomUUID().slice(0, 6)}`;
+}
+function parseDomain(input) {
+  const d = String(input ?? "").trim().toLowerCase().replace(/^[a-z]+:\/\//, "").replace(/[/?#].*$/, "").replace(/:\d+$/, "").replace(/\.$/, "");
+  if (!/^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(d)) throw new Error("Enter a domain like yourbusiness.com");
+  if (d === BASE || d.endsWith(`.${BASE}`)) throw new Error("Use the client\u2019s own domain, not localoctosites.com");
+  const labels = d.split(".");
+  const twoPart = /^(co|com|net|org|gov|edu|ac|gen|firm|ind)\.[a-z]{2}$/.test(labels.slice(-2).join("."));
+  const registrable = labels.slice(-(twoPart ? 3 : 2)).join(".");
+  if (d === registrable || d === `www.${registrable}`) return { domain: `www.${registrable}`, apex: registrable };
+  return { domain: d, apex: null };
+}
+async function addHostname(hostname) {
+  const found = (await cf(`/zones/${zone()}/custom_hostnames?hostname=${encodeURIComponent(hostname)}`)).result;
+  if (found?.length) return found[0];
+  return (await cf(`/zones/${zone()}/custom_hostnames`, { method: "POST", body: JSON.stringify({ hostname, ssl: { method: "http", type: "dv", settings: { min_tls_version: "1.2" } } }) })).result;
+}
+function describe(h) {
+  if (!h) return null;
+  return {
+    hostname: h.hostname,
+    status: h.status,
+    // pending | active | moved | deleted …
+    ssl: h.ssl?.status ?? "pending",
+    errors: [...h.verification_errors ?? [], ...(h.ssl?.validation_errors ?? []).map((e) => e.message)].filter(Boolean),
+    txt: h.ownership_verification?.type === "txt" ? { name: h.ownership_verification.name, value: h.ownership_verification.value } : null
+  };
+}
+function records(domain, apex) {
+  const sub = apex ? "www" : domain.split(".")[0];
+  return [
+    { type: "CNAME", name: sub, value: ORIGIN, note: `Points ${domain} to the website` },
+    ...apex ? [{ type: "CNAME", name: "@", value: ORIGIN, note: `Only if the DNS provider allows a CNAME on the root (Cloudflare, Namecheap ALIAS\u2026). Otherwise use domain forwarding: ${apex} \u2192 https://${domain} (permanent / 301).` }] : []
+  ];
+}
+async function domainStatus(admin, site) {
+  const ids = site.cf_hostnames ?? {};
+  const get = async (id) => id ? (await cf(`/zones/${zone()}/custom_hostnames/${id}`).catch(() => null))?.result : null;
+  const [d, a] = await Promise.all([get(ids.domain), get(ids.apex)]);
+  const main = describe(d);
+  const live = !!main && main.status === "active" && main.ssl === "active";
+  const status = live ? "active" : site.domain ? "pending" : "none";
+  await admin.from("business_sites").update({ domain_status: status, domain_checked_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("business_id", site.business_id);
+  return { domain: site.domain, apex: site.apex, status, main, apexHost: describe(a), records: site.domain ? records(site.domain, site.apex) : [] };
+}
+Deno.serve(async (req) => {
+  const pre = preflight(req);
+  if (pre) return pre;
+  const admin = adminClient();
+  const input = await req.json().catch(() => ({}));
+  if (input.action === "serve") {
+    try {
+      return json(await serve(admin, input.host, input.path));
+    } catch (e) {
+      console.error("hosting serve", input.host, input.path, String(e));
+      return json({ status: 500, headers: { "content-type": "text/plain; charset=utf-8" }, body: "Something went wrong. Please try again." });
+    }
+  }
+  const user = await getUser(req, admin);
+  if (!user) return json({ error: "Sign in again" }, 401);
+  try {
+    if (input.action === "setup") {
+      if (!await isAgency(admin, user.id)) return json({ error: "Only the agency can set up hosting" }, 403);
+      return json(await setupWorker());
+    }
+    const businessId = String(input.businessId ?? "");
+    if (!businessId || !await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
+    const { data: site } = await admin.from("business_sites").select("business_id, content, slug, published, domain, apex, cf_hostnames, domain_status").eq("business_id", businessId).maybeSingle();
+    if (!site) return json({ error: "Build the website first" }, 400);
+    if (input.action === "publish") {
+      const slug = site.slug || await uniqueSlug(admin, slugify(String(site.content?.brand?.name ?? "site")), businessId);
+      await admin.from("business_sites").update({ slug, published: true, published_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("business_id", businessId);
+      return json({ slug, previewUrl: `https://${slug}.${BASE}`, domain: site.domain, domainStatus: site.domain_status });
+    }
+    if (input.action === "unpublish") {
+      await admin.from("business_sites").update({ published: false }).eq("business_id", businessId);
+      return json({ ok: true });
+    }
+    if (input.action === "domain-add") {
+      const { domain, apex } = parseDomain(input.domain);
+      const { data: taken } = await admin.from("business_sites").select("business_id").or(`domain.eq.${domain},apex.eq.${domain}${apex ? `,domain.eq.${apex},apex.eq.${apex}` : ""}`).neq("business_id", businessId).limit(1);
+      if (taken?.length) return json({ error: "That domain is already connected to another business" }, 409);
+      const old = site.cf_hostnames ?? {};
+      if (site.domain && site.domain !== domain) {
+        for (const id of [old.domain, old.apex]) if (id) await cf(`/zones/${zone()}/custom_hostnames/${id}`, { method: "DELETE" }).catch(() => null);
+      }
+      const d = await addHostname(domain);
+      const a = apex ? await addHostname(apex) : null;
+      await admin.from("business_sites").update({ domain, apex, cf_hostnames: { domain: d.id, ...a ? { apex: a.id } : {} }, domain_status: "pending", domain_checked_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("business_id", businessId);
+      return json(await domainStatus(admin, { ...site, domain, apex, cf_hostnames: { domain: d.id, apex: a?.id } }));
+    }
+    if (input.action === "domain-status") {
+      if (!site.domain) return json({ status: "none", records: [] });
+      return json(await domainStatus(admin, site));
+    }
+    if (input.action === "domain-remove") {
+      const ids = site.cf_hostnames ?? {};
+      for (const id of [ids.domain, ids.apex]) if (id) await cf(`/zones/${zone()}/custom_hostnames/${id}`, { method: "DELETE" }).catch(() => null);
+      await admin.from("business_sites").update({ domain: null, apex: null, cf_hostnames: {}, domain_status: "none" }).eq("business_id", businessId);
+      return json({ ok: true });
+    }
+    return json({ error: "Unknown action" }, 400);
+  } catch (e) {
+    console.error("hosting", input.action, String(e));
+    return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
+});

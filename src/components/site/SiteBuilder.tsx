@@ -1,6 +1,6 @@
 // src/components/site/SiteBuilder.tsx
 // "AI website" card on Website & AI SEO: pick one of 5 templates, build the site from the Google Business Profile,
-// then open the editor. Rebuild replaces the content with a fresh build. Hosting comes later.
+// then open the editor. Rebuild replaces the content with a fresh build. Publish & the client's domain: HostingPanel.
 
 import { useEffect, useState } from 'react'
 import { Check, Download, LayoutTemplate, Loader2, PencilRuler, RefreshCw, Sparkles } from 'lucide-react'
@@ -11,6 +11,7 @@ import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
 import { renderSite } from '../../lib/site/render'
 import type { SiteContent, TemplateId } from '../../lib/site/types'
 import { SiteEditor } from './SiteEditor'
+import { HostingPanel } from './HostingPanel'
 import { cn } from '../../lib/utils'
 
 const fmt = (d: string) => new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
@@ -128,7 +129,7 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
         </div>
       ) : site && !picking ? (
         <p className="text-sm text-muted">
-          Template <b className="text-ink">{THEMES[site.content.template]?.name}</b> · built {fmt(site.built_at)} · last edited {fmt(site.updated_at)} · not published yet (hosting comes next)
+          Template <b className="text-ink">{THEMES[site.content.template]?.name}</b> · built {fmt(site.built_at)} · last edited {fmt(site.updated_at)}
         </p>
       ) : (
         <>
@@ -161,6 +162,8 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
           <p className="mt-2 text-right text-xs text-muted">You can switch templates any time in the editor without rebuilding.</p>
         </>
       )}
+
+      {site && !picking && !loading && <HostingPanel businessId={businessId} />}
 
       {editing && site && (
         <SiteEditor
