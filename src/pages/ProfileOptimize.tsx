@@ -364,7 +364,7 @@ export default function ProfileOptimize() {
         {!!summary?.failing.length && (
           <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {summary.failing.map((c) => (
-              <div key={c.key} className="flex min-h-[22rem] flex-col rounded-md border border-[#f3b9a0] bg-[#fdf2ed] p-3">
+              <div key={c.key} className="flex min-h-[22rem] flex-col rounded-md border border-[#f0875f] bg-[#fdf1ec] p-3">
                 <div className="flex h-36 items-center justify-center rounded-sm bg-[#1d2133] text-white">
                   <AuditArt k={c.key} value={c.value} sub={c.sub} />
                 </div>
