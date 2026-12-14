@@ -1,7 +1,5 @@
 // supabase/dashboard/photo-upload/index.ts
-// Self-contained copy of supabase/functions/photo-upload for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: photo-upload   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -62,7 +60,7 @@ async function sendGmail(cfg, msg) {
   });
   try {
     const name = msg.fromName.replace(/["\r\n]/g, "").trim() || "Reviews";
-    await client2.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html });
+    await client2.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html, ...msg.replyTo ? { replyTo: msg.replyTo } : {} });
     return { ok: true, id: "" };
   } catch (e) {
     return { ok: false, error: `Gmail: ${e instanceof Error ? e.message : String(e)}` };
@@ -164,16 +162,7 @@ async function removeFiles(admin, paths) {
   );
 }
 
-// supabase/functions/photo-upload/index.ts
-var MAX_BYTES = 12 * 1024 * 1024;
-var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-function sameText(a, b) {
-  const x = new TextEncoder().encode(a);
-  const y = new TextEncoder().encode(b);
-  let diff = x.length ^ y.length;
-  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
-  return diff === 0;
-}
+// supabase/functions/_shared/gbpPhotos.ts
 var MAX_IMPORT = 50;
 async function gbpBase(admin, businessId) {
   const { token, conn } = await accessTokenFor(admin, businessId);
@@ -248,6 +237,17 @@ async function gbpImport(admin, businessId, opts) {
     );
   }
   return { imported, failed, available: photos.length, alreadyImported: photos.length - fresh.length, remaining: Math.max(0, fresh.length - imported - failed) };
+}
+
+// supabase/functions/photo-upload/index.ts
+var MAX_BYTES = 12 * 1024 * 1024;
+var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function sameText(a, b) {
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
 }
 Deno.serve(async (req) => {
   const pre = preflight(req);

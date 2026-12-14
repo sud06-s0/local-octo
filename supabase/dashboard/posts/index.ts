@@ -174,6 +174,119 @@ function profileLines(profile, ...areas) {
   ].filter(Boolean).join("\n");
 }
 
+// supabase/functions/_shared/storage.ts
+import { AwsClient } from "npm:aws4fetch@1.0.20";
+var BUCKET = "business-assets";
+var R2_PREFIX = "r2:";
+var env = (k) => Deno.env.get(k)?.trim() ?? "";
+function r2Enabled() {
+  return !!(env("R2_ACCOUNT_ID") && env("R2_ACCESS_KEY_ID") && env("R2_SECRET_ACCESS_KEY") && env("R2_BUCKET") && env("R2_PUBLIC_URL"));
+}
+var client = null;
+function r2() {
+  client ??= new AwsClient({ accessKeyId: env("R2_ACCESS_KEY_ID"), secretAccessKey: env("R2_SECRET_ACCESS_KEY"), service: "s3", region: "auto" });
+  return client;
+}
+var encodeKey = (key) => key.split("/").map(encodeURIComponent).join("/");
+var objectUrl = (key) => `https://${env("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com/${env("R2_BUCKET")}/${encodeKey(key)}`;
+var publicUrl = (key) => `${env("R2_PUBLIC_URL").replace(/\/+$/, "")}/${encodeKey(key)}`;
+var isR2 = (path) => !!path?.startsWith(R2_PREFIX);
+var keyOf = (path) => isR2(path) ? path.slice(R2_PREFIX.length) : path;
+async function putFile(admin, key, bytes, contentType, opts = {}) {
+  if (r2Enabled()) {
+    const res = await r2().fetch(objectUrl(key), {
+      method: "PUT",
+      body: bytes,
+      headers: { "Content-Type": contentType, "Cache-Control": opts.upsert ? "public, max-age=300" : "public, max-age=31536000, immutable" }
+    });
+    if (!res.ok) throw new Error(`R2 upload failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    return { path: R2_PREFIX + key, url: publicUrl(key) + (opts.upsert ? `?v=${Date.now()}` : "") };
+  }
+  const up = await admin.storage.from(BUCKET).upload(key, bytes, { contentType, upsert: !!opts.upsert });
+  if (up.error) throw new Error(up.error.message);
+  return { path: key, url: admin.storage.from(BUCKET).getPublicUrl(key).data.publicUrl };
+}
+async function removeFiles(admin, paths) {
+  const list = paths.filter((p) => !!p);
+  const old = list.filter((p) => !isR2(p));
+  if (old.length) await admin.storage.from(BUCKET).remove(old).catch(() => {
+  });
+  await Promise.all(
+    list.filter(isR2).map(
+      (p) => r2().fetch(objectUrl(keyOf(p)), { method: "DELETE" }).catch(() => {
+      })
+    )
+  );
+}
+
+// supabase/functions/_shared/gbpPhotos.ts
+var MAX_IMPORT = 50;
+async function gbpBase(admin, businessId) {
+  const { token, conn } = await accessTokenFor(admin, businessId);
+  if (!conn.account_name || !conn.location_name) throw new Error("Choose which Google business to use in Integrations first.");
+  return { token, base: `https://mybusiness.googleapis.com/v4/${conn.account_name}/${conn.location_name}` };
+}
+async function listMedia(token, url, cap) {
+  const out = [];
+  let page = "";
+  do {
+    const body = await gbp(token, `${url}?pageSize=100${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`);
+    out.push(...body?.mediaItems ?? []);
+    page = body?.nextPageToken ?? "";
+  } while (page && out.length < cap);
+  return out;
+}
+async function gbpImport(admin, businessId, opts) {
+  const limit = Math.min(MAX_IMPORT, Math.max(1, Number(opts.limit) || 10));
+  const { token, base } = await gbpBase(admin, businessId);
+  const lists = await Promise.all([listMedia(token, `${base}/media`, 1e3), opts.customers ? listMedia(token, `${base}/media/customers`, 500).catch(() => []) : Promise.resolve([])]);
+  const skip = new Set(opts.skipLogo === false ? [] : ["LOGO", "PROFILE"]);
+  const photos = lists.flat().filter((m) => m?.mediaFormat === "PHOTO" && m?.googleUrl && m?.name && !skip.has(m?.locationAssociation?.category ?? ""));
+  const { data: have } = await admin.from("business_photos").select("gbp_media_id").eq("business_id", businessId).not("gbp_media_id", "is", null);
+  const already = new Set((have ?? []).map((r) => r.gbp_media_id));
+  const fresh = photos.filter((m) => !already.has(m.name)).sort((a, b) => String(b.createTime ?? "").localeCompare(String(a.createTime ?? "")));
+  const todo = fresh.slice(0, limit);
+  let imported = 0;
+  let failed = 0;
+  for (let i = 0; i < todo.length; i += 5) {
+    await Promise.all(
+      todo.slice(i, i + 5).map(async (m) => {
+        try {
+          const res = await fetch(m.googleUrl);
+          if (!res.ok) throw new Error(String(res.status));
+          const type = (res.headers.get("content-type") ?? "image/jpeg").split(";")[0];
+          if (!/^image\/(jpeg|png|webp)$/.test(type)) throw new Error(type);
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          if (bytes.byteLength > 15 * 1024 * 1024) throw new Error("too big");
+          const ext = type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
+          const { path, url } = await putFile(admin, `${businessId}/photos/gbp-${crypto.randomUUID()}.${ext}`, bytes, type);
+          const ins = await admin.from("business_photos").insert({
+            business_id: businessId,
+            path,
+            url,
+            width: m.dimensions?.widthPixels ?? null,
+            height: m.dimensions?.heightPixels ?? null,
+            size_bytes: bytes.byteLength,
+            source: "gbp",
+            gbp_media_id: m.name,
+            // A description already on Google means the photo is already optimized
+            ...String(m.description ?? "").trim() ? { seo_description: String(m.description).trim().slice(0, 300), optimized_at: (/* @__PURE__ */ new Date()).toISOString() } : {}
+          });
+          if (ins.error) {
+            await removeFiles(admin, [path]);
+            throw new Error(ins.error.message);
+          }
+          imported++;
+        } catch (e) {
+          console.error("gbp photo", m.name, String(e));
+          failed++;
+        }
+      })
+    );
+  }
+  return { imported, failed, available: photos.length, alreadyImported: photos.length - fresh.length, remaining: Math.max(0, fresh.length - imported - failed) };
+}
+
 // supabase/functions/posts/index.ts
 var TRUST_PER_WEEK = 2;
 var POST_HOUR_IST = 11;
@@ -255,9 +368,19 @@ async function generate(admin, businessId, userId, countIn) {
   const count = Math.min(10, Math.max(1, Number(countIn) || perWeek));
   const sources = s.imageSource === "uploads" ? ["app", "link"] : ["app", "link", "gbp"];
   const { data: photos } = await admin.from("business_photos").select("id, url, notes, source, last_used_at, created_at").eq("business_id", businessId).in("source", sources).order("last_used_at", { ascending: true, nullsFirst: true }).order("created_at", { ascending: false }).limit(200);
-  const usable = (photos ?? []).filter((p) => p.notes?.usable !== false);
+  let usable = (photos ?? []).filter((p) => p.notes?.usable !== false);
+  if (!usable.length && s.pullPhotos !== false) {
+    try {
+      const r = await gbpImport(admin, businessId, { limit: 20, customers: false, skipLogo: true });
+      console.log("posts pulled photos from Google", businessId, r.imported);
+      const { data: pulled } = await admin.from("business_photos").select("id, url, notes, source, last_used_at, created_at").eq("business_id", businessId).eq("source", "gbp").order("last_used_at", { ascending: true, nullsFirst: true }).limit(200);
+      usable = (pulled ?? []).filter((p) => p.notes?.usable !== false);
+    } catch (e) {
+      console.error("posts pull photos", businessId, String(e));
+    }
+  }
   usable.sort((a, z) => Number(a.source === "gbp") - Number(z.source === "gbp"));
-  if (!usable.length) throw new Error(s.imageSource === "uploads" ? "Upload some photos first." : "Upload or import some photos first.");
+  if (!usable.length) throw new Error(s.imageSource === "uploads" ? "Upload some photos first." : "Upload or import some photos first (Google had none to pull).");
   const reviewSlots = s.reviewPosts !== false && ctx.reviews.length ? new Set([...Array(count).keys()].filter((i) => i % 4 === 3)) : /* @__PURE__ */ new Set();
   const picked = [...Array(count).keys()].map((i) => usable[i % usable.length]);
   const kwStart = randomStart();

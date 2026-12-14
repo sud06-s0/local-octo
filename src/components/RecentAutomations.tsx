@@ -46,14 +46,14 @@ export function RecentAutomations() {
     ;(async () => {
       const [posts, photos, videos, replies, faqs] = await Promise.all([
         db().from('business_posts').select('id, business_id, published_at').in('business_id', ids).eq('status', 'published').not('published_at', 'is', null).order('published_at', { ascending: false }).limit(20),
-        db().from('business_photos').select('id, business_id, optimized_at').in('business_id', ids).not('gbp_uploaded_media', 'is', null).not('optimized_at', 'is', null).order('optimized_at', { ascending: false }).limit(20),
+        db().from('business_photos').select('id, business_id, gbp_uploaded_at').in('business_id', ids).neq('source', 'gbp').not('gbp_uploaded_at', 'is', null).order('gbp_uploaded_at', { ascending: false }).limit(20),
         db().from('business_videos').select('id, business_id, updated_at').in('business_id', ids).eq('status', 'posted').order('updated_at', { ascending: false }).limit(20),
         db().from('reviews').select('id, business_id, reply_at').in('business_id', ids).eq('reply_source', 'app').not('reply_at', 'is', null).order('reply_at', { ascending: false }).limit(20),
         db().from('faqs').select('id, business_id, created_at').in('business_id', ids).order('created_at', { ascending: false }).limit(60),
       ])
       const out: Item[] = []
       for (const r of posts.data ?? []) out.push({ id: `p${r.id}`, at: r.published_at, businessId: r.business_id, text: `Published a post to ${n(r.business_id)}'s Google Business Profile`, to: '/automation/posting' })
-      for (const r of photos.data ?? []) out.push({ id: `i${r.id}`, at: r.optimized_at, businessId: r.business_id, text: `Uploaded image for ${n(r.business_id)}`, to: '/automation/images' })
+      for (const r of photos.data ?? []) out.push({ id: `i${r.id}`, at: r.gbp_uploaded_at, businessId: r.business_id, text: `Uploaded image for ${n(r.business_id)}`, to: '/automation/images' })
       for (const r of videos.data ?? []) out.push({ id: `v${r.id}`, at: r.updated_at, businessId: r.business_id, text: `Posted a video for ${n(r.business_id)}`, to: '/automation/videos' })
       for (const r of replies.data ?? []) out.push({ id: `r${r.id}`, at: r.reply_at, businessId: r.business_id, text: `Replied to a Google review for ${n(r.business_id)}`, to: '/reviews' })
       // FAQs are saved several at a time: one line per business per hour

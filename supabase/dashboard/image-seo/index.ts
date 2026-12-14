@@ -367,7 +367,7 @@ async function scan(admin, businessId) {
   }
   return { checked: photos.length, alreadyOptimized: found };
 }
-async function optimizeOne(admin, p, ctx, conn) {
+async function optimizeOne(admin, p, ctx, conn, uploadNow = true) {
   try {
     const res = await fetch(p.url);
     if (!res.ok) throw new Error(`Could not read the photo (${res.status})`);
@@ -392,13 +392,15 @@ async function optimizeOne(admin, p, ctx, conn) {
     if (p.seo_path && p.seo_path !== path) await removeFiles(admin, [p.seo_path]);
     let gbpName = p.gbp_uploaded_media ?? null;
     let note = null;
-    if (ctx.settings.uploadToGoogle && conn && p.source !== "gbp" && !gbpName) {
+    let uploadedAt = null;
+    if (uploadNow && ctx.settings.uploadToGoogle && conn && p.source !== "gbp" && !gbpName) {
       try {
         const m = await gbp(conn.token, `${conn.base}/media`, {
           method: "POST",
           body: JSON.stringify({ mediaFormat: "PHOTO", locationAssociation: { category: "ADDITIONAL" }, sourceUrl: url, description })
         });
         gbpName = m?.name ?? null;
+        if (gbpName) uploadedAt = (/* @__PURE__ */ new Date()).toISOString();
       } catch (e) {
         note = `Optimized, but the Google upload failed: ${e instanceof Error ? e.message : String(e)}`;
       }
@@ -412,6 +414,7 @@ async function optimizeOne(admin, p, ctx, conn) {
       geo_lng: geoLng,
       optimized_at: (/* @__PURE__ */ new Date()).toISOString(),
       gbp_uploaded_media: gbpName,
+      ...uploadedAt ? { gbp_uploaded_at: uploadedAt } : {},
       seo_error: note,
       notes: { ...p.notes ?? {}, caption: p.notes?.caption || v.caption }
     }).eq("id", p.id);
@@ -431,7 +434,7 @@ async function googleFor(admin, businessId) {
     return null;
   }
 }
-async function optimize(admin, businessId, photoIds, limit = BATCH) {
+async function optimize(admin, businessId, photoIds, limit = BATCH, uploadNow = true) {
   const ctx = await context(admin, businessId);
   if (!photoIds?.length) await scan(admin, businessId);
   let q = admin.from("business_photos").select(COLS).eq("business_id", businessId);
@@ -440,8 +443,29 @@ async function optimize(admin, businessId, photoIds, limit = BATCH) {
   if (!photos?.length) return { optimized: 0, failed: 0, results: [] };
   const conn = ctx.settings.uploadToGoogle ? await googleFor(admin, businessId) : null;
   const results = [];
-  for (let i = 0; i < photos.length; i += 3) results.push(...await Promise.all(photos.slice(i, i + 3).map((p) => optimizeOne(admin, p, ctx, conn))));
+  for (let i = 0; i < photos.length; i += 3) results.push(...await Promise.all(photos.slice(i, i + 3).map((p) => optimizeOne(admin, p, ctx, conn, uploadNow))));
   return { optimized: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results };
+}
+var uploadGap = (perWeek) => Math.round(7 / Math.min(7, Math.max(1, Number(perWeek) || 2)));
+async function dripUpload(admin, businessId, perWeek) {
+  const { data: last } = await admin.from("business_photos").select("gbp_uploaded_at").eq("business_id", businessId).neq("source", "gbp").not("gbp_uploaded_at", "is", null).order("gbp_uploaded_at", { ascending: false }).limit(1).maybeSingle();
+  const gapDays = uploadGap(perWeek);
+  if (last?.gbp_uploaded_at && Date.now() - new Date(last.gbp_uploaded_at).getTime() < gapDays * 864e5 - 36e5) return false;
+  const { data: p } = await admin.from("business_photos").select("id, seo_url, seo_description").eq("business_id", businessId).neq("source", "gbp").is("gbp_uploaded_media", null).is("seo_error", null).not("seo_url", "is", null).order("optimized_at", { ascending: true }).limit(1).maybeSingle();
+  if (!p) return false;
+  const conn = await googleFor(admin, businessId);
+  if (!conn) return false;
+  try {
+    const m = await gbp(conn.token, `${conn.base}/media`, {
+      method: "POST",
+      body: JSON.stringify({ mediaFormat: "PHOTO", locationAssociation: { category: "ADDITIONAL" }, sourceUrl: p.seo_url, description: p.seo_description ?? "" })
+    });
+    await admin.from("business_photos").update({ gbp_uploaded_media: m?.name ?? null, gbp_uploaded_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", p.id);
+    return true;
+  } catch (e) {
+    await admin.from("business_photos").update({ seo_error: `Google upload failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400) }).eq("id", p.id);
+    return false;
+  }
 }
 Deno.serve(async (req) => {
   const pre = preflight(req);
@@ -453,14 +477,17 @@ Deno.serve(async (req) => {
     const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
     const secret = Deno.env.get("CRON_SECRET") ?? "";
     if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
-    const { data: businesses } = await admin.from("businesses").select("id").eq("image_seo->>auto", "true").limit(200);
+    const { data: businesses } = await admin.from("businesses").select("id, image_seo").eq("image_seo->>auto", "true").limit(200);
     let done = 0;
+    let uploaded = 0;
     for (const b of businesses ?? []) {
-      if (done >= 15) break;
-      const r = await optimize(admin, b.id, void 0, 5);
+      const st = b.image_seo ?? {};
+      if (st.uploadToGoogle && await dripUpload(admin, b.id, st.perWeek)) uploaded++;
+      if (done >= 15) continue;
+      const r = await optimize(admin, b.id, void 0, 5, !st.uploadToGoogle);
       done += r.optimized + r.failed;
     }
-    return json({ processed: done });
+    return json({ processed: done, uploaded });
   }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
@@ -512,5 +539,6 @@ Deno.serve(async (req) => {
 export {
   geotag,
   readExisting,
-  slug
+  slug,
+  uploadGap
 };

@@ -3,7 +3,9 @@
 // Past: published posts, posted/ready videos, uploaded photos, review replies sent from the app, FAQs added.
 // Automatic posting on (post_settings.auto): also scheduled posts and posts waiting for approval (dashed), and the
 // plan ahead at the chosen frequency (dotted "Planned" — written ~2 weeks ahead by the posts cron, 11 AM IST).
-// Off: only what has gone out, up to today. Month and week views; the legend filters types.
+// Off: only what has gone out, up to today. Image uploads work the same way with automatic Image SEO + "Upload to
+// Google" on: one photo every round(7 ÷ image_seo.perWeek) days (planned only while photos are waiting).
+// Month and week views; the legend filters types.
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { Check, ChevronLeft, ChevronRight, CircleHelp, FileText, Image as ImageIcon, Loader2, Star, Video } from 'lucide-react'
@@ -44,20 +46,33 @@ export default function Calendar() {
   const [items, setItems] = useState<Item[] | null>(null)
   const [hidden, setHidden] = useState<Set<Kind>>(new Set())
   // Automatic posting and how often (from post_settings)
-  const [auto, setAuto] = useState<{ on: boolean; perWeek: number } | null>(null)
+  const [auto, setAuto] = useState<{ on: boolean; perWeek: number; images: boolean; imagesPerWeek: number } | null>(null)
+  // Image upload plan: photos waiting to go to Google, and when the last one went
+  const [imgQueue, setImgQueue] = useState<{ waiting: number; last: Date | null } | null>(null)
 
   useEffect(() => {
     if (!activeBusinessId) return
     setAuto(null)
     db()
       .from('businesses')
-      .select('post_settings')
+      .select('post_settings, image_seo')
       .eq('id', activeBusinessId)
       .maybeSingle()
       .then(({ data }) => {
         const ps = (data?.post_settings ?? {}) as { auto?: boolean; frequency?: string; perWeek?: number }
-        setAuto({ on: ps.auto === true, perWeek: ps.frequency === 'custom' ? Math.min(7, Math.max(1, Number(ps.perWeek) || 2)) : 2 })
+        const im = (data?.image_seo ?? {}) as { auto?: boolean; uploadToGoogle?: boolean; perWeek?: number }
+        setAuto({
+          on: ps.auto === true,
+          perWeek: ps.frequency === 'custom' ? Math.min(7, Math.max(1, Number(ps.perWeek) || 2)) : 2,
+          images: im.auto === true && im.uploadToGoogle === true,
+          imagesPerWeek: Math.min(7, Math.max(1, Number(im.perWeek) || 2)),
+        })
       })
+    setImgQueue(null)
+    Promise.all([
+      db().from('business_photos').select('id', { count: 'exact', head: true }).eq('business_id', activeBusinessId).neq('source', 'gbp').is('gbp_uploaded_media', null).is('seo_error', null),
+      db().from('business_photos').select('gbp_uploaded_at').eq('business_id', activeBusinessId).neq('source', 'gbp').not('gbp_uploaded_at', 'is', null).order('gbp_uploaded_at', { ascending: false }).limit(1).maybeSingle(),
+    ]).then(([w, l]) => setImgQueue({ waiting: w.count ?? 0, last: l.data?.gbp_uploaded_at ? new Date(l.data.gbp_uploaded_at) : null }))
   }, [activeBusinessId])
 
   // Visible range: whole weeks covering the month, or one week
@@ -81,7 +96,7 @@ export default function Calendar() {
     Promise.all([
       db().from('business_posts').select('id, kind, status, summary, scheduled_for, published_at').eq('business_id', activeBusinessId).or(`and(published_at.gte.${a},published_at.lt.${z}),and(scheduled_for.gte.${a},scheduled_for.lt.${z})`),
       db().from('business_videos').select('id, status, title, created_at, updated_at').eq('business_id', activeBusinessId).in('status', ['ready', 'approved', 'posted']).gte('updated_at', a).lt('updated_at', z),
-      db().from('business_photos').select('id, created_at, source').eq('business_id', activeBusinessId).neq('source', 'gbp').gte('created_at', a).lt('created_at', z),
+      db().from('business_photos').select('id, gbp_uploaded_at, source').eq('business_id', activeBusinessId).neq('source', 'gbp').gte('gbp_uploaded_at', a).lt('gbp_uploaded_at', z),
       db().from('reviews').select('id, author, rating, reply_at, reply_source').eq('business_id', activeBusinessId).eq('reply_source', 'app').gte('reply_at', a).lt('reply_at', z),
       db().from('faqs').select('id, question, created_at').eq('business_id', activeBusinessId).gte('created_at', a).lt('created_at', z),
     ]).then(([posts, videos, photos, replies, faqs]) => {
@@ -100,14 +115,14 @@ export default function Calendar() {
         })
       }
       for (const v of videos.data ?? []) out.push({ id: `v${v.id}`, kind: 'video', at: new Date(v.updated_at), done: true, title: `${v.status === 'posted' ? 'Posted' : 'Ready'} · ${v.title || 'Video'}`, to: '/automation/videos' })
-      // Photos: one entry per day with the count
+      // Photos uploaded to Google: one entry per day with the count
       const perDay = new Map<string, { at: Date; n: number }>()
       for (const ph of photos.data ?? []) {
-        const at = new Date(ph.created_at)
+        const at = new Date(ph.gbp_uploaded_at)
         const k = dayKey(at)
         perDay.set(k, { at, n: (perDay.get(k)?.n ?? 0) + 1 })
       }
-      for (const [k, x] of perDay) out.push({ id: `i${k}`, kind: 'image', at: x.at, done: true, title: `${x.n} photo${x.n === 1 ? '' : 's'} uploaded`, to: '/automation/images' })
+      for (const [k, x] of perDay) out.push({ id: `i${k}`, kind: 'image', at: x.at, done: true, title: `${x.n} photo${x.n === 1 ? '' : 's'} uploaded to Google`, to: '/automation/images' })
       for (const r of replies.data ?? []) out.push({ id: `r${r.id}`, kind: 'reply', at: new Date(r.reply_at), done: true, title: `Replied to ${r.author} (${r.rating}★)`, to: '/reviews' })
       for (const f of faqs.data ?? []) out.push({ id: `f${f.id}`, kind: 'faq', at: new Date(f.created_at), done: true, title: `FAQ added · ${f.question}`, to: '/automation/website' })
       out.sort((x, y) => x.at.getTime() - y.at.getTime())
@@ -135,8 +150,18 @@ export default function Calendar() {
   const shown = useMemo(() => {
     if (!items || !auto) return items
     const endToday = addDays(startOfDay(new Date()), 1)
-    if (!auto.on) return items.filter((it) => it.at < endToday)
     const planned: Item[] = []
+    // Image uploads ahead: only while automatic uploads are on and photos are waiting
+    if (auto.images && imgQueue?.waiting) {
+      const gapI = Math.round(7 / auto.imagesPerWeek)
+      const today = startOfDay(new Date())
+      let t = imgQueue.last ? startOfDay(addDays(imgQueue.last, gapI)) : today
+      if (t < today) t = today
+      for (let n = 0; n < imgQueue.waiting && t < to; n++, t = addDays(t, gapI)) {
+        if (t >= from) planned.push({ id: `iplan${t.getTime()}`, kind: 'image', at: new Date(t.getFullYear(), t.getMonth(), t.getDate(), 12), done: false, planned: true, title: 'Planned photo upload to Google (next waiting photo)', to: '/automation/image-seo' })
+      }
+    }
+    if (!auto.on) return [...items.filter((it) => it.at < endToday), ...planned].sort((x, y) => x.at.getTime() - y.at.getTime())
     const gap = Math.round(7 / auto.perWeek)
     const base = lastQueued && lastQueued > new Date() ? lastQueued : new Date()
     // Same as the posts cron: the day after the last written post (or tomorrow), 11 AM, then every `gap` days
@@ -146,7 +171,7 @@ export default function Calendar() {
       planned.push({ id: `plan${t.getTime()}`, kind: 'post', at: new Date(t), done: false, planned: true, title: 'Planned post — written about 2 weeks ahead, then published at 11 AM', to: '/automation/posting' })
     }
     return [...items, ...planned].sort((x, y) => x.at.getTime() - y.at.getTime())
-  }, [items, auto, lastQueued, from, to])
+  }, [items, auto, lastQueued, imgQueue, from, to])
 
   const byDay = useMemo(() => {
     const m = new Map<string, Item[]>()
@@ -174,8 +199,18 @@ export default function Calendar() {
           <p className="text-lg font-semibold text-ink">Calendar</p>
           <p className="mt-0.5 text-sm text-muted">Everything done for this business, and what is planned, in one place.</p>
           {auto && (
+            <p className={cn('mt-2 mr-2 inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium', auto.images ? 'bg-emerald-50 text-emerald-800' : 'bg-[#ececf2] text-ink/80')}>
+              {auto.images
+                ? `Automatic image uploads are on — ${auto.imagesPerWeek} a week${imgQueue ? `, ${imgQueue.waiting} photo${imgQueue.waiting === 1 ? '' : 's'} waiting` : ''}.`
+                : 'Automatic image uploads are off — uploads shown only up to today.'}
+              <Link to="/automation/image-seo" className="font-semibold text-brand-700 hover:underline">
+                {auto.images ? 'Change' : 'Turn on'}
+              </Link>
+            </p>
+          )}
+          {auto && (
             <p className={cn('mt-2 inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium', auto.on ? 'bg-emerald-50 text-emerald-800' : 'bg-[#ececf2] text-ink/80')}>
-              {auto.on ? `Automatic posting is on — ${auto.perWeek} post${auto.perWeek === 1 ? '' : 's'} a week planned ahead.` : 'Automatic posting is off — showing only what has gone out, up to today.'}
+              {auto.on ? `Automatic posting is on — ${auto.perWeek} post${auto.perWeek === 1 ? '' : 's'} a week planned ahead.` : 'Automatic posting is off — posts shown only up to today.'}
               <Link to="/automation/posting" className="font-semibold text-brand-700 hover:underline">
                 {auto.on ? 'Change' : 'Turn on'}
               </Link>
@@ -227,7 +262,7 @@ export default function Calendar() {
           <span className="flex items-center gap-1">
             <span className="h-3 w-5 rounded border border-dashed border-blue-500" /> Scheduled
           </span>
-          {auto?.on && (
+          {(auto?.on || auto?.images) && (
             <span className="flex items-center gap-1">
               <span className="h-3 w-5 rounded border border-dotted border-blue-400 bg-blue-50/50" /> Planned
             </span>

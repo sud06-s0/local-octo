@@ -10,7 +10,9 @@
 //   { action: 'scan', businessId }                         -> marks photos that are already optimized (no AI):
 //        Google photos that already have a description on Google, and JPEGs that already carry a geotag + description
 // Cron (cron-job.org, every 15 minutes, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
-//   -> for businesses with automatic Image SEO on, optimizes new photos.
+//   -> for businesses with automatic Image SEO on, optimizes new photos. With "Upload to Google" on too, photos go up
+//      on a steady schedule — one every round(7 ÷ image_seo.perWeek) days (default 2 a week), oldest optimized first —
+//      so the Calendar can show past and planned uploads. (Optimizing by hand still uploads straight away.)
 // Secrets: GROQ_API_KEY (optional GROQ_VISION_MODEL), CRON_SECRET. Uses the existing Google connection.
 
 import piexif from 'npm:piexifjs@1.0.6'
@@ -62,7 +64,7 @@ async function context(admin: SupabaseClient, businessId: string) {
     keywords: pickKeywords(profile, audit?.keywords as string[] | null, 10),
     lat: (rb.lat ?? center?.lat ?? null) as number | null,
     lng: (rb.lng ?? center?.lng ?? null) as number | null,
-    settings: (b.image_seo ?? {}) as { auto?: boolean; uploadToGoogle?: boolean },
+    settings: (b.image_seo ?? {}) as { auto?: boolean; uploadToGoogle?: boolean; perWeek?: number },
     // Train Local Octo: website summary, tone, notes for Images
     extra: trainingLines(profile, ['images']),
   }
@@ -204,7 +206,8 @@ async function scan(admin: SupabaseClient, businessId: string) {
   return { checked: photos.length, alreadyOptimized: found }
 }
 
-async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { token: string; base: string } | null) {
+/** uploadNow false: optimize only; the scheduled upload (dripUpload) sends it to Google later */
+async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { token: string; base: string } | null, uploadNow = true) {
   try {
     const res = await fetch(p.url)
     if (!res.ok) throw new Error(`Could not read the photo (${res.status})`)
@@ -232,13 +235,15 @@ async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { toke
     let gbpName: string | null = p.gbp_uploaded_media ?? null
     let note: string | null = null
     // Photos that came from Google are already there; others are uploaded once when the setting is on
-    if (ctx.settings.uploadToGoogle && conn && p.source !== 'gbp' && !gbpName) {
+    let uploadedAt: string | null = null
+    if (uploadNow && ctx.settings.uploadToGoogle && conn && p.source !== 'gbp' && !gbpName) {
       try {
         const m = await gbp(conn.token, `${conn.base}/media`, {
           method: 'POST',
           body: JSON.stringify({ mediaFormat: 'PHOTO', locationAssociation: { category: 'ADDITIONAL' }, sourceUrl: url, description }),
         })
         gbpName = m?.name ?? null
+        if (gbpName) uploadedAt = new Date().toISOString()
       } catch (e) {
         note = `Optimized, but the Google upload failed: ${e instanceof Error ? e.message : String(e)}`
       }
@@ -254,6 +259,7 @@ async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { toke
         geo_lng: geoLng,
         optimized_at: new Date().toISOString(),
         gbp_uploaded_media: gbpName,
+        ...(uploadedAt ? { gbp_uploaded_at: uploadedAt } : {}),
         seo_error: note,
         notes: { ...(p.notes ?? {}), caption: p.notes?.caption || v.caption },
       })
@@ -276,7 +282,7 @@ async function googleFor(admin: SupabaseClient, businessId: string) {
   }
 }
 
-async function optimize(admin: SupabaseClient, businessId: string, photoIds?: string[], limit = BATCH) {
+async function optimize(admin: SupabaseClient, businessId: string, photoIds?: string[], limit = BATCH, uploadNow = true) {
   const ctx = await context(admin, businessId)
   if (!photoIds?.length) await scan(admin, businessId) // skip photos that are already optimized
   let q = admin.from('business_photos').select(COLS).eq('business_id', businessId)
@@ -285,8 +291,51 @@ async function optimize(admin: SupabaseClient, businessId: string, photoIds?: st
   if (!photos?.length) return { optimized: 0, failed: 0, results: [] }
   const conn = ctx.settings.uploadToGoogle ? await googleFor(admin, businessId) : null
   const results: Any[] = []
-  for (let i = 0; i < photos.length; i += 3) results.push(...(await Promise.all(photos.slice(i, i + 3).map((p: Any) => optimizeOne(admin, p, ctx, conn)))))
+  for (let i = 0; i < photos.length; i += 3) results.push(...(await Promise.all(photos.slice(i, i + 3).map((p: Any) => optimizeOne(admin, p, ctx, conn, uploadNow)))))
   return { optimized: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results }
+}
+
+/** Days between scheduled uploads: 7 ÷ uploads a week, rounded (2 a week → every 4 days). */
+export const uploadGap = (perWeek?: number) => Math.round(7 / Math.min(7, Math.max(1, Number(perWeek) || 2)))
+
+/** Scheduled upload: one optimized photo (oldest first) when the gap since the last upload has passed. */
+async function dripUpload(admin: SupabaseClient, businessId: string, perWeek?: number) {
+  const { data: last } = await admin
+    .from('business_photos')
+    .select('gbp_uploaded_at')
+    .eq('business_id', businessId)
+    .neq('source', 'gbp')
+    .not('gbp_uploaded_at', 'is', null)
+    .order('gbp_uploaded_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  const gapDays = uploadGap(perWeek)
+  if (last?.gbp_uploaded_at && Date.now() - new Date(last.gbp_uploaded_at).getTime() < gapDays * 86_400_000 - 3600_000) return false
+  const { data: p } = await admin
+    .from('business_photos')
+    .select('id, seo_url, seo_description')
+    .eq('business_id', businessId)
+    .neq('source', 'gbp')
+    .is('gbp_uploaded_media', null)
+    .is('seo_error', null)
+    .not('seo_url', 'is', null)
+    .order('optimized_at', { ascending: true })
+    .limit(1)
+    .maybeSingle()
+  if (!p) return false
+  const conn = await googleFor(admin, businessId)
+  if (!conn) return false
+  try {
+    const m = await gbp(conn.token, `${conn.base}/media`, {
+      method: 'POST',
+      body: JSON.stringify({ mediaFormat: 'PHOTO', locationAssociation: { category: 'ADDITIONAL' }, sourceUrl: p.seo_url, description: p.seo_description ?? '' }),
+    })
+    await admin.from('business_photos').update({ gbp_uploaded_media: m?.name ?? null, gbp_uploaded_at: new Date().toISOString() }).eq('id', p.id)
+    return true
+  } catch (e) {
+    await admin.from('business_photos').update({ seo_error: `Google upload failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400) }).eq('id', p.id)
+    return false
+  }
 }
 
 Deno.serve(async (req) => {
@@ -300,14 +349,18 @@ Deno.serve(async (req) => {
     const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
     const secret = Deno.env.get('CRON_SECRET') ?? ''
     if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
-    const { data: businesses } = await admin.from('businesses').select('id').eq('image_seo->>auto', 'true').limit(200)
+    const { data: businesses } = await admin.from('businesses').select('id, image_seo').eq('image_seo->>auto', 'true').limit(200)
     let done = 0
+    let uploaded = 0
     for (const b of businesses ?? []) {
-      if (done >= 15) break
-      const r = await optimize(admin, b.id, undefined, 5)
+      const st = ((b.image_seo ?? {}) as { uploadToGoogle?: boolean; perWeek?: number })
+      // Scheduled upload first (cheap), then optimize new photos without uploading them
+      if (st.uploadToGoogle && (await dripUpload(admin, b.id, st.perWeek))) uploaded++
+      if (done >= 15) continue
+      const r = await optimize(admin, b.id, undefined, 5, !st.uploadToGoogle)
       done += r.optimized + r.failed
     }
-    return json({ processed: done })
+    return json({ processed: done, uploaded })
   }
 
   const user = await getUser(req, admin)

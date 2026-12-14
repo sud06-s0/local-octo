@@ -31,6 +31,8 @@ interface Photo {
 interface Settings {
   auto?: boolean
   uploadToGoogle?: boolean
+  /** automatic mode: photos uploaded to Google per week (default 2) */
+  perWeek?: number
 }
 
 const COLS = 'id, url, path, source, seo_description, seo_filename, seo_path, seo_url, geo_lat, geo_lng, optimized_at, gbp_uploaded_media, seo_error, created_at'
@@ -196,7 +198,7 @@ export default function ImageSeo() {
     )
   }, [mode, load]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const setSetting = async (k: keyof Settings, on: boolean) => {
+  const setSetting = async (k: keyof Settings, on: boolean | number) => {
     if (!activeBusinessId) return
     const next = { ...settings, [k]: on }
     setSettings(next)
@@ -260,6 +262,26 @@ export default function ImageSeo() {
           </div>
           <Toggle checked={!!settings.uploadToGoogle} onChange={(on) => setSetting('uploadToGoogle', on)} label="Upload to Google" />
         </div>
+        {settings.auto && settings.uploadToGoogle && (
+          <div className="flex flex-col gap-2 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="font-medium text-ink">How often a photo goes up to Google</p>
+              <p className="text-sm text-ink/70">Automatic uploads go out steadily (oldest optimized first) and show on the Calendar. Optimizing by hand still uploads straight away.</p>
+            </div>
+            <select
+              value={settings.perWeek ?? 2}
+              onChange={(e) => setSetting('perWeek', Number(e.target.value))}
+              className="h-10 rounded-lg border border-line bg-white px-3 text-sm text-ink"
+              aria-label="Photos uploaded to Google per week"
+            >
+              {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                <option key={n} value={n}>
+                  {n} photo{n === 1 ? '' : 's'} a week{n === 2 ? ' (recommended)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="flex flex-col gap-3 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-muted">
             <span className="text-lg font-semibold text-ink">{done}</span> of {photos.length} photos optimized{waiting ? ` · ${waiting} waiting` : ''} ·{' '}

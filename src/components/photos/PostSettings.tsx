@@ -14,6 +14,8 @@ import { uploadFile } from '../../lib/storage'
 export interface PostSettingsValue {
   /** Automatic posting: posts are written ahead and published on schedule; off = nothing goes out by itself */
   auto: boolean
+  /** No photos to use → pull the newest from the Google Business Profile */
+  pullPhotos: boolean
   imageSource: 'uploads' | 'uploads_profile'
   imageStyle: 'raw' | 'all' | 'some'
   ctas: string[]
@@ -38,6 +40,7 @@ export const CTA_LABELS: Record<PostSettingsValue['ctaType'], string> = {
 
 export const POST_DEFAULTS: PostSettingsValue = {
   auto: false,
+  pullPhotos: true,
   imageSource: 'uploads_profile',
   imageStyle: 'some',
   ctas: ['Call Us Today!'],
@@ -229,6 +232,13 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
             <Radio name="src" value="uploads_profile" current={v.imageSource} onChange={(x) => set('imageSource', x)}>
               Images I upload, and if none are left, images already on the Google Business Profile and in customer reviews
             </Radio>
+            <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-lg bg-canvas p-3 text-[15px] text-ink">
+              <input type="checkbox" checked={v.pullPhotos} onChange={(e) => set('pullPhotos', e.target.checked)} className="mt-1 size-4 accent-brand-700" />
+              <span>
+                Pull photos from Google automatically when there are none
+                <span className="block text-sm text-ink/70">If a batch of posts has no photo to use, the newest photos on the Google Business Profile are copied in and used.</span>
+              </span>
+            </label>
           </Section>
 
           <Section title="Image styles" question="Use the raw images or brand them with the logo and text?">

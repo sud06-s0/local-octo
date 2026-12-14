@@ -11,8 +11,9 @@
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { sendGmail } from '../_shared/email.ts'
-import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
+import { GoogleDisconnected } from '../_shared/gbp.ts'
 import { putFile, removeFiles } from '../_shared/storage.ts'
+import { gbpImport, gbpInfo } from '../_shared/gbpPhotos.ts'
 
 const MAX_BYTES = 12 * 1024 * 1024
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -25,91 +26,10 @@ function sameText(a: string, b: string): boolean {
   return diff === 0
 }
 
-/* ---------------- Google Business Profile photos ---------------- */
+/* ---------------- Google Business Profile photos: see _shared/gbpPhotos.ts ---------------- */
 
 // deno-lint-ignore no-explicit-any
 type Any = any
-const MAX_IMPORT = 50
-
-async function gbpBase(admin: Any, businessId: string) {
-  const { token, conn } = await accessTokenFor(admin, businessId)
-  if (!conn.account_name || !conn.location_name) throw new Error('Choose which Google business to use in Integrations first.')
-  return { token, base: `https://mybusiness.googleapis.com/v4/${conn.account_name}/${conn.location_name}` }
-}
-
-async function listMedia(token: string, url: string, cap: number): Promise<Any[]> {
-  const out: Any[] = []
-  let page = ''
-  do {
-    const body = await gbp(token, `${url}?pageSize=100${page ? `&pageToken=${encodeURIComponent(page)}` : ''}`)
-    out.push(...(body?.mediaItems ?? []))
-    page = body?.nextPageToken ?? ''
-  } while (page && out.length < cap)
-  return out
-}
-
-async function gbpInfo(admin: Any, businessId: string) {
-  const { token, base } = await gbpBase(admin, businessId)
-  const [own, cust, done] = await Promise.all([
-    gbp(token, `${base}/media?pageSize=1`).catch(() => null),
-    gbp(token, `${base}/media/customers?pageSize=1`).catch(() => null),
-    admin.from('business_photos').select('id', { count: 'exact', head: true }).eq('business_id', businessId).eq('source', 'gbp'),
-  ])
-  return { owner: own?.totalMediaItemCount ?? own?.mediaItems?.length ?? 0, customers: cust?.totalMediaItemCount ?? cust?.mediaItems?.length ?? 0, imported: done.count ?? 0 }
-}
-
-async function gbpImport(admin: Any, businessId: string, opts: { limit?: number; customers?: boolean; skipLogo?: boolean }) {
-  const limit = Math.min(MAX_IMPORT, Math.max(1, Number(opts.limit) || 10))
-  const { token, base } = await gbpBase(admin, businessId)
-  const lists = await Promise.all([listMedia(token, `${base}/media`, 1000), opts.customers ? listMedia(token, `${base}/media/customers`, 500).catch(() => []) : Promise.resolve([])])
-  const skip = new Set(opts.skipLogo === false ? [] : ['LOGO', 'PROFILE'])
-  const photos = lists
-    .flat()
-    .filter((m) => m?.mediaFormat === 'PHOTO' && m?.googleUrl && m?.name && !skip.has(m?.locationAssociation?.category ?? ''))
-  const { data: have } = await admin.from('business_photos').select('gbp_media_id').eq('business_id', businessId).not('gbp_media_id', 'is', null)
-  const already = new Set((have ?? []).map((r: Any) => r.gbp_media_id))
-  const fresh = photos.filter((m) => !already.has(m.name)).sort((a, b) => String(b.createTime ?? '').localeCompare(String(a.createTime ?? '')))
-  const todo = fresh.slice(0, limit)
-  let imported = 0
-  let failed = 0
-  for (let i = 0; i < todo.length; i += 5) {
-    await Promise.all(
-      todo.slice(i, i + 5).map(async (m) => {
-        try {
-          const res = await fetch(m.googleUrl)
-          if (!res.ok) throw new Error(String(res.status))
-          const type = (res.headers.get('content-type') ?? 'image/jpeg').split(';')[0]
-          if (!/^image\/(jpeg|png|webp)$/.test(type)) throw new Error(type)
-          const bytes = new Uint8Array(await res.arrayBuffer())
-          if (bytes.byteLength > 15 * 1024 * 1024) throw new Error('too big')
-          const ext = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg'
-          const { path, url } = await putFile(admin, `${businessId}/photos/gbp-${crypto.randomUUID()}.${ext}`, bytes, type)
-          const ins = await admin.from('business_photos').insert({
-            business_id: businessId,
-            path,
-            url,
-            width: m.dimensions?.widthPixels ?? null,
-            height: m.dimensions?.heightPixels ?? null,
-            size_bytes: bytes.byteLength,
-            source: 'gbp',
-            gbp_media_id: m.name,
-            // A description already on Google means the photo is already optimized
-            ...(String(m.description ?? '').trim() ? { seo_description: String(m.description).trim().slice(0, 300), optimized_at: new Date().toISOString() } : {}),
-          })
-          if (ins.error) {
-            await removeFiles(admin, [path])
-            throw new Error(ins.error.message)
-          }
-          imported++
-        } catch (e) {
-          console.error('gbp photo', m.name, String(e))
-          failed++
-        }
-      }),
-    )
-  }
-  return { imported, failed, available: photos.length, alreadyImported: photos.length - fresh.length, remaining: Math.max(0, fresh.length - imported - failed) }
-}
 
 Deno.serve(async (req) => {
   const pre = preflight(req)

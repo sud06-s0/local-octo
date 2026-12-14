@@ -15,6 +15,7 @@ import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
+import { gbpImport } from '../_shared/gbpPhotos.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -119,10 +120,27 @@ async function generate(admin: SupabaseClient, businessId: string, userId: strin
     .order('last_used_at', { ascending: true, nullsFirst: true })
     .order('created_at', { ascending: false })
     .limit(200)
-  const usable = (photos ?? []).filter((p: Any) => p.notes?.usable !== false)
+  let usable = (photos ?? []).filter((p: Any) => p.notes?.usable !== false)
+  // No photos to use: pull the newest ones from the Google Business Profile (setting "Pull photos from Google", on by default)
+  if (!usable.length && s.pullPhotos !== false) {
+    try {
+      const r = await gbpImport(admin, businessId, { limit: 20, customers: false, skipLogo: true })
+      console.log('posts pulled photos from Google', businessId, r.imported)
+      const { data: pulled } = await admin
+        .from('business_photos')
+        .select('id, url, notes, source, last_used_at, created_at')
+        .eq('business_id', businessId)
+        .eq('source', 'gbp')
+        .order('last_used_at', { ascending: true, nullsFirst: true })
+        .limit(200)
+      usable = (pulled ?? []).filter((p: Any) => p.notes?.usable !== false)
+    } catch (e) {
+      console.error('posts pull photos', businessId, String(e))
+    }
+  }
   // Own uploads before Google profile photos
   usable.sort((a: Any, z: Any) => Number(a.source === 'gbp') - Number(z.source === 'gbp'))
-  if (!usable.length) throw new Error(s.imageSource === 'uploads' ? 'Upload some photos first.' : 'Upload or import some photos first.')
+  if (!usable.length) throw new Error(s.imageSource === 'uploads' ? 'Upload some photos first.' : 'Upload or import some photos first (Google had none to pull).')
 
   // Review posts: about 1 in 4, when allowed and there are good reviews
   const reviewSlots = s.reviewPosts !== false && ctx.reviews.length ? new Set([...Array(count).keys()].filter((i) => i % 4 === 3)) : new Set<number>()
