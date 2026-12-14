@@ -1,7 +1,7 @@
 // src/components/AuditArt.tsx
 // The picture at the top of each failing-check card on Profile optimization (/business/optimize).
 // Drawn here (SVG / JSX), one per check key: rating badges, a keyword gauge, post / video / photo / website illustrations.
-import { AlertTriangle, Camera, FileText, Image as ImageIcon, Newspaper, Play, Sparkles, Star, ToggleRight } from 'lucide-react'
+import { AlertTriangle, CalendarDays, Camera, Clock, FileText, Image as ImageIcon, Newspaper, Play, Sparkles, Star, ToggleRight } from 'lucide-react'
 
 const AMBER = '#fbbf24'
 
@@ -68,6 +68,29 @@ function Gauge({ pct }: { pct: number }) {
       </text>
     </svg>
   )
+}
+
+/** Big number with a caption, next to an icon tile. */
+function Count({ icon, value, sub, tile = 'bg-white/10' }: { icon: React.ReactNode; value: string; sub: string; tile?: string }) {
+  return (
+    <div className="flex items-center gap-4">
+      <span className={`flex size-14 items-center justify-center rounded-2xl ${tile}`}>{icon}</span>
+      <div className="text-left">
+        <p className="text-3xl font-semibold" style={{ color: AMBER }}>
+          {value || '0'}
+        </p>
+        <p className="text-xs text-white/70">{sub}</p>
+      </div>
+    </div>
+  )
+}
+
+// Social profile tiles (simple letter marks, not the brands' logos)
+const SOCIAL_TILES: Record<string, { mark: string; bg: string }> = {
+  Facebook: { mark: 'f', bg: '#1877f2' },
+  Instagram: { mark: 'IG', bg: 'linear-gradient(135deg,#f58529,#dd2a7b,#8134af)' },
+  YouTube: { mark: '▶', bg: '#ff0000' },
+  LinkedIn: { mark: 'in', bg: '#0a66c2' },
 }
 
 function Tile({ children, className = '' }: { children: React.ReactNode; className?: string }) {
@@ -200,6 +223,34 @@ export function AuditArt({ k, value, sub }: { k: string; value: string; sub: str
           </div>
         </div>
       )
+    case 'review':
+      return <Count icon={<CalendarDays className="size-7 text-white" />} value={value} sub={sub || 'days since the last review'} />
+    case 'frequency':
+      return <Count icon={<Star className="size-7" style={{ color: AMBER }} fill="currentColor" strokeWidth={0} />} value={`${value || 0}/5`} sub={sub || 'reviews in 30 days'} />
+    case 'images':
+      return <Count icon={<ImageIcon className="size-7 text-white" />} tile="bg-emerald-500" value={`${value || 0}/20`} sub={sub || 'images on Google'} />
+    case 'gbpVideos':
+      return <Count icon={<Play className="ml-0.5 size-7 text-white" fill="currentColor" />} tile="bg-[#ff0000]" value={`${value || 0}/3`} sub={sub || 'videos on Google'} />
+    case 'waiting':
+      return <Count icon={<Clock className="size-7 text-white" />} value="2+" sub="days waiting for approval" />
+    case 'socials': {
+      const missing = value.split(',').map((x) => x.trim())
+      return (
+        <div className="flex items-center gap-3">
+          {Object.entries(SOCIAL_TILES).map(([name, t]) => {
+            const off = missing.includes(name)
+            return (
+              <span key={name} className="flex flex-col items-center gap-1.5">
+                <span className={`flex size-12 items-center justify-center rounded-xl text-base font-bold text-white ${off ? 'opacity-35 grayscale' : ''}`} style={{ background: t.bg }}>
+                  {t.mark}
+                </span>
+                <span className={`text-[10px] font-medium ${off ? 'text-rose-300' : 'text-emerald-300'}`}>{off ? 'Not linked' : 'Linked'}</span>
+              </span>
+            )
+          })}
+        </div>
+      )
+    }
     default:
       return value ? (
         <div className="text-center">

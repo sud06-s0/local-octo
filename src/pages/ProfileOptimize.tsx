@@ -29,6 +29,38 @@ interface Summary {
   score: number | null
   failing: Check[]
 }
+// Dashboard rules (optimize → tasks); pending ones not covered by an audit card are shown as audit cards too
+interface Task {
+  key: string
+  title: string
+  done: boolean | null
+  status: string
+  todo: string
+  link: string
+}
+const TASK_COVERED_BY: Record<string, string> = { keywords: 'keywords', post: 'posts', video: 'videos', photo: 'photos', rating: 'rating', replies: 'replies' }
+const TASK_LINK: Record<string, string> = {
+  review: 'Go to Messaging',
+  frequency: 'Go to Messaging',
+  images: 'Go to Upload Images',
+  gbpVideos: 'Go to Videos',
+  socials: 'See social profiles below',
+  waiting: 'Go to approvals',
+  post: 'Go to Posting',
+  video: 'Go to Videos',
+  photo: 'Go to Upload Images',
+  keywords: 'Go to Messaging',
+  rating: 'Go to Messaging',
+  replies: 'See replies below',
+}
+const TASK_VALUE: Record<string, (t: Task) => { value: string; sub: string }> = {
+  frequency: (t) => ({ value: t.status.match(/^\d+/)?.[0] ?? '', sub: 'reviews in 30 days' }),
+  images: (t) => ({ value: t.status.match(/^\d+/)?.[0] ?? '', sub: 'images on Google' }),
+  gbpVideos: (t) => ({ value: t.status.match(/^\d+/)?.[0] ?? '', sub: 'videos on Google' }),
+  socials: (t) => ({ value: t.status.replace(/^Not linked:\s*/, ''), sub: '' }),
+  review: (t) => ({ value: t.status.match(/(\d+) day/)?.[1] ?? '', sub: 'days since the last review' }),
+}
+
 interface ReviewRow {
   id: string
   author: string
@@ -121,6 +153,7 @@ export default function ProfileOptimize() {
   const call = useCallback(<T,>(action: string, extra: Record<string, unknown> = {}) => invokeFn<T>('optimize', { businessId: bid, action, ...extra }), [bid])
 
   const [summary, setSummary] = useState<Summary | null>(null)
+  const [taskList, setTaskList] = useState<Task[] | null>(null)
   const [desc, setDesc] = useState<{ connected: boolean; current?: string; suggested?: string; ok?: boolean } | null>(null)
   const [cats, setCats] = useState<{ connected: boolean; current?: Cat[]; recommended?: Cat[] } | null>(null)
   const [catList, setCatList] = useState<Cat[]>([])
@@ -150,6 +183,7 @@ export default function ProfileOptimize() {
   useEffect(() => {
     if (!bid) return
     setSummary(null)
+    setTaskList(null)
     setDesc(null)
     setAttrs(null)
     setCats(null)
@@ -163,6 +197,7 @@ export default function ProfileOptimize() {
     setAttrEdits({})
     setReplyEdits({})
     loadSummary()
+    call<{ tasks: Task[] }>('tasks').then((r) => setTaskList(r.tasks)).catch(() => setTaskList([]))
     call<typeof desc>('description')
       .then((d) => {
         setDesc(d)
@@ -314,6 +349,27 @@ export default function ProfileOptimize() {
     }
   }
 
+  // Failing audit checks + pending dashboard tasks they don't already cover (done tasks are not shown)
+  const cards: Check[] = useMemo(() => {
+    const failing = summary?.failing ?? []
+    const have = new Set(failing.map((c) => c.key))
+    const extra = (taskList ?? [])
+      .filter((t) => t.done === false && !have.has(TASK_COVERED_BY[t.key] ?? `task-${t.key}`))
+      .map((t) => {
+        const v = TASK_VALUE[t.key]?.(t) ?? { value: '', sub: '' }
+        return {
+          key: TASK_COVERED_BY[t.key] ?? t.key,
+          title: t.title,
+          pass: false,
+          value: v.value,
+          sub: v.sub,
+          text: `${t.status}. ${t.todo}`,
+          link: { label: TASK_LINK[t.key] ?? 'Do it', to: t.link.replace('/business/optimize', '') || '#' },
+        } as Check
+      })
+    return [...failing, ...extra]
+  }, [summary, taskList])
+
   const groupedToggles = useMemo(() => attrs?.toggles ?? [], [attrs])
   const togglesChanged = groupedToggles.some((t) => t.id in attrEdits)
   const linksChanged = (attrs?.links ?? []).some((l) => l.id in attrEdits)
@@ -356,14 +412,14 @@ export default function ProfileOptimize() {
         <p className="mt-0.5 text-sm text-muted">Below are the metrics you are currently failing and what you can do to fix them.</p>
         {errors.summary && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{errors.summary}</p>}
         {!summary && !errors.summary && <Spinner text="Checking the profile…" />}
-        {summary && summary.failing.length === 0 && (
+        {summary && cards.length === 0 && (
           <p className="mt-4 flex items-center gap-2 rounded-xl bg-emerald-50 p-4 text-sm font-medium text-emerald-800">
             <CheckCircle2 className="size-5" /> Nothing is failing right now.
           </p>
         )}
-        {!!summary?.failing.length && (
+        {!!summary && !!cards.length && (
           <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {summary.failing.map((c) => (
+            {cards.map((c) => (
               <div key={c.key} className="flex min-h-[22rem] flex-col rounded-md border border-[#f0875f] bg-[#fdf1ec] p-3">
                 <div className="flex h-36 items-center justify-center rounded-sm bg-[#1d2133] text-white">
                   <AuditArt k={c.key} value={c.value} sub={c.sub} />
