@@ -12,6 +12,7 @@ import { GoogleLinkBox } from '../components/GoogleConnectCard'
 import { ShortLinkField } from '../components/ShortLinkField'
 import { ReviewQrButton } from '../components/ReviewQr'
 import { DashboardTasks } from '../components/DashboardTasks'
+import { RecentAutomations } from '../components/RecentAutomations'
 import { useToast } from '../components/ui/Toast'
 import { cn, copyText } from '../lib/utils'
 import { brand } from '../config/brand'
@@ -107,6 +108,9 @@ export default function Dashboard() {
           <Star key={i} className="size-7 fill-amber-300 text-amber-300 drop-shadow" />
         ))}
       </div>
+    </div>
+    <div className="mb-6">
+      <RecentAutomations />
     </div>
     <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
       <div className="min-w-0 space-y-6">
