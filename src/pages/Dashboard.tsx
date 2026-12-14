@@ -11,6 +11,7 @@ import { BusinessDetailsForm, businessDetailsValid, type BusinessDetails } from 
 import { GoogleLinkBox } from '../components/GoogleConnectCard'
 import { ShortLinkField } from '../components/ShortLinkField'
 import { ReviewQrButton } from '../components/ReviewQr'
+import { DashboardTasks } from '../components/DashboardTasks'
 import { useToast } from '../components/ui/Toast'
 import { cn, copyText } from '../lib/utils'
 import { brand } from '../config/brand'
@@ -195,6 +196,9 @@ export default function Dashboard() {
             )
           })()}
         </Card>
+
+        {/* Tasks: profile rules, done / pending */}
+        <DashboardTasks />
 
         {/* Review history */}
         <Card className="p-5 sm:p-6">

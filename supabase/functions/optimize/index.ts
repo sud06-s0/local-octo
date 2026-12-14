@@ -5,6 +5,7 @@
 //  - save_description { text }       → updates the description on Google
 //  - services { refresh? } / save_services { remove, add } → Google services (current + suggested to add)
 //  - service_descriptions { refresh? } / save_service_descriptions { items } → descriptions per service (suggested when empty)
+//  - tasks                           → dashboard task list (12 rules, done / pending with what to do)
 //  - attributes                      → yes/no attributes and social/link attributes Google offers for this business, with values
 //  - save_attributes { values }      → updates them on Google
 //  - flags { refresh? }              → 1–3★ reviews that may break Google's review rules, with the reason (AI, saved per review)
@@ -230,6 +231,108 @@ async function summary(admin: SupabaseClient, businessId: string) {
     failing: checks.filter((c) => c.pass === false),
     checks: checks.map(({ key, title, pass }) => ({ key, title, pass })),
   }
+}
+
+/* ---------------- dashboard tasks ---------------- */
+
+const SOCIALS = [
+  { id: 'url_facebook', name: 'Facebook' },
+  { id: 'url_instagram', name: 'Instagram' },
+  { id: 'url_youtube', name: 'YouTube' },
+  { id: 'url_linkedin', name: 'LinkedIn' },
+]
+
+/**
+ * The dashboard's task list: every rule with done / pending and what to do.
+ * Rules: posts weekly, a video every 2 weeks, photos every 2 weeks, a review every week, 5+ reviews a month,
+ * reviews with keywords (>50%), at most 5% unreplied, rating above 4.6, 20+ images and 3+ videos on Google,
+ * Facebook / Instagram / YouTube / LinkedIn linked, nothing waiting on you for more than 2 days.
+ */
+async function tasks(admin: SupabaseClient, businessId: string) {
+  const now = Date.now()
+  const since90 = new Date(now - 90 * DAY).toISOString()
+  const twoDaysAgo = new Date(now - 2 * DAY).toISOString()
+  const [{ data: b }, { keywords }, { data: reviews }, { data: posts }, { data: videos }, { data: photos }, { count: postDrafts }, { count: videoReady }] = await Promise.all([
+    admin.from('businesses').select('google_rating').eq('id', businessId).single(),
+    keywordsFor(admin, businessId),
+    admin.from('reviews').select('rating, text, review_created_at, reply_text, reply_source').eq('business_id', businessId).order('review_created_at', { ascending: false }).limit(1000),
+    admin.from('business_posts').select('published_at').eq('business_id', businessId).eq('status', 'published').order('published_at', { ascending: false }).limit(1),
+    admin.from('business_videos').select('updated_at').eq('business_id', businessId).eq('status', 'posted').order('updated_at', { ascending: false }).limit(1),
+    admin.from('business_photos').select('created_at').eq('business_id', businessId).neq('source', 'gbp').order('created_at', { ascending: false }).limit(1),
+    admin.from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', businessId).eq('status', 'draft').lt('created_at', twoDaysAgo),
+    admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', businessId).eq('status', 'ready').lt('updated_at', twoDaysAgo),
+  ])
+  const all = reviews ?? []
+  const days = (iso?: string | null) => (iso ? Math.floor((now - new Date(iso).getTime()) / DAY) : null)
+  const ago = (d: number | null, what: string) => (d == null ? `No ${what} yet` : d === 0 ? `Last ${what} today` : `Last ${what} ${d} day${d === 1 ? '' : 's'} ago`)
+  const lastPost = days(posts?.[0]?.published_at)
+  const lastVideo = days(videos?.[0]?.updated_at)
+  const lastPhoto = days(photos?.[0]?.created_at)
+  const lastReview = days(all[0]?.review_created_at)
+  const month = all.filter((r) => now - new Date(r.review_created_at).getTime() <= 30 * DAY).length
+  const recentText = all.filter((r) => r.review_created_at >= since90 && String(r.text).trim())
+  const kwPct = recentText.length && keywords.length ? Math.round((recentText.filter((r) => keywords.some((k) => usesKeyword(String(r.text), k))).length / recentText.length) * 100) : null
+  const unreplied = all.filter((r) => !r.reply_text || r.reply_source === 'draft')
+  const unrepliedPct = all.length ? Math.round((unreplied.length / all.length) * 1000) / 10 : 0
+  const rating = b?.google_rating != null ? Number(b.google_rating) : all.length ? all.reduce((a, r) => a + r.rating, 0) / all.length : null
+  const oldReplyDrafts = all.filter((r) => r.reply_source === 'draft' && r.review_created_at < twoDaysAgo).length
+
+  // From Google: photos / videos on the profile, social links
+  let gPhotos: number | null = null
+  let gVideos: number | null = null
+  let socials: { name: string; linked: boolean }[] | null = null
+  try {
+    const { token, conn } = await accessTokenFor(admin, businessId)
+    if (conn.location_name) {
+      const [media, attrs] = await Promise.allSettled([
+        conn.account_name
+          ? (async () => {
+              const items: Any[] = []
+              let page = ''
+              for (let i = 0; i < 10; i++) {
+                const r = await gbp(token, `https://mybusiness.googleapis.com/v4/${conn.account_name}/${conn.location_name}/media?pageSize=100${page ? `&pageToken=${encodeURIComponent(page)}` : ''}`)
+                items.push(...((r.mediaItems ?? []) as Any[]))
+                page = r.nextPageToken ?? ''
+                if (!page) break
+              }
+              return { mediaItems: items }
+            })()
+          : Promise.reject(new Error('no account')),
+        gbp(token, `${INFO}/${conn.location_name}/attributes`),
+      ])
+      if (media.status === 'fulfilled') {
+        const items = (media.value.mediaItems ?? []) as Any[]
+        gVideos = items.filter((m) => m.mediaFormat === 'VIDEO').length
+        gPhotos = items.filter((m) => m.mediaFormat !== 'VIDEO').length
+      }
+      if (attrs.status === 'fulfilled') {
+        const set = new Set(((attrs.value.attributes ?? []) as Any[]).filter((a) => a.uriValues?.[0]?.uri).map((a) => String(a.name).split('/').pop()))
+        socials = SOCIALS.map((x) => ({ name: x.name, linked: set.has(x.id) }))
+      }
+    }
+  } catch {
+    // Google not connected: those rules show as unknown
+  }
+  const missingSocials = socials?.filter((x) => !x.linked).map((x) => x.name) ?? []
+  const waiting = (postDrafts ?? 0) + (videoReady ?? 0) + oldReplyDrafts
+  const fmt = (n: number) => (Math.round(n * 100) / 100).toString()
+
+  // done: true / false / null (can't tell yet)
+  const list = [
+    { key: 'keywords', title: 'Reviews with keywords', done: kwPct == null ? null : kwPct > 50, status: kwPct == null ? 'Not enough reviews or keywords yet' : `${kwPct}% of recent reviews use your keywords`, todo: 'Get more than half of new reviews to mention your keywords — review requests suggest a review that uses them.', link: '/messaging' },
+    { key: 'post', title: 'A Google post every week', done: lastPost != null && lastPost <= 7, status: ago(lastPost, 'post'), todo: 'Publish a Google post — at least one a week.', link: '/automation/posting' },
+    { key: 'video', title: 'A video every 2 weeks', done: lastVideo != null && lastVideo <= 14, status: ago(lastVideo, 'video'), todo: 'Post a new video — at least one every 2 weeks.', link: '/automation/videos' },
+    { key: 'review', title: 'A new review every week', done: lastReview != null && lastReview <= 7, status: ago(lastReview, 'review'), todo: 'Send review requests so a new review comes in every week.', link: '/messaging' },
+    { key: 'photo', title: 'New photos every 2 weeks', done: lastPhoto != null && lastPhoto <= 14, status: ago(lastPhoto, 'photo upload'), todo: 'Upload new photos — at least every 2 weeks.', link: '/automation/images' },
+    { key: 'replies', title: 'Reply to reviews (under 5% unreplied)', done: all.length ? unrepliedPct <= 5 : null, status: all.length ? `${unreplied.length} of ${all.length} reviews without a reply (${unrepliedPct}%)` : 'No reviews yet', todo: 'Reply to the unanswered reviews — ready-made replies are on Profile optimization.', link: '/business/optimize#replies' },
+    { key: 'rating', title: 'Overall Google rating above 4.6', done: rating == null ? null : rating > 4.6, status: rating == null ? 'No rating yet' : `Rating ${fmt(rating)}/5`, todo: 'Ask happy customers for reviews to lift the rating above 4.6.', link: '/messaging' },
+    { key: 'frequency', title: '5 reviews a month', done: month >= 5, status: `${month} review${month === 1 ? '' : 's'} in the last 30 days`, todo: `Get ${Math.max(0, 5 - month)} more review${5 - month === 1 ? '' : 's'} this month — send review requests.`, link: '/messaging' },
+    { key: 'images', title: 'More than 20 images on Google', done: gPhotos == null ? null : gPhotos > 20, status: gPhotos == null ? 'Connect Google to check' : `${gPhotos} images on Google`, todo: `Upload ${gPhotos == null ? 'more' : Math.max(1, 21 - gPhotos)} more image${gPhotos != null && 21 - gPhotos === 1 ? '' : 's'} to Google.`, link: '/automation/images' },
+    { key: 'gbpVideos', title: 'At least 3 videos on Google', done: gVideos == null ? null : gVideos >= 3, status: gVideos == null ? 'Connect Google to check' : `${gVideos} video${gVideos === 1 ? '' : 's'} on Google`, todo: `Add ${gVideos == null ? 'more' : Math.max(1, 3 - gVideos)} more video${gVideos != null && 3 - gVideos === 1 ? '' : 's'} to Google.`, link: '/automation/videos' },
+    { key: 'socials', title: 'Social profiles linked (Facebook, Instagram, YouTube, LinkedIn)', done: socials == null ? null : missingSocials.length === 0, status: socials == null ? 'Connect Google to check' : missingSocials.length ? `Not linked: ${missingSocials.join(', ')}` : 'All linked', todo: `Add the ${missingSocials.join(', ') || 'social'} link${missingSocials.length === 1 ? '' : 's'} to Google.`, link: '/business/optimize#social' },
+    { key: 'waiting', title: 'Nothing waiting on you for more than 2 days', done: waiting === 0, status: waiting ? [postDrafts ? `${postDrafts} post${postDrafts === 1 ? '' : 's'} to approve` : '', videoReady ? `${videoReady} video${videoReady === 1 ? '' : 's'} to approve` : '', oldReplyDrafts ? `${oldReplyDrafts} repl${oldReplyDrafts === 1 ? 'y' : 'ies'} to approve` : ''].filter(Boolean).join(', ') + ' — over 2 days' : 'Nothing waiting', todo: 'Approve or reject what is waiting.', link: postDrafts ? '/automation/posting' : videoReady ? '/automation/videos' : '/business/optimize#replies' },
+  ]
+  return { tasks: list, done: list.filter((t) => t.done === true).length, total: list.length }
 }
 
 /* ---------------- description ---------------- */
@@ -666,6 +769,8 @@ Deno.serve(async (req) => {
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : undefined))
       case 'keyword_city':
         return json(await keywordCity(admin, businessId, String(input.city ?? '')))
+      case 'tasks':
+        return json(await tasks(admin, businessId))
       case 'services':
         return json(await services(admin, businessId, !!input.refresh))
       case 'save_services':
