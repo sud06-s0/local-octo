@@ -1,9 +1,11 @@
 // src/pages/ContentMap.tsx
 // Business → Content Map: one row per target keyword (5–8), each tied to a Google category, a Google service, a website
 // page, target areas and a call to action, with the facts, customer questions and proof that make content specific.
-// Draft from keywords & Google = content-map function; everything else is edited here (tables content_map_rows /
-// content_map_items, members' RLS). Confirm map = the operations manager's sign-off (confirmed_at on every row).
-import { useEffect, useMemo, useState } from 'react'
+// Everything that can be found is filled in automatically (content-map function): an empty map is drafted on first
+// open from the keywords, the Google profile and reviews; a row added by hand is filled from its keyword. Whatever is
+// still empty shows as "Missing" — that's what to ask the client (facts, answers). Edited here (tables
+// content_map_rows / content_map_items, members' RLS). Confirm map = the sign-off (confirmed_at on every row).
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ArrowLeft, Check, CheckCircle2, Loader2, Map as MapIcon, MessageCircleQuestion, Plus, Quote, Save, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
@@ -56,6 +58,7 @@ const SOURCE_CLS: Record<Source, string> = {
 const ADD_SOURCES: Source[] = ['manual', 'call', 'whatsapp', 'review', 'onboarding']
 const ROW_COLS = 'id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url, position, confirmed_at'
 const ITEM_COLS = 'id, row_id, kind, text, answer, source, last_used_at'
+const Missing = () => <span className="ml-1.5 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-800">Missing</span>
 const field = 'w-full rounded-lg border border-line bg-white px-3 py-2 text-[15px] text-ink outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-100'
 
 function ItemList({
@@ -95,6 +98,7 @@ function ItemList({
       <div className="mb-1 flex items-center justify-between gap-2">
         <p className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
           <Icon className="size-4 text-brand-700" /> {title} <span className="font-normal text-ink/60">({items.length})</span>
+          {!items.length && <Missing />}
         </p>
         {extra}
       </div>
@@ -184,12 +188,16 @@ export function RowCard({
   items,
   options,
   onChanged,
+  filling,
+  onFill,
 }: {
   businessId: string
   row: Row
   items: Item[]
   options: Options | null
   onChanged: (row: Row | null, items?: Item[]) => void
+  filling?: boolean
+  onFill: () => void
 }) {
   const toast = useToast()
   const [v, setV] = useState<Row>(row)
@@ -262,7 +270,14 @@ export function RowCard({
     }
   }
   const of = (k: Kind) => items.filter((i) => i.row_id === row.id && i.kind === k)
-  const missing = [!of('fact').length && 'facts', !of('question').length && 'customer questions', !of('proof').length && 'proof'].filter(Boolean)
+  const emptyFields = !row.category || !row.gbp_service || !row.page_url || !row.target_areas.length || !row.cta_label
+  const unanswered = of('question').filter((q) => !q.answer).length
+  const ask = [
+    !of('fact').length && 'Facts — ask the client for prices, timings, who does the work, equipment, certifications and results for this service.',
+    !of('question').length && 'Customer questions — ask what customers usually ask on calls or WhatsApp about this service.',
+    unanswered > 0 && `Answers — ${unanswered} customer question${unanswered === 1 ? ' has' : 's have'} no answer yet (needed for FAQs).`,
+    !of('proof').length && 'Proof — no review mentions this service yet. Ask happy customers of this service for a review, or add a result.',
+  ].filter(Boolean) as string[]
   const listId = `cmap-${row.id}`
 
   return (
@@ -273,6 +288,11 @@ export function RowCard({
           <input value={v.keyword} onChange={(e) => set('keyword', e.target.value)} maxLength={120} className="mt-0.5 w-full rounded-lg border border-transparent bg-transparent px-1 text-xl font-semibold text-ink outline-none hover:border-line focus:border-brand-500" />
         </div>
         <div className="flex items-center gap-2">
+          {(emptyFields || filling) && (
+            <Button size="sm" variant="outline" icon={filling ? Loader2 : Sparkles} disabled={filling} onClick={onFill}>
+              {filling ? 'Filling from Google…' : 'Fill from Google'}
+            </Button>
+          )}
           <select value={v.priority} onChange={(e) => set('priority', e.target.value as Row['priority'])} className="rounded-lg border border-line bg-white px-2 py-1.5 text-sm text-ink" aria-label="Priority">
             <option value="high">High priority (about twice the content)</option>
             <option value="normal">Normal priority</option>
@@ -289,22 +309,23 @@ export function RowCard({
 
       <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         <label className="block text-sm font-medium text-ink">
-          Google category
+          Google category{!v.category.trim() && <Missing />}
           <input list={`${listId}-cat`} value={v.category} onChange={(e) => set('category', e.target.value)} className={cn(field, 'mt-1')} placeholder="e.g. Personal trainer" />
         </label>
         <label className="block text-sm font-medium text-ink">
-          Google service
+          Google service{!v.gbp_service.trim() && <Missing />}
           <input list={`${listId}-svc`} value={v.gbp_service} onChange={(e) => set('gbp_service', e.target.value)} className={cn(field, 'mt-1')} placeholder="e.g. Personal training" />
           {v.gbp_service && options && options.services.length > 0 && !options.services.some((s) => s.toLowerCase() === v.gbp_service.trim().toLowerCase()) && (
             <span className="mt-1 block text-xs text-amber-900">Not on the Google profile yet — add it in Profile optimization → Services so they match.</span>
           )}
         </label>
         <label className="block text-sm font-medium text-ink">
-          Website page
+          Website page{!v.page_url.trim() && <Missing />}
           <input value={v.page_url} onChange={(e) => set('page_url', e.target.value)} className={cn(field, 'mt-1')} placeholder="https://site.com/personal-training" />
         </label>
         <div className="text-sm font-medium text-ink md:col-span-2">
           Target areas <span className="font-normal text-ink/60">(2–5)</span>
+          {!v.target_areas.length && <Missing />}
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             {v.target_areas.map((a) => (
               <span key={a} className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-1 text-[15px] font-normal text-ink">
@@ -334,7 +355,7 @@ export function RowCard({
         </div>
         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2">
           <label className="block text-sm font-medium text-ink">
-            Button
+            Button{!v.cta_label.trim() && <Missing />}
             <input value={v.cta_label} onChange={(e) => set('cta_label', e.target.value)} maxLength={40} className={cn(field, 'mt-1')} placeholder="Book" />
           </label>
           <label className="block text-sm font-medium text-ink">
@@ -354,7 +375,16 @@ export function RowCard({
         </div>
       )}
 
-      {missing.length > 0 && <p className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">Missing {missing.join(', ')} — content for this keyword will be generic until they’re added.</p>}
+      {ask.length > 0 && (
+        <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-[15px] text-amber-950">
+          <p className="font-semibold">Missing — add these when you have the answers:</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+            {ask.map((a) => (
+              <li key={a}>{a}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="mt-4 grid gap-3 lg:grid-cols-3">
         <ItemList title="Facts" icon={CheckCircle2} hint="True details only the business knows: prices, timings, people, equipment, certifications, results." kind="fact" items={of('fact')} onAdd={addItem('fact')} onSave={saveItem} onDelete={deleteItem} />
@@ -386,6 +416,9 @@ export default function ContentMap() {
   const [items, setItems] = useState<Item[]>([])
   const [options, setOptions] = useState<Options | null>(null)
   const [drafting, setDrafting] = useState(false)
+  const [filling, setFilling] = useState<string[]>([]) // row ids being filled
+  const [newKw, setNewKw] = useState<string | null>(null) // Add row: the keyword being typed
+  const autoDrafted = useRef<string | null>(null)
 
   const load = async () => {
     if (!activeBusinessId) return
@@ -400,11 +433,18 @@ export default function ContentMap() {
     }
     setRows((r.data ?? []) as Row[])
     setItems((i.data ?? []) as Item[])
+    return (r.data ?? []) as Row[]
   }
   useEffect(() => {
     setRows(null)
     setOptions(null)
-    void load()
+    void load().then((list) => {
+      // An empty map is drafted straight away, once per visit
+      if (list && !list.length && activeBusinessId && autoDrafted.current !== activeBusinessId) {
+        autoDrafted.current = activeBusinessId
+        void draft()
+      }
+    })
     if (activeBusinessId)
       invokeFn<Options>('content-map', { action: 'options', businessId: activeBusinessId })
         .then(setOptions)
@@ -423,14 +463,30 @@ export default function ContentMap() {
       setDrafting(false)
     }
   }
+  const fill = async (id: string) => {
+    setFilling((f) => [...f, id])
+    try {
+      await invokeFn('content-map', { action: 'fill', businessId: activeBusinessId, rowId: id })
+      await load()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not fill the row', 'error')
+    } finally {
+      setFilling((f) => f.filter((x) => x !== id))
+    }
+  }
   const addRow = async () => {
+    const keyword = (newKw ?? '').trim()
+    if (!keyword) return
+    if (rows?.some((r) => r.keyword.toLowerCase() === keyword.toLowerCase())) return toast('That keyword is already in the map', 'error')
     const { data, error } = await db()
       .from('content_map_rows')
-      .insert({ business_id: activeBusinessId, keyword: 'new keyword', position: (rows?.length ?? 0) + 1 })
+      .insert({ business_id: activeBusinessId, keyword, position: (rows?.length ?? 0) + 1 })
       .select(ROW_COLS)
       .single()
     if (error) return toast(error.message, 'error')
+    setNewKw(null)
     setRows([...(rows ?? []), data as Row])
+    void fill((data as Row).id)
   }
   const confirm = async () => {
     const { error } = await db().from('content_map_rows').update({ confirmed_at: new Date().toISOString() }).eq('business_id', activeBusinessId)
@@ -462,9 +518,27 @@ export default function ContentMap() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" icon={Plus} onClick={addRow} disabled={!rows || rows.length >= 8}>
-            Add row
-          </Button>
+          {newKw === null ? (
+            <Button variant="outline" icon={Plus} onClick={() => setNewKw('')} disabled={!rows || rows.length >= 8}>
+              Add row
+            </Button>
+          ) : (
+            <form
+              className="flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void addRow()
+              }}
+            >
+              <input autoFocus value={newKw} onChange={(e) => setNewKw(e.target.value)} maxLength={120} placeholder="Keyword, e.g. dentist in JP Nagar" className={cn(field, 'w-72')} />
+              <Button type="submit" icon={Plus} disabled={!newKw.trim()}>
+                Add
+              </Button>
+              <Button type="button" variant="ghost" icon={X} onClick={() => setNewKw(null)}>
+                Cancel
+              </Button>
+            </form>
+          )}
           <Button icon={drafting ? Loader2 : Sparkles} onClick={draft} disabled={drafting || !rows || rows.length >= 8}>
             {drafting ? 'Drafting… (up to a minute)' : rows?.length ? 'Draft more from keywords' : 'Draft from keywords & Google'}
           </Button>
@@ -477,7 +551,7 @@ export default function ContentMap() {
         </div>
       ) : !rows.length ? (
         <Card className="p-10 text-center">
-          <p className="text-lg font-semibold text-ink">No Content Map yet</p>
+          <p className="text-lg font-semibold text-ink">{drafting ? 'Building the Content Map from the keywords, Google profile and reviews…' : 'No Content Map yet'}</p>
           <p className="mx-auto mt-1 max-w-xl text-[15px] text-ink/75">
             Draft it from the chosen keywords, the Google profile and reviews, then check each row and add the facts and customer questions only the business knows.
           </p>
@@ -517,6 +591,8 @@ export default function ContentMap() {
                 row={r}
                 items={items.filter((i) => i.row_id === r.id)}
                 options={options}
+                filling={filling.includes(r.id)}
+                onFill={() => fill(r.id)}
                 onChanged={(next, nextItems) => {
                   if (!next) {
                     setRows(rows.filter((x) => x.id !== r.id))

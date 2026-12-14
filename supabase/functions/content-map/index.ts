@@ -5,6 +5,8 @@
 //        matching category, Google service, website page, 2–5 target areas and a call to action; customer questions
 //        (from reviews, marked "AI" for checking), facts stated on the Google profile / Train Local Octo (marked "Profile"),
 //        and proof: reviews that mention the row's service (marked "Review"). Nothing is invented as a fact.
+//   { action: 'fill', businessId, rowId } → fills a row's empty fields (category, service, page, areas, button) and adds
+//        questions, stated facts and proof the same way — for a row added by hand. Filled fields are never overwritten.
 //   { action: 'proof', businessId, rowId } → adds reviews that mention this row's service as proof (skips ones already there)
 // Tables: content_map_rows, content_map_items. Secrets: GROQ_API_KEY.
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
@@ -114,7 +116,7 @@ const slug = (s: string) =>
     .replace(/[\s-]+/g, '-')
     .slice(0, 60)
 
-async function draft(admin: SupabaseClient, businessId: string) {
+async function context(admin: SupabaseClient, businessId: string) {
   const [profile, facts, { data: audit }, { data: existing }, { data: reviews }, { data: biz }, { data: faqs }] = await Promise.all([
     loadProfile(admin, businessId),
     profileFacts(admin, businessId),
@@ -124,28 +126,29 @@ async function draft(admin: SupabaseClient, businessId: string) {
     admin.from('businesses').select('name, website').eq('id', businessId).maybeSingle(),
     admin.from('faqs').select('question').eq('business_id', businessId).limit(30),
   ])
-  const have = existing ?? []
-  const room = MAX_ROWS - have.length
-  if (room <= 0) return { added: 0, message: `The map already has ${MAX_ROWS} rows` }
-  const mapped = new Set(have.map((r) => String(r.keyword).toLowerCase()))
-  const keywords = pickKeywords(profile, (audit?.keywords as string[] | null) ?? null, 50).filter((k) => !mapped.has(k.toLowerCase()))
-  if (!keywords.length) return { added: 0, message: 'Every chosen keyword is already in the map. Add keywords on the Business page first, or add a row yourself.' }
-
   const places = [...new Set([...profile.cities, ...facts.areas])].slice(0, 20)
   const website = (facts.website || biz?.website || '').replace(/\/+$/, '')
+  return { profile, facts, auditKeywords: (audit?.keywords as string[] | null) ?? null, existing: existing ?? [], reviews: reviews ?? [], name: String(biz?.name ?? ''), faqs: faqs ?? [], places, website }
+}
+type Ctx = Awaited<ReturnType<typeof context>>
+
+/** AI rows for these keywords (pick `count` when choosing; exactly these when `exact`). */
+async function generate(ctx: Ctx, keywords: string[], count: number, exact: boolean): Promise<Any[]> {
+  const f = ctx.facts
   const prompt = [
-    `Business: "${biz?.name}". Build its Content Map: pick the ${Math.min(room, keywords.length)} most valuable target keywords from the list (different services first, no two rows for the same service) and fill one row for each.`,
-    `Keywords (best first): ${keywords.slice(0, 30).join(' | ')}`,
-    `Google categories (use one of these exactly): ${facts.categories.join(' | ') || 'unknown'}`,
-    `Google services on the profile (use one exactly when it fits, else a short new service name): ${facts.services.join(' | ') || 'none'}`,
-    `Areas served / important cities: ${places.join(', ') || 'unknown'}`,
-    facts.description ? `Google description: ${facts.description.slice(0, 900)}` : '',
-    facts.hours ? `Opening hours: ${facts.hours}` : '',
-    trainingLines(profile, ['general', 'faqs', 'website']),
-    (reviews ?? []).length ? `Recent customer reviews: ${(reviews ?? []).map((r) => String(r.text).slice(0, 200)).join(' | ')}` : '',
-    (faqs ?? []).length ? `Existing website FAQs: ${(faqs ?? []).map((f) => f.question).join(' | ')}` : '',
+    exact
+      ? `Business: "${ctx.name}". Fill one Content Map row for EACH of these keywords: ${keywords.join(' | ')}`
+      : `Business: "${ctx.name}". Build its Content Map: pick the ${count} most valuable target keywords from the list (different services first, no two rows for the same service) and fill one row for each.\nKeywords (best first): ${keywords.slice(0, 30).join(' | ')}`,
+    `Google categories (use one of these exactly): ${f.categories.join(' | ') || 'unknown'}`,
+    `Google services on the profile (use one exactly when it fits, else a short new service name): ${f.services.join(' | ') || 'none'}`,
+    `Areas served / important cities: ${ctx.places.join(', ') || 'unknown'}`,
+    f.description ? `Google description: ${f.description.slice(0, 900)}` : '',
+    f.hours ? `Opening hours: ${f.hours}` : '',
+    trainingLines(ctx.profile, ['general', 'faqs', 'website']),
+    ctx.reviews.length ? `Recent customer reviews: ${ctx.reviews.map((r) => String(r.text).slice(0, 200)).join(' | ')}` : '',
+    ctx.faqs.length ? `Existing website FAQs: ${ctx.faqs.map((q) => q.question).join(' | ')}` : '',
     'For each row give:',
-    '- keyword (exactly as in the list), category, gbp_service, page (a short URL path for the page that answers this search, e.g. /personal-training), areas (2–5 neighbourhoods/towns from the areas list, most relevant first), cta_label (Book / Call now / Get a quote / Visit us…), priority (high for the main money service, else normal)',
+    '- keyword (exactly as given), category, gbp_service, page (a short URL path for the page that answers this search, e.g. /personal-training), areas (2–5 neighbourhoods/towns from the areas list, most relevant first; if the keyword names an area put it first), cta_label (Book / Call now / Get a quote / Visit us…), priority (high for the main money service, else normal)',
     '- questions: 3–5 real questions a customer asks before buying THIS service (use what reviews and FAQs show people care about). Questions only, no answers.',
     '- facts: ONLY true details stated above (description, hours, training notes) that relate to this service — prices, timings, people, equipment, certifications. Copy them, never invent. Empty list if none are stated.',
     'Reply with JSON only: {"rows":[{"keyword":"","category":"","gbp_service":"","page":"","areas":[],"cta_label":"","priority":"normal","questions":[],"facts":[]}]}',
@@ -153,14 +156,38 @@ async function draft(admin: SupabaseClient, businessId: string) {
     .filter(Boolean)
     .join('\n')
   const raw = await groq(prompt, 5000)
-  const rows = ((JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as Any).rows ?? []) as Any[]
-  let pos = Math.max(-1, ...have.map((r) => Number(r.position) || 0)) + 1
+  return ((JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as Any).rows ?? []) as Any[]
+}
+
+const pagePath = (r: Any, keyword: string) => '/' + slug(String(r.page || r.gbp_service || keyword).replace(/^\/+/, ''))
+
+async function addItems(admin: SupabaseClient, businessId: string, rowId: string, r: Any) {
+  const { data: have } = await admin.from('content_map_items').select('kind, text').eq('row_id', rowId)
+  const seen = new Set((have ?? []).map((h) => `${h.kind}|${String(h.text).toLowerCase()}`))
+  const items = [
+    ...((r.questions ?? []) as unknown[]).slice(0, 5).map((q) => ({ kind: 'question', text: String(q).trim().slice(0, 300), source: 'ai' })),
+    ...((r.facts ?? []) as unknown[]).slice(0, 6).map((f) => ({ kind: 'fact', text: String(f).trim().slice(0, 300), source: 'profile' })),
+  ]
+    .filter((i) => i.text && !seen.has(`${i.kind}|${i.text.toLowerCase()}`))
+    .map((i) => ({ ...i, row_id: rowId, business_id: businessId }))
+  if (items.length) await admin.from('content_map_items').insert(items)
+}
+
+async function draft(admin: SupabaseClient, businessId: string) {
+  const ctx = await context(admin, businessId)
+  const room = MAX_ROWS - ctx.existing.length
+  if (room <= 0) return { added: 0, message: `The map already has ${MAX_ROWS} rows` }
+  const mapped = new Set(ctx.existing.map((r) => String(r.keyword).toLowerCase()))
+  const keywords = pickKeywords(ctx.profile, ctx.auditKeywords, 50).filter((k) => !mapped.has(k.toLowerCase()))
+  if (!keywords.length) return { added: 0, message: 'Every chosen keyword is already in the map. Add keywords on the Business page first, or add a row yourself.' }
+  const rows = await generate(ctx, keywords, Math.min(room, keywords.length), false)
+  let pos = Math.max(-1, ...ctx.existing.map((r) => Number(r.position) || 0)) + 1
   let added = 0
   for (const r of rows.slice(0, room)) {
     const keyword = String(r.keyword ?? '').trim().slice(0, 120)
     if (!keyword || mapped.has(keyword.toLowerCase())) continue
     mapped.add(keyword.toLowerCase())
-    const page = '/' + slug(String(r.page ?? r.gbp_service ?? keyword).replace(/^\/+/, ''))
+    const page = pagePath(r, keyword)
     const { data: row, error } = await admin
       .from('content_map_rows')
       .insert({
@@ -168,11 +195,11 @@ async function draft(admin: SupabaseClient, businessId: string) {
         keyword,
         category: String(r.category ?? '').slice(0, 120),
         gbp_service: String(r.gbp_service ?? '').slice(0, 140),
-        page_url: website ? `${website}${page}` : page,
+        page_url: ctx.website ? `${ctx.website}${page}` : page,
         target_areas: ((r.areas ?? []) as unknown[]).map((a) => String(a).trim()).filter(Boolean).slice(0, 5),
         priority: r.priority === 'high' ? 'high' : 'normal',
         cta_label: String(r.cta_label ?? 'Call now').slice(0, 40),
-        cta_url: website ? `${website}${page}` : page,
+        cta_url: ctx.website ? `${ctx.website}${page}` : page,
         position: pos++,
       })
       .select('id, keyword, gbp_service, category')
@@ -181,17 +208,32 @@ async function draft(admin: SupabaseClient, businessId: string) {
       console.error('content-map insert', error?.message)
       continue
     }
-    const items = [
-      ...((r.questions ?? []) as unknown[]).slice(0, 5).map((q) => ({ kind: 'question', text: String(q).trim().slice(0, 300), source: 'ai' })),
-      ...((r.facts ?? []) as unknown[]).slice(0, 6).map((f) => ({ kind: 'fact', text: String(f).trim().slice(0, 300), source: 'profile' })),
-    ]
-      .filter((i) => i.text)
-      .map((i) => ({ ...i, row_id: row.id, business_id: businessId }))
-    if (items.length) await admin.from('content_map_items').insert(items)
-    await addProof(admin, businessId, row, places, 3)
+    await addItems(admin, businessId, row.id, r)
+    await addProof(admin, businessId, row, ctx.places, 3)
     added++
   }
   return { added }
+}
+
+/** Fill a row added by hand: only its empty fields; adds questions / stated facts / proof. */
+async function fill(admin: SupabaseClient, businessId: string, rowId: string) {
+  const { data: row } = await admin.from('content_map_rows').select('*').eq('id', rowId).eq('business_id', businessId).maybeSingle()
+  if (!row) throw new Error('Row not found')
+  const ctx = await context(admin, businessId)
+  const r = (await generate(ctx, [row.keyword], 1, true))[0] ?? {}
+  const page = pagePath(r, row.keyword)
+  const url = ctx.website ? `${ctx.website}${page}` : page
+  const patch: Any = {}
+  if (!row.category) patch.category = String(r.category ?? '').slice(0, 120)
+  if (!row.gbp_service) patch.gbp_service = String(r.gbp_service ?? '').slice(0, 140)
+  if (!row.page_url) patch.page_url = url
+  if (!(row.target_areas ?? []).length) patch.target_areas = ((r.areas ?? []) as unknown[]).map((a) => String(a).trim()).filter(Boolean).slice(0, 5)
+  if (!row.cta_label) patch.cta_label = String(r.cta_label ?? 'Call now').slice(0, 40)
+  if (!row.cta_url) patch.cta_url = row.page_url || url
+  if (Object.keys(patch).length) await admin.from('content_map_rows').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', rowId)
+  await addItems(admin, businessId, rowId, r)
+  await addProof(admin, businessId, { ...row, ...patch }, ctx.places, 3)
+  return { ok: true }
 }
 
 Deno.serve(async (req) => {
@@ -209,6 +251,7 @@ Deno.serve(async (req) => {
       return json({ categories: f.categories, services: f.services, areas: [...new Set([...profile.cities, ...f.areas])], website: f.website })
     }
     if (input.action === 'draft') return json(await draft(admin, businessId))
+    if (input.action === 'fill') return json(await fill(admin, businessId, String(input.rowId ?? '')))
     if (input.action === 'proof') {
       const { data: row } = await admin.from('content_map_rows').select('id, keyword, gbp_service, category, target_areas').eq('id', input.rowId).eq('business_id', businessId).maybeSingle()
       if (!row) return json({ error: 'Row not found' }, 404)
