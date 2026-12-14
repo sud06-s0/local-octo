@@ -1,5 +1,5 @@
 // src/components/RecentAutomations.tsx
-// Dashboard "Recent automations": what the app has done across your businesses, newest first —
+// Dashboard "Recent automations": what the app has done for the business that's open, newest first —
 // posts published, images uploaded to Google, videos posted, review replies posted, FAQs generated.
 // Read straight from the tables (RLS keeps it to businesses you can open). "See details" opens that business's page.
 import { useEffect, useState } from 'react'
@@ -31,11 +31,11 @@ function ago(iso: string) {
 }
 
 export function RecentAutomations() {
-  const { businesses, switchBusiness } = useStore()
+  const { businesses, switchBusiness, activeBusinessId } = useStore()
   const navigate = useNavigate()
   const [items, setItems] = useState<Item[] | null>(null)
   const [more, setMore] = useState(false)
-  const ids = businesses.map((b) => b.id)
+  const ids = activeBusinessId ? [activeBusinessId] : []
   const key = ids.join(',')
 
   useEffect(() => {

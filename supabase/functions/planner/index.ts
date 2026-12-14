@@ -9,6 +9,9 @@
 //  3. Blog articles (businesses.widget_settings.autoBlog): on the 10th and 25th (India time, from 10 AM; retried for
 //     up to 3 days if a run fails) one article is written from the chosen keywords + Google profile (_shared/blog.ts)
 //     and appears in the website Blog widget. Skipped if an article was added since that day.
+//  4. Daily review sync: every business connected to Google gets its reviews, rating and review count refreshed at
+//     least once a day (5 per run, the longest-waiting first), so Reviews and the counts stay current with
+//     automatic replies off too.
 // Signed-in POST { action: 'blog', businessId } writes one article now ("Write one now" in Website & AI SEO → Blog).
 // See _shared/plan.ts for the plan. Secrets: CRON_SECRET, GROQ_API_KEY (+ the AI provider used for replies).
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
@@ -130,6 +133,29 @@ async function weeklyFaqs(admin: SupabaseClient) {
   return added
 }
 
+/* ---------------- daily review sync ---------------- */
+
+async function dailySync(admin: SupabaseClient) {
+  const { data } = await admin
+    .from('google_connections')
+    .select('business_id, last_sync_at')
+    .not('location_name', 'is', null)
+    .or(`last_sync_at.is.null,last_sync_at.lt.${new Date(Date.now() - 20 * 3_600_000).toISOString()}`)
+    .order('last_sync_at', { ascending: true, nullsFirst: true })
+    .limit(20) // broken connections fail fast and don't hold up the rest
+  let synced = 0
+  for (const c of data ?? []) {
+    if (synced >= 5) break
+    try {
+      await syncReviews(admin, c.business_id)
+      synced++
+    } catch (e) {
+      console.error('planner daily sync', c.business_id, String(e))
+    }
+  }
+  return synced
+}
+
 /* ---------------- blog articles (2 a month) ---------------- */
 
 async function blogPosts(admin: SupabaseClient) {
@@ -185,5 +211,6 @@ Deno.serve(async (req) => {
   const replies = await autoReplies(admin).catch((e) => (console.error('planner replies', String(e)), 0))
   const faqs = await weeklyFaqs(admin).catch((e) => (console.error('planner faqs', String(e)), 0))
   const blog = await blogPosts(admin).catch((e) => (console.error('planner blog', String(e)), 0))
-  return json({ replies, faqs, blog })
+  const synced = await dailySync(admin).catch((e) => (console.error('planner daily sync', String(e)), 0))
+  return json({ replies, faqs, blog, synced })
 })

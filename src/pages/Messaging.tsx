@@ -941,7 +941,7 @@ export default function Messaging() {
             <div className={cn('space-y-4', channel !== 'whatsapp' && 'mt-6')}>
               <div>
                 <Label htmlFor="owner">Customer First Name <span className="font-mono text-brand-800">{"{{1}}"}</span></Label>
-                <Input id="owner" value={owner} onChange={(e) => setOwner(e.target.value)} />
+                <Input id="owner" value={owner} placeholder="Name used in test messages, e.g. Rahul" onChange={(e) => setOwner(e.target.value)} />
               </div>
               <div>
                 <Label htmlFor="biz">Business Name <span className="font-mono text-brand-800">{"{{2}}"}</span></Label>
@@ -955,7 +955,7 @@ export default function Messaging() {
               <Button
                 variant="soft"
                 className="w-full"
-                disabled={!owner.trim() || !biz.trim() || (owner === m.ownerFirstName && biz === m.businessName && reception.trim() === (m.receptionName ?? ''))}
+                disabled={!biz.trim() || (owner === m.ownerFirstName && biz === m.businessName && reception.trim() === (m.receptionName ?? ''))}
                 onClick={() => {
                   updateSettings('messaging', { ownerFirstName: owner.trim(), businessName: biz.trim(), receptionName: reception.trim() })
                   toast('Message details updated')

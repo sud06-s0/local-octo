@@ -150,6 +150,11 @@ async function syncReviews(admin, businessId) {
     const { error } = await admin.from("reviews").upsert(rows.slice(i, i + 200), { onConflict: "business_id,google_review_id" });
     if (error) throw new Error(error.message);
   }
+  if (!page) {
+    const live = new Set(rows.map((r) => r.google_review_id));
+    const gone = [...known].filter((id) => id && !live.has(id));
+    for (let i = 0; i < gone.length; i += 100) await admin.from("reviews").delete().eq("business_id", businessId).in("google_review_id", gone.slice(i, i + 100));
+  }
   const added = known.size ? rows.filter((r) => !known.has(r.google_review_id)).length : 0;
   const now = (/* @__PURE__ */ new Date()).toISOString();
   await admin.from("businesses").update({ google_rating: average, google_review_count: total, google_synced_at: now }).eq("id", businessId);
@@ -546,6 +551,20 @@ async function weeklyFaqs(admin) {
   }
   return added;
 }
+async function dailySync(admin) {
+  const { data } = await admin.from("google_connections").select("business_id, last_sync_at").not("location_name", "is", null).or(`last_sync_at.is.null,last_sync_at.lt.${new Date(Date.now() - 20 * 36e5).toISOString()}`).order("last_sync_at", { ascending: true, nullsFirst: true }).limit(20);
+  let synced = 0;
+  for (const c of data ?? []) {
+    if (synced >= 5) break;
+    try {
+      await syncReviews(admin, c.business_id);
+      synced++;
+    } catch (e) {
+      console.error("planner daily sync", c.business_id, String(e));
+    }
+  }
+  return synced;
+}
 async function blogPosts(admin) {
   const now = /* @__PURE__ */ new Date();
   const t = istDate(now);
@@ -590,5 +609,6 @@ Deno.serve(async (req) => {
   const replies = await autoReplies(admin).catch((e) => (console.error("planner replies", String(e)), 0));
   const faqs = await weeklyFaqs(admin).catch((e) => (console.error("planner faqs", String(e)), 0));
   const blog = await blogPosts(admin).catch((e) => (console.error("planner blog", String(e)), 0));
-  return json({ replies, faqs, blog });
+  const synced = await dailySync(admin).catch((e) => (console.error("planner daily sync", String(e)), 0));
+  return json({ replies, faqs, blog, synced });
 });

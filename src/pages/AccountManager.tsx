@@ -113,6 +113,7 @@ export default function AccountManager() {
   const toast = useToast()
   const [v, setV] = useState<Value | null>(null)
   const [saved, setSaved] = useState('')
+  const [stored, setStored] = useState(true) // false: never saved for this business, so nothing is emailed yet
   const [busy, setBusy] = useState<'' | 'save' | 'test'>('')
   const me = user.email
 
@@ -133,7 +134,9 @@ export default function AccountManager() {
           alerts: Object.fromEntries(ALERTS.map(([k]) => [k, { ...DEFAULTS.alerts[k], ...(s.alerts?.[k] ?? {}) }])) as unknown as Record<AlertKey, Alert>,
         }
         setV(next)
-        setSaved(JSON.stringify(next))
+        const has = !!(data?.account_manager as { me?: string } | null)?.me
+        setStored(has)
+        setSaved(has ? JSON.stringify(next) : '') // never saved: Save stays enabled for the recommended settings
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBusinessId])
@@ -157,6 +160,7 @@ export default function AccountManager() {
         .eq('id', activeBusinessId)
       if (error) throw new Error(error.message)
       setSaved(JSON.stringify(v))
+      setStored(true)
       toast('Saved')
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not save', 'error')
@@ -196,6 +200,11 @@ export default function AccountManager() {
       <p className="mt-1.5 text-sm text-muted">
         To keep this business on track, Local Octo emails you or someone on your team when it needs something, and only when it’s important.
       </p>
+      {!stored && (
+        <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <b>Not switched on yet.</b> These are the recommended settings — nothing is emailed for this business until you click Save.
+        </div>
+      )}
       <p className="mt-6 text-[17px] font-semibold text-ink">I’ll email you when:</p>
 
       <div className="mt-4 space-y-5">

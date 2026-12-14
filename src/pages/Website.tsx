@@ -353,7 +353,7 @@ export default function Website() {
 
   return (
     <div className="w-full">
-      <PageHeader className="[&_h1]:text-[20px]" title="Website &amp; AI SEO" subtitle="Build an AI website from the Google profile, check any website for Google and AI search, and add FAQ, Reviews and Gallery widgets" />
+      <PageHeader className="[&_h1]:text-[20px]" title="Website &amp; AI SEO" subtitle="Build an AI website from the Google profile, check any website for Google and AI search, and add FAQ, Reviews, Gallery and Blog widgets" />
       {activeBusinessId && <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} />}
 
       <Card className="mb-5 p-5">

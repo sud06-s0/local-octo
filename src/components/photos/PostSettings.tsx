@@ -26,7 +26,7 @@ export interface PostSettingsValue {
   ctaType: 'LEARN_MORE' | 'BOOK' | 'ORDER' | 'SHOP' | 'SIGN_UP' | 'CALL'
   ctaUrl: string
   logoUrl: string
-  publishTo: Record<'gbp' | 'facebook' | 'instagram' | 'linkedin', boolean>
+  publishTo: Record<'gbp' | 'facebook' | 'instagram' | 'linkedin' | 'youtube', boolean>
 }
 
 export const CTA_LABELS: Record<PostSettingsValue['ctaType'], string> = {
@@ -51,7 +51,7 @@ export const POST_DEFAULTS: PostSettingsValue = {
   ctaType: 'LEARN_MORE',
   ctaUrl: '',
   logoUrl: '',
-  publishTo: { gbp: true, facebook: false, instagram: false, linkedin: false },
+  publishTo: { gbp: true, facebook: false, instagram: false, linkedin: false, youtube: false },
 }
 const PRESET_CTAS = ['Call Us Today!', 'Book Online', 'Reserve Now', 'Get A Quote', 'Schedule Today!']
 
@@ -357,6 +357,7 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
                   ['facebook', 'Facebook', 'Connection coming soon'],
                   ['instagram', 'Instagram', 'Connection coming soon'],
                   ['linkedin', 'LinkedIn', 'Connection coming soon'],
+                  ['youtube', 'YouTube', 'Community post · connection coming soon'],
                 ] as const
               ).map(([k, label, hint]) => (
                 <div key={k} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2.5 ring-1 ring-line">

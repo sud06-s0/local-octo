@@ -133,7 +133,9 @@ Deno.serve(async (req) => {
     const prevStart = addDays(prevEnd, -(periodDays - 1))
     const startedOn = String(b.created_at).slice(0, 10)
     const earliest = addDays(end, -MAX_HISTORY_DAYS)
-    const lifetimeStart = startedOn < earliest ? earliest : startedOn
+    // Lifetime = since the business was added; added in the last 30 days (Google's data runs 2–3 days behind) →
+    // the selected period instead, so the headline isn't 0 for a new business
+    const lifetimeStart = startedOn > addDays(end, -30) ? curStart : startedOn < earliest ? earliest : startedOn
     const from = [prevStart, lifetimeStart].sort()[0] < earliest ? earliest : [prevStart, lifetimeStart].sort()[0]
 
     const days = await fetchDaily(token, conn.location_name, from, end)

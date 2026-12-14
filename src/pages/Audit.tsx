@@ -31,7 +31,9 @@ const nextMonthStart = () => {
   const now = new Date()
   return new Date(now.getFullYear(), now.getMonth() + 1, 1).toLocaleDateString('en-IN', { day: 'numeric', month: 'long' })
 }
-const titleCase = (t: string) => t.replace(/\b\w/g, (c) => c.toUpperCase())
+// Title case, keeping short trade acronyms in capitals ("seo agency" → "SEO Agency")
+const ACRONYMS = new Set(['seo', 'ppc', 'ac', 'ai', 'it', 'gst', 'cbse', 'icse', 'pu', 'cctv', 'led', 'ui', 'ux', 'crm', 'erp', 'emi', 'mri', 'ct', 'ent', 'ivf', 'ca', 'cbt', 'smm', 'sms', 'pr'])
+const titleCase = (t: string) => t.replace(/[a-z0-9]+/gi, (w) => (ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)))
 
 function savedUnit(): AreaUnit {
   try {
@@ -131,10 +133,11 @@ export default function Audit() {
           .maybeSingle()
           .then(({ data: b }) => {
             if (off) return
-            const ps = (b?.profile_settings ?? {}) as { keywords?: string[]; area?: { lat: number; lng: number; areaKm: number } }
+            const ps = (b?.profile_settings ?? {}) as { keywords?: string[]; area?: { lat: number; lng: number; areaKm: number; unit?: AreaUnit } }
             if (ps.area) {
               setCenter({ lat: ps.area.lat, lng: ps.area.lng })
               setAreaKm(ps.area.areaKm)
+              if (ps.area.unit === 'km' || ps.area.unit === 'mi') setUnitState(ps.area.unit) // same unit as the Business page
             } else {
               if (row?.report.center) setCenter(row.report.center)
               if (row?.report.areaKm) setAreaKm(row.report.areaKm)

@@ -185,7 +185,8 @@ function toSettings(b: Row): Settings {
       googleReviewCount: b.google_review_count ?? null,
       googleSyncedAt: b.google_synced_at ?? null,
     },
-    messaging: { ...d.messaging, ...b.messaging },
+    // The sample owner / business name are only for the demo build: a real business starts with its own name
+    messaging: { ...d.messaging, ownerFirstName: '', businessName: b.name, ...b.messaging },
     scheduling: { ...d.scheduling, ...b.scheduling },
     ai: { ...d.ai, ...b.ai },
     notifications: { ...d.notifications, ...b.notification_prefs },

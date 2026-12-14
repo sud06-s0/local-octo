@@ -9,6 +9,7 @@ import { Button, Card, Stars } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
 import { db } from '../lib/supabase'
+import { cn } from '../lib/utils'
 
 interface Row {
   id: string
@@ -26,6 +27,7 @@ export default function Businesses() {
   const navigate = useNavigate()
   const [rows, setRows] = useState<Row[] | null>(null)
   const [q, setQ] = useState('')
+  const [broken, setBroken] = useState<Set<string>>(new Set()) // logos that failed to load
 
   useEffect(() => {
     const ids = businesses.map((b) => b.id)
@@ -81,12 +83,22 @@ export default function Businesses() {
       ) : (
         <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
           {shown.map((r) => {
-            const logo = r.post_settings?.logoUrl || r.video_settings?.logoUrl
+            const logo = broken.has(r.id) ? '' : r.post_settings?.logoUrl || r.video_settings?.logoUrl
             const rating = r.google_rating != null ? Number(r.google_rating) : null
             return (
               <Card key={r.id} className="flex flex-col p-4">
-                <div className="flex size-12 items-center justify-center overflow-hidden rounded-full border border-line bg-white">
-                  {logo ? <img src={logo} alt="" className="size-full object-contain p-0.5" /> : <span className="text-lg font-semibold text-brand-700">{r.name.slice(0, 1)}</span>}
+                {/* Logos are often wide: a wide box so they stay readable; the first letter when there's none or it fails to load */}
+                <div className={cn('flex h-14 items-center justify-center overflow-hidden border border-line bg-white', logo ? 'w-32 rounded-lg' : 'w-14 rounded-full')}>
+                  {logo ? (
+                    <img
+                      src={logo}
+                      alt={r.name}
+                      className="size-full object-contain p-1.5"
+                      onError={() => setBroken((cur) => new Set(cur).add(r.id))}
+                    />
+                  ) : (
+                    <span className="text-lg font-semibold text-brand-700">{r.name.slice(0, 1)}</span>
+                  )}
                 </div>
                 {rating != null ? (
                   <p className="mt-3 flex items-center gap-2 text-sm font-medium text-ink">
@@ -98,7 +110,7 @@ export default function Businesses() {
                 )}
                 <p className="mt-2 font-semibold text-ink">{r.name}</p>
                 {r.address && (
-                  <p className="mt-1 flex gap-1.5 text-xs text-muted">
+                  <p className="mt-1 mb-4 flex gap-1.5 text-sm text-muted">
                     <MapPin className="mt-0.5 size-3.5 shrink-0" /> {r.address}
                   </p>
                 )}

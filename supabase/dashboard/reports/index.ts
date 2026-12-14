@@ -1,7 +1,5 @@
 // supabase/dashboard/reports/index.ts
-// Self-contained copy of supabase/functions/reports for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: reports   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -205,7 +203,7 @@ Deno.serve(async (req) => {
     const prevStart = addDays(prevEnd, -(periodDays - 1));
     const startedOn = String(b.created_at).slice(0, 10);
     const earliest = addDays(end, -MAX_HISTORY_DAYS);
-    const lifetimeStart = startedOn < earliest ? earliest : startedOn;
+    const lifetimeStart = startedOn > addDays(end, -30) ? curStart : startedOn < earliest ? earliest : startedOn;
     const from = [prevStart, lifetimeStart].sort()[0] < earliest ? earliest : [prevStart, lifetimeStart].sort()[0];
     const days = await fetchDaily(token, conn.location_name, from, end);
     const lastDay = days.at(-1)?.date ?? end;

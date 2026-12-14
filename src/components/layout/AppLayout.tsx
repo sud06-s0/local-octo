@@ -22,6 +22,35 @@ export function AppLayout() {
   const { activeBusinessId } = useStore()
   const [pending, setPending] = useState<{ id: string; on: boolean } | null>(null)
 
+  // Browser tab title for the page that's open
+  useEffect(() => {
+    const titles: [string, string][] = [
+      ['/automation/images', 'Upload Images'],
+      ['/automation/image-seo', 'Image SEO & Geotags'],
+      ['/automation/posting', 'Automate Posting'],
+      ['/automation/videos', 'Automate Videos'],
+      ['/automation/website', 'Website & AI SEO'],
+      ['/automation/account-manager', 'Account Manager'],
+      ['/automation/calendar', 'Calendar'],
+      ['/automation', 'Automation'],
+      ['/business/optimize', 'Profile Optimization'],
+      ['/business', 'Business'],
+      ['/businesses', 'Businesses'],
+      ['/add-contacts', 'Add Contacts'],
+      ['/contacts', 'Contacts'],
+      ['/messaging', 'Messaging'],
+      ['/reviews', 'Reviews'],
+      ['/reports', 'Reports'],
+      ['/competition', 'Competition'],
+      ['/audit', 'Audit'],
+      ['/integrations', 'Integrations'],
+      ['/settings', 'Settings'],
+      ['/setup', 'Setup'],
+    ]
+    const hit = titles.find(([p]) => pathname === p || pathname.startsWith(`${p}/`))
+    document.title = `${brand.appName} | ${hit ? hit[1] : 'Dashboard'}`
+  }, [pathname])
+
   // Is onboarding pending for the business that's open?
   useEffect(() => {
     if (!isLive || !activeBusinessId) return setPending(null)

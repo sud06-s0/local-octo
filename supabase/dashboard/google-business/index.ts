@@ -219,6 +219,11 @@ async function syncReviews(admin, businessId) {
     const { error } = await admin.from("reviews").upsert(rows.slice(i, i + 200), { onConflict: "business_id,google_review_id" });
     if (error) throw new Error(error.message);
   }
+  if (!page) {
+    const live = new Set(rows.map((r) => r.google_review_id));
+    const gone = [...known].filter((id) => id && !live.has(id));
+    for (let i = 0; i < gone.length; i += 100) await admin.from("reviews").delete().eq("business_id", businessId).in("google_review_id", gone.slice(i, i + 100));
+  }
   const added = known.size ? rows.filter((r) => !known.has(r.google_review_id)).length : 0;
   const now = (/* @__PURE__ */ new Date()).toISOString();
   await admin.from("businesses").update({ google_rating: average, google_review_count: total, google_synced_at: now }).eq("id", businessId);

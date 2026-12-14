@@ -75,18 +75,29 @@ export default function Dashboard() {
   const chartData = useMemo(() => {
     const days = range === '7d' ? 7 : range === '30d' ? 30 : null
     const inRange = reviews.filter((r) => (days ? withinDays(r.createdAt, days) : true))
+    const dayKey = (d: Date) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+    if (days) {
+      // Every day of the range, with the running total of new reviews (0 on days before the first one)
+      if (!inRange.length) return []
+      const perDay = new Map<string, number>()
+      for (const r of inRange) perDay.set(dayKey(new Date(r.createdAt)), (perDay.get(dayKey(new Date(r.createdAt))) ?? 0) + 1)
+      const out: { label: string; count: number }[] = []
+      let total = 0
+      for (let i = days - 1; i >= 0; i--) {
+        const d = new Date(Date.now() - i * 86_400_000)
+        total += perDay.get(dayKey(d)) ?? 0
+        out.push({ label: dayKey(d), count: total })
+      }
+      return out
+    }
     if (inRange.length < 2) return []
-    // Group by month for "all", by day otherwise
+    // All time: by month
     const buckets = new Map<string, number>()
     const sorted = [...inRange].sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt))
     let total = 0
     for (const r of sorted) {
-      const d = new Date(r.createdAt)
-      const key = days
-        ? d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
-        : d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
       total += 1
-      buckets.set(key, total)
+      buckets.set(new Date(r.createdAt).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }), total)
     }
     return [...buckets.entries()].map(([label, count]) => ({ label, count }))
   }, [reviews, range])
@@ -233,13 +244,13 @@ export default function Dashboard() {
                     </linearGradient>
                   </defs>
                   <CartesianGrid stroke="#f1edf9" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fontSize: 12, fill: '#625b78' }} tickLine={false} axisLine={false} />
+                  <XAxis dataKey="label" tick={{ fontSize: 12, fill: '#625b78' }} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={24} />
                   <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#625b78' }} tickLine={false} axisLine={false} />
                   <Tooltip
                     contentStyle={{ borderRadius: 10, border: '1px solid #e9e5f2', fontSize: 13 }}
-                    formatter={(v) => [v, 'Total reviews']}
+                    formatter={(v) => [v, range === 'all' ? 'Total reviews' : 'New reviews so far']}
                   />
-                  <Area type="monotone" dataKey="count" stroke="#9a4dff" strokeWidth={2.5} fill="url(#loArea)" />
+                  <Area type="stepAfter" dataKey="count" stroke="#9a4dff" strokeWidth={2.5} fill="url(#loArea)" />
                 </AreaChart>
               </ResponsiveContainer>
             </div>

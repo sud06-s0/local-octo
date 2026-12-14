@@ -28,7 +28,7 @@ export interface ProfileSettings {
   training?: Training
 }
 const EMPTY: ProfileSettings = { keywords: [], cities: [], notes: '', area: null }
-const MAX_KEYWORDS = 20
+const MAX_KEYWORDS = 50 // same as onboarding (up to 50 ticked)
 const MAX_CITIES = 5
 const KM_PER_MI = 1.609344
 const SIZES_KM = [1, 2, 3, 5, 5.23, 8, 10, 15, 20, 30, 50]
@@ -391,13 +391,13 @@ export default function Business() {
                   </div>
                   <div className="flex items-center gap-2">
                     <select
-                      value={SIZES_KM.includes(areaKm) ? areaKm : ''}
+                      value={areaKm}
                       onChange={(e) => setAreaKm(Number(e.target.value))}
                       className="h-10 rounded-lg border border-line bg-white px-3 text-sm text-ink"
                       aria-label="Area size"
                     >
-                      {!SIZES_KM.includes(areaKm) && <option value="">{sizeLabel(areaKm, unit)}</option>}
-                      {SIZES_KM.map((km) => (
+                      {/* A size set on the map sits in order among the standard ones */}
+                      {[...new Set([...SIZES_KM, areaKm])].sort((x, y) => x - y).map((km) => (
                         <option key={km} value={km}>
                           {sizeLabel(km, unit)}
                         </option>

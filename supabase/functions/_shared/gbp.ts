@@ -255,6 +255,13 @@ export async function syncReviews(admin: SupabaseClient, businessId: string) {
     const { error } = await admin.from('reviews').upsert(rows.slice(i, i + 200), { onConflict: 'business_id,google_review_id' })
     if (error) throw new Error(error.message)
   }
+  // Reviews no longer on Google (removed by the reviewer or by Google) are removed here too, so the counts match
+  // Google. Only after the whole list was read (no page left over).
+  if (!page) {
+    const live = new Set(rows.map((r) => r.google_review_id))
+    const gone = [...known].filter((id) => id && !live.has(id))
+    for (let i = 0; i < gone.length; i += 100) await admin.from('reviews').delete().eq('business_id', businessId).in('google_review_id', gone.slice(i, i + 100))
+  }
   const added = known.size ? rows.filter((r) => !known.has(r.google_review_id)).length : 0
   const now = new Date().toISOString()
 

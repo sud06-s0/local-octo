@@ -485,7 +485,7 @@ export default function ProfileOptimize() {
         <div>
           <p className="text-lg font-semibold text-ink">Optimization steps</p>
           <p className="mt-0.5 text-sm text-muted">Review each recommendation, edit it if needed, and save it to Google.</p>
-          {!google?.connected && <div className="mt-3">{notConnected}</div>}
+          {google && !google.connected && <div className="mt-3">{notConnected}</div>}
         </div>
 
         {/* Description */}
@@ -790,7 +790,7 @@ export default function ProfileOptimize() {
             <div className="space-y-2.5">
               {attrs.links.map((l) => (
                 <div key={l.id} className="grid items-center gap-2 sm:grid-cols-[13rem_1fr]">
-                  <span className="rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink">{l.label}</span>
+                  <span className="rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink">{l.label.replace(/\bLinkedin\b/i, 'LinkedIn').replace(/\bYoutube\b/i, 'YouTube')}</span>
                   <input
                     type="url"
                     value={l.id in attrEdits ? String(attrEdits[l.id]) : l.value}

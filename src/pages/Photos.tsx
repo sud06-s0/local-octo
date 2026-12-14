@@ -238,7 +238,7 @@ export default function Photos() {
                   </button>
                 </div>
                 <Button icon={savingPw ? Loader2 : Save} onClick={savePassword} disabled={savingPw || !pwDirty}>
-                  {pwDirty ? 'Save password' : 'Saved'}
+                  {pwDirty ? 'Save password' : savedPassword ? 'Saved' : 'Save password'}
                 </Button>
               </div>
               {!savedPassword && <p className="mt-1 text-sm text-amber-700">The link doesn't work until a password is set.</p>}
