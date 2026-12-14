@@ -34,9 +34,15 @@ function readableOn(hex: string) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 ? '#111111' : '#ffffff'
 }
 
-function img(i: Img | null | undefined, cls = '', loading: 'lazy' | 'eager' = 'lazy') {
+// Hosted sites with Cloudflare image resizing on: photos are served at the size the screen needs, as WebP/AVIF
+// (/cdn-cgi/image/…), with a srcset so phones download small files. Off (editor, download, not enabled): the original.
+let RESIZE = false
+const sized = (u: string, w: number) => (RESIZE && /^https:\/\//i.test(u) ? `/cdn-cgi/image/width=${w},quality=72,format=auto,fit=scale-down/${u}` : u)
+function img(i: Img | null | undefined, cls = '', loading: 'lazy' | 'eager' = 'lazy', w = 800) {
   if (!i?.url) return ''
-  return `<img src="${url(i.url)}" alt="${esc(i.alt)}" class="${cls}" loading="${loading}" decoding="async">`
+  const src = String(i.url)
+  const set = RESIZE && /^https:\/\//i.test(src) ? ` srcset="${[Math.round(w / 2), w, w * 2].map((x) => `${esc(sized(src, x))} ${x}w`).join(', ')}" sizes="(max-width: 860px) 100vw, ${w}px"` : ''
+  return `<img src="${esc(sized(url(src) ? src : '', w))}"${set} alt="${esc(i.alt)}" class="${cls}" loading="${loading}" decoding="async"${loading === 'eager' ? ' fetchpriority="high"' : ''}>`
 }
 
 function css(t: Theme, primary: string) {
@@ -129,7 +135,7 @@ section{padding:clamp(56px,8vw,96px) 0;position:relative}section.alt{background:
 @media(max-width:860px){.contact{grid-template-columns:1fr}}
 /* footer */
 footer{background:${t.dark ? '#0a0c10' : t.id === 'elegant' ? '#141414' : `color-mix(in srgb, ${primary} 14%, ${t.bg})`};color:${t.dark || t.id === 'elegant' ? '#e7e7e7' : 'var(--text)'};padding:56px 0 28px;font-size:.95rem}
-footer .cols{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:32px}footer a{text-decoration:none;opacity:.85}footer a:hover{opacity:1}
+footer .cols{display:grid;grid-template-columns:1.4fr repeat(auto-fit,minmax(150px,1fr));gap:32px}footer a{text-decoration:none;opacity:.85}footer a:hover{opacity:1}
 footer .copy{margin-top:36px;padding-top:18px;border-top:1px solid ${t.dark || t.id === 'elegant' ? '#2a2a2a' : 'var(--line)'};opacity:.75;font-size:.85rem}
 footer ul{list-style:none;padding:0;margin:0;display:grid;gap:6px}
 @media(max-width:760px){footer .cols{grid-template-columns:1fr}}
@@ -152,12 +158,21 @@ window.addEventListener('message',function(e){if(!e.data||e.data.lo!=='highlight
 document.querySelectorAll('form').forEach(function(f){f.addEventListener('submit',function(e){e.preventDefault()})});
 `
 const BLOG_CSS = `
+.svc-hero{padding:28px 0 48px}.crumbs{font-size:.92rem;color:var(--muted);margin-bottom:14px}.crumbs a{color:var(--p);text-decoration:none}
+.svc-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;align-items:center}.svc-hero h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4.5vw,3rem);line-height:1.15;margin:0 0 14px}
+.svc-btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}.svc-areas{margin-top:14px}
+.facts{padding:24px 26px}.facts h2{margin:0 0 10px;font-family:var(--hf);font-size:1.4rem}.facts ul{margin:0;padding-left:20px}.facts li{margin:6px 0;font-size:1.05rem}
+.chips a{color:inherit;text-decoration:none}.svc h3 a{color:inherit;text-decoration:none}.svc .more{display:inline-block;margin-top:10px;color:var(--p);font-weight:700;text-decoration:none}
+.map-tap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:180px;border:0;background:var(--alt);color:var(--text);font:inherit;cursor:pointer}.map-tap span{font-weight:700;font-size:1.1rem;color:var(--p)}
+section.svc-sec{padding:56px 0}.svc-sec .article{max-width:780px}
+@media(max-width:860px){.svc-grid{grid-template-columns:1fr;gap:22px}.svc-hero{padding:14px 0 28px}.svc-hero .hero-img img{aspect-ratio:16/10}section.svc-sec{padding:32px 0}.svc-sec .head{margin-bottom:18px}.svc-btns .btn{flex:1;text-align:center}}
 .blogpage{padding:56px 0 72px}.post-card{display:block;color:inherit;text-decoration:none}.post-card .more{color:var(--p);font-weight:700}
 .article{max-width:780px}.article h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.2;margin:14px 0 6px}
 .article h2{font-family:var(--hf);font-weight:var(--hw);font-size:1.45rem;margin:30px 0 8px}.article p,.article li{font-size:1.07rem;line-height:1.75}.article ul{padding-left:22px}
 .article .hero-pic{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r);margin:20px 0 10px}.article .back{color:var(--p);font-weight:700;text-decoration:none}
 `
 const SITE_JS = `
+document.querySelectorAll('.map-tap').forEach(function(b){b.addEventListener('click',function(){var f=document.createElement('iframe');f.src=b.getAttribute('data-map');f.title='Map';f.loading='lazy';f.referrerPolicy='no-referrer-when-downgrade';b.replaceWith(f)})});
 document.querySelectorAll('form[data-lo-form]').forEach(function(f){f.addEventListener('submit',function(e){if(document.body.hasAttribute('data-lo-edit'))return;e.preventDefault();var m=f.querySelector('.form-msg'),b=f.querySelector('button[type=submit]'),d={};new FormData(f).forEach(function(v,k){d[k]=String(v)});d.page=location.pathname;b.disabled=true;m.textContent='Sending…';fetch('/__enquiry',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(d)}).then(function(r){return r.json()}).then(function(r){if(r&&r.ok){f.reset();m.textContent='Thank you! We will get back to you soon.'}else{m.textContent=(r&&r.error)||'Could not send. Please call us instead.'}}).catch(function(){m.textContent='Could not send. Please call us instead.'}).finally(function(){b.disabled=false})})});
 var bg=document.querySelector('.burger'),nv=document.querySelector('.nav');if(bg&&nv){bg.addEventListener('click',function(){nv.classList.toggle('open')});nv.querySelectorAll('a').forEach(function(a){a.addEventListener('click',function(){nv.classList.remove('open')})})}
 document.querySelectorAll('.pager').forEach(function(p){var g=p.previousElementSibling;p.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var n=b.getAttribute('data-go');g.querySelectorAll('[data-page]').forEach(function(x){x.hidden=x.getAttribute('data-page')!==n});p.querySelectorAll('button').forEach(function(x){x.classList.toggle('on',x===b)})})});
@@ -178,7 +193,23 @@ export interface BlogArticle {
   image_url: string | null
   published_at: string
 }
-export type SitePage = { kind: 'home' } | { kind: 'blog'; posts: BlogCard[] } | { kind: 'post'; post: BlogArticle } | { kind: 'notfound' }
+/** A service page (one per Content Map keyword): written sections + live facts, FAQs, reviews and photos. */
+export interface ServicePage {
+  slug: string
+  service: string
+  areas: string[]
+  title: string
+  meta: string
+  h1: string
+  intro: string
+  sections: { heading: string; body: string }[]
+  facts: string[]
+  faqs: { q: string; a: string }[]
+  reviews: { author: string; rating: number; text: string }[]
+  photos: Img[]
+  cta: { label: string; url: string } | null
+}
+export type SitePage = { kind: 'home' } | { kind: 'blog'; posts: BlogCard[] } | { kind: 'post'; post: BlogArticle } | { kind: 'service'; page: ServicePage } | { kind: 'notfound' }
 
 export interface RenderOpts {
   editable?: boolean
@@ -189,6 +220,10 @@ export interface RenderOpts {
   canonical?: string
   /** Preview address: keep it out of Google. */
   noindex?: boolean
+  /** Service pages on this site (menu, footer, home service cards link to them). */
+  services?: { slug: string; title: string; service: string }[]
+  /** Cloudflare image resizing is on for this site: smaller, modern-format photos. */
+  resize?: boolean
 }
 
 const dayLabel = (iso: string) => {
@@ -230,6 +265,7 @@ function articleBody(text: string) {
 
 export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
   const page: SitePage = opts.page ?? { kind: 'home' }
+  RESIZE = !!opts.resize && !opts.editable
   const home = page.kind === 'home'
   const to = (id: string) => (home ? `#${id}` : `/#${id}`) // section links from a blog page go back to the home page
   const t = THEMES[c.template] ?? THEMES.warm
@@ -258,16 +294,16 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
     hero: () => {
       const h = c.hero
       const txt = `${h.eyebrow ? `<div class="eyebrow">${esc(h.eyebrow)}</div>` : ''}<h1>${esc(h.title)}</h1>${h.subtitle ? `<p class="lead">${esc(h.subtitle)}</p>` : ''}<a class="btn" href="${callHref}">📞 ${esc(h.ctaLabel || 'Call Now')}</a>${h.badges.length ? `<ul class="badges">${h.badges.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`
-      if (t.heroLayout === 'overlay') return sec('hero', `<div class="bgimg">${img(h.image, '', 'eager')}</div><div class="wrap"><div style="max-width:700px">${txt}</div></div>`, 'overlay')
-      if (t.heroLayout === 'centered') return sec('hero', `<div class="wrap"><div style="max-width:820px;margin:0 auto">${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, '', 'eager')}</div>` : ''}</div>`, 'centered')
-      if (t.heroLayout === 'stacked') return sec('hero', `${h.image ? `<div class="hero-img">${img(h.image, '', 'eager')}</div>` : ''}<div class="wrap"><div class="txt">${txt}</div></div>`, 'stacked')
-      return sec('hero', `<div class="wrap grid"><div>${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, '', 'eager')}</div>` : ''}</div>`)
+      if (t.heroLayout === 'overlay') return sec('hero', `<div class="bgimg">${img(h.image, '', 'eager', 1200)}</div><div class="wrap"><div style="max-width:700px">${txt}</div></div>`, 'overlay')
+      if (t.heroLayout === 'centered') return sec('hero', `<div class="wrap"><div style="max-width:820px;margin:0 auto">${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, '', 'eager', 1200)}</div>` : ''}</div>`, 'centered')
+      if (t.heroLayout === 'stacked') return sec('hero', `${h.image ? `<div class="hero-img">${img(h.image, '', 'eager', 1200)}</div>` : ''}<div class="wrap"><div class="txt">${txt}</div></div>`, 'stacked')
+      return sec('hero', `<div class="wrap grid"><div>${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, '', 'eager', 1200)}</div>` : ''}</div>`)
     },
     about: () => {
       const a = c.about
       return sec(
         'about',
-        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(a.image)}</div>` : ''}</div><div>${a.paragraphs.map((p) => `<p>${esc(p)}</p>`).join('')}</div></div>`,
+        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(a.image, '', 'lazy', 700)}</div>` : ''}</div><div>${a.paragraphs.map((p) => `<p>${esc(p)}</p>`).join('')}</div></div>`,
       )
     },
     services: () => {
@@ -276,7 +312,11 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       return sec(
         'services',
         `<div class="wrap">${head(s)}<div class="grid3">${s.items
-          .map((i) => `<article class="card svc">${img(i.image)}<div class="body"><h3>${esc(i.title)}</h3><p>${esc(i.text)}</p></div></article>`)
+          .map((i) => {
+          // A service page for this service → the card links to it
+          const pg = (opts.services ?? []).find((x) => x.title.toLowerCase().includes(i.title.toLowerCase()) || i.title.toLowerCase().includes(x.service.toLowerCase()))
+          return `<article class="card svc">${img(i.image, '', 'lazy', 600)}<div class="body"><h3>${pg ? `<a href="/${esc(pg.slug)}">${esc(i.title)}</a>` : esc(i.title)}</h3><p>${esc(i.text)}</p>${pg ? `<a class="more" href="/${esc(pg.slug)}">Learn more →</a>` : ''}</div></article>`
+        })
           .join('')}</div></div>`,
       )
     },
@@ -286,7 +326,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       const per = 8
       const pages = Math.ceil(g.images.length / per)
       const grid = [...Array(pages).keys()]
-        .map((p) => `<div data-page="${p + 1}"${p ? ' hidden' : ''}>${g.images.slice(p * per, p * per + per).map((i) => img(i)).join('')}</div>`)
+        .map((p) => `<div data-page="${p + 1}"${p ? ' hidden' : ''}>${g.images.slice(p * per, p * per + per).map((i) => img(i, '', 'lazy', 400)).join('')}</div>`)
         .join('')
       const pager = pages > 1 ? `<div class="pager">${[...Array(pages).keys()].map((p) => `<button type="button" data-go="${p + 1}"${p ? '' : ' class="on"'}>${p + 1}</button>`).join('')}</div>` : ''
       return sec('gallery', `<div class="wrap">${head(g)}<div class="gal">${grid}</div>${pager}</div>`)
@@ -338,7 +378,13 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
         'contact',
         `<div class="wrap">${head(k)}<div class="contact"><form class="card form" data-lo-form><input name="company" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;height:0;width:0;opacity:0"><input name="name" placeholder="Your name" required><input name="phone" type="tel" placeholder="Phone number" required><input name="email" type="email" placeholder="Email (optional)"><textarea name="message" rows="4" placeholder="How can we help?"></textarea><button class="btn" type="submit">Send enquiry</button><p class="form-msg" role="status" style="margin:4px 0 0;font-weight:600"></p></form>
 <div class="card info">${b.phone ? `<p><b>Phone</b><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></p>` : ''}${b.email ? `<p><b>Email</b><a href="mailto:${esc(b.email)}">${esc(b.email)}</a></p>` : ''}${b.address ? `<p><b>Address</b>${esc(b.address)}</p>` : ''}${b.hours.length ? `<p><b>Hours</b>${b.hours.map((h) => `${esc(h.day)}: ${esc(h.time)}`).join('<br>')}</p>` : ''}${k.note ? `<p class="muted">${esc(k.note)}</p>` : ''}</div></div>
-${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Map"></iframe></div>` : ''}</div>`,
+${
+  mapSrc
+    ? ed
+      ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Map"></iframe></div>`
+      : `<div class="map"><button type="button" class="map-tap" data-map="${esc(mapSrc)}"><span>📍 Show map</span><small>${esc(b.address || b.name)}</small></button></div>`
+    : ''
+}</div>`,
       )
     },
   }
@@ -381,6 +427,55 @@ ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referre
       publisher: { '@type': 'Organization', name: b.name },
       mainEntityOfPage: opts.canonical || undefined,
     })
+  } else if (page.kind === 'service') {
+    const sp = page.page
+    title = sp.title || `${sp.service}${sp.areas[0] ? ` in ${sp.areas[0]}` : ''} | ${b.name}`
+    description = sp.meta || description
+    if (sp.photos[0]) ogImage = sp.photos[0].url
+    const ctaHref = sp.cta?.url && !/^https?:\/\/[^/]+\/?$/.test(sp.cta.url) && !sp.cta.url.includes(`/${sp.slug}`) ? sp.cta.url : '#contact'
+    const others = (opts.services ?? []).filter((x) => x.slug !== sp.slug)
+    body = `<section class="svc-hero"><div class="wrap svc-top">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${esc(sp.service)}</span></nav>
+<div class="svc-grid"><div><h1>${esc(sp.h1 || sp.service)}</h1>${sp.intro ? `<p class="lead">${esc(sp.intro)}</p>` : ''}
+<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">📞 Call now</a>` : ''}<a class="btn ghost" href="${esc(ctaHref)}">${esc(sp.cta?.label || 'Enquire now')}</a></div>
+${sp.areas.length ? `<p class="muted svc-areas">Serving ${esc(sp.areas.join(', '))}</p>` : ''}</div>
+${sp.photos[0] ? `<div class="hero-img">${img(sp.photos[0], '', 'eager', 900)}</div>` : ''}</div></div></section>
+${
+  sp.facts.length
+    ? `<section class="svc-sec alt"><div class="wrap"><div class="card facts"><h2>At a glance</h2><ul>${sp.facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></div></div></section>`
+    : ''
+}
+${sp.sections.map((x, k) => `<section class="svc-sec${k % 2 ? ' alt' : ''}"><div class="wrap article"><h2>${esc(x.heading)}</h2>${articleBody(x.body)}</div></section>`).join('')}
+${sp.photos.length > 1 ? `<section class="svc-sec"><div class="wrap">${head({ title: `${sp.service} — photos` })}<div class="gal">${sp.photos.slice(1, 9).map((p) => img(p, '', 'lazy', 400)).join('')}</div></div></section>` : ''}
+${
+  sp.reviews.length
+    ? `<section class="svc-sec alt"><div class="wrap">${head({ title: 'What customers say' })}<div class="rv">${sp.reviews
+        .map((r) => `<article class="card"><div class="who"><span class="av">${initial(r.author)}</span><div><b>${esc(r.author)}</b></div></div><div class="st">${stars(r.rating)}</div><p>${esc(r.text)}</p><small>Google review</small></article>`)
+        .join('')}</div></div></section>`
+    : ''
+}
+${sp.faqs.length ? `<section class="svc-sec"><div class="wrap">${head({ title: `${sp.service} — questions` })}<div class="faq">${sp.faqs.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('')}</div></div></section>` : ''}
+${parts.contact()}
+${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: 'Other services' })}<ul class="chips">${others.map((o) => `<li><a href="/${esc(o.slug)}">${esc(o.title)}</a></li>`).join('')}</ul></div></section>` : ''}`
+    extraLd.push({
+      '@context': 'https://schema.org',
+      '@type': 'Service',
+      name: sp.service,
+      serviceType: sp.service,
+      description: sp.meta,
+      areaServed: sp.areas.length ? sp.areas : undefined,
+      provider: { '@type': 'LocalBusiness', name: b.name, telephone: b.phone || undefined, address: b.address || undefined },
+      url: opts.canonical || undefined,
+    })
+    extraLd.push({
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: opts.canonical ? new URL('/', opts.canonical).href : undefined },
+        { '@type': 'ListItem', position: 2, name: sp.service, item: opts.canonical || undefined },
+      ],
+    })
+    if (sp.faqs.length) extraLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: sp.faqs.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) })
   } else {
     title = `Page not found | ${b.name}`
     body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: 'Page not found', subtitle: 'The page you are looking for is not here.' })}<a class="btn" href="/">Go to the home page</a></div></section>`
@@ -395,6 +490,7 @@ ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referre
   ].filter(([, u]) => u)
   const footer = `<footer data-section="footer">${editBtn('footer')}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ''}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ''}${b.address ? `<li>${esc(b.address)}</li>` : ''}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join('')}</ul></div>
+${(opts.services ?? []).length ? `<div><b>Services</b><ul style="margin-top:10px">${(opts.services ?? []).map((x) => `<li><a href="/${esc(x.slug)}">${esc(x.title)}</a></li>`).join('')}</ul></div>` : ''}
 <div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero').map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}${opts.hasBlog ? '<li><a href="/blog">Blog</a></li>' : ''}</ul></div></div>
 <div class="copy">© ${new Date().getFullYear()} ${esc(b.name)}. All rights reserved.</div></div></footer>`
 
@@ -417,12 +513,19 @@ ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referre
   const faqSchema = home && c.faqs.items.length && visible('faqs')
     ? { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) }
     : null
+  // The first big photo starts downloading straight away (largest paint on phones)
+  const firstPic = page.kind === 'home' ? (visible('hero') ? c.hero.image?.url : '') : page.kind === 'service' ? page.page.photos[0]?.url : page.kind === 'post' ? page.post.image_url : ''
+  const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(', ')}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : ''
   const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, '\\u003c')}</script>`
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><meta name="description" content="${esc(description)}">${opts.noindex || page.kind === 'notfound' ? '<meta name="robots" content="noindex,nofollow">' : ''}${opts.canonical ? `<link rel="canonical" href="${esc(opts.canonical)}">` : ''}
 <meta property="og:type" content="${page.kind === 'post' ? 'article' : 'website'}"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">${ogImage ? `<meta property="og:image" content="${url(ogImage)}">` : ''}${opts.canonical ? `<meta property="og:url" content="${esc(opts.canonical)}">` : ''}<meta name="twitter:card" content="summary_large_image">
-${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ''}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet">
+${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ''}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>${
+  ed
+    ? `<link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet">`
+    : `<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap"><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet" media="print" onload="this.media='all'"><noscript><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet"></noscript>`
+}${heroPreload}
 <style>${css(t, primary)}${BLOG_CSS}${ed ? EDIT_CSS : ''}</style>${ld(schema)}${faqSchema ? ld(faqSchema) : ''}${extraLd.map(ld).join('')}</head>
 <body${ed ? " data-lo-edit" : ""}>${header}<main>${body}</main>${footer}${b.phone ? `<a class="btn callbar" href="${callHref}">📞 Call Now</a>` : ''}
 <script>${SITE_JS}${ed ? EDIT_JS : ''}</script></body></html>`

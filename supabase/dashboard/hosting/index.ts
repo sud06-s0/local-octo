@@ -238,9 +238,13 @@ function readableOn(hex) {
   const [r, g, b] = rgb.map((v) => v / 255);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 ? "#111111" : "#ffffff";
 }
-function img(i, cls = "", loading = "lazy") {
+var RESIZE = false;
+var sized = (u, w) => RESIZE && /^https:\/\//i.test(u) ? `/cdn-cgi/image/width=${w},quality=72,format=auto,fit=scale-down/${u}` : u;
+function img(i, cls = "", loading = "lazy", w = 800) {
   if (!i?.url) return "";
-  return `<img src="${url(i.url)}" alt="${esc(i.alt)}" class="${cls}" loading="${loading}" decoding="async">`;
+  const src = String(i.url);
+  const set = RESIZE && /^https:\/\//i.test(src) ? ` srcset="${[Math.round(w / 2), w, w * 2].map((x) => `${esc(sized(src, x))} ${x}w`).join(", ")}" sizes="(max-width: 860px) 100vw, ${w}px"` : "";
+  return `<img src="${esc(sized(url(src) ? src : "", w))}"${set} alt="${esc(i.alt)}" class="${cls}" loading="${loading}" decoding="async"${loading === "eager" ? ' fetchpriority="high"' : ""}>`;
 }
 function css(t, primary) {
   const onP = primary === t.primary ? t.onPrimary : readableOn(primary);
@@ -332,7 +336,7 @@ section{padding:clamp(56px,8vw,96px) 0;position:relative}section.alt{background:
 @media(max-width:860px){.contact{grid-template-columns:1fr}}
 /* footer */
 footer{background:${t.dark ? "#0a0c10" : t.id === "elegant" ? "#141414" : `color-mix(in srgb, ${primary} 14%, ${t.bg})`};color:${t.dark || t.id === "elegant" ? "#e7e7e7" : "var(--text)"};padding:56px 0 28px;font-size:.95rem}
-footer .cols{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:32px}footer a{text-decoration:none;opacity:.85}footer a:hover{opacity:1}
+footer .cols{display:grid;grid-template-columns:1.4fr repeat(auto-fit,minmax(150px,1fr));gap:32px}footer a{text-decoration:none;opacity:.85}footer a:hover{opacity:1}
 footer .copy{margin-top:36px;padding-top:18px;border-top:1px solid ${t.dark || t.id === "elegant" ? "#2a2a2a" : "var(--line)"};opacity:.75;font-size:.85rem}
 footer ul{list-style:none;padding:0;margin:0;display:grid;gap:6px}
 @media(max-width:760px){footer .cols{grid-template-columns:1fr}}
@@ -354,12 +358,21 @@ window.addEventListener('message',function(e){if(!e.data||e.data.lo!=='highlight
 document.querySelectorAll('form').forEach(function(f){f.addEventListener('submit',function(e){e.preventDefault()})});
 `;
 var BLOG_CSS = `
+.svc-hero{padding:28px 0 48px}.crumbs{font-size:.92rem;color:var(--muted);margin-bottom:14px}.crumbs a{color:var(--p);text-decoration:none}
+.svc-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;align-items:center}.svc-hero h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4.5vw,3rem);line-height:1.15;margin:0 0 14px}
+.svc-btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}.svc-areas{margin-top:14px}
+.facts{padding:24px 26px}.facts h2{margin:0 0 10px;font-family:var(--hf);font-size:1.4rem}.facts ul{margin:0;padding-left:20px}.facts li{margin:6px 0;font-size:1.05rem}
+.chips a{color:inherit;text-decoration:none}.svc h3 a{color:inherit;text-decoration:none}.svc .more{display:inline-block;margin-top:10px;color:var(--p);font-weight:700;text-decoration:none}
+.map-tap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:180px;border:0;background:var(--alt);color:var(--text);font:inherit;cursor:pointer}.map-tap span{font-weight:700;font-size:1.1rem;color:var(--p)}
+section.svc-sec{padding:56px 0}.svc-sec .article{max-width:780px}
+@media(max-width:860px){.svc-grid{grid-template-columns:1fr;gap:22px}.svc-hero{padding:14px 0 28px}.svc-hero .hero-img img{aspect-ratio:16/10}section.svc-sec{padding:32px 0}.svc-sec .head{margin-bottom:18px}.svc-btns .btn{flex:1;text-align:center}}
 .blogpage{padding:56px 0 72px}.post-card{display:block;color:inherit;text-decoration:none}.post-card .more{color:var(--p);font-weight:700}
 .article{max-width:780px}.article h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.2;margin:14px 0 6px}
 .article h2{font-family:var(--hf);font-weight:var(--hw);font-size:1.45rem;margin:30px 0 8px}.article p,.article li{font-size:1.07rem;line-height:1.75}.article ul{padding-left:22px}
 .article .hero-pic{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r);margin:20px 0 10px}.article .back{color:var(--p);font-weight:700;text-decoration:none}
 `;
 var SITE_JS = `
+document.querySelectorAll('.map-tap').forEach(function(b){b.addEventListener('click',function(){var f=document.createElement('iframe');f.src=b.getAttribute('data-map');f.title='Map';f.loading='lazy';f.referrerPolicy='no-referrer-when-downgrade';b.replaceWith(f)})});
 document.querySelectorAll('form[data-lo-form]').forEach(function(f){f.addEventListener('submit',function(e){if(document.body.hasAttribute('data-lo-edit'))return;e.preventDefault();var m=f.querySelector('.form-msg'),b=f.querySelector('button[type=submit]'),d={};new FormData(f).forEach(function(v,k){d[k]=String(v)});d.page=location.pathname;b.disabled=true;m.textContent='Sending\u2026';fetch('/__enquiry',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(d)}).then(function(r){return r.json()}).then(function(r){if(r&&r.ok){f.reset();m.textContent='Thank you! We will get back to you soon.'}else{m.textContent=(r&&r.error)||'Could not send. Please call us instead.'}}).catch(function(){m.textContent='Could not send. Please call us instead.'}).finally(function(){b.disabled=false})})});
 var bg=document.querySelector('.burger'),nv=document.querySelector('.nav');if(bg&&nv){bg.addEventListener('click',function(){nv.classList.toggle('open')});nv.querySelectorAll('a').forEach(function(a){a.addEventListener('click',function(){nv.classList.remove('open')})})}
 document.querySelectorAll('.pager').forEach(function(p){var g=p.previousElementSibling;p.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var n=b.getAttribute('data-go');g.querySelectorAll('[data-page]').forEach(function(x){x.hidden=x.getAttribute('data-page')!==n});p.querySelectorAll('button').forEach(function(x){x.classList.toggle('on',x===b)})})});
@@ -401,6 +414,7 @@ function articleBody(text2) {
 }
 function renderSite(c, opts = {}) {
   const page = opts.page ?? { kind: "home" };
+  RESIZE = !!opts.resize && !opts.editable;
   const home = page.kind === "home";
   const to = (id) => home ? `#${id}` : `/#${id}`;
   const t = THEMES[c.template] ?? THEMES.warm;
@@ -423,16 +437,16 @@ function renderSite(c, opts = {}) {
     hero: () => {
       const h = c.hero;
       const txt = `${h.eyebrow ? `<div class="eyebrow">${esc(h.eyebrow)}</div>` : ""}<h1>${esc(h.title)}</h1>${h.subtitle ? `<p class="lead">${esc(h.subtitle)}</p>` : ""}<a class="btn" href="${callHref}">\u{1F4DE} ${esc(h.ctaLabel || "Call Now")}</a>${h.badges.length ? `<ul class="badges">${h.badges.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}`;
-      if (t.heroLayout === "overlay") return sec("hero", `<div class="bgimg">${img(h.image, "", "eager")}</div><div class="wrap"><div style="max-width:700px">${txt}</div></div>`, "overlay");
-      if (t.heroLayout === "centered") return sec("hero", `<div class="wrap"><div style="max-width:820px;margin:0 auto">${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, "", "eager")}</div>` : ""}</div>`, "centered");
-      if (t.heroLayout === "stacked") return sec("hero", `${h.image ? `<div class="hero-img">${img(h.image, "", "eager")}</div>` : ""}<div class="wrap"><div class="txt">${txt}</div></div>`, "stacked");
-      return sec("hero", `<div class="wrap grid"><div>${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, "", "eager")}</div>` : ""}</div>`);
+      if (t.heroLayout === "overlay") return sec("hero", `<div class="bgimg">${img(h.image, "", "eager", 1200)}</div><div class="wrap"><div style="max-width:700px">${txt}</div></div>`, "overlay");
+      if (t.heroLayout === "centered") return sec("hero", `<div class="wrap"><div style="max-width:820px;margin:0 auto">${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, "", "eager", 1200)}</div>` : ""}</div>`, "centered");
+      if (t.heroLayout === "stacked") return sec("hero", `${h.image ? `<div class="hero-img">${img(h.image, "", "eager", 1200)}</div>` : ""}<div class="wrap"><div class="txt">${txt}</div></div>`, "stacked");
+      return sec("hero", `<div class="wrap grid"><div>${txt}</div>${h.image ? `<div class="hero-img">${img(h.image, "", "eager", 1200)}</div>` : ""}</div>`);
     },
     about: () => {
       const a = c.about;
       return sec(
         "about",
-        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(a.image)}</div>` : ""}</div><div>${a.paragraphs.map((p) => `<p>${esc(p)}</p>`).join("")}</div></div>`
+        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(a.image, "", "lazy", 700)}</div>` : ""}</div><div>${a.paragraphs.map((p) => `<p>${esc(p)}</p>`).join("")}</div></div>`
       );
     },
     services: () => {
@@ -440,7 +454,10 @@ function renderSite(c, opts = {}) {
       if (!s.items.length) return "";
       return sec(
         "services",
-        `<div class="wrap">${head(s)}<div class="grid3">${s.items.map((i) => `<article class="card svc">${img(i.image)}<div class="body"><h3>${esc(i.title)}</h3><p>${esc(i.text)}</p></div></article>`).join("")}</div></div>`
+        `<div class="wrap">${head(s)}<div class="grid3">${s.items.map((i) => {
+          const pg = (opts.services ?? []).find((x) => x.title.toLowerCase().includes(i.title.toLowerCase()) || i.title.toLowerCase().includes(x.service.toLowerCase()));
+          return `<article class="card svc">${img(i.image, "", "lazy", 600)}<div class="body"><h3>${pg ? `<a href="/${esc(pg.slug)}">${esc(i.title)}</a>` : esc(i.title)}</h3><p>${esc(i.text)}</p>${pg ? `<a class="more" href="/${esc(pg.slug)}">Learn more \u2192</a>` : ""}</div></article>`;
+        }).join("")}</div></div>`
       );
     },
     gallery: () => {
@@ -448,7 +465,7 @@ function renderSite(c, opts = {}) {
       if (!g.images.length) return "";
       const per = 8;
       const pages = Math.ceil(g.images.length / per);
-      const grid = [...Array(pages).keys()].map((p) => `<div data-page="${p + 1}"${p ? " hidden" : ""}>${g.images.slice(p * per, p * per + per).map((i) => img(i)).join("")}</div>`).join("");
+      const grid = [...Array(pages).keys()].map((p) => `<div data-page="${p + 1}"${p ? " hidden" : ""}>${g.images.slice(p * per, p * per + per).map((i) => img(i, "", "lazy", 400)).join("")}</div>`).join("");
       const pager = pages > 1 ? `<div class="pager">${[...Array(pages).keys()].map((p) => `<button type="button" data-go="${p + 1}"${p ? "" : ' class="on"'}>${p + 1}</button>`).join("")}</div>` : "";
       return sec("gallery", `<div class="wrap">${head(g)}<div class="gal">${grid}</div>${pager}</div>`);
     },
@@ -493,7 +510,7 @@ function renderSite(c, opts = {}) {
         "contact",
         `<div class="wrap">${head(k)}<div class="contact"><form class="card form" data-lo-form><input name="company" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;height:0;width:0;opacity:0"><input name="name" placeholder="Your name" required><input name="phone" type="tel" placeholder="Phone number" required><input name="email" type="email" placeholder="Email (optional)"><textarea name="message" rows="4" placeholder="How can we help?"></textarea><button class="btn" type="submit">Send enquiry</button><p class="form-msg" role="status" style="margin:4px 0 0;font-weight:600"></p></form>
 <div class="card info">${b.phone ? `<p><b>Phone</b><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></p>` : ""}${b.email ? `<p><b>Email</b><a href="mailto:${esc(b.email)}">${esc(b.email)}</a></p>` : ""}${b.address ? `<p><b>Address</b>${esc(b.address)}</p>` : ""}${b.hours.length ? `<p><b>Hours</b>${b.hours.map((h) => `${esc(h.day)}: ${esc(h.time)}`).join("<br>")}</p>` : ""}${k.note ? `<p class="muted">${esc(k.note)}</p>` : ""}</div></div>
-${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Map"></iframe></div>` : ""}</div>`
+${mapSrc ? ed ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Map"></iframe></div>` : `<div class="map"><button type="button" class="map-tap" data-map="${esc(mapSrc)}"><span>\u{1F4CD} Show map</span><small>${esc(b.address || b.name)}</small></button></div>` : ""}</div>`
       );
     }
   };
@@ -526,6 +543,45 @@ ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referre
       publisher: { "@type": "Organization", name: b.name },
       mainEntityOfPage: opts.canonical || void 0
     });
+  } else if (page.kind === "service") {
+    const sp = page.page;
+    title = sp.title || `${sp.service}${sp.areas[0] ? ` in ${sp.areas[0]}` : ""} | ${b.name}`;
+    description = sp.meta || description;
+    if (sp.photos[0]) ogImage = sp.photos[0].url;
+    const ctaHref = sp.cta?.url && !/^https?:\/\/[^/]+\/?$/.test(sp.cta.url) && !sp.cta.url.includes(`/${sp.slug}`) ? sp.cta.url : "#contact";
+    const others = (opts.services ?? []).filter((x) => x.slug !== sp.slug);
+    body = `<section class="svc-hero"><div class="wrap svc-top">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A <span>${esc(sp.service)}</span></nav>
+<div class="svc-grid"><div><h1>${esc(sp.h1 || sp.service)}</h1>${sp.intro ? `<p class="lead">${esc(sp.intro)}</p>` : ""}
+<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">\u{1F4DE} Call now</a>` : ""}<a class="btn ghost" href="${esc(ctaHref)}">${esc(sp.cta?.label || "Enquire now")}</a></div>
+${sp.areas.length ? `<p class="muted svc-areas">Serving ${esc(sp.areas.join(", "))}</p>` : ""}</div>
+${sp.photos[0] ? `<div class="hero-img">${img(sp.photos[0], "", "eager", 900)}</div>` : ""}</div></div></section>
+${sp.facts.length ? `<section class="svc-sec alt"><div class="wrap"><div class="card facts"><h2>At a glance</h2><ul>${sp.facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div></div></section>` : ""}
+${sp.sections.map((x, k) => `<section class="svc-sec${k % 2 ? " alt" : ""}"><div class="wrap article"><h2>${esc(x.heading)}</h2>${articleBody(x.body)}</div></section>`).join("")}
+${sp.photos.length > 1 ? `<section class="svc-sec"><div class="wrap">${head({ title: `${sp.service} \u2014 photos` })}<div class="gal">${sp.photos.slice(1, 9).map((p) => img(p, "", "lazy", 400)).join("")}</div></div></section>` : ""}
+${sp.reviews.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: "What customers say" })}<div class="rv">${sp.reviews.map((r) => `<article class="card"><div class="who"><span class="av">${initial(r.author)}</span><div><b>${esc(r.author)}</b></div></div><div class="st">${stars(r.rating)}</div><p>${esc(r.text)}</p><small>Google review</small></article>`).join("")}</div></div></section>` : ""}
+${sp.faqs.length ? `<section class="svc-sec"><div class="wrap">${head({ title: `${sp.service} \u2014 questions` })}<div class="faq">${sp.faqs.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join("")}</div></div></section>` : ""}
+${parts.contact()}
+${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: "Other services" })}<ul class="chips">${others.map((o) => `<li><a href="/${esc(o.slug)}">${esc(o.title)}</a></li>`).join("")}</ul></div></section>` : ""}`;
+    extraLd.push({
+      "@context": "https://schema.org",
+      "@type": "Service",
+      name: sp.service,
+      serviceType: sp.service,
+      description: sp.meta,
+      areaServed: sp.areas.length ? sp.areas : void 0,
+      provider: { "@type": "LocalBusiness", name: b.name, telephone: b.phone || void 0, address: b.address || void 0 },
+      url: opts.canonical || void 0
+    });
+    extraLd.push({
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Home", item: opts.canonical ? new URL("/", opts.canonical).href : void 0 },
+        { "@type": "ListItem", position: 2, name: sp.service, item: opts.canonical || void 0 }
+      ]
+    });
+    if (sp.faqs.length) extraLd.push({ "@context": "https://schema.org", "@type": "FAQPage", mainEntity: sp.faqs.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) });
   } else {
     title = `Page not found | ${b.name}`;
     body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: "Page not found", subtitle: "The page you are looking for is not here." })}<a class="btn" href="/">Go to the home page</a></div></section>`;
@@ -538,6 +594,7 @@ ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referre
   ].filter(([, u]) => u);
   const footer = `<footer data-section="footer">${editBtn("footer")}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ""}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ""}${b.address ? `<li>${esc(b.address)}</li>` : ""}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join("")}</ul></div>
+${(opts.services ?? []).length ? `<div><b>Services</b><ul style="margin-top:10px">${(opts.services ?? []).map((x) => `<li><a href="/${esc(x.slug)}">${esc(x.title)}</a></li>`).join("")}</ul></div>` : ""}
 <div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== "hero").map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join("")}${opts.hasBlog ? '<li><a href="/blog">Blog</a></li>' : ""}</ul></div></div>
 <div class="copy">\xA9 ${(/* @__PURE__ */ new Date()).getFullYear()} ${esc(b.name)}. All rights reserved.</div></div></footer>`;
   const schema = {
@@ -557,14 +614,42 @@ ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referre
     sameAs: socials.map(([, u]) => u).filter(Boolean)
   };
   const faqSchema = home && c.faqs.items.length && visible("faqs") ? { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) } : null;
+  const firstPic = page.kind === "home" ? visible("hero") ? c.hero.image?.url : "" : page.kind === "service" ? page.page.photos[0]?.url : page.kind === "post" ? page.post.image_url : "";
+  const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(", ")}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : "";
   const ld = (o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, "\\u003c")}</script>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><meta name="description" content="${esc(description)}">${opts.noindex || page.kind === "notfound" ? '<meta name="robots" content="noindex,nofollow">' : ""}${opts.canonical ? `<link rel="canonical" href="${esc(opts.canonical)}">` : ""}
 <meta property="og:type" content="${page.kind === "post" ? "article" : "website"}"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">${ogImage ? `<meta property="og:image" content="${url(ogImage)}">` : ""}${opts.canonical ? `<meta property="og:url" content="${esc(opts.canonical)}">` : ""}<meta name="twitter:card" content="summary_large_image">
-${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ""}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet">
+${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ""}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>${ed ? `<link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet">` : `<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap"><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet" media="print" onload="this.media='all'"><noscript><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet"></noscript>`}${heroPreload}
 <style>${css(t, primary)}${BLOG_CSS}${ed ? EDIT_CSS : ""}</style>${ld(schema)}${faqSchema ? ld(faqSchema) : ""}${extraLd.map(ld).join("")}</head>
 <body${ed ? " data-lo-edit" : ""}>${header}<main>${body}</main>${footer}${b.phone ? `<a class="btn callbar" href="${callHref}">\u{1F4DE} Call Now</a>` : ""}
 <script>${SITE_JS}${ed ? EDIT_JS : ""}</script></body></html>`;
+}
+
+// supabase/functions/_shared/contentMap.ts
+var BRIEF_RULES = [
+  "Use only the facts and proof given. Never invent prices, results, names, numbers or offers.",
+  "Mention the SERVICE once and the AREA once, where they read naturally. Do not repeat the search keyword phrase again and again.",
+  "Write for a customer in that area deciding whether to choose this business, not for Google.",
+  "Follow the ANGLE."
+].join("\n- ");
+function overlap(a, b) {
+  const A = new Set(a.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+  const B = new Set(b.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+  if (!A.size) return 0;
+  let same = 0;
+  for (const w of A) if (B.has(w)) same++;
+  return same / A.size;
+}
+var numbers = (s) => [...s.matchAll(/(?:₹|rs\.?\s?)?\d[\d,.]*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, "").toLowerCase());
+function checkDraft(text2, allowed, recent) {
+  if (recent.some((r) => overlap(text2, r) > 0.6)) return "similar";
+  const y = (/* @__PURE__ */ new Date()).getFullYear();
+  const ok = /* @__PURE__ */ new Set([...numbers(allowed), String(y), String(y + 1)]);
+  const bare = (n) => n.replace(/[^\d.]/g, "");
+  const okBare = new Set([...ok].map(bare));
+  if (numbers(text2).some((n) => !ok.has(n) && !okBare.has(bare(n)) && Number(bare(n)) > 3)) return "invented";
+  return "ok";
 }
 
 // supabase/functions/hosting/index.ts
@@ -724,9 +809,13 @@ Sitemap: ${origin}/sitemap.xml
   const { data: postRows } = await admin.from("blog_posts").select("slug, title, excerpt, image_url, published_at").eq("business_id", site.business_id).lte("published_at", (/* @__PURE__ */ new Date()).toISOString()).order("published_at", { ascending: false }).limit(200);
   const posts = postRows ?? [];
   const hasBlog = posts.length > 0;
+  const { data: pageRows } = await admin.from("site_pages").select("slug, row_id, content").eq("business_id", site.business_id);
+  const pages = pageRows ?? [];
+  const services = pages.map((p) => ({ slug: p.slug, title: String(p.content?.nav || p.content?.service || p.slug), service: String(p.content?.service ?? "") }));
   if (path === "/sitemap.xml") {
-    const urls = [`${origin}/`, ...hasBlog ? [`${origin}/blog`] : [], ...posts.map((p) => `${origin}/blog/${p.slug}`)];
-    const lastmod = (i) => i >= (hasBlog ? 2 : 1) ? `<lastmod>${posts[i - 2]?.published_at?.slice(0, 10) ?? ""}</lastmod>` : "";
+    const urls = [`${origin}/`, ...services.map((x) => `${origin}/${x.slug}`), ...hasBlog ? [`${origin}/blog`] : [], ...posts.map((p) => `${origin}/blog/${p.slug}`)];
+    const first = 1 + services.length + (hasBlog ? 1 : 0);
+    const lastmod = (i) => i >= first ? `<lastmod>${posts[i - first]?.published_at?.slice(0, 10) ?? ""}</lastmod>` : "";
     return text(
       `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((u, i) => `<url><loc>${xmlEsc(u)}</loc>${lastmod(i)}</url>`).join("")}</urlset>
@@ -735,7 +824,9 @@ Sitemap: ${origin}/sitemap.xml
       robotsHeader
     );
   }
-  const opts = { hasBlog, noindex: preview };
+  const opts = { hasBlog, noindex: preview, services, resize: Deno.env.get("SITES_IMAGE_RESIZING") === "on" };
+  const sp = pages.find((p) => path === `/${p.slug}` || path === `/${p.slug}/`);
+  if (sp) return html(renderSite(content, { ...opts, page: { kind: "service", page: await servicePage(admin, site.business_id, sp) }, canonical: `${origin}/${sp.slug}` }), 200, robotsHeader);
   if (path === "/" || path === "/index.html") return html(renderSite(content, { ...opts, canonical: `${origin}/` }), 200, robotsHeader);
   if (path === "/blog" || path === "/blog/") return html(renderSite(content, { ...opts, page: { kind: "blog", posts }, canonical: `${origin}/blog` }), 200, robotsHeader);
   const m = path.match(/^\/blog\/([a-z0-9-]{1,90})\/?$/);
@@ -744,6 +835,112 @@ Sitemap: ${origin}/sitemap.xml
     if (post) return html(renderSite(content, { ...opts, page: { kind: "post", post }, canonical: `${origin}/blog/${m[1]}` }), 200, robotsHeader);
   }
   return html(renderSite(content, { ...opts, page: { kind: "notfound" } }), 404, { "x-robots-tag": "noindex" });
+}
+var serviceWords = (service) => service.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, ""));
+async function servicePage(admin, businessId, p) {
+  const [{ data: row }, { data: items }, { data: photos }] = await Promise.all([
+    admin.from("content_map_rows").select("keyword, gbp_service, target_areas, cta_label, cta_url").eq("id", p.row_id).maybeSingle(),
+    admin.from("content_map_items").select("kind, text, answer, review_id").eq("row_id", p.row_id),
+    admin.from("business_photos").select("url, seo_url, seo_description, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(300)
+  ]);
+  const c = p.content ?? {};
+  const service = String(row?.gbp_service || row?.keyword || c.service || "");
+  const its = items ?? [];
+  const reviewIds = its.filter((i) => i.kind === "proof" && i.review_id).map((i) => i.review_id);
+  const { data: revs } = reviewIds.length ? await admin.from("reviews").select("author, rating, text").in("id", reviewIds) : { data: [] };
+  const ws = serviceWords(service);
+  const usable = (photos ?? []).filter((ph) => ph.notes?.usable !== false);
+  const shows = (ph) => ws.some((w) => `${ph.seo_description ?? ""} ${ph.notes?.caption ?? ""} ${(ph.notes?.tags ?? []).join(" ")}`.toLowerCase().includes(w));
+  const pics = [...usable.filter(shows), ...usable.filter((ph) => !shows(ph))].slice(0, 9);
+  return {
+    slug: p.slug,
+    service,
+    areas: row?.target_areas ?? [],
+    title: String(c.title ?? ""),
+    meta: String(c.meta ?? ""),
+    h1: String(c.h1 ?? ""),
+    intro: String(c.intro ?? ""),
+    sections: (c.sections ?? []).map((x) => ({ heading: String(x.heading ?? ""), body: String(x.body ?? "") })).filter((x) => x.heading && x.body),
+    facts: its.filter((i) => i.kind === "fact").map((i) => String(i.text)),
+    faqs: its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
+    reviews: (revs ?? []).map((r) => ({ author: String(r.author ?? "Customer").split(/\s+/)[0], rating: Number(r.rating) || 5, text: String(r.text ?? "") })).filter((r) => r.text),
+    photos: pics.map((ph) => ({ url: String(ph.seo_url || ph.url), alt: String(ph.seo_description || ph.notes?.caption || service) })),
+    cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || "Enquire now"), url: String(row?.cta_url ?? "") } : null
+  };
+}
+async function groq(prompt, maxTokens) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set");
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model, temperature: 0.6, max_completion_tokens: maxTokens, ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}, response_format: { type: "json_object" }, messages: [{ role: "user", content: prompt }] }),
+    signal: AbortSignal.timeout(9e4)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
+  return String(body?.choices?.[0]?.message?.content ?? "").trim();
+}
+async function writePage(admin, businessId, row, site, taken) {
+  const { data: items } = await admin.from("content_map_items").select("kind, text, answer").eq("row_id", row.id);
+  const its = items ?? [];
+  const brand = site.content?.brand ?? {};
+  const service = String(row.gbp_service || row.keyword);
+  const areas = row.target_areas ?? [];
+  const facts = its.filter((i) => i.kind === "fact").map((i) => i.text);
+  const qa = its.filter((i) => i.kind === "question").map((i) => i.answer ? `Q: ${i.text} A: ${i.answer}` : `Q: ${i.text}`);
+  const proof = its.filter((i) => i.kind === "proof").map((i) => i.text);
+  const allowed = [facts.join(" "), qa.join(" "), proof.join(" "), brand.address ?? "", brand.phone ?? "", (brand.hours ?? []).map((h) => `${h.day} ${h.time}`).join(" ")].join(" ");
+  const prompt = (note = "") => [
+    `Write the website page for the service "${service}" of "${brand.name}"${brand.city ? ` in ${brand.city}` : ""}${brand.category ? ` (${brand.category})` : ""}.`,
+    `Search it should rank for: "${row.keyword}". Areas served (main first): ${areas.join(", ") || brand.city || "the local area"}.`,
+    facts.length ? `True facts (use them; never invent other prices, numbers, names or claims): ${facts.join(" | ")}` : 'No facts are given: do not state prices, timings, numbers or results \u2014 say "call us for details" where needed.',
+    qa.length ? `What customers ask: ${qa.join(" | ")}` : "",
+    proof.length ? `Real proof (may mention in your own words): ${proof.join(" | ")}` : "",
+    site.content?.about?.paragraphs?.length ? `About the business: ${site.content.about.paragraphs.join(" ").slice(0, 700)}` : "",
+    "Write for a customer in that area deciding whether to choose this business, in simple Indian English. Mention the service name 3\u20134 times in the whole page and the main area 2\u20133 times \u2014 never stuff the keyword phrase.",
+    'Sections (each 80\u2013150 words, short paragraphs separated by a blank line, "- " bullets allowed, no other markdown): 1) what the service is and what the customer gets, 2) who it is for, 3) how it works / what to expect, 4) why choose this business here.',
+    note,
+    'Reply with JSON only: {"title":"max 60 chars: service + main area + business name","meta":"max 155 chars, ends with a call to action","h1":"service + main area","intro":"2 sentences","nav":"short menu label, 1\u20133 words","sections":[{"heading":"","body":""}]}'
+  ].filter(Boolean).join("\n");
+  const parse = (raw) => JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+  let j = parse(await groq(prompt(), 4e3));
+  const text2 = (o) => [o.title, o.meta, o.h1, o.intro, ...(o.sections ?? []).map((x) => `${x.heading} ${x.body}`)].join(" ");
+  if (checkDraft(text2(j), allowed, []) === "invented") {
+    j = parse(await groq(prompt("The last draft used a number that was not given. Use only the numbers in the facts above."), 4e3));
+    if (checkDraft(text2(j), allowed, []) === "invented") throw new Error(`"${service}": the AI kept adding details that aren't in the map. Add facts for it and try again.`);
+  }
+  const fromUrl = (() => {
+    try {
+      return String(new URL(row.page_url || "https://x.invalid/").pathname).split("/").filter(Boolean).pop() ?? "";
+    } catch {
+      return String(row.page_url ?? "").split("/").filter(Boolean).pop() ?? "";
+    }
+  })();
+  let slug = slugify(fromUrl || service).slice(0, 60) || "service";
+  if (["blog", "robots-txt", "sitemap-xml", "enquiry"].includes(slug)) slug = `${slug}-service`;
+  for (let n = 2; taken.has(slug); n++) slug = `${slugify(fromUrl || service).slice(0, 55)}-${n}`;
+  taken.add(slug);
+  const content = {
+    service,
+    nav: String(j.nav || service).slice(0, 40),
+    title: String(j.title ?? "").slice(0, 90),
+    meta: String(j.meta ?? "").slice(0, 300),
+    h1: String(j.h1 ?? service).slice(0, 140),
+    intro: String(j.intro ?? "").slice(0, 600),
+    sections: (j.sections ?? []).slice(0, 6).map((x) => ({ heading: String(x.heading ?? "").slice(0, 140), body: String(x.body ?? "").replace(/\*\*(.+?)\*\*/g, "$1").slice(0, 3e3) }))
+  };
+  const { error } = await admin.from("site_pages").upsert({ business_id: businessId, row_id: row.id, slug, content, built_at: (/* @__PURE__ */ new Date()).toISOString() }, { onConflict: "row_id" });
+  if (error) throw new Error(error.message);
+  return slug;
+}
+async function linkRows(admin, businessId, domain) {
+  const { data } = await admin.from("site_pages").select("row_id, slug").eq("business_id", businessId);
+  for (const p of data ?? []) {
+    const url2 = `https://${domain}/${p.slug}`;
+    await admin.from("content_map_rows").update({ page_url: url2, cta_url: `${url2}#contact`, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", p.row_id);
+  }
 }
 var slugify = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "site";
 async function uniqueSlug(admin, base, businessId) {
@@ -796,6 +993,7 @@ async function domainStatus(admin, site) {
   const live = !!main && main.status === "active" && main.ssl === "active";
   const status = live ? "active" : site.domain ? "pending" : "none";
   await admin.from("business_sites").update({ domain_status: status, domain_checked_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("business_id", site.business_id);
+  if (live && site.domain_status !== "active") await linkRows(admin, site.business_id, site.domain).catch((e) => console.error("hosting link rows", String(e)));
   return { domain: site.domain, apex: site.apex, status, main, apexHost: describe(a), records: site.domain ? records(site.domain, site.apex) : [] };
 }
 Deno.serve(async (req) => {
@@ -842,6 +1040,38 @@ Deno.serve(async (req) => {
       if (emails.length > 5) return json({ error: "Up to 5 email addresses" }, 400);
       await admin.from("business_sites").update({ enquiry_emails: emails }).eq("business_id", businessId);
       return json({ emails });
+    }
+    if (input.action === "pages") {
+      const [{ data: rows }, { data: pages }] = await Promise.all([
+        admin.from("content_map_rows").select("id, keyword, gbp_service").eq("business_id", businessId).order("position"),
+        admin.from("site_pages").select("row_id, slug, built_at, content").eq("business_id", businessId)
+      ]);
+      return json({
+        rows: (rows ?? []).map((r) => {
+          const pg = (pages ?? []).find((x) => x.row_id === r.id);
+          return { rowId: r.id, keyword: r.keyword, service: r.gbp_service || r.keyword, slug: pg?.slug ?? null, title: pg ? String(pg.content?.title ?? "") : "", builtAt: pg?.built_at ?? null };
+        })
+      });
+    }
+    if (input.action === "pages-build") {
+      const { data: rows } = await admin.from("content_map_rows").select("*").eq("business_id", businessId).order("position");
+      const { data: pages } = await admin.from("site_pages").select("row_id, slug").eq("business_id", businessId);
+      const have = new Map((pages ?? []).map((p) => [p.row_id, p.slug]));
+      const todo = (rows ?? []).filter((r) => input.rowId ? r.id === input.rowId : input.rebuild || !have.has(r.id)).slice(0, 4);
+      if (!todo.length) return json({ built: [], message: (rows ?? []).length ? "Every keyword already has a page" : "Add keywords in the Content Map first" });
+      const taken = new Set((pages ?? []).filter((p) => !todo.some((t) => t.id === p.row_id)).map((p) => p.slug));
+      const built = [];
+      const failed = [];
+      for (const r of todo) {
+        try {
+          built.push(await writePage(admin, businessId, r, site, taken));
+        } catch (e) {
+          failed.push(e instanceof Error ? e.message : String(e));
+        }
+      }
+      if (site.domain && site.domain_status === "active") await linkRows(admin, businessId, site.domain);
+      const remaining = (rows ?? []).filter((r) => !input.rowId && !input.rebuild && !have.has(r.id) && !todo.includes(r)).length;
+      return json({ built, failed, remaining });
     }
     if (input.action === "unpublish") {
       await admin.from("business_sites").update({ published: false }).eq("business_id", businessId);

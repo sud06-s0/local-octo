@@ -6,7 +6,8 @@
 // (set any time — while building, at publishing or later), plus the latest ones received.
 // Agency: "Set up hosting" uploads the Cloudflare Worker (once, and again after Worker changes).
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Copy, ExternalLink, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, Wrench, X } from 'lucide-react'
+import { CheckCircle2, Copy, ExternalLink, FileText, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, Wrench, X } from 'lucide-react'
+import { Link } from 'react-router'
 import { Button, Input } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { db, invokeFn } from '../../lib/supabase'
@@ -29,6 +30,14 @@ interface Enquiry {
   message: string
   emailed_to: string[]
   created_at: string
+}
+interface PageRow {
+  rowId: string
+  keyword: string
+  service: string
+  slug: string | null
+  title: string
+  builtAt: string | null
 }
 interface HostInfo {
   hostname: string
@@ -58,6 +67,8 @@ export function HostingPanel({ businessId }: { businessId: string }) {
   const [emails, setEmails] = useState<string[]>([])
   const [draft, setDraft] = useState('')
   const [enquiries, setEnquiries] = useState<Enquiry[]>([])
+  const [pages, setPages] = useState<PageRow[] | null>(null)
+  const [building, setBuilding] = useState('') // '' | 'all' | rowId
 
   const load = async () => {
     const { data, error } = await db().from('business_sites').select('slug, published, domain, apex, domain_status, enquiry_emails').eq('business_id', businessId).maybeSingle()
@@ -86,8 +97,36 @@ export function HostingPanel({ businessId }: { businessId: string }) {
       setBusy('')
     }
   }
+  const loadPages = () =>
+    invokeFn<{ rows: PageRow[] }>('hosting', { action: 'pages', businessId })
+      .then((r) => setPages(r.rows))
+      .catch(() => setPages([]))
+  const buildPages = async (rowId?: string, rebuild = false) => {
+    setBuilding(rowId ?? 'all')
+    try {
+      let made = 0
+      const errors: string[] = []
+      // A few pages per call (each takes ~20 s); keep going until none are left
+      for (let round = 0; round < 6; round++) {
+        const r = await invokeFn<{ built: string[]; failed?: string[]; remaining?: number; message?: string }>('hosting', { action: 'pages-build', businessId, rowId, rebuild })
+        made += r.built.length
+        errors.push(...(r.failed ?? []))
+        if (r.message && !made) toast(r.message)
+        if (rowId || rebuild || !r.remaining) break
+      }
+      await loadPages()
+      if (made) toast(`${made} service page${made === 1 ? '' : 's'} ready`)
+      if (errors.length) toast(errors[0], 'error')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not write the pages', 'error')
+    } finally {
+      setBuilding('')
+    }
+  }
   useEffect(() => {
     setSt(null)
+    setPages(null)
+    void loadPages()
     void load().then((r) => {
       if (r?.domain) void check(true)
     })
@@ -298,7 +337,56 @@ export function HostingPanel({ businessId }: { businessId: string }) {
         </section>
       )}
 
-      {/* 3. Enquiries */}
+      {/* 3. Service pages (one per Content Map keyword) */}
+      <section className="rounded-xl border border-line p-4">
+        <p className="flex items-center gap-2 text-[17px] font-semibold text-ink">
+          <FileText className="size-5 text-brand-700" /> Service pages
+        </p>
+        <p className="mt-1 text-[15px] text-ink/80">
+          One page per keyword in the <Link to="/business/content-map" className="font-medium text-brand-800 hover:underline">Content Map</Link>, written from its service, areas, facts, answered questions and reviews — with FAQs, photos, reviews and the contact form. Linked from the menu, footer and the home page’s services.
+        </p>
+        {pages === null ? (
+          <Loader2 className="mt-3 size-5 animate-spin text-brand-700" />
+        ) : !pages.length ? (
+          <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">No keywords in the Content Map yet — add them there first.</p>
+        ) : (
+          <>
+            <ul className="mt-3 divide-y divide-line rounded-lg border border-line">
+              {pages.map((pg) => (
+                <li key={pg.rowId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-[15px] font-medium text-ink">{pg.service}</p>
+                    {pg.slug && !row.published ? (
+                      <span className="text-sm text-ink/70">/{pg.slug} · goes live when the website is published</span>
+                    ) : pg.slug ? (
+                      <a href={`${live ? `https://${row.domain}` : preview}/${pg.slug}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm text-brand-800 hover:underline">
+                        /{pg.slug} <ExternalLink className="size-3.5" />
+                      </a>
+                    ) : (
+                      <span className="text-sm text-amber-900">No page yet</span>
+                    )}
+                  </div>
+                  <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : RefreshCw} disabled={!!building} onClick={() => buildPages(pg.rowId)}>
+                    {pg.slug ? 'Rewrite' : 'Write page'}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {pages.some((pg) => !pg.slug) && (
+                <Button icon={building === 'all' ? Loader2 : FileText} disabled={!!building} onClick={() => buildPages()}>
+                  {building === 'all' ? 'Writing pages… (about 20 s each)' : `Write ${pages.filter((pg) => !pg.slug).length} missing page${pages.filter((pg) => !pg.slug).length === 1 ? '' : 's'}`}
+                </Button>
+              )}
+              <p className="text-sm text-ink/70">
+                {live ? 'Each keyword’s website page and post buttons point to its page.' : 'Once the client’s domain is live, each keyword’s website page and post buttons switch to its page.'} Facts, answers and reviews added to the map show on the page within about 5 minutes; rewrite to refresh the text.
+              </p>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* 4. Enquiries */}
       <section className="rounded-xl border border-line p-4">
         <p className="flex items-center gap-2 text-[17px] font-semibold text-ink">
           <Mail className="size-5 text-brand-700" /> Contact form enquiries
