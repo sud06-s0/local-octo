@@ -102,11 +102,52 @@ async function gbp(token, url, init = {}) {
 }
 
 // supabase/functions/_shared/profile.ts
+var TRAINING_AREAS = {
+  general: "All writing",
+  posts: "Posts",
+  review_replies: "Review replies",
+  faqs: "FAQs",
+  images: "Images",
+  service_descriptions: "Service descriptions",
+  suggested_reviews: "Suggested reviews",
+  video_narration: "Video narration",
+  video_description: "Video description",
+  website: "Website",
+  reports: "Reports"
+};
+var PERSONALITY = [
+  { id: "style", label: "Writing style", low: "organic and natural", high: "SEO-optimised and keyword-rich" },
+  { id: "education", label: "Reading level", low: "very simple words a 5th-grader understands", high: "advanced, expert vocabulary" },
+  { id: "elegance", label: "Elegance", low: "casual and friendly", high: "refined and elegant" },
+  { id: "humor", label: "Humor", low: "serious", high: "light-hearted with gentle humour" },
+  { id: "enthusiasm", label: "Energy", low: "calm and understated", high: "energetic and enthusiastic" }
+];
 async function loadProfile(admin, businessId) {
   const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
   const p = data?.profile_settings ?? {};
   const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
-  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3) };
+  const t = p.training ?? {};
+  const training = {
+    notes: (Array.isArray(t.notes) ? t.notes : []).map((n) => ({ area: String(n?.area ?? ""), text: String(n?.text ?? "").trim().slice(0, 2e3) })).filter((n) => n.text),
+    website: String(t.website ?? "").trim().slice(0, 4e3),
+    personality: Object.fromEntries(Object.entries(t.personality ?? {}).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v)))
+  };
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
+}
+function trainingLines(profile, areas = []) {
+  const t = profile.training;
+  const tone = PERSONALITY.map((x) => {
+    const v = t.personality[x.id];
+    if (v == null || v === 5) return "";
+    const strong = v <= 2 || v >= 8;
+    return `${x.label}: ${strong ? "very " : "somewhat "}${v < 5 ? x.low : x.high}`;
+  }).filter(Boolean);
+  const notes = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
+  return [
+    t.website ? `About the business (summary of its website and profile \u2014 use these facts, never invent others): ${t.website.slice(0, 1800)}` : "",
+    tone.length ? `Tone of voice: ${tone.join("; ")}.` : "",
+    ...notes.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
+  ].filter(Boolean).join("\n");
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
   const out = [];
@@ -1035,7 +1076,7 @@ Rules:
 - Do not invent numbers or facts. Skip checks whose pass is null.
 - End by offering to help manage these improvements.`);
 }
-async function writeFaqs(profile, existing, count, keywords = []) {
+async function writeFaqs(profile, existing, count, keywords = [], extra = "") {
   const raw = await groq(
     `Write ${count} new FAQs for the website of this local business. Reply with ONLY a JSON array: [{"question": "...", "answer": "..."}].
 Business: ${profile.name}
@@ -1045,7 +1086,8 @@ Services: ${(profile.services ?? []).map((s) => s.name).slice(0, 40).join(", ") 
 About: ${(profile.description ?? "").slice(0, 800) || "(no description)"}
 Search keywords: ${keywords.join(", ") || "(none)"}
 Already on the site (do not repeat): ${existing.join(" | ") || "(none)"}
-Rules: questions real customers ask before choosing this kind of business in this area (use the area name naturally in some); ${keywords.length ? "every FAQ must contain one of the search keywords word for word, in the question or the answer, using different keywords across the FAQs; " : ""}answers 2\u20133 sentences, helpful, factual, no prices or promises that are not in the details above (say "contact us for details" instead); no markdown.`,
+Rules: questions real customers ask before choosing this kind of business in this area (use the area name naturally in some); ${keywords.length ? "every FAQ must contain one of the search keywords word for word, in the question or the answer, using different keywords across the FAQs; " : ""}answers 2\u20133 sentences, helpful, factual, no prices or promises that are not in the details above (say "contact us for details" instead); no markdown.${extra ? `
+${extra}` : ""}`,
     1600,
     0.7
   );
@@ -1169,8 +1211,9 @@ Deno.serve(async (req) => {
       const { profile } = await loadProfile2(admin, businessId);
       const count = Math.min(10, Math.max(1, Number(input.count) || 5));
       const { data: last } = await admin.from("business_audits").select("keywords").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle();
-      const kws = pickKeywords(await loadProfile(admin, businessId), last?.keywords ?? [], 10);
-      const faqs = await writeFaqs(profile, (input.existing ?? []).map(String).slice(0, 50), count, kws);
+      const biz = await loadProfile(admin, businessId);
+      const kws = pickKeywords(biz, last?.keywords ?? [], 10);
+      const faqs = await writeFaqs(profile, (input.existing ?? []).map(String).slice(0, 50), count, kws, trainingLines(biz, ["faqs"]));
       if (!faqs.length) return json({ error: Deno.env.get("GROQ_API_KEY") ? "Could not write FAQs right now. Try again." : "GROQ_API_KEY is not set in Supabase secrets" }, 502);
       return json({ faqs });
     }

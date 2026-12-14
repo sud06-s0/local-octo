@@ -19,7 +19,7 @@ import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { getFile, putFile, removeFiles } from '../_shared/storage.ts'
-import { loadProfile, pickKeywords } from '../_shared/profile.ts'
+import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -63,6 +63,8 @@ async function context(admin: SupabaseClient, businessId: string) {
     lat: (rb.lat ?? center?.lat ?? null) as number | null,
     lng: (rb.lng ?? center?.lng ?? null) as number | null,
     settings: (b.image_seo ?? {}) as { auto?: boolean; uploadToGoogle?: boolean },
+    // Train Local Octo: website summary, tone, notes for Images
+    extra: trainingLines(profile, ['images']),
   }
 }
 type Ctx = Awaited<ReturnType<typeof context>>
@@ -78,7 +80,7 @@ Reply with JSON only:
 {"caption": "one plain sentence saying exactly what is visible",
  "description": "1 or 2 natural sentences (max 220 characters) describing the photo for Google, mentioning the business name and city once${focus ? ` and including the keyword "${focus}" word for word` : ''}",
  "keywords": "3 to 6 words naming what the photo shows, for the file name, e.g. computer lab students practical"}
-Describe only what is really in the photo. No hashtags, no emojis.`
+Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? `\n${ctx.extra}` : ''}`
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },

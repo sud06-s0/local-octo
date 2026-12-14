@@ -3,10 +3,10 @@
 // Provider: AI_PROVIDER=gemini (default) with GEMINI_API_KEY, AI_PROVIDER=groq with GROQ_API_KEY,
 // or AI_PROVIDER=openai with OPENAI_API_KEY. Every AI call gives up after 25 seconds.
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
-import { loadProfile, pickKeywords, randomStart, rotate } from './profile.ts'
+import { loadProfile, pickKeywords, randomStart, rotate, trainingLines } from './profile.ts'
 
 /** keywords: this reply's 1–2 search phrases from the business's keywords */
-function prompt(business: string, author: string, rating: number, text: string, keywords: string[]): string {
+function prompt(business: string, author: string, rating: number, text: string, keywords: string[], extra = ''): string {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
     `Write a reply to this ${rating}-star review by ${author}.`,
@@ -21,6 +21,7 @@ function prompt(business: string, author: string, rating: number, text: string, 
         : `Work in ${keywords.length > 1 ? '1 or 2 of these search phrases' : 'this search phrase'} word for word, naturally: ${keywords.map((k) => `"${k}"`).join(', ')}.`
       : '',
     'Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only.',
+    extra,
   ]
     .filter(Boolean)
     .join('\n')
@@ -89,7 +90,7 @@ export async function draftReply(admin: SupabaseClient, review: { business_id: s
     admin.from('business_audits').select('keywords').eq('business_id', review.business_id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
   ])
   const keywords = rotate(pickKeywords(profile, audit?.keywords as string[] | null, 10), randomStart(), 2)
-  const p = prompt(businessName, review.author, review.rating, review.text, keywords)
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ['review_replies']))
   const provider = (Deno.env.get('AI_PROVIDER') ?? 'gemini').toLowerCase()
   const text = provider === 'groq' ? await groq(p) : provider === 'openai' ? await openai(p) : await gemini(p)
   if (!text) throw new Error('Empty reply from AI')

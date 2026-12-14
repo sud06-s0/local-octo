@@ -53,11 +53,52 @@ function preflight(req) {
 }
 
 // supabase/functions/_shared/profile.ts
+var TRAINING_AREAS = {
+  general: "All writing",
+  posts: "Posts",
+  review_replies: "Review replies",
+  faqs: "FAQs",
+  images: "Images",
+  service_descriptions: "Service descriptions",
+  suggested_reviews: "Suggested reviews",
+  video_narration: "Video narration",
+  video_description: "Video description",
+  website: "Website",
+  reports: "Reports"
+};
+var PERSONALITY = [
+  { id: "style", label: "Writing style", low: "organic and natural", high: "SEO-optimised and keyword-rich" },
+  { id: "education", label: "Reading level", low: "very simple words a 5th-grader understands", high: "advanced, expert vocabulary" },
+  { id: "elegance", label: "Elegance", low: "casual and friendly", high: "refined and elegant" },
+  { id: "humor", label: "Humor", low: "serious", high: "light-hearted with gentle humour" },
+  { id: "enthusiasm", label: "Energy", low: "calm and understated", high: "energetic and enthusiastic" }
+];
 async function loadProfile(admin, businessId) {
   const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
   const p = data?.profile_settings ?? {};
   const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
-  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3) };
+  const t = p.training ?? {};
+  const training = {
+    notes: (Array.isArray(t.notes) ? t.notes : []).map((n) => ({ area: String(n?.area ?? ""), text: String(n?.text ?? "").trim().slice(0, 2e3) })).filter((n) => n.text),
+    website: String(t.website ?? "").trim().slice(0, 4e3),
+    personality: Object.fromEntries(Object.entries(t.personality ?? {}).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v)))
+  };
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
+}
+function trainingLines(profile, areas = []) {
+  const t = profile.training;
+  const tone = PERSONALITY.map((x) => {
+    const v = t.personality[x.id];
+    if (v == null || v === 5) return "";
+    const strong = v <= 2 || v >= 8;
+    return `${x.label}: ${strong ? "very " : "somewhat "}${v < 5 ? x.low : x.high}`;
+  }).filter(Boolean);
+  const notes = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
+  return [
+    t.website ? `About the business (summary of its website and profile \u2014 use these facts, never invent others): ${t.website.slice(0, 1800)}` : "",
+    tone.length ? `Tone of voice: ${tone.join("; ")}.` : "",
+    ...notes.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
+  ].filter(Boolean).join("\n");
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
   const out = [];
@@ -72,7 +113,7 @@ function rotate(keywords, start, n = 1) {
 var randomStart = () => Math.floor(Math.random() * 1e3);
 
 // supabase/functions/_shared/replyAi.ts
-function prompt(business, author, rating, text, keywords) {
+function prompt(business, author, rating, text, keywords, extra = "") {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
     `Write a reply to this ${rating}-star review by ${author}.`,
@@ -80,7 +121,8 @@ function prompt(business, author, rating, text, keywords) {
     "Rules: 2-3 sentences, warm and professional, use the reviewer's first name once, mention the business name once.",
     rating <= 3 ? "Apologise sincerely, do not argue or admit legal fault, and invite them to contact the business directly to make it right." : "Thank them specifically for what they mentioned.",
     keywords.length ? rating <= 3 ? `Work in this search phrase once, word for word, naturally and without sounding like an advert: "${keywords[0]}".` : `Work in ${keywords.length > 1 ? "1 or 2 of these search phrases" : "this search phrase"} word for word, naturally: ${keywords.map((k) => `"${k}"`).join(", ")}.` : "",
-    "Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only."
+    "Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only.",
+    extra
   ].filter(Boolean).join("\n");
 }
 async function gemini(p) {
@@ -139,7 +181,7 @@ async function draftReply(admin, review) {
     admin.from("business_audits").select("keywords").eq("business_id", review.business_id).order("created_at", { ascending: false }).limit(1).maybeSingle()
   ]);
   const keywords = rotate(pickKeywords(profile, audit?.keywords, 10), randomStart(), 2);
-  const p = prompt(businessName, review.author, review.rating, review.text, keywords);
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]));
   const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
   const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
   if (!text) throw new Error("Empty reply from AI");

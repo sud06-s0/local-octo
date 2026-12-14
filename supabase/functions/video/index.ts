@@ -93,7 +93,7 @@ async function context(admin: SupabaseClient, businessId: string) {
     address: String(rb.address || b.address || ''),
     category: String(rb.category || ''),
     keywords: pickKeywords(profile, audit?.keywords as string[] | null, 10),
-    extra: profileLines(profile),
+    extra: profileLines(profile, 'video_narration', 'video_description'),
     reviews: (reviews ?? []).map((r: Any) => String(r.text).replace(/\s+/g, ' ').slice(0, 220)),
     settings: (b.video_settings ?? {}) as Record<string, Any>,
   }

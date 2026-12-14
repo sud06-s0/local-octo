@@ -93,7 +93,7 @@ async function context(admin: SupabaseClient, businessId: string) {
     address: String(rb.address || b.address || ''),
     category: String(rb.category || ''),
     keywords: pickKeywords(profile, audit?.keywords as string[] | null, 10),
-    extra: profileLines(profile),
+    extra: profileLines(profile, 'posts'),
     reviews: (reviews ?? []).filter((r: Any) => String(r.text).length > 40),
     settings: (b.post_settings ?? {}) as Record<string, Any>,
   }

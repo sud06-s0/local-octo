@@ -108,11 +108,52 @@ async function gbp(token, url, init = {}) {
 }
 
 // supabase/functions/_shared/profile.ts
+var TRAINING_AREAS = {
+  general: "All writing",
+  posts: "Posts",
+  review_replies: "Review replies",
+  faqs: "FAQs",
+  images: "Images",
+  service_descriptions: "Service descriptions",
+  suggested_reviews: "Suggested reviews",
+  video_narration: "Video narration",
+  video_description: "Video description",
+  website: "Website",
+  reports: "Reports"
+};
+var PERSONALITY = [
+  { id: "style", label: "Writing style", low: "organic and natural", high: "SEO-optimised and keyword-rich" },
+  { id: "education", label: "Reading level", low: "very simple words a 5th-grader understands", high: "advanced, expert vocabulary" },
+  { id: "elegance", label: "Elegance", low: "casual and friendly", high: "refined and elegant" },
+  { id: "humor", label: "Humor", low: "serious", high: "light-hearted with gentle humour" },
+  { id: "enthusiasm", label: "Energy", low: "calm and understated", high: "energetic and enthusiastic" }
+];
 async function loadProfile(admin, businessId) {
   const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
   const p = data?.profile_settings ?? {};
   const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
-  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3) };
+  const t = p.training ?? {};
+  const training = {
+    notes: (Array.isArray(t.notes) ? t.notes : []).map((n) => ({ area: String(n?.area ?? ""), text: String(n?.text ?? "").trim().slice(0, 2e3) })).filter((n) => n.text),
+    website: String(t.website ?? "").trim().slice(0, 4e3),
+    personality: Object.fromEntries(Object.entries(t.personality ?? {}).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v)))
+  };
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
+}
+function trainingLines(profile, areas = []) {
+  const t = profile.training;
+  const tone = PERSONALITY.map((x) => {
+    const v = t.personality[x.id];
+    if (v == null || v === 5) return "";
+    const strong = v <= 2 || v >= 8;
+    return `${x.label}: ${strong ? "very " : "somewhat "}${v < 5 ? x.low : x.high}`;
+  }).filter(Boolean);
+  const notes = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
+  return [
+    t.website ? `About the business (summary of its website and profile \u2014 use these facts, never invent others): ${t.website.slice(0, 1800)}` : "",
+    tone.length ? `Tone of voice: ${tone.join("; ")}.` : "",
+    ...notes.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
+  ].filter(Boolean).join("\n");
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
   const out = [];
@@ -125,10 +166,11 @@ function rotate(keywords, start, n = 1) {
   return Array.from({ length: Math.min(n, keywords.length) }, (_, i) => keywords[(at + i) % keywords.length]);
 }
 var randomStart = () => Math.floor(Math.random() * 1e3);
-function profileLines(profile) {
+function profileLines(profile, ...areas) {
   return [
     profile.cities.length ? `Important cities to mention where natural: ${profile.cities.join(", ")}` : "",
-    profile.notes ? `Notes from the business (follow these; they override anything above): ${profile.notes}` : ""
+    profile.notes ? `Notes from the business (follow these; they override anything above): ${profile.notes}` : "",
+    trainingLines(profile, areas)
   ].filter(Boolean).join("\n");
 }
 
@@ -201,7 +243,7 @@ async function context(admin, businessId) {
     address: String(rb.address || b.address || ""),
     category: String(rb.category || ""),
     keywords: pickKeywords(profile, audit?.keywords, 10),
-    extra: profileLines(profile),
+    extra: profileLines(profile, "posts"),
     reviews: (reviews ?? []).filter((r) => String(r.text).length > 40),
     settings: b.post_settings ?? {}
   };

@@ -11,7 +11,7 @@
 import { adminClient } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { putFile } from '../_shared/storage.ts'
-import { loadProfile, pickKeywords, randomStart, rotate } from '../_shared/profile.ts'
+import { loadProfile, pickKeywords, randomStart, rotate, trainingLines } from '../_shared/profile.ts'
 
 const LABEL: Record<number, string> = { 5: 'Happy', 4: 'Good', 2: 'Bad', 1: 'Worse' }
 const MAX_PHOTO = 5 * 1024 * 1024
@@ -64,6 +64,7 @@ async function businessContext(admin: ReturnType<typeof adminClient>, businessId
     keywords.length ? `Searches it wants to rank for: ${keywords.join(', ')}` : '',
     profile.notes ? `About the business (from the owner): ${profile.notes.slice(0, 800)}` : '',
     samples.length ? `What real customers said:\n${samples.map((x) => `- ${x}`).join('\n')}` : '',
+    trainingLines(profile, ['suggested_reviews']),
   ].filter(Boolean)
   return { name: String(biz?.name ?? ''), address: String(biz?.address ?? ''), lines, keywords, cities: profile.cities, known: lines.length > 0 }
 }

@@ -5,6 +5,7 @@
 //  - save_description { text }       → updates the description on Google
 //  - services { refresh? } / save_services { remove, add } → Google services (current + suggested to add)
 //  - service_descriptions { refresh? } / save_service_descriptions { items } → descriptions per service (suggested when empty)
+//  - training_review { area, text } / training_website → Train Local Octo (tidy a note; summarise the website)
 //  - tasks                           → dashboard task list (12 rules, done / pending with what to do)
 //  - attributes                      → yes/no attributes and social/link attributes Google offers for this business, with values
 //  - save_attributes { values }      → updates them on Google
@@ -19,7 +20,7 @@
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
-import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
+import { loadProfile, pickKeywords, profileLines, TRAINING_AREAS } from '../_shared/profile.ts'
 import { draftReply } from '../_shared/replyAi.ts'
 import { keywordCandidates, keywordCity, keywordIdeas, keywordMore, keywordSubmit } from '../_shared/keywordResearch.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
@@ -670,7 +671,7 @@ async function serviceDescriptions(admin: SupabaseClient, businessId: string, re
           `Business: "${l.title}"${city ? ` in ${city}` : ''}. Google categories: ${cats.map((c) => c.displayName).join(', ')}.`,
           l.profile?.description ? `About: ${String(l.profile.description).slice(0, 600)}` : '',
           keywords.length ? `Keywords it wants to rank for: ${keywords.join(', ')}` : '',
-          profileLines(profile),
+          profileLines(profile, 'service_descriptions'),
           `Write a Google Business Profile service description for each service below: 1–2 sentences, at most ${SVC_DESC_MAX - 50} characters, plain text, what the customer gets. Use one of the keywords where it fits naturally. No prices, phone numbers, links or made-up facts.`,
           'Reply with a JSON object {"service name": "description"} only.',
           JSON.stringify(need.map((x) => x.label)),
@@ -712,6 +713,88 @@ async function saveServiceDescriptions(admin: SupabaseClient, businessId: string
   return { ok: true, changed }
 }
 
+/* ---------------- Train Local Octo ---------------- */
+
+/** "Next" on a new note: the owner's words turned into a clear instruction for the AI writer of that area. */
+async function trainingReview(admin: SupabaseClient, businessId: string, area: string, text: string) {
+  const what = TRAINING_AREAS[area as keyof typeof TRAINING_AREAS] ?? 'all writing'
+  const note = String(text ?? '').trim().slice(0, 2000)
+  if (!note) throw new Error('Write the instruction first')
+  const { data: b } = await admin.from('businesses').select('name').eq('id', businessId).single()
+  const out = await groq(
+    [
+      `A business owner ("${b?.name ?? 'a local business'}") wrote this instruction for the AI that writes their ${what}:`,
+      `<<<${note}>>>`,
+      'Rewrite it as a clear, specific instruction the AI can follow: keep every fact and wish the owner gave, fix spelling and grammar, remove anything vague or contradictory, and keep it short (at most 5 sentences or bullet points).',
+      'Do not add facts, offers or promises the owner did not give. Write it as instructions ("Always…", "Never…", "Mention…"). Reply with the instruction only.',
+    ].join('\n'),
+    600,
+    0.3,
+  )
+  return { suggested: out.replace(/^["'<]+|["'>]+$/g, '').trim().slice(0, 2000) }
+}
+
+/** "Website Data": a factual summary of the business from its website (home page + a few inner pages) and Google profile. */
+async function trainingWebsite(admin: SupabaseClient, businessId: string) {
+  const { data: b } = await admin.from('businesses').select('name, address, website').eq('id', businessId).single()
+  let url = String(b?.website ?? '')
+  let about = ''
+  const loc = await location(admin, businessId)
+  if (loc) {
+    const l = await gbp(loc.token, `${INFO}/${loc.name}?readMask=title,websiteUri,profile`).catch(() => null)
+    if (l?.websiteUri) url = String(l.websiteUri)
+    if (l?.profile?.description) about = String(l.profile.description)
+  }
+  const strip = (html: string) =>
+    html
+      .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&[a-z#0-9]+;/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  const pages: string[] = []
+  if (url) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (LocalOctoBot)' }, redirect: 'follow', signal: AbortSignal.timeout(10_000) })
+      const html = (await res.text()).slice(0, 600_000)
+      pages.push(strip(html).slice(0, 6000))
+      // About / services / programs pages on the same site
+      const base = new URL(res.url || url)
+      const links = [...html.matchAll(/<a\s[^>]*href=["']([^"'#]+)["']/gi)]
+        .map((m) => {
+          try {
+            return new URL(m[1], base)
+          } catch {
+            return null
+          }
+        })
+        .filter((u): u is URL => !!u && u.host === base.host && /about|service|program|course|academic|facilit|treatment|menu|product|who-we-are|our-/i.test(u.pathname))
+      for (const href of [...new Set(links.map((u) => u.href))].slice(0, 3)) {
+        const r = await fetch(href, { headers: { 'User-Agent': 'Mozilla/5.0 (LocalOctoBot)' }, signal: AbortSignal.timeout(8000) }).catch(() => null)
+        if (r?.ok) pages.push(strip((await r.text()).slice(0, 400_000)).slice(0, 4000))
+      }
+    } catch (e) {
+      console.error('training website', url, String(e))
+    }
+  }
+  if (!pages.length && !about) throw new Error(url ? `Could not read ${url}` : 'No website on the Google profile — add one there, or write the summary yourself')
+  const summary = await groq(
+    [
+      `Summarise what this local business is, for an AI that will write its Google posts, review replies, FAQs and website. Business: "${b?.name}", ${b?.address ?? ''}.`,
+      about ? `Google profile description: ${about.slice(0, 1200)}` : '',
+      ...pages.map((t, i) => `Website page ${i + 1}: ${t}`),
+      'Write 2 to 4 factual paragraphs (at most 2,500 characters): what it is and since when, where, who it serves, what it offers (programs / services / products), what makes it different, its approach or philosophy, and any facilities. Use only facts from the text above — no guesses, no prices unless stated, no marketing fluff. Plain text, no headings.',
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+    1500,
+    0.2,
+  )
+  return { summary: summary.trim().slice(0, 4000), url }
+}
+
 /* ---------------- handler ---------------- */
 
 Deno.serve(async (req) => {
@@ -733,6 +816,8 @@ Deno.serve(async (req) => {
     remove?: string[]
     add?: { label: string; serviceTypeId?: string | null }[]
     items?: { label: string; description: string }[]
+    area?: string
+    text?: string
   }
   const businessId = input.businessId
   if (!businessId) return json({ error: 'businessId is required' }, 400)
@@ -769,6 +854,10 @@ Deno.serve(async (req) => {
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : undefined))
       case 'keyword_city':
         return json(await keywordCity(admin, businessId, String(input.city ?? '')))
+      case 'training_review':
+        return json(await trainingReview(admin, businessId, String(input.area ?? ''), String(input.text ?? '')))
+      case 'training_website':
+        return json(await trainingWebsite(admin, businessId))
       case 'tasks':
         return json(await tasks(admin, businessId))
       case 'services':

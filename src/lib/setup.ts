@@ -57,6 +57,9 @@ export async function loadSetup(businessId: string, settings: Settings, google: 
   const keywords: string[] = Array.isArray(p.keywords) ? p.keywords : []
   const cities: string[] = Array.isArray(p.cities) ? p.cities : []
   const notes = String(p.notes ?? '').trim()
+  // Train Local Octo notes / website data count too
+  const tr = (p.training ?? {}) as { notes?: { area: string; text: string }[]; website?: string }
+  const trainedCount = (tr.notes?.length ?? 0) + (notes ? 1 : 0) + (tr.website ? 1 : 0)
 
   const sections: Omit<SetupSection, 'match'>[] = [
     {
@@ -166,7 +169,14 @@ export async function loadSetup(businessId: string, settings: Settings, google: 
       key: 'train',
       title: 'Train Local Octo Settings',
       to: '/business?fix=notes',
-      items: [{ label: 'Training notes (used for posts, review replies, suggested reviews and videos)', value: notes ? `${notes.slice(0, 160)}${notes.length > 160 ? '…' : ''}` : 'None', ok: notes.length >= 40, recommended: 'A few lines about the business' }],
+      items: [
+        {
+          label: 'Training (notes, website data — used by every AI writer)',
+          value: trainedCount ? `${tr.notes?.length ?? 0} note${tr.notes?.length === 1 ? '' : 's'}${notes ? ' + general note' : ''}${tr.website ? ' + website data' : ''}` : 'None',
+          ok: trainedCount > 0,
+          recommended: 'Website data and a few notes',
+        },
+      ],
     },
   ]
 

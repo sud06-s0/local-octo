@@ -98,11 +98,52 @@ async function gbp(token, url, init = {}) {
 }
 
 // supabase/functions/_shared/profile.ts
+var TRAINING_AREAS = {
+  general: "All writing",
+  posts: "Posts",
+  review_replies: "Review replies",
+  faqs: "FAQs",
+  images: "Images",
+  service_descriptions: "Service descriptions",
+  suggested_reviews: "Suggested reviews",
+  video_narration: "Video narration",
+  video_description: "Video description",
+  website: "Website",
+  reports: "Reports"
+};
+var PERSONALITY = [
+  { id: "style", label: "Writing style", low: "organic and natural", high: "SEO-optimised and keyword-rich" },
+  { id: "education", label: "Reading level", low: "very simple words a 5th-grader understands", high: "advanced, expert vocabulary" },
+  { id: "elegance", label: "Elegance", low: "casual and friendly", high: "refined and elegant" },
+  { id: "humor", label: "Humor", low: "serious", high: "light-hearted with gentle humour" },
+  { id: "enthusiasm", label: "Energy", low: "calm and understated", high: "energetic and enthusiastic" }
+];
 async function loadProfile(admin, businessId) {
   const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
   const p = data?.profile_settings ?? {};
   const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
-  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3) };
+  const t = p.training ?? {};
+  const training = {
+    notes: (Array.isArray(t.notes) ? t.notes : []).map((n) => ({ area: String(n?.area ?? ""), text: String(n?.text ?? "").trim().slice(0, 2e3) })).filter((n) => n.text),
+    website: String(t.website ?? "").trim().slice(0, 4e3),
+    personality: Object.fromEntries(Object.entries(t.personality ?? {}).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v)))
+  };
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
+}
+function trainingLines(profile, areas = []) {
+  const t = profile.training;
+  const tone = PERSONALITY.map((x) => {
+    const v = t.personality[x.id];
+    if (v == null || v === 5) return "";
+    const strong = v <= 2 || v >= 8;
+    return `${x.label}: ${strong ? "very " : "somewhat "}${v < 5 ? x.low : x.high}`;
+  }).filter(Boolean);
+  const notes = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
+  return [
+    t.website ? `About the business (summary of its website and profile \u2014 use these facts, never invent others): ${t.website.slice(0, 1800)}` : "",
+    tone.length ? `Tone of voice: ${tone.join("; ")}.` : "",
+    ...notes.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
+  ].filter(Boolean).join("\n");
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
   const out = [];
@@ -115,15 +156,16 @@ function rotate(keywords, start, n = 1) {
   return Array.from({ length: Math.min(n, keywords.length) }, (_, i) => keywords[(at + i) % keywords.length]);
 }
 var randomStart = () => Math.floor(Math.random() * 1e3);
-function profileLines(profile) {
+function profileLines(profile, ...areas) {
   return [
     profile.cities.length ? `Important cities to mention where natural: ${profile.cities.join(", ")}` : "",
-    profile.notes ? `Notes from the business (follow these; they override anything above): ${profile.notes}` : ""
+    profile.notes ? `Notes from the business (follow these; they override anything above): ${profile.notes}` : "",
+    trainingLines(profile, areas)
   ].filter(Boolean).join("\n");
 }
 
 // supabase/functions/_shared/replyAi.ts
-function prompt(business, author, rating, text, keywords) {
+function prompt(business, author, rating, text, keywords, extra = "") {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
     `Write a reply to this ${rating}-star review by ${author}.`,
@@ -131,7 +173,8 @@ function prompt(business, author, rating, text, keywords) {
     "Rules: 2-3 sentences, warm and professional, use the reviewer's first name once, mention the business name once.",
     rating <= 3 ? "Apologise sincerely, do not argue or admit legal fault, and invite them to contact the business directly to make it right." : "Thank them specifically for what they mentioned.",
     keywords.length ? rating <= 3 ? `Work in this search phrase once, word for word, naturally and without sounding like an advert: "${keywords[0]}".` : `Work in ${keywords.length > 1 ? "1 or 2 of these search phrases" : "this search phrase"} word for word, naturally: ${keywords.map((k) => `"${k}"`).join(", ")}.` : "",
-    "Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only."
+    "Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only.",
+    extra
   ].filter(Boolean).join("\n");
 }
 async function gemini(p) {
@@ -190,7 +233,7 @@ async function draftReply(admin, review) {
     admin.from("business_audits").select("keywords").eq("business_id", review.business_id).order("created_at", { ascending: false }).limit(1).maybeSingle()
   ]);
   const keywords = rotate(pickKeywords(profile, audit?.keywords, 10), randomStart(), 2);
-  const p = prompt(businessName, review.author, review.rating, review.text, keywords);
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]));
   const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
   const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
   if (!text) throw new Error("Empty reply from AI");
@@ -1307,7 +1350,7 @@ async function serviceDescriptions(admin, businessId, refresh = false) {
           `Business: "${l.title}"${city ? ` in ${city}` : ""}. Google categories: ${cats.map((c) => c.displayName).join(", ")}.`,
           l.profile?.description ? `About: ${String(l.profile.description).slice(0, 600)}` : "",
           keywords.length ? `Keywords it wants to rank for: ${keywords.join(", ")}` : "",
-          profileLines(profile),
+          profileLines(profile, "service_descriptions"),
           `Write a Google Business Profile service description for each service below: 1\u20132 sentences, at most ${SVC_DESC_MAX - 50} characters, plain text, what the customer gets. Use one of the keywords where it fits naturally. No prices, phone numbers, links or made-up facts.`,
           'Reply with a JSON object {"service name": "description"} only.',
           JSON.stringify(need.map((x) => x.label))
@@ -1341,6 +1384,69 @@ async function saveServiceDescriptions(admin, businessId, edits) {
   if (!changed) throw new Error("Those services are no longer on Google");
   await gbp(loc.token, `${INFO2}/${loc.name}?updateMask=serviceItems`, { method: "PATCH", body: JSON.stringify({ serviceItems: items }) });
   return { ok: true, changed };
+}
+async function trainingReview(admin, businessId, area, text) {
+  const what = TRAINING_AREAS[area] ?? "all writing";
+  const note = String(text ?? "").trim().slice(0, 2e3);
+  if (!note) throw new Error("Write the instruction first");
+  const { data: b } = await admin.from("businesses").select("name").eq("id", businessId).single();
+  const out = await groq3(
+    [
+      `A business owner ("${b?.name ?? "a local business"}") wrote this instruction for the AI that writes their ${what}:`,
+      `<<<${note}>>>`,
+      "Rewrite it as a clear, specific instruction the AI can follow: keep every fact and wish the owner gave, fix spelling and grammar, remove anything vague or contradictory, and keep it short (at most 5 sentences or bullet points).",
+      'Do not add facts, offers or promises the owner did not give. Write it as instructions ("Always\u2026", "Never\u2026", "Mention\u2026"). Reply with the instruction only.'
+    ].join("\n"),
+    600,
+    0.3
+  );
+  return { suggested: out.replace(/^["'<]+|["'>]+$/g, "").trim().slice(0, 2e3) };
+}
+async function trainingWebsite(admin, businessId) {
+  const { data: b } = await admin.from("businesses").select("name, address, website").eq("id", businessId).single();
+  let url = String(b?.website ?? "");
+  let about = "";
+  const loc = await location(admin, businessId);
+  if (loc) {
+    const l = await gbp(loc.token, `${INFO2}/${loc.name}?readMask=title,websiteUri,profile`).catch(() => null);
+    if (l?.websiteUri) url = String(l.websiteUri);
+    if (l?.profile?.description) about = String(l.profile.description);
+  }
+  const strip = (html) => html.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&[a-z#0-9]+;/gi, " ").replace(/\s+/g, " ").trim();
+  const pages = [];
+  if (url) {
+    try {
+      const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (LocalOctoBot)" }, redirect: "follow", signal: AbortSignal.timeout(1e4) });
+      const html = (await res.text()).slice(0, 6e5);
+      pages.push(strip(html).slice(0, 6e3));
+      const base = new URL(res.url || url);
+      const links = [...html.matchAll(/<a\s[^>]*href=["']([^"'#]+)["']/gi)].map((m) => {
+        try {
+          return new URL(m[1], base);
+        } catch {
+          return null;
+        }
+      }).filter((u) => !!u && u.host === base.host && /about|service|program|course|academic|facilit|treatment|menu|product|who-we-are|our-/i.test(u.pathname));
+      for (const href of [...new Set(links.map((u) => u.href))].slice(0, 3)) {
+        const r = await fetch(href, { headers: { "User-Agent": "Mozilla/5.0 (LocalOctoBot)" }, signal: AbortSignal.timeout(8e3) }).catch(() => null);
+        if (r?.ok) pages.push(strip((await r.text()).slice(0, 4e5)).slice(0, 4e3));
+      }
+    } catch (e) {
+      console.error("training website", url, String(e));
+    }
+  }
+  if (!pages.length && !about) throw new Error(url ? `Could not read ${url}` : "No website on the Google profile \u2014 add one there, or write the summary yourself");
+  const summary2 = await groq3(
+    [
+      `Summarise what this local business is, for an AI that will write its Google posts, review replies, FAQs and website. Business: "${b?.name}", ${b?.address ?? ""}.`,
+      about ? `Google profile description: ${about.slice(0, 1200)}` : "",
+      ...pages.map((t, i) => `Website page ${i + 1}: ${t}`),
+      "Write 2 to 4 factual paragraphs (at most 2,500 characters): what it is and since when, where, who it serves, what it offers (programs / services / products), what makes it different, its approach or philosophy, and any facilities. Use only facts from the text above \u2014 no guesses, no prices unless stated, no marketing fluff. Plain text, no headings."
+    ].filter(Boolean).join("\n\n"),
+    1500,
+    0.2
+  );
+  return { summary: summary2.trim().slice(0, 4e3), url };
 }
 Deno.serve(async (req) => {
   const pre = preflight(req);
@@ -1384,6 +1490,10 @@ Deno.serve(async (req) => {
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : void 0));
       case "keyword_city":
         return json(await keywordCity(admin, businessId, String(input.city ?? "")));
+      case "training_review":
+        return json(await trainingReview(admin, businessId, String(input.area ?? ""), String(input.text ?? "")));
+      case "training_website":
+        return json(await trainingWebsite(admin, businessId));
       case "tasks":
         return json(await tasks(admin, businessId));
       case "services":

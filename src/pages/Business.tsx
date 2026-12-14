@@ -17,12 +17,15 @@ import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
 import { loadSetup } from '../lib/setup'
+import { TrainModal } from '../components/TrainModal'
+import { areaLabel, type Training } from '../lib/training'
 
 export interface ProfileSettings {
   keywords: string[]
   cities: string[]
   notes: string
   area: { lat: number; lng: number; areaKm: number; unit: AreaUnit } | null
+  training?: Training
 }
 const EMPTY: ProfileSettings = { keywords: [], cities: [], notes: '', area: null }
 const MAX_KEYWORDS = 20
@@ -85,7 +88,6 @@ export default function Business() {
   const [ideas, setIdeas] = useState<string[] | null>(null)
   const [cityDraft, setCityDraft] = useState('')
   const [notesOpen, setNotesOpen] = useState(false)
-  const [notesDraft, setNotesDraft] = useState('')
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [details, setDetails] = useState<BusinessDetails>({ name: '', address: '', reviewLink: '', mapsUrl: '' })
   // Tracking area being edited (saved with the button)
@@ -134,6 +136,10 @@ export default function Business() {
       off = true
     }
   }, [mode, activeBusinessId])
+
+  // Train Local Octo: notes (incl. the older single note), website data, personality
+  const trained =
+    (p.training?.notes?.length ?? 0) + (p.notes.trim() ? 1 : 0) + (p.training?.website ? 1 : 0) + (Object.values(p.training?.personality ?? {}).some((v) => v !== 5) ? 1 : 0)
 
   const save = async (next: ProfileSettings, okMsg?: string) => {
     const prev = p
@@ -197,7 +203,7 @@ export default function Business() {
       { label: 'At least 5 target keywords', done: p.keywords.length >= 5, action: 'keywords' as const },
       { label: 'Important city added', done: p.cities.length > 0, action: 'cities' as const },
       { label: 'Tracking area saved', done: !!p.area, action: 'area' as const },
-      { label: 'Local Octo trained with notes', done: p.notes.trim().length >= 40, action: 'notes' as const },
+      { label: 'Local Octo trained with notes', done: trained > 0, action: 'notes' as const },
       { label: 'Logo uploaded for posts and videos', done: logo, to: '/automation/posting' },
       { label: 'At least 10 photos uploaded', done: photoCount >= 10, to: '/automation/images' },
       { label: 'Ranking audit run', done: !!audit, to: '/audit' },
@@ -233,7 +239,6 @@ export default function Business() {
     if (c.action === 'details') return openDetails()
     if (c.action === 'keywords') return setKwOpen(true)
     if (c.action === 'notes') {
-      setNotesDraft(p.notes)
       return setNotesOpen(true)
     }
     document.getElementById(c.action === 'cities' ? 'biz-cities' : 'biz-area')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -355,21 +360,25 @@ export default function Business() {
             <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
               <div className="max-w-2xl">
                 <p className="text-lg font-semibold text-ink">Train Local Octo</p>
-                <p className="mt-1 text-muted">
-                  Local Octo learns about your business from your Google profile and reviews. Add notes or instructions here (what to highlight, offers, things to avoid) and
-                  they're used in posts, videos and the website.
+                <p className="mt-1 text-ink/75">
+                  Local Octo learns about your business from your Google profile and reviews. Train it with notes for each kind of writing (posts, review replies, FAQs…),
+                  your website data and a personality — used every time it writes for this business.
                 </p>
-                {p.notes && <p className="mt-3 line-clamp-2 rounded-lg bg-canvas px-3 py-2 text-sm text-ink ring-1 ring-line">{p.notes}</p>}
+                {trained > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {[...new Set((p.training?.notes ?? []).map((n) => n.area))].map((a) => (
+                      <span key={a} className="rounded bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800">
+                        {areaLabel(a)}
+                      </span>
+                    ))}
+                    {p.notes && <span className="rounded bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800">All writing</span>}
+                    {p.training?.website && <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">Website data</span>}
+                    {Object.values(p.training?.personality ?? {}).some((v) => v !== 5) && <span className="rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">Personality</span>}
+                  </div>
+                )}
               </div>
-              <Button
-                size="lg"
-                icon={p.notes ? PencilLine : Sparkles}
-                onClick={() => {
-                  setNotesDraft(p.notes)
-                  setNotesOpen(true)
-                }}
-              >
-                {p.notes ? 'Edit notes' : 'Train Local Octo'}
+              <Button size="lg" icon={trained ? PencilLine : Sparkles} onClick={() => setNotesOpen(true)}>
+                {trained ? 'Edit training' : 'Train Local Octo'}
               </Button>
             </Card>
 
@@ -510,37 +519,14 @@ export default function Business() {
 
       {/* Review setup */}
 
-      {/* Notes */}
-      <Modal
+      {/* Train Local Octo */}
+      <TrainModal
         open={notesOpen}
         onClose={() => setNotesOpen(false)}
-        title="Train Local Octo"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setNotesOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={async () => {
-                if (await save({ ...p, notes: notesDraft.trim().slice(0, 3000) }, 'Notes saved')) setNotesOpen(false)
-              }}
-            >
-              Save
-            </Button>
-          </>
-        }
-      >
-        <p className="mb-3 text-sm text-muted">Write anything the AI should know: what makes you different, programs or services to highlight, current offers, words to use or avoid.</p>
-        <textarea
-          value={notesDraft}
-          onChange={(e) => setNotesDraft(e.target.value)}
-          rows={9}
-          maxLength={3000}
-          placeholder="e.g. We follow the Waldorf method. Admissions for 2027 are open. Always mention our daycare till 7 PM. Don't mention fees."
-          className="w-full rounded-lg border border-line p-3 text-sm"
-        />
-        <p className="mt-1 text-right text-xs text-muted">{notesDraft.length}/3000</p>
-      </Modal>
+        training={p.training}
+        legacyNotes={p.notes}
+        onSave={(training, notes) => save({ ...p, training, notes }, 'Training saved')}
+      />
 
       {/* Business details */}
       <Modal

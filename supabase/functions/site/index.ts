@@ -175,7 +175,7 @@ async function gather(admin: SupabaseClient, businessId: string) {
     info,
     imgs,
     keywords: pickKeywords(profile, audit?.keywords as string[] | null),
-    extra: profileLines(profile),
+    extra: profileLines(profile, 'website', 'faqs'),
     reviews: (reviews ?? []).map((r: Any) => ({ author: r.author ?? 'Customer', photo: r.author_photo_url ?? '', rating: r.rating ?? 5, date: fmtDate(r.review_created_at), text: String(r.text).slice(0, 700) })),
     rating: b.google_rating ? Number(b.google_rating) : null,
     count: b.google_review_count ?? null,
