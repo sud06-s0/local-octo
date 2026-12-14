@@ -2,9 +2,11 @@
 // Publish & domain for a site made by the site builder (Website & AI SEO → AI website). Talks to the hosting function:
 // Publish → preview address <slug>.localoctosites.com (hidden from Google, for the client to approve);
 // Connect domain → the client adds the DNS records shown; Check now → once Cloudflare says active, the site opens only
-// on the client's domain and the preview redirects there. Agency: "Set up hosting" uploads the Cloudflare Worker (once).
+// on the client's domain and the preview redirects there. Enquiries: where the contact form's messages are emailed
+// (set any time — while building, at publishing or later), plus the latest ones received.
+// Agency: "Set up hosting" uploads the Cloudflare Worker (once, and again after Worker changes).
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Copy, ExternalLink, Globe, Loader2, RefreshCw, Rocket, Trash2, Wrench } from 'lucide-react'
+import { CheckCircle2, Copy, ExternalLink, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, Wrench, X } from 'lucide-react'
 import { Button, Input } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { db, invokeFn } from '../../lib/supabase'
@@ -17,6 +19,16 @@ interface Row {
   domain: string | null
   apex: string | null
   domain_status: 'none' | 'pending' | 'active'
+  enquiry_emails: string[]
+}
+interface Enquiry {
+  id: string
+  name: string
+  phone: string
+  email: string
+  message: string
+  emailed_to: string[]
+  created_at: string
 }
 interface HostInfo {
   hostname: string
@@ -43,11 +55,22 @@ export function HostingPanel({ businessId }: { businessId: string }) {
   const [st, setSt] = useState<Status | null>(null)
   const [busy, setBusy] = useState('')
   const [input, setInput] = useState('')
+  const [emails, setEmails] = useState<string[]>([])
+  const [draft, setDraft] = useState('')
+  const [enquiries, setEnquiries] = useState<Enquiry[]>([])
 
   const load = async () => {
-    const { data, error } = await db().from('business_sites').select('slug, published, domain, apex, domain_status').eq('business_id', businessId).maybeSingle()
-    if (error) return toast(error.message.includes('slug') ? 'Run the SQL for hosting first (20261214000004)' : error.message, 'error')
+    const { data, error } = await db().from('business_sites').select('slug, published, domain, apex, domain_status, enquiry_emails').eq('business_id', businessId).maybeSingle()
+    if (error) return toast(/slug|enquiry/.test(error.message) ? 'Run the SQL for hosting first (20261214000004 and 20261214000005)' : error.message, 'error')
     setRow(data as Row)
+    setEmails(((data as Row | null)?.enquiry_emails ?? []) as string[])
+    void db()
+      .from('site_enquiries')
+      .select('id, name, phone, email, message, emailed_to, created_at')
+      .eq('business_id', businessId)
+      .order('created_at', { ascending: false })
+      .limit(5)
+      .then(({ data: e }) => setEnquiries((e ?? []) as Enquiry[]))
     return data as Row | null
   }
   const check = async (quiet = false) => {
@@ -98,6 +121,30 @@ export function HostingPanel({ businessId }: { businessId: string }) {
       setBusy('')
     }
   }
+  const addEmail = () => {
+    const e = draft.trim().replace(/,$/, '').toLowerCase()
+    if (!e) return
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return toast('Enter a valid email', 'error')
+    if (!emails.includes(e)) setEmails([...emails, e].slice(0, 5))
+    setDraft('')
+  }
+  const saveEmails = async () => {
+    const list = draft.trim() ? [...emails, draft.trim().toLowerCase()] : emails
+    setBusy('emails')
+    try {
+      const r = await invokeFn<{ emails: string[] }>('hosting', { action: 'enquiry-emails', businessId, emails: list })
+      setEmails(r.emails)
+      setDraft('')
+      await load()
+      toast(r.emails.length ? 'Enquiries will be emailed there' : 'No email set — enquiries are only saved here')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not save', 'error')
+    } finally {
+      setBusy('')
+    }
+  }
+  const emailsChanged = draft.trim() !== '' || JSON.stringify(emails) !== JSON.stringify(row?.enquiry_emails ?? [])
+
   const copy = (t: string) => {
     void navigator.clipboard.writeText(t)
     toast('Copied')
@@ -250,6 +297,62 @@ export function HostingPanel({ businessId }: { businessId: string }) {
           )}
         </section>
       )}
+
+      {/* 3. Enquiries */}
+      <section className="rounded-xl border border-line p-4">
+        <p className="flex items-center gap-2 text-[17px] font-semibold text-ink">
+          <Mail className="size-5 text-brand-700" /> Contact form enquiries
+        </p>
+        <p className="mt-1 text-[15px] text-ink/80">Messages sent from the website’s contact form are emailed here (up to 5 addresses) and kept below. You can change this any time.</p>
+        {!emails.length && !draft && (
+          <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">No email set yet — enquiries are only saved here, nobody gets an email.</p>
+        )}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {emails.map((e) => (
+            <span key={e} className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-3 py-1 text-[15px] text-ink">
+              {e}
+              <button onClick={() => setEmails(emails.filter((x) => x !== e))} className="rounded-full p-0.5 text-muted hover:text-ink" aria-label={`Remove ${e}`}>
+                <X className="size-3.5" />
+              </button>
+            </span>
+          ))}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ',') {
+                e.preventDefault()
+                addEmail()
+              }
+            }}
+            placeholder="owner@theirbusiness.com"
+            className="max-w-sm"
+          />
+          <Button icon={spin('emails') ?? Save} disabled={!!busy || !emailsChanged} onClick={saveEmails}>
+            Save
+          </Button>
+        </div>
+        {enquiries.length > 0 && (
+          <div className="mt-4">
+            <p className="text-sm font-semibold text-ink">Latest enquiries</p>
+            <ul className="mt-2 divide-y divide-line rounded-lg border border-line">
+              {enquiries.map((q) => (
+                <li key={q.id} className="px-3 py-2 text-[15px]">
+                  <p className="text-ink">
+                    <b>{q.name}</b> · <a href={`tel:${q.phone}`} className="text-brand-800 hover:underline">{q.phone}</a>
+                    {q.email && <> · {q.email}</>}
+                    <span className="ml-2 text-sm text-ink/60">{new Date(q.created_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span>
+                  </p>
+                  {q.message && <p className="mt-0.5 text-ink/80">{q.message}</p>}
+                  <p className="mt-0.5 text-xs text-ink/60">{q.emailed_to.length ? `Emailed to ${q.emailed_to.join(', ')}` : 'Not emailed (no email set)'}</p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
 
       {isAgency && (
         <p className="text-sm text-ink/70">

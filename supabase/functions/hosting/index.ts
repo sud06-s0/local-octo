@@ -7,6 +7,8 @@
 //                                  active it 301-redirects there, so the site opens only on the client's domain.
 //     client domain (e.g. www.x.com) = the live site; the bare domain (x.com) 301-redirects to it.
 //     Pages: /  /blog  /blog/<slug>  /robots.txt  /sitemap.xml  (anything else → 404 page in the site's template)
+//   POST { action: 'enquiry', host, name, phone, email, message, page, company } — the contact form (Worker path /__enquiry):
+//     saved in site_enquiries and emailed to business_sites.enquiry_emails. "company" is a hidden trap field for bots.
 //   The Worker turns the JSON into the response (Supabase functions can't send HTML themselves) and caches it 5 minutes.
 //
 // Signed in (member of the business):
@@ -15,11 +17,13 @@
 //   { action: 'domain-add', businessId, domain } → adds www + bare domain as Cloudflare custom hostnames; returns the DNS records
 //   { action: 'domain-status', businessId }    → checks Cloudflare; when both certificate and hostname are active → live
 //   { action: 'domain-remove', businessId }    → removes the custom hostnames; the preview works again
+//   { action: 'enquiry-emails', businessId, emails } → where contact-form enquiries are emailed
 //   { action: 'setup' }  (agency)              → uploads the Worker and its route (*/*) to Cloudflare. Run once (and after Worker changes).
 //
-// Secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ZONE_ID, CLOUDFLARE_ACCOUNT_ID.
+// Secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ZONE_ID, CLOUDFLARE_ACCOUNT_ID; GMAIL_USER, GMAIL_APP_PASSWORD (enquiry emails).
 import { adminClient, functionsUrl, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
+import { sendGmail } from '../_shared/email.ts'
 import { renderSite, type BlogArticle, type BlogCard } from '../../../src/lib/site/render.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
@@ -59,6 +63,16 @@ const WORKER_JS = `// localocto-sites — uploaded by the Local Octo hosting fun
 export default {
   async fetch(request, env, ctx) {
     const u = new URL(request.url)
+    if (u.pathname === '/__enquiry' && request.method === 'POST') {
+      let f = {}
+      try { f = await request.json() } catch (e) {}
+      try {
+        const r = await fetch(env.API, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...f, action: 'enquiry', host: u.hostname }) })
+        return new Response(await r.text(), { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+      } catch (e) {
+        return new Response(JSON.stringify({ ok: false, error: 'Could not send. Please call us instead.' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405 })
     const cache = caches.default
     const key = new Request(u.origin + u.pathname, { method: 'GET' })
@@ -100,6 +114,58 @@ async function setupWorker() {
 }
 
 /* ---------------- serving ---------------- */
+
+/** The site a hostname belongs to (preview <slug>.localoctosites.com, or the client's domain / bare domain). */
+async function siteByHost(admin: SupabaseClient, rawHost: string, cols: string) {
+  const host = String(rawHost ?? '').toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '')
+  if (!/^[a-z0-9.-]{1,253}$/.test(host)) return null
+  if (host.endsWith(`.${BASE}`)) {
+    const slug = host.slice(0, -(BASE.length + 1))
+    if (!/^[a-z0-9-]{1,63}$/.test(slug)) return null
+    return ((await admin.from('business_sites').select(cols).eq('slug', slug).maybeSingle()).data as Any | null) ?? null
+  }
+  return ((await admin.from('business_sites').select(cols).or(`domain.eq.${host},apex.eq.${host}`).maybeSingle()).data as Any | null) ?? null
+}
+
+const emailOk = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)
+const clip = (v: unknown, n: number) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
+const escHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+async function enquiry(admin: SupabaseClient, input: Any) {
+  if (String(input.company ?? '').trim()) return { ok: true } // bot filled the hidden field
+  const site = await siteByHost(admin, input.host, 'business_id, published, enquiry_emails, content')
+  if (!site?.published) return { ok: false, error: 'This website is not available.' }
+  const name = clip(input.name, 100)
+  const phone = clip(input.phone, 30)
+  const email = clip(input.email, 150)
+  const message = String(input.message ?? '').trim().slice(0, 3000)
+  const page = clip(input.page, 200)
+  if (!name || phone.replace(/\D/g, '').length < 7) return { ok: false, error: 'Please enter your name and phone number.' }
+  if (email && !emailOk(email)) return { ok: false, error: 'Please check the email address.' }
+  // At most 20 enquiries per website in 10 minutes
+  const { count } = await admin.from('site_enquiries').select('id', { count: 'exact', head: true }).eq('business_id', site.business_id).gte('created_at', new Date(Date.now() - 600_000).toISOString())
+  if ((count ?? 0) >= 20) return { ok: false, error: 'Too many messages right now. Please call us instead.' }
+
+  const to = ((site.enquiry_emails ?? []) as string[]).filter(emailOk)
+  const bizName = String((site.content as SiteContent)?.brand?.name ?? 'your website')
+  const sent: string[] = []
+  const user = Deno.env.get('GMAIL_USER') ?? ''
+  const pass = (Deno.env.get('GMAIL_APP_PASSWORD') ?? '').replace(/\s/g, '')
+  if (to.length && user && pass) {
+    const rows: [string, string][] = [['Name', name], ['Phone', phone], ['Email', email || '—'], ['Message', message || '—'], ['Page', page || '/']]
+    const text = [`New enquiry from the ${bizName} website`, '', ...rows.map(([k, v]) => `${k}: ${v}`)].join('\n')
+    const html = `<div style="font:16px/1.6 Arial,sans-serif;color:#1c1530"><h2 style="margin:0 0 12px">New website enquiry</h2><table cellpadding="6" style="border-collapse:collapse">${rows
+      .map(([k, v]) => `<tr><td style="color:#555;vertical-align:top"><b>${k}</b></td><td>${escHtml(v).replace(/\n/g, '<br>')}</td></tr>`)
+      .join('')}</table>${phone ? `<p style="margin-top:16px"><a href="tel:${escHtml(phone.replace(/[^\d+]/g, ''))}" style="background:#9A4DFF;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Call ${escHtml(name)}</a></p>` : ''}<p style="color:#777;font-size:13px">Sent from the contact form on the ${escHtml(bizName)} website (Local Octo).</p></div>`
+    for (const t of to) {
+      const r = await sendGmail({ user, pass, from: Deno.env.get('GMAIL_FROM') || undefined }, { to: t, fromName: bizName, subject: `New enquiry from ${name} · ${bizName} website`, text, html, ...(email ? { replyTo: email } : {}) })
+      if (r.ok) sent.push(t)
+      else console.error('hosting enquiry email', t, r.error)
+    }
+  }
+  await admin.from('site_enquiries').insert({ business_id: site.business_id, name, phone, email, message, page, emailed_to: sent })
+  return { ok: true }
+}
 
 const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const html = (body: string, status = 200, extra: Record<string, string> = {}) => ({ status, headers: { 'content-type': 'text/html; charset=utf-8', ...extra }, body })
@@ -256,6 +322,14 @@ Deno.serve(async (req) => {
   const admin = adminClient()
   const input = (await req.json().catch(() => ({}))) as Any
 
+  if (input.action === 'enquiry') {
+    try {
+      return json(await enquiry(admin, input))
+    } catch (e) {
+      console.error('hosting enquiry', input.host, String(e))
+      return json({ ok: false, error: 'Could not send. Please call us instead.' })
+    }
+  }
   if (input.action === 'serve') {
     try {
       return json(await serve(admin, input.host, input.path))
@@ -283,6 +357,14 @@ Deno.serve(async (req) => {
       const slug = site.slug || (await uniqueSlug(admin, slugify(String((site.content as SiteContent)?.brand?.name ?? 'site')), businessId))
       await admin.from('business_sites').update({ slug, published: true, published_at: new Date().toISOString() }).eq('business_id', businessId)
       return json({ slug, previewUrl: `https://${slug}.${BASE}`, domain: site.domain, domainStatus: site.domain_status })
+    }
+    if (input.action === 'enquiry-emails') {
+      const emails = [...new Set(((input.emails ?? []) as unknown[]).map((e) => String(e).trim().toLowerCase()).filter(Boolean))]
+      const bad = emails.filter((e) => !emailOk(e))
+      if (bad.length) return json({ error: `Check: ${bad.join(', ')}` }, 400)
+      if (emails.length > 5) return json({ error: 'Up to 5 email addresses' }, 400)
+      await admin.from('business_sites').update({ enquiry_emails: emails }).eq('business_id', businessId)
+      return json({ emails })
     }
     if (input.action === 'unpublish') {
       await admin.from('business_sites').update({ published: false }).eq('business_id', businessId)

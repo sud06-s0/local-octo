@@ -59,6 +59,26 @@ function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
 }
 
+// supabase/functions/_shared/email.ts
+import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
+async function sendGmail(cfg, msg) {
+  const client = new SMTPClient({
+    connection: { hostname: "smtp.gmail.com", port: 465, tls: true, auth: { username: cfg.user, password: cfg.pass } }
+  });
+  try {
+    const name = msg.fromName.replace(/["\r\n]/g, "").trim() || "Reviews";
+    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html, ...msg.replyTo ? { replyTo: msg.replyTo } : {} });
+    return { ok: true, id: "" };
+  } catch (e) {
+    return { ok: false, error: `Gmail: ${e instanceof Error ? e.message : String(e)}` };
+  } finally {
+    try {
+      await client.close();
+    } catch {
+    }
+  }
+}
+
 // src/lib/site/types.ts
 var SECTION_LABELS = {
   header: "Header",
@@ -340,6 +360,7 @@ var BLOG_CSS = `
 .article .hero-pic{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r);margin:20px 0 10px}.article .back{color:var(--p);font-weight:700;text-decoration:none}
 `;
 var SITE_JS = `
+document.querySelectorAll('form[data-lo-form]').forEach(function(f){f.addEventListener('submit',function(e){if(document.body.hasAttribute('data-lo-edit'))return;e.preventDefault();var m=f.querySelector('.form-msg'),b=f.querySelector('button[type=submit]'),d={};new FormData(f).forEach(function(v,k){d[k]=String(v)});d.page=location.pathname;b.disabled=true;m.textContent='Sending\u2026';fetch('/__enquiry',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(d)}).then(function(r){return r.json()}).then(function(r){if(r&&r.ok){f.reset();m.textContent='Thank you! We will get back to you soon.'}else{m.textContent=(r&&r.error)||'Could not send. Please call us instead.'}}).catch(function(){m.textContent='Could not send. Please call us instead.'}).finally(function(){b.disabled=false})})});
 var bg=document.querySelector('.burger'),nv=document.querySelector('.nav');if(bg&&nv){bg.addEventListener('click',function(){nv.classList.toggle('open')});nv.querySelectorAll('a').forEach(function(a){a.addEventListener('click',function(){nv.classList.remove('open')})})}
 document.querySelectorAll('.pager').forEach(function(p){var g=p.previousElementSibling;p.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var n=b.getAttribute('data-go');g.querySelectorAll('[data-page]').forEach(function(x){x.hidden=x.getAttribute('data-page')!==n});p.querySelectorAll('button').forEach(function(x){x.classList.toggle('on',x===b)})})});
 `;
@@ -470,7 +491,7 @@ function renderSite(c, opts = {}) {
       const mapSrc = b.lat != null && b.lng != null ? `https://www.google.com/maps?q=${b.lat},${b.lng}&z=15&output=embed` : b.address ? `https://www.google.com/maps?q=${encodeURIComponent(`${b.name}, ${b.address}`)}&z=15&output=embed` : "";
       return sec(
         "contact",
-        `<div class="wrap">${head(k)}<div class="contact"><form class="card form" data-lo-form><input name="name" placeholder="Your name" required><input name="phone" type="tel" placeholder="Phone number" required><input name="email" type="email" placeholder="Email (optional)"><textarea name="message" rows="4" placeholder="How can we help?"></textarea><button class="btn" type="submit">Send enquiry</button></form>
+        `<div class="wrap">${head(k)}<div class="contact"><form class="card form" data-lo-form><input name="company" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;height:0;width:0;opacity:0"><input name="name" placeholder="Your name" required><input name="phone" type="tel" placeholder="Phone number" required><input name="email" type="email" placeholder="Email (optional)"><textarea name="message" rows="4" placeholder="How can we help?"></textarea><button class="btn" type="submit">Send enquiry</button><p class="form-msg" role="status" style="margin:4px 0 0;font-weight:600"></p></form>
 <div class="card info">${b.phone ? `<p><b>Phone</b><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></p>` : ""}${b.email ? `<p><b>Email</b><a href="mailto:${esc(b.email)}">${esc(b.email)}</a></p>` : ""}${b.address ? `<p><b>Address</b>${esc(b.address)}</p>` : ""}${b.hours.length ? `<p><b>Hours</b>${b.hours.map((h) => `${esc(h.day)}: ${esc(h.time)}`).join("<br>")}</p>` : ""}${k.note ? `<p class="muted">${esc(k.note)}</p>` : ""}</div></div>
 ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" title="Map"></iframe></div>` : ""}</div>`
       );
@@ -542,7 +563,7 @@ ${mapSrc ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" referre
 <meta property="og:type" content="${page.kind === "post" ? "article" : "website"}"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">${ogImage ? `<meta property="og:image" content="${url(ogImage)}">` : ""}${opts.canonical ? `<meta property="og:url" content="${esc(opts.canonical)}">` : ""}<meta name="twitter:card" content="summary_large_image">
 ${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ""}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet">
 <style>${css(t, primary)}${BLOG_CSS}${ed ? EDIT_CSS : ""}</style>${ld(schema)}${faqSchema ? ld(faqSchema) : ""}${extraLd.map(ld).join("")}</head>
-<body>${header}<main>${body}</main>${footer}${b.phone ? `<a class="btn callbar" href="${callHref}">\u{1F4DE} Call Now</a>` : ""}
+<body${ed ? " data-lo-edit" : ""}>${header}<main>${body}</main>${footer}${b.phone ? `<a class="btn callbar" href="${callHref}">\u{1F4DE} Call Now</a>` : ""}
 <script>${SITE_JS}${ed ? EDIT_JS : ""}</script></body></html>`;
 }
 
@@ -575,6 +596,16 @@ var WORKER_JS = `// localocto-sites \u2014 uploaded by the Local Octo hosting fu
 export default {
   async fetch(request, env, ctx) {
     const u = new URL(request.url)
+    if (u.pathname === '/__enquiry' && request.method === 'POST') {
+      let f = {}
+      try { f = await request.json() } catch (e) {}
+      try {
+        const r = await fetch(env.API, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...f, action: 'enquiry', host: u.hostname }) })
+        return new Response(await r.text(), { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+      } catch (e) {
+        return new Response(JSON.stringify({ ok: false, error: 'Could not send. Please call us instead.' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405 })
     const cache = caches.default
     const key = new Request(u.origin + u.pathname, { method: 'GET' })
@@ -611,6 +642,50 @@ async function setupWorker() {
   if (!route) await cf(`/zones/${zone()}/workers/routes`, { method: "POST", body: JSON.stringify({ pattern: "*/*", script: WORKER }) });
   else if (route.script !== WORKER) await cf(`/zones/${zone()}/workers/routes/${route.id}`, { method: "PUT", body: JSON.stringify({ pattern: "*/*", script: WORKER }) });
   return { worker: WORKER, route: "*/*" };
+}
+async function siteByHost(admin, rawHost, cols) {
+  const host = String(rawHost ?? "").toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+  if (!/^[a-z0-9.-]{1,253}$/.test(host)) return null;
+  if (host.endsWith(`.${BASE}`)) {
+    const slug = host.slice(0, -(BASE.length + 1));
+    if (!/^[a-z0-9-]{1,63}$/.test(slug)) return null;
+    return (await admin.from("business_sites").select(cols).eq("slug", slug).maybeSingle()).data ?? null;
+  }
+  return (await admin.from("business_sites").select(cols).or(`domain.eq.${host},apex.eq.${host}`).maybeSingle()).data ?? null;
+}
+var emailOk = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+var clip = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+var escHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+async function enquiry(admin, input) {
+  if (String(input.company ?? "").trim()) return { ok: true };
+  const site = await siteByHost(admin, input.host, "business_id, published, enquiry_emails, content");
+  if (!site?.published) return { ok: false, error: "This website is not available." };
+  const name = clip(input.name, 100);
+  const phone = clip(input.phone, 30);
+  const email = clip(input.email, 150);
+  const message = String(input.message ?? "").trim().slice(0, 3e3);
+  const page = clip(input.page, 200);
+  if (!name || phone.replace(/\D/g, "").length < 7) return { ok: false, error: "Please enter your name and phone number." };
+  if (email && !emailOk(email)) return { ok: false, error: "Please check the email address." };
+  const { count } = await admin.from("site_enquiries").select("id", { count: "exact", head: true }).eq("business_id", site.business_id).gte("created_at", new Date(Date.now() - 6e5).toISOString());
+  if ((count ?? 0) >= 20) return { ok: false, error: "Too many messages right now. Please call us instead." };
+  const to = (site.enquiry_emails ?? []).filter(emailOk);
+  const bizName = String(site.content?.brand?.name ?? "your website");
+  const sent = [];
+  const user = Deno.env.get("GMAIL_USER") ?? "";
+  const pass = (Deno.env.get("GMAIL_APP_PASSWORD") ?? "").replace(/\s/g, "");
+  if (to.length && user && pass) {
+    const rows = [["Name", name], ["Phone", phone], ["Email", email || "\u2014"], ["Message", message || "\u2014"], ["Page", page || "/"]];
+    const text2 = [`New enquiry from the ${bizName} website`, "", ...rows.map(([k, v]) => `${k}: ${v}`)].join("\n");
+    const html2 = `<div style="font:16px/1.6 Arial,sans-serif;color:#1c1530"><h2 style="margin:0 0 12px">New website enquiry</h2><table cellpadding="6" style="border-collapse:collapse">${rows.map(([k, v]) => `<tr><td style="color:#555;vertical-align:top"><b>${k}</b></td><td>${escHtml(v).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>${phone ? `<p style="margin-top:16px"><a href="tel:${escHtml(phone.replace(/[^\d+]/g, ""))}" style="background:#9A4DFF;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold">Call ${escHtml(name)}</a></p>` : ""}<p style="color:#777;font-size:13px">Sent from the contact form on the ${escHtml(bizName)} website (Local Octo).</p></div>`;
+    for (const t of to) {
+      const r = await sendGmail({ user, pass, from: Deno.env.get("GMAIL_FROM") || void 0 }, { to: t, fromName: bizName, subject: `New enquiry from ${name} \xB7 ${bizName} website`, text: text2, html: html2, ...email ? { replyTo: email } : {} });
+      if (r.ok) sent.push(t);
+      else console.error("hosting enquiry email", t, r.error);
+    }
+  }
+  await admin.from("site_enquiries").insert({ business_id: site.business_id, name, phone, email, message, page, emailed_to: sent });
+  return { ok: true };
 }
 var xmlEsc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 var html = (body, status = 200, extra = {}) => ({ status, headers: { "content-type": "text/html; charset=utf-8", ...extra }, body });
@@ -728,6 +803,14 @@ Deno.serve(async (req) => {
   if (pre) return pre;
   const admin = adminClient();
   const input = await req.json().catch(() => ({}));
+  if (input.action === "enquiry") {
+    try {
+      return json(await enquiry(admin, input));
+    } catch (e) {
+      console.error("hosting enquiry", input.host, String(e));
+      return json({ ok: false, error: "Could not send. Please call us instead." });
+    }
+  }
   if (input.action === "serve") {
     try {
       return json(await serve(admin, input.host, input.path));
@@ -751,6 +834,14 @@ Deno.serve(async (req) => {
       const slug = site.slug || await uniqueSlug(admin, slugify(String(site.content?.brand?.name ?? "site")), businessId);
       await admin.from("business_sites").update({ slug, published: true, published_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("business_id", businessId);
       return json({ slug, previewUrl: `https://${slug}.${BASE}`, domain: site.domain, domainStatus: site.domain_status });
+    }
+    if (input.action === "enquiry-emails") {
+      const emails = [...new Set((input.emails ?? []).map((e) => String(e).trim().toLowerCase()).filter(Boolean))];
+      const bad = emails.filter((e) => !emailOk(e));
+      if (bad.length) return json({ error: `Check: ${bad.join(", ")}` }, 400);
+      if (emails.length > 5) return json({ error: "Up to 5 email addresses" }, 400);
+      await admin.from("business_sites").update({ enquiry_emails: emails }).eq("business_id", businessId);
+      return json({ emails });
     }
     if (input.action === "unpublish") {
       await admin.from("business_sites").update({ published: false }).eq("business_id", businessId);
