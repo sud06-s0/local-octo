@@ -1,0 +1,184 @@
+// supabase/functions/_shared/blog.ts
+// Writes one blog article for a business's website Blog widget (table blog_posts) — used by the planner function
+// (automatic, the 10th and 25th) and its "Write one now" action.
+// Inputs: the business's chosen keywords (Profile optimization / onboarding, then the latest audit's), important
+// cities, Train Local Octo (website area), and the Google Business Profile: categories, services, description,
+// phone, hours, service area (live from Google when connected; the latest audit when not), plus a few good reviews.
+// Each article targets a keyword that no earlier article used (then repeats the least-used one).
+import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
+import { accessTokenFor, gbp } from './gbp.ts'
+import { loadProfile, pickKeywords, profileLines } from './profile.ts'
+
+type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+const INFO = 'https://mybusinessbusinessinformation.googleapis.com/v1'
+const DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY']
+
+async function groq(prompt: string, maxTokens: number): Promise<string> {
+  const key = Deno.env.get('GROQ_API_KEY')
+  if (!key) throw new Error('GROQ_API_KEY is not set')
+  const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model,
+      temperature: 0.7,
+      max_completion_tokens: maxTokens,
+      ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
+      response_format: { type: 'json_object' },
+      messages: [{ role: 'user', content: prompt }],
+    }),
+    signal: AbortSignal.timeout(90_000),
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
+  return String(body?.choices?.[0]?.message?.content ?? '').trim()
+}
+
+export const slugify = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/[\s-]+/g, '-')
+    .slice(0, 80)
+    .replace(/-+$/, '') || 'article'
+
+/** Google Business Profile facts as prompt lines (live from Google when connected, else the latest audit). */
+async function gbpFacts(admin: SupabaseClient, businessId: string, audit: Any | null): Promise<string[]> {
+  const lines: string[] = []
+  try {
+    const { token, conn } = await accessTokenFor(admin, businessId)
+    if (conn.location_name) {
+      const l = await gbp(token, `${INFO}/${conn.location_name}?readMask=title,categories,serviceItems,profile,phoneNumbers,regularHours,serviceArea,websiteUri,storefrontAddress`)
+      const cats = [l.categories?.primaryCategory, ...((l.categories?.additionalCategories ?? []) as Any[])].filter(Boolean)
+      const typeNames = new Map<string, string>()
+      for (const c of cats) for (const t of (c?.serviceTypes ?? []) as Any[]) if (t.serviceTypeId) typeNames.set(t.serviceTypeId, t.displayName)
+      const services = ((l.serviceItems ?? []) as Any[])
+        .map((s) => (s.freeFormServiceItem ? String(s.freeFormServiceItem.label?.displayName ?? '') : String(typeNames.get(s.structuredServiceItem?.serviceTypeId ?? '') ?? '')))
+        .filter(Boolean)
+      if (cats.length) lines.push(`Google categories: ${cats.map((c: Any) => c.displayName).filter(Boolean).join(', ')}`)
+      if (services.length) lines.push(`Services: ${[...new Set(services)].slice(0, 30).join(', ')}`)
+      if (l.profile?.description) lines.push(`Business description: ${String(l.profile.description).slice(0, 750)}`)
+      const a = l.storefrontAddress
+      if (a) lines.push(`Address: ${[...(a.addressLines ?? []), a.locality, a.administrativeArea, a.postalCode].filter(Boolean).join(', ')}`)
+      const areas = ((l.serviceArea?.places?.placeInfos ?? []) as Any[]).map((p) => String(p.placeName ?? '')).filter(Boolean)
+      if (areas.length) lines.push(`Service areas: ${areas.slice(0, 15).join(', ')}`)
+      if (l.phoneNumbers?.primaryPhone) lines.push(`Phone: ${l.phoneNumbers.primaryPhone}`)
+      if (l.websiteUri) lines.push(`Website: ${l.websiteUri}`)
+      const periods = (l.regularHours?.periods ?? []) as Any[]
+      if (periods.length) {
+        const open = new Set(periods.map((p) => String(p.openDay)))
+        const closed = DAYS.filter((d) => !open.has(d)).map((d) => d[0] + d.slice(1).toLowerCase())
+        lines.push(closed.length ? `Closed on: ${closed.join(', ')}` : 'Open 7 days a week')
+      }
+      if (lines.length) return lines
+    }
+  } catch {
+    // Google not connected: the latest audit below
+  }
+  const b = audit?.business ?? {}
+  if (b.category) lines.push(`Google category: ${b.category}`)
+  const sv = (audit?.suggestions?.services ?? []) as string[]
+  if (sv.length) lines.push(`Services: ${sv.slice(0, 30).join(', ')}`)
+  if (audit?.suggestions?.description) lines.push(`Business description: ${String(audit.suggestions.description).slice(0, 750)}`)
+  if (b.address) lines.push(`Address: ${b.address}`)
+  return lines
+}
+
+export interface WrittenPost {
+  id: string
+  slug: string
+  title: string
+  meta_description: string
+  excerpt: string
+  body: string
+  keyword: string
+  image_url: string | null
+  published_at: string
+  auto: boolean
+}
+
+/** Writes, saves and returns one article. */
+export async function writeBlogPost(admin: SupabaseClient, businessId: string, auto: boolean): Promise<WrittenPost> {
+  const [{ data: biz }, profile, { data: auditRow }, { data: posts }, { data: reviews }, { data: photos }] = await Promise.all([
+    admin.from('businesses').select('name, address, website, google_rating, google_review_count').eq('id', businessId).maybeSingle(),
+    loadProfile(admin, businessId),
+    admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    admin.from('blog_posts').select('title, slug, keyword').eq('business_id', businessId).order('published_at', { ascending: false }).limit(200),
+    admin.from('reviews').select('text, rating').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(6),
+    admin.from('business_photos').select('url').eq('business_id', businessId).order('created_at', { ascending: false }).limit(40),
+  ])
+  if (!biz) throw new Error('Business not found')
+  const audit = (auditRow?.report as Any) ?? null
+  const existing = posts ?? []
+
+  // Focus keyword: the first chosen keyword no article has used yet, else the least used
+  const keywords = pickKeywords(profile, (auditRow?.keywords as string[] | null) ?? null, 50)
+  const used = new Map<string, number>()
+  for (const p of existing) used.set(String(p.keyword).toLowerCase(), (used.get(String(p.keyword).toLowerCase()) ?? 0) + 1)
+  const focus = keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : ''
+  const related = keywords.filter((k) => k !== focus).slice(0, 6)
+
+  const facts = await gbpFacts(admin, businessId, audit)
+  const prompt = [
+    `Write ONE blog article for the website of "${biz.name}"${biz.address ? `, ${biz.address}` : ''}.`,
+    'Facts from its Google Business Profile (use only these facts about the business — never invent prices, years, awards, staff names or guarantees):',
+    ...facts.map((f) => `- ${f}`),
+    biz.google_rating ? `- Google rating: ${biz.google_rating}★ from ${biz.google_review_count ?? 'many'} reviews` : '',
+    (reviews ?? []).length ? `What customers say (paraphrase, never quote names): ${(reviews ?? []).map((r) => String(r.text).slice(0, 220)).join(' | ')}` : '',
+    profileLines(profile, 'website'),
+    focus ? `Main search phrase (SEO): "${focus}". Use it word for word in the title, in the first paragraph, in one subheading and 2–3 more times naturally.` : 'Pick the main service as the topic.',
+    related.length ? `Also work in 1–3 of these where they fit: ${related.join(', ')}.` : '',
+    existing.length ? `Earlier articles (pick a clearly different angle, do not repeat these titles): ${existing.slice(0, 30).map((p) => p.title).join(' | ')}` : '',
+    'The article must help a local customer: e.g. a guide, how to choose, what to expect, common problems and fixes, costs factors (no actual prices unless given), seasonal advice, or a checklist — tied to the business\'s services and area.',
+    'Length 700–1000 words. Structure: an intro paragraph, 4–6 sections each with a "## " subheading, short paragraphs (2–4 sentences), one bullet list with "- " lines somewhere, and a closing section "## Get in touch" that invites readers to call or visit using the phone/address above.',
+    'Plain text only inside "body": paragraphs separated by a blank line, "## " for subheadings, "- " for bullets. No other markdown, no bold, no links, no emojis, no H1 (the title is separate).',
+    'Reply with JSON only: {"title": "max 65 characters, contains the main phrase", "meta_description": "max 155 characters, contains the main phrase, ends with a call to action", "excerpt": "1–2 sentences for the blog list, max 220 characters", "body": "..."}',
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+  const raw = await groq(prompt, 4000)
+  const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as Any
+  const title = String(j.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)
+  const body = String(j.body ?? '')
+    .replace(/\r/g, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/^#{3,}\s*/gm, '## ')
+    .replace(/^#\s+/gm, '## ')
+    .replace(/^\s*[*•]\s+/gm, '- ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, 20000)
+  if (!title || body.length < 300) throw new Error('The AI did not return a usable article. Try again.')
+
+  // Unique slug per business
+  const taken = new Set(existing.map((p) => p.slug))
+  const base = slugify(title)
+  let slug = base
+  for (let n = 2; taken.has(slug); n++) slug = `${base.slice(0, 85)}-${n}`
+
+  // A photo of the business, a different one each time
+  const pics = photos ?? []
+  const image_url = pics.length ? String(pics[existing.length % pics.length].url) : null
+
+  const { data, error } = await admin
+    .from('blog_posts')
+    .insert({
+      business_id: businessId,
+      slug,
+      title,
+      meta_description: String(j.meta_description ?? '').trim().slice(0, 300),
+      excerpt: String(j.excerpt ?? '').trim().slice(0, 500),
+      body,
+      keyword: focus,
+      image_url,
+      auto,
+    })
+    .select('id, slug, title, meta_description, excerpt, body, keyword, image_url, published_at, auto')
+    .single()
+  if (error) throw new Error(error.message)
+  return data as WrittenPost
+}

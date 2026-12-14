@@ -1,5 +1,6 @@
 // supabase/functions/widget-data/index.ts
-// Public data for the website widgets (public/widget.js): GET ?k=<business public_key>&w=faq|reviews|gallery
+// Public data for the website widgets (public/widget.js): GET ?k=<business public_key>&w=faq|reviews|gallery|blog
+// (blog: the article list, or one article with &p=<slug>)
 // -> { business: { name, reviewUrl, rating, reviewCount }, settings, items }. No login: public_key is meant to be shared.
 
 import { adminClient } from '../_shared/supabase.ts'
@@ -14,7 +15,7 @@ Deno.serve(async (req) => {
 
   const q = new URL(req.url).searchParams
   const key = q.get('k') ?? ''
-  const w = q.get('w') === 'reviews' ? 'reviews' : q.get('w') === 'gallery' ? 'gallery' : 'faq'
+  const w = (['reviews', 'gallery', 'blog'] as const).find((x) => x === q.get('w')) ?? 'faq'
   if (!/^[a-f0-9]{24}$/.test(key)) return json({ error: 'Widget not found' }, 404)
 
   const admin = adminClient()
@@ -36,6 +37,19 @@ Deno.serve(async (req) => {
 
   if (w === 'faq') {
     const { data } = await admin.from('faqs').select('question, answer').eq('business_id', b.id).order('position').order('created_at').limit(50)
+    return json({ business, settings, items: data ?? [] }, 200, cache)
+  }
+
+  if (w === 'blog') {
+    const slug = (q.get('p') ?? '').toLowerCase()
+    if (slug) {
+      if (!/^[a-z0-9-]{1,90}$/.test(slug)) return json({ error: 'Article not found' }, 404)
+      const { data } = await admin.from('blog_posts').select('slug, title, meta_description, body, image_url, published_at').eq('business_id', b.id).eq('slug', slug).maybeSingle()
+      if (!data) return json({ business, settings, error: 'Article not found' }, 404)
+      return json({ business, settings, post: data }, 200, cache)
+    }
+    const count = Math.min(60, Math.max(3, Number(settings.count) || 12))
+    const { data } = await admin.from('blog_posts').select('slug, title, excerpt, image_url, published_at').eq('business_id', b.id).lte('published_at', new Date().toISOString()).order('published_at', { ascending: false }).limit(count)
     return json({ business, settings, items: data ?? [] }, 200, cache)
   }
 

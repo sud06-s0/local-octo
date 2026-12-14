@@ -1,10 +1,11 @@
 // src/pages/Website.tsx
-// Website & AI SEO check (website link + Check now) and the website widgets for the selected business: FAQ, Reviews and Gallery.
+// Website & AI SEO check (website link + Check now) and the website widgets for the selected business: FAQ, Reviews, Gallery
+// and Blog (2 AI articles a month from the chosen keywords + Google profile when automatic; table blog_posts).
 // Each has Content and Styling, a live preview (rendered by public/widget.js, same as on the client's site) and the embed code.
 
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { ArrowDown, ArrowUp, Check, Copy, Loader2, Pencil, Plus, RefreshCw, Save, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, Copy, ExternalLink, Loader2, Pencil, Plus, RefreshCw, Save, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { WebsiteSection, fmtDate, type WebsiteReport } from '../components/audit/AuditReport'
 import { SpeedPanel, type SpeedReport } from '../components/website/SpeedPanel'
 import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
@@ -17,7 +18,20 @@ import { cn } from '../lib/utils'
 import { SiteBuilder } from '../components/site/SiteBuilder'
 import { OptionCards } from '../components/ui/OptionCards'
 
-type WidgetType = 'faq' | 'reviews' | 'gallery'
+type WidgetType = 'faq' | 'reviews' | 'gallery' | 'blog'
+export interface BlogPost {
+  id: string
+  slug: string
+  title: string
+  meta_description: string
+  excerpt: string
+  body: string
+  keyword: string
+  image_url: string | null
+  published_at: string
+  auto: boolean
+}
+const BLOG_COLS = 'id, slug, title, meta_description, excerpt, body, keyword, image_url, published_at, auto'
 interface Faq {
   id: string
   question: string
@@ -26,7 +40,7 @@ interface Faq {
 }
 type Settings = Record<string, string | number | boolean>
 interface LoWidget {
-  render: (el: HTMLElement, type: WidgetType, data: unknown) => void
+  render: (el: HTMLElement, type: WidgetType, data: unknown, opts?: { onOpen?: (slug: string) => void; link?: (slug: string) => string }) => void
   defaults: Record<WidgetType, Settings>
 }
 declare global {
@@ -57,14 +71,19 @@ export default function Website() {
   const toast = useToast()
   const [params, setParams] = useSearchParams()
   const tabParam = params.get('tab')
-  const tab: WidgetType = tabParam === 'reviews' || tabParam === 'gallery' ? tabParam : 'faq'
+  const tab: WidgetType = tabParam === 'reviews' || tabParam === 'gallery' || tabParam === 'blog' ? tabParam : 'faq'
   const [sub, setSub] = useState<'content' | 'styling'>('content')
   const ready = useWidgetScript()
 
   const [faqs, setFaqs] = useState<Faq[]>([])
   const [reviews, setReviews] = useState<unknown[]>([])
   const [photos, setPhotos] = useState<{ url: string }[]>([])
-  const [all, setAll] = useState<Record<WidgetType, Settings>>({ faq: {}, reviews: {}, gallery: {} })
+  const [all, setAll] = useState<Record<WidgetType, Settings>>({ faq: {}, reviews: {}, gallery: {}, blog: {} })
+  // Blog
+  const [posts, setPosts] = useState<BlogPost[]>([])
+  const [postEdit, setPostEdit] = useState<BlogPost | null>(null)
+  const [openSlug, setOpenSlug] = useState('') // article open in the preview
+  const [writingPost, setWritingPost] = useState(false)
   const [savedAll, setSavedAll] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -98,13 +117,16 @@ export default function Website() {
       db().from('businesses').select('widget_settings, website, site_check, last_client_site_check_at').eq('id', activeBusinessId).maybeSingle(),
       db().from('reviews').select('author, author_photo_url, avatar_color, rating, text, review_created_at').eq('business_id', activeBusinessId).neq('text', '').order('review_created_at', { ascending: false }).limit(60),
       db().from('business_photos').select('url').eq('business_id', activeBusinessId).order('created_at', { ascending: false }).limit(48),
-    ]).then(([f, b, r, p]) => {
+      db().from('blog_posts').select(BLOG_COLS).eq('business_id', activeBusinessId).order('published_at', { ascending: false }).limit(100),
+    ]).then(([f, b, r, p, bp]) => {
       if (off) return
       setLoading(false)
       if (f.error) toast(f.error.message.includes('faqs') ? 'Run the SQL for website widgets first' : f.error.message)
       setFaqs((f.data ?? []) as Faq[])
       const ws = ((b.data?.widget_settings as Record<WidgetType, Settings> | undefined) ?? {}) as Record<WidgetType, Settings>
-      const next = { faq: ws.faq ?? {}, reviews: ws.reviews ?? {}, gallery: ws.gallery ?? {} }
+      const next = { faq: ws.faq ?? {}, reviews: ws.reviews ?? {}, gallery: ws.gallery ?? {}, blog: ws.blog ?? {} }
+      setPosts((bp.data ?? []) as BlogPost[])
+      setOpenSlug('')
       setAll(next)
       setSavedAll(JSON.stringify(next))
       setReviews(r.data ?? [])
@@ -126,11 +148,25 @@ export default function Website() {
     const biz = state.settings.business
     const minRating = Number(settings.minRating) || 4
     const count = Number(settings.count) || 6
-    window.LocalOctoWidget.render(preview.current, tab, {
-      settings,
-      business: { name: biz.name, reviewUrl: biz.reviewLink || '#', rating: biz.googleRating ?? null, reviewCount: biz.googleReviewCount ?? null },
-      items: tab === 'faq' ? faqs : tab === 'gallery' ? photos : (reviews as { rating: number }[]).filter((x) => x.rating >= minRating).slice(0, count),
-    })
+    const open = tab === 'blog' && openSlug ? posts.find((x) => x.slug === openSlug) : undefined
+    window.LocalOctoWidget.render(
+      preview.current,
+      tab,
+      {
+        settings,
+        business: { name: biz.name, reviewUrl: biz.reviewLink || '#', rating: biz.googleRating ?? null, reviewCount: biz.googleReviewCount ?? null },
+        items:
+          tab === 'faq'
+            ? faqs
+            : tab === 'gallery'
+              ? photos
+              : tab === 'blog'
+                ? posts.slice(0, Number(settings.count) || 12)
+                : (reviews as { rating: number }[]).filter((x) => x.rating >= minRating).slice(0, count),
+        post: open,
+      },
+      tab === 'blog' ? { onOpen: (slug) => setOpenSlug(slug), link: (slug) => (slug ? `?post=${slug}` : '?') } : undefined,
+    )
   })
 
   const runCheck = async () => {
@@ -237,6 +273,47 @@ export default function Website() {
     }
   }
 
+  const writePost = async () => {
+    if (!activeBusinessId) return
+    setWritingPost(true)
+    try {
+      const r = await invokeFn<{ post: BlogPost }>('planner', { action: 'blog', businessId: activeBusinessId })
+      setPosts((cur) => [r.post, ...cur])
+      setOpenSlug(r.post.slug)
+      toast('Article written and published on the blog — edit or delete it any time')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not write the article')
+    } finally {
+      setWritingPost(false)
+    }
+  }
+  const savePost = async () => {
+    if (!postEdit) return
+    const title = postEdit.title.trim()
+    const body = postEdit.body.trim()
+    if (!title || !body) return toast('Add a title and the article text')
+    const patch = { title, body, meta_description: postEdit.meta_description.trim(), excerpt: postEdit.excerpt.trim() }
+    const { error } = await db().from('blog_posts').update(patch).eq('id', postEdit.id)
+    if (error) return toast(error.message)
+    setPosts((cur) => cur.map((x) => (x.id === postEdit.id ? { ...x, ...patch } : x)))
+    setPostEdit(null)
+    toast('Article saved')
+  }
+  const removePost = async (x: BlogPost) => {
+    if (!window.confirm(`Delete the article "${x.title}" from the blog?`)) return
+    const { error } = await db().from('blog_posts').delete().eq('id', x.id)
+    if (error) return toast(error.message)
+    setPosts((cur) => cur.filter((y) => y.id !== x.id))
+    if (openSlug === x.slug) setOpenSlug('')
+  }
+  const blogPage = (() => {
+    try {
+      return siteUrl.trim() ? new URL('/blog', /^https?:\/\//i.test(siteUrl.trim()) ? siteUrl.trim() : `https://${siteUrl.trim()}`).href : ''
+    } catch {
+      return ''
+    }
+  })()
+
   const embed = `<div data-localocto="${tab}" data-key="${publicKey}"></div>\n<script src="${SITE}/widget.js" data-api="${functionsBase}/widget-data" async></script>`
   const [copied, setCopied] = useState(false)
   const copy = async () => {
@@ -257,6 +334,7 @@ export default function Website() {
     )
   }
 
+  const field = 'w-full rounded-lg border border-line bg-white px-3 py-2 text-[15px] text-ink outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-100'
   const color = (k: string, label: string) => (
     <label className="flex items-center justify-between gap-3 text-sm">
       <span className="text-ink">{label}</span>
@@ -335,6 +413,7 @@ export default function Website() {
           ['faq', 'FAQ widget', 'Questions and answers with FAQ schema'],
           ['reviews', 'Reviews widget', 'Your best Google reviews'],
           ['gallery', 'Gallery widget', 'Photos from your uploads'],
+          ['blog', 'Blog', '2 articles a month from your keywords'],
         ] as const}
       />
 
@@ -424,6 +503,96 @@ export default function Website() {
               </div>
             )}
 
+            {sub === 'content' && tab === 'blog' && (
+              <div>
+                <AutoSwitch
+                  businessId={activeBusinessId!}
+                  column="widget_settings"
+                  field="autoBlog"
+                  title="2 blog articles a month"
+                  on="On — on the 10th and 25th a new article is written from your chosen keywords and Google profile, and goes live on your blog page."
+                  off="Off — articles are only added when you click Write one now."
+                />
+                <div className="mb-3 flex flex-wrap gap-2">
+                  <Button size="sm" icon={writingPost ? Loader2 : Sparkles} onClick={writePost} disabled={writingPost}>
+                    {writingPost ? 'Writing… (up to a minute)' : 'Write one now'}
+                  </Button>
+                </div>
+                {postEdit && (
+                  <div className="mb-3 space-y-2 rounded-lg border border-brand-200 bg-brand-50/50 p-3 text-sm">
+                    <label className="block font-medium text-ink">
+                      Title
+                      <Input value={postEdit.title} onChange={(e) => setPostEdit({ ...postEdit, title: e.target.value })} maxLength={160} className="mt-1" />
+                    </label>
+                    <label className="block font-medium text-ink">
+                      Google description (meta, up to 155 characters)
+                      <textarea value={postEdit.meta_description} onChange={(e) => setPostEdit({ ...postEdit, meta_description: e.target.value })} maxLength={300} rows={2} className={cn(field, 'mt-1')} />
+                    </label>
+                    <label className="block font-medium text-ink">
+                      Short summary (shown in the blog list)
+                      <textarea value={postEdit.excerpt} onChange={(e) => setPostEdit({ ...postEdit, excerpt: e.target.value })} maxLength={500} rows={2} className={cn(field, 'mt-1')} />
+                    </label>
+                    <label className="block font-medium text-ink">
+                      Article
+                      <span className="block text-xs font-normal text-muted">Blank line = new paragraph · "## " = subheading · "- " = bullet</span>
+                      <textarea value={postEdit.body} onChange={(e) => setPostEdit({ ...postEdit, body: e.target.value })} maxLength={20000} rows={14} className={cn(field, 'mt-1 font-mono text-[13px]')} />
+                    </label>
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="ghost" icon={X} onClick={() => setPostEdit(null)}>
+                        Cancel
+                      </Button>
+                      <Button size="sm" icon={Check} onClick={savePost}>
+                        Save
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                {posts.length ? (
+                  <ul className="space-y-2">
+                    {posts.map((x) => (
+                      <li key={x.id} className={cn('rounded-lg border p-3', openSlug === x.slug ? 'border-brand-300 bg-brand-50/40' : 'border-line')}>
+                        <div className="flex items-start justify-between gap-2">
+                          <button type="button" onClick={() => setOpenSlug(x.slug)} className="text-left font-medium text-ink hover:text-brand-800">
+                            {x.title}
+                          </button>
+                          <span className="flex shrink-0 gap-0.5">
+                            <button onClick={() => setPostEdit(x)} aria-label="Edit" className="rounded p-1 text-muted hover:bg-canvas hover:text-ink">
+                              <Pencil className="size-4" />
+                            </button>
+                            <button onClick={() => removePost(x)} aria-label="Delete" className="rounded p-1 text-muted hover:bg-red-50 hover:text-red-700">
+                              <Trash2 className="size-4" />
+                            </button>
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-muted">
+                          {fmtDate(x.published_at)} · {x.auto ? 'Automatic' : 'Written now'}
+                          {x.keyword && (
+                            <>
+                              {' · '}
+                              <span className="rounded bg-canvas px-1.5 py-0.5 font-medium text-ink">{x.keyword}</span>
+                            </>
+                          )}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-muted">No articles yet. Turn on the switch above or click Write one now.</p>
+                )}
+                <label className="mt-4 flex items-center justify-between gap-3 text-sm">
+                  <span className="text-ink">Articles shown in the list</span>
+                  <select value={Number(settings.count)} onChange={(e) => set('count', Number(e.target.value))} className="rounded-lg border border-line bg-white px-2 py-1.5">
+                    {[6, 9, 12, 24, 60].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <p className="mt-3 text-xs text-muted">Each article uses a keyword no earlier article used, so the blog covers all your chosen keywords. Changes show on the website within about 5 minutes.</p>
+              </div>
+            )}
+
             {sub === 'content' && tab === 'reviews' && (
               <div className="space-y-4 text-sm">
                 <label className="flex items-center justify-between gap-3">
@@ -486,6 +655,7 @@ export default function Website() {
                 {toggle('showTitle', 'Show title')}
                 {settings.showTitle && <Input value={String(settings.title)} onChange={(e) => set('title', e.target.value)} placeholder="Title" maxLength={80} />}
                 {tab === 'faq' && toggle('expandFirst', 'Open the first question')}
+                {tab === 'blog' && toggle('showImages', 'Show photos')}
                 {color('textColor', 'Text colour')}
                 {color('backgroundColor', 'Background')}
                 {color('accentColor', 'Accent colour')}
@@ -507,7 +677,7 @@ export default function Website() {
 
           <div className="min-w-0 space-y-5">
             <div>
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">Preview</p>
+              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">Preview{tab === 'blog' && ' — click an article to open it'}</p>
               <div className="rounded-xl border border-dashed border-line bg-canvas p-4">
                 {ready ? <div ref={preview} /> : <Loader2 className="size-5 animate-spin text-muted" />}
               </div>
@@ -519,7 +689,21 @@ export default function Website() {
                   {copied ? 'Copied' : 'Copy code'}
                 </Button>
               </div>
-              <p className="mb-3 text-sm text-muted">Paste this where the widget should appear on the website (homepage is best). Works on WordPress, Wix, Shopify and plain HTML.</p>
+              {tab === 'blog' ? (
+                <div className="mb-3 space-y-1.5 text-sm text-muted">
+                  <p>
+                    Create a page called <b className="text-ink">Blog</b> on the website (for example <span className="font-mono text-ink">yourwebsite.com/blog</span>), paste this code on it and add the page to the menu. Works on WordPress, Wix, Shopify and plain HTML.
+                  </p>
+                  <p>Each article opens on that same page with its own link (…/blog?post=article-name), its own Google title and description, and article schema.</p>
+                  {blogPage && (
+                    <a href={blogPage} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-brand-800 hover:underline">
+                      Open {blogPage} <ExternalLink className="size-3.5" />
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <p className="mb-3 text-sm text-muted">Paste this where the widget should appear on the website (homepage is best). Works on WordPress, Wix, Shopify and plain HTML.</p>
+              )}
               <pre className="overflow-x-auto rounded-lg bg-canvas p-3 text-xs text-brand-900">{embed}</pre>
               {dirty && <p className="mt-2 text-xs font-medium text-amber-700">Save your changes so the website shows them.</p>}
             </Card>

@@ -6,13 +6,18 @@
 //     Off → nothing is posted automatically.
 //  2. Weekly FAQ (businesses.widget_settings.autoFaq): on Thursdays (India time, from 10 AM) one new FAQ is written
 //     and added to the website FAQ widget, if none was added in the last 6 days.
+//  3. Blog articles (businesses.widget_settings.autoBlog): on the 10th and 25th (India time, from 10 AM; retried for
+//     up to 3 days if a run fails) one article is written from the chosen keywords + Google profile (_shared/blog.ts)
+//     and appears in the website Blog widget. Skipped if an article was added since that day.
+// Signed-in POST { action: 'blog', businessId } writes one article now ("Write one now" in Website & AI SEO → Blog).
 // See _shared/plan.ts for the plan. Secrets: CRON_SECRET, GROQ_API_KEY (+ the AI provider used for replies).
-import { adminClient } from '../_shared/supabase.ts'
+import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { postReply, syncReviews } from '../_shared/gbp.ts'
 import { draftReply } from '../_shared/replyAi.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
-import { FAQ_WEEKDAY, istDate } from '../_shared/plan.ts'
+import { BLOG_DAYS, FAQ_WEEKDAY, istAt, istDate } from '../_shared/plan.ts'
+import { writeBlogPost } from '../_shared/blog.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -125,14 +130,60 @@ async function weeklyFaqs(admin: SupabaseClient) {
   return added
 }
 
+/* ---------------- blog articles (2 a month) ---------------- */
+
+async function blogPosts(admin: SupabaseClient) {
+  const now = new Date()
+  const t = istDate(now)
+  // The latest plan day (10th / 25th, 10 AM India time) that has passed, within the last 3 days
+  const slot = [0, 1, 2, 3]
+    .map((back) => istDate(new Date(now.getTime() - back * DAY)))
+    .filter((x) => BLOG_DAYS.includes(x.d))
+    .map((x) => istAt(x.y, x.m, x.d, 10))
+    .find((at) => at <= now)
+  if (!slot || (t.hour < 10 && istDate(slot).d === t.d)) return 0
+  const { data: biz } = await admin.from('businesses').select('id').eq('widget_settings->>autoBlog', 'true').limit(300)
+  let written = 0
+  for (const b of biz ?? []) {
+    if (written >= 3) break // ~30 s each; the next hourly run continues
+    const { count } = await admin.from('blog_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', istAt(istDate(slot).y, istDate(slot).m, istDate(slot).d, 0).toISOString())
+    if (count) continue
+    try {
+      await writeBlogPost(admin, b.id, true)
+      written++
+    } catch (e) {
+      console.error('planner blog', b.id, String(e))
+    }
+  }
+  return written
+}
+
 Deno.serve(async (req) => {
   const pre = preflight(req)
   if (pre) return pre
+  const admin0 = adminClient()
+
+  // Signed in: write one blog article now
+  if (req.headers.get('authorization')) {
+    const input = (await req.clone().json().catch(() => ({}))) as { action?: string; businessId?: string }
+    if (input.action === 'blog') {
+      const user = await getUser(req, admin0)
+      if (!user) return json({ error: 'Sign in again' }, 401)
+      if (!input.businessId || !(await isMember(admin0, user.id, input.businessId))) return json({ error: 'Not allowed' }, 403)
+      try {
+        return json({ post: await writeBlogPost(admin0, input.businessId, false) })
+      } catch (e) {
+        return json({ error: e instanceof Error ? e.message : String(e) }, 500)
+      }
+    }
+  }
+
   const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
   const secret = Deno.env.get('CRON_SECRET') ?? ''
   if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
-  const admin = adminClient()
+  const admin = admin0
   const replies = await autoReplies(admin).catch((e) => (console.error('planner replies', String(e)), 0))
   const faqs = await weeklyFaqs(admin).catch((e) => (console.error('planner faqs', String(e)), 0))
-  return json({ replies, faqs })
+  const blog = await blogPosts(admin).catch((e) => (console.error('planner blog', String(e)), 0))
+  return json({ replies, faqs, blog })
 })

@@ -15,7 +15,7 @@ export function OptionCards<K extends string>({
   className?: string
 }) {
   return (
-    <div className={cn('grid gap-2', options.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3', className)} role="tablist">
+    <div className={cn('grid gap-2', options.length === 2 ? 'sm:grid-cols-2' : options.length === 4 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3', className)} role="tablist">
       {options.map(([k, title, sub]) => {
         const on = value === k
         return (

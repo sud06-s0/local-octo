@@ -7,7 +7,7 @@
 //   Video           2 a month (5th, 20th)     — when Automatic videos is on
 //   Report email    every 30 days             — when the Monthly report is on (Account Manager)
 //   Review reply    within 24 hours of each review — when Automatic replies is on (shown once done)
-// Not built yet → reminders: new website pages (2 a month), social media copies, offer / festival posts.
+// Blog articles (2 a month, 10th and 25th) are planned when on, a reminder when off. Not built yet → reminders: social media copies, offer / festival posts.
 // Website widgets: once, in the first 14 days — a reminder until both are installed.
 // Done = solid ✓, written for a future date = dashed, planned = dotted, reminder = grey.
 import { useEffect, useMemo, useState } from 'react'
@@ -16,7 +16,7 @@ import { BarChart3, Bell, Check, ChevronLeft, ChevronRight, CircleHelp, Code2, F
 import { useStore } from '../store/AppStore'
 import { db } from '../lib/supabase'
 import { cn } from '../lib/utils'
-import { DEFAULT_PHOTOS_PER_WEEK, DEFAULT_POSTS_PER_WEEK, FAQ_WEEKDAY, REPORT_EVERY_DAYS, VIDEO_DAYS, WEBSITE_PAGE_DAYS, weekdays } from '../lib/plan'
+import { DEFAULT_PHOTOS_PER_WEEK, DEFAULT_POSTS_PER_WEEK, FAQ_WEEKDAY, REPORT_EVERY_DAYS, VIDEO_DAYS, BLOG_DAYS, weekdays } from '../lib/plan'
 
 type Kind = 'post' | 'image' | 'faq' | 'video' | 'reply' | 'report' | 'page' | 'widgets'
 type State = 'done' | 'scheduled' | 'planned' | 'reminder'
@@ -36,7 +36,7 @@ const KINDS: Record<Kind, { label: string; short: string; dot: string; chip: str
   video: { label: 'Video', short: 'Video', dot: 'bg-violet-600', chip: 'bg-violet-100 text-violet-950 border-violet-300', line: 'border-violet-600 text-violet-950', icon: Video },
   reply: { label: 'Review reply', short: 'Review reply', dot: 'bg-amber-500', chip: 'bg-amber-100 text-amber-950 border-amber-300', line: 'border-amber-500 text-amber-950', icon: Star },
   report: { label: 'Report', short: 'Report', dot: 'bg-slate-600', chip: 'bg-slate-200 text-slate-950 border-slate-300', line: 'border-slate-600 text-slate-950', icon: BarChart3 },
-  page: { label: 'Website page', short: 'Website page', dot: 'bg-cyan-700', chip: 'bg-cyan-100 text-cyan-950 border-cyan-300', line: 'border-cyan-700 text-cyan-950', icon: Globe },
+  page: { label: 'Blog article', short: 'Blog', dot: 'bg-cyan-700', chip: 'bg-cyan-100 text-cyan-950 border-cyan-300', line: 'border-cyan-700 text-cyan-950', icon: Globe },
   widgets: { label: 'Website widgets', short: 'Widgets', dot: 'bg-rose-600', chip: 'bg-rose-100 text-rose-950 border-rose-300', line: 'border-rose-600 text-rose-950', icon: Code2 },
 }
 const DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
@@ -51,6 +51,8 @@ interface Setup {
   posts: { on: boolean; perWeek: number }
   images: { on: boolean; perWeek: number }
   faq: boolean
+  blog: boolean
+  lastBlog: Date | null
   videos: boolean
   report: { on: boolean; last: Date | null }
   replies: boolean
@@ -97,7 +99,8 @@ export default function Calendar() {
       db().from('business_photos').select('gbp_uploaded_at').eq('business_id', b).neq('source', 'gbp').not('gbp_uploaded_at', 'is', null).order('gbp_uploaded_at', { ascending: false }).limit(1).maybeSingle(),
       db().from('faqs').select('created_at').eq('business_id', b).order('created_at', { ascending: false }).limit(1).maybeSingle(),
       db().from('business_videos').select('created_at').eq('business_id', b).order('created_at', { ascending: false }).limit(1).maybeSingle(),
-    ]).then(([s, extra, q, w, lp, lf, lv]) => {
+      db().from('blog_posts').select('created_at').eq('business_id', b).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    ]).then(([s, extra, q, w, lp, lf, lv, lb]) => {
       const d = { ...((s.data ?? {}) as Record<string, unknown>), ...((extra.data ?? {}) as Record<string, unknown>) } as Record<string, Record<string, unknown> | null>
       const ps = (d.post_settings ?? {}) as { auto?: boolean; frequency?: string; perWeek?: number }
       const im = (d.image_seo ?? {}) as { auto?: boolean; uploadToGoogle?: boolean; perWeek?: number }
@@ -107,6 +110,8 @@ export default function Calendar() {
         posts: { on: ps.auto === true, perWeek: ps.frequency === 'custom' ? Math.min(7, Math.max(1, Number(ps.perWeek) || DEFAULT_POSTS_PER_WEEK)) : DEFAULT_POSTS_PER_WEEK },
         images: { on: im.auto === true && im.uploadToGoogle === true, perWeek: Math.min(7, Math.max(1, Number(im.perWeek) || DEFAULT_PHOTOS_PER_WEEK)) },
         faq: (d.widget_settings as { autoFaq?: boolean } | null)?.autoFaq === true,
+        blog: (d.widget_settings as { autoBlog?: boolean } | null)?.autoBlog === true,
+        lastBlog: lb.data?.created_at ? new Date(lb.data.created_at) : null,
         videos: (d.video_settings as { auto?: boolean } | null)?.auto === true,
         report: { on: am.report?.on === true, last: am.sent?.report ? new Date(am.sent.report) : null },
         replies: (d.ai as { autoPostPositive?: boolean } | null)?.autoPostPositive === true,
@@ -134,7 +139,8 @@ export default function Calendar() {
       db().from('business_photos').select('id, gbp_uploaded_at').eq('business_id', activeBusinessId).neq('source', 'gbp').gte('gbp_uploaded_at', a).lt('gbp_uploaded_at', z),
       db().from('reviews').select('id, author, rating, reply_at').eq('business_id', activeBusinessId).eq('reply_source', 'app').gte('reply_at', a).lt('reply_at', z),
       db().from('faqs').select('id, question, created_at').eq('business_id', activeBusinessId).gte('created_at', a).lt('created_at', z),
-    ]).then(([posts, videos, photos, replies, faqs]) => {
+      db().from('blog_posts').select('id, title, published_at').eq('business_id', activeBusinessId).gte('published_at', a).lt('published_at', z),
+    ]).then(([posts, videos, photos, replies, faqs, blog]) => {
       if (off) return
       const out: Item[] = []
       for (const p of posts.data ?? []) {
@@ -158,6 +164,7 @@ export default function Calendar() {
       for (const [k, x] of perDay) out.push({ id: `i${k}`, kind: 'image', at: x.at, state: 'done', title: `${x.n} photo${x.n === 1 ? '' : 's'} uploaded to Google`, to: '/automation/image-seo' })
       for (const r of replies.data ?? []) out.push({ id: `r${r.id}`, kind: 'reply', at: new Date(r.reply_at), state: 'done', title: `Replied to ${r.author} (${r.rating}★)`, to: '/reviews' })
       for (const f of faqs.data ?? []) out.push({ id: `f${f.id}`, kind: 'faq', at: new Date(f.created_at), state: 'done', title: `FAQ added · ${f.question}`, to: '/automation/website' })
+      for (const x of blog.data ?? []) out.push({ id: `b${x.id}`, kind: 'page', at: new Date(x.published_at), state: 'done', title: `Blog article live · ${x.title}`, to: '/automation/website?tab=blog' })
       setItems(out)
     })
     return () => {
@@ -223,8 +230,12 @@ export default function Calendar() {
       for (; d < horizon; d = addDays(d, REPORT_EVERY_DAYS)) add('report', d, 'planned', 'Monthly report email', '/automation/account-manager', 10)
     }
     if (setup.report.last) add('report', startOfDay(setup.report.last), 'done', 'Monthly report emailed', '/automation/account-manager', 10)
-    // Website pages: not built yet — reminders on the plan's days (10th, 25th)
-    for (let d = today; d < horizon; d = addDays(d, 1)) if (WEBSITE_PAGE_DAYS.includes(d.getDate())) add('page', d, 'reminder', 'New website page (service or area) — not set up yet', '/automation/website')
+    // Blog articles: the 10th and 25th (skipped if one was already added since that day); off → a reminder on those days
+    for (let d = today; d < horizon; d = addDays(d, 1)) {
+      if (!BLOG_DAYS.includes(d.getDate())) continue
+      if (!setup.blog) add('page', d, 'reminder', 'Blog article — turn on 2 blog articles a month', '/automation/website?tab=blog', 10)
+      else if (!(setup.lastBlog && startOfDay(setup.lastBlog) >= d)) add('page', d, 'planned', 'Planned blog article — written from your keywords and Google profile, live on the website blog', '/automation/website?tab=blog', 10)
+    }
     // Website widgets: once, in the first 14 days
     if (setup.widgetsMissing) {
       const due = startOfDay(new Date(setup.createdAt.getTime() + 14 * DAY))
@@ -257,13 +268,13 @@ export default function Calendar() {
         { label: 'Google posts', plan: `${setup.posts.perWeek} a week`, on: setup.posts.on, to: '/automation/posting' },
         { label: 'Photo uploads', plan: `${setup.images.perWeek} a week`, on: setup.images.on, to: '/automation/image-seo' },
         { label: 'FAQ', plan: '1 a week', on: setup.faq, to: '/automation/website' },
+        { label: 'Blog articles', plan: '2 a month', on: setup.blog, to: '/automation/website?tab=blog' },
         { label: 'Videos', plan: '2 a month', on: setup.videos, to: '/automation/videos' },
         { label: 'Review replies', plan: 'within 24 h', on: setup.replies, to: '/reviews' },
         { label: 'Report email', plan: 'every 30 days', on: setup.report.on, to: '/automation/account-manager' },
       ]
     : []
   const reminders = [
-    'New website pages (2 a month) — not set up yet',
     'Social media copies of each post (Facebook, Instagram, LinkedIn, YouTube) — connect the accounts so the Calendar can plan them',
     'Offer / festival posts — add an offer or festival so it can be planned',
   ]

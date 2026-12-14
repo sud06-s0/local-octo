@@ -4,6 +4,7 @@
 //   Photo upload     3 a week (image_seo.perWeek)      — the day after each post day: Tue, Thu, Sun
 //   FAQ on website   1 a week                          — Thursday
 //   Video            2 a month                         — the 5th and the 20th
+//   Blog article     2 a month                         — the 10th and the 25th (website Blog widget)
 //   Report email     every 30 days                     — from the last one sent
 //   Review reply     within 24 hours of each review (when automatic replies are on)
 // Days are India time (IST, UTC+5:30).
@@ -14,6 +15,7 @@ export const DEFAULT_POSTS_PER_WEEK = 3
 export const DEFAULT_PHOTOS_PER_WEEK = 3
 export const FAQ_WEEKDAY = 4 // Thursday (0 = Sunday)
 export const VIDEO_DAYS = [5, 20]
+export const BLOG_DAYS = [10, 25]
 export const REPORT_EVERY_DAYS = 30
 
 /** Weekdays (0 = Sunday) for n a week, spread from Monday; shift moves them later (photos: 1 = the day after posts). */

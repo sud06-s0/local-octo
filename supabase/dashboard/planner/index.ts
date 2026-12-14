@@ -21,6 +21,20 @@ function adminClient() {
     auth: { persistSession: false, autoRefreshToken: false }
   });
 }
+async function getUser(req, admin) {
+  const token = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  const { data, error } = await admin.auth.getUser(token);
+  if (error || !data.user) return null;
+  return data.user;
+}
+async function isMember(admin, userId, businessId) {
+  const [{ data: member }, { data: profile }] = await Promise.all([
+    admin.from("business_members").select("user_id").eq("business_id", businessId).eq("user_id", userId).maybeSingle(),
+    admin.from("profiles").select("is_platform_admin").eq("id", userId).maybeSingle()
+  ]);
+  return !!member || !!profile?.is_platform_admin;
+}
 
 // supabase/functions/_shared/http.ts
 var corsHeaders = {
@@ -223,6 +237,13 @@ function rotate(keywords, start, n = 1) {
   return Array.from({ length: Math.min(n, keywords.length) }, (_, i) => keywords[(at + i) % keywords.length]);
 }
 var randomStart = () => Math.floor(Math.random() * 1e3);
+function profileLines(profile, ...areas) {
+  return [
+    profile.cities.length ? `Important cities to mention where natural: ${profile.cities.join(", ")}` : "",
+    profile.notes ? `Notes from the business (follow these; they override anything above): ${profile.notes}` : "",
+    trainingLines(profile, areas)
+  ].filter(Boolean).join("\n");
+}
 
 // supabase/functions/_shared/replyAi.ts
 function prompt(business, author, rating, text, keywords, extra = "") {
@@ -303,15 +324,140 @@ async function draftReply(admin, review) {
 // supabase/functions/_shared/plan.ts
 var IST_MS = 5.5 * 36e5;
 var FAQ_WEEKDAY = 4;
+var BLOG_DAYS = [10, 25];
 function istDate(t) {
   const x = new Date(t.getTime() + IST_MS);
   return { y: x.getUTCFullYear(), m: x.getUTCMonth(), d: x.getUTCDate(), dow: x.getUTCDay(), hour: x.getUTCHours() };
+}
+function istAt(y, m, d, hour) {
+  return new Date(Date.UTC(y, m, d, hour) - IST_MS);
+}
+
+// supabase/functions/_shared/blog.ts
+var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
+var DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+async function groq2(prompt2, maxTokens) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set");
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model,
+      temperature: 0.7,
+      max_completion_tokens: maxTokens,
+      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+      response_format: { type: "json_object" },
+      messages: [{ role: "user", content: prompt2 }]
+    }),
+    signal: AbortSignal.timeout(9e4)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
+  return String(body?.choices?.[0]?.message?.content ?? "").trim();
+}
+var slugify = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").slice(0, 80).replace(/-+$/, "") || "article";
+async function gbpFacts(admin, businessId, audit) {
+  const lines = [];
+  try {
+    const { token, conn } = await accessTokenFor(admin, businessId);
+    if (conn.location_name) {
+      const l = await gbp(token, `${INFO}/${conn.location_name}?readMask=title,categories,serviceItems,profile,phoneNumbers,regularHours,serviceArea,websiteUri,storefrontAddress`);
+      const cats = [l.categories?.primaryCategory, ...l.categories?.additionalCategories ?? []].filter(Boolean);
+      const typeNames = /* @__PURE__ */ new Map();
+      for (const c of cats) for (const t of c?.serviceTypes ?? []) if (t.serviceTypeId) typeNames.set(t.serviceTypeId, t.displayName);
+      const services = (l.serviceItems ?? []).map((s) => s.freeFormServiceItem ? String(s.freeFormServiceItem.label?.displayName ?? "") : String(typeNames.get(s.structuredServiceItem?.serviceTypeId ?? "") ?? "")).filter(Boolean);
+      if (cats.length) lines.push(`Google categories: ${cats.map((c) => c.displayName).filter(Boolean).join(", ")}`);
+      if (services.length) lines.push(`Services: ${[...new Set(services)].slice(0, 30).join(", ")}`);
+      if (l.profile?.description) lines.push(`Business description: ${String(l.profile.description).slice(0, 750)}`);
+      const a = l.storefrontAddress;
+      if (a) lines.push(`Address: ${[...a.addressLines ?? [], a.locality, a.administrativeArea, a.postalCode].filter(Boolean).join(", ")}`);
+      const areas = (l.serviceArea?.places?.placeInfos ?? []).map((p) => String(p.placeName ?? "")).filter(Boolean);
+      if (areas.length) lines.push(`Service areas: ${areas.slice(0, 15).join(", ")}`);
+      if (l.phoneNumbers?.primaryPhone) lines.push(`Phone: ${l.phoneNumbers.primaryPhone}`);
+      if (l.websiteUri) lines.push(`Website: ${l.websiteUri}`);
+      const periods = l.regularHours?.periods ?? [];
+      if (periods.length) {
+        const open = new Set(periods.map((p) => String(p.openDay)));
+        const closed = DAYS.filter((d) => !open.has(d)).map((d) => d[0] + d.slice(1).toLowerCase());
+        lines.push(closed.length ? `Closed on: ${closed.join(", ")}` : "Open 7 days a week");
+      }
+      if (lines.length) return lines;
+    }
+  } catch {
+  }
+  const b = audit?.business ?? {};
+  if (b.category) lines.push(`Google category: ${b.category}`);
+  const sv = audit?.suggestions?.services ?? [];
+  if (sv.length) lines.push(`Services: ${sv.slice(0, 30).join(", ")}`);
+  if (audit?.suggestions?.description) lines.push(`Business description: ${String(audit.suggestions.description).slice(0, 750)}`);
+  if (b.address) lines.push(`Address: ${b.address}`);
+  return lines;
+}
+async function writeBlogPost(admin, businessId, auto) {
+  const [{ data: biz }, profile, { data: auditRow }, { data: posts }, { data: reviews }, { data: photos }] = await Promise.all([
+    admin.from("businesses").select("name, address, website, google_rating, google_review_count").eq("id", businessId).maybeSingle(),
+    loadProfile(admin, businessId),
+    admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    admin.from("blog_posts").select("title, slug, keyword").eq("business_id", businessId).order("published_at", { ascending: false }).limit(200),
+    admin.from("reviews").select("text, rating").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(6),
+    admin.from("business_photos").select("url").eq("business_id", businessId).order("created_at", { ascending: false }).limit(40)
+  ]);
+  if (!biz) throw new Error("Business not found");
+  const audit = auditRow?.report ?? null;
+  const existing = posts ?? [];
+  const keywords = pickKeywords(profile, auditRow?.keywords ?? null, 50);
+  const used = /* @__PURE__ */ new Map();
+  for (const p of existing) used.set(String(p.keyword).toLowerCase(), (used.get(String(p.keyword).toLowerCase()) ?? 0) + 1);
+  const focus = keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : "";
+  const related = keywords.filter((k) => k !== focus).slice(0, 6);
+  const facts = await gbpFacts(admin, businessId, audit);
+  const prompt2 = [
+    `Write ONE blog article for the website of "${biz.name}"${biz.address ? `, ${biz.address}` : ""}.`,
+    "Facts from its Google Business Profile (use only these facts about the business \u2014 never invent prices, years, awards, staff names or guarantees):",
+    ...facts.map((f) => `- ${f}`),
+    biz.google_rating ? `- Google rating: ${biz.google_rating}\u2605 from ${biz.google_review_count ?? "many"} reviews` : "",
+    (reviews ?? []).length ? `What customers say (paraphrase, never quote names): ${(reviews ?? []).map((r) => String(r.text).slice(0, 220)).join(" | ")}` : "",
+    profileLines(profile, "website"),
+    focus ? `Main search phrase (SEO): "${focus}". Use it word for word in the title, in the first paragraph, in one subheading and 2\u20133 more times naturally.` : "Pick the main service as the topic.",
+    related.length ? `Also work in 1\u20133 of these where they fit: ${related.join(", ")}.` : "",
+    existing.length ? `Earlier articles (pick a clearly different angle, do not repeat these titles): ${existing.slice(0, 30).map((p) => p.title).join(" | ")}` : "",
+    "The article must help a local customer: e.g. a guide, how to choose, what to expect, common problems and fixes, costs factors (no actual prices unless given), seasonal advice, or a checklist \u2014 tied to the business's services and area.",
+    'Length 700\u20131000 words. Structure: an intro paragraph, 4\u20136 sections each with a "## " subheading, short paragraphs (2\u20134 sentences), one bullet list with "- " lines somewhere, and a closing section "## Get in touch" that invites readers to call or visit using the phone/address above.',
+    'Plain text only inside "body": paragraphs separated by a blank line, "## " for subheadings, "- " for bullets. No other markdown, no bold, no links, no emojis, no H1 (the title is separate).',
+    'Reply with JSON only: {"title": "max 65 characters, contains the main phrase", "meta_description": "max 155 characters, contains the main phrase, ends with a call to action", "excerpt": "1\u20132 sentences for the blog list, max 220 characters", "body": "..."}'
+  ].filter(Boolean).join("\n");
+  const raw = await groq2(prompt2, 4e3);
+  const j = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+  const title = String(j.title ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
+  const body = String(j.body ?? "").replace(/\r/g, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#{3,}\s*/gm, "## ").replace(/^#\s+/gm, "## ").replace(/^\s*[*•]\s+/gm, "- ").replace(/\n{3,}/g, "\n\n").trim().slice(0, 2e4);
+  if (!title || body.length < 300) throw new Error("The AI did not return a usable article. Try again.");
+  const taken = new Set(existing.map((p) => p.slug));
+  const base = slugify(title);
+  let slug = base;
+  for (let n = 2; taken.has(slug); n++) slug = `${base.slice(0, 85)}-${n}`;
+  const pics = photos ?? [];
+  const image_url = pics.length ? String(pics[existing.length % pics.length].url) : null;
+  const { data, error } = await admin.from("blog_posts").insert({
+    business_id: businessId,
+    slug,
+    title,
+    meta_description: String(j.meta_description ?? "").trim().slice(0, 300),
+    excerpt: String(j.excerpt ?? "").trim().slice(0, 500),
+    body,
+    keyword: focus,
+    image_url,
+    auto
+  }).select("id, slug, title, meta_description, excerpt, body, keyword, image_url, published_at, auto").single();
+  if (error) throw new Error(error.message);
+  return data;
 }
 
 // supabase/functions/planner/index.ts
 var DAY = 864e5;
 var MAX_REPLIES_PER_RUN = 10;
-async function groq2(prompt2, maxTokens) {
+async function groq3(prompt2, maxTokens) {
   const key = Deno.env.get("GROQ_API_KEY");
   if (!key) throw new Error("GROQ_API_KEY is not set");
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
@@ -375,7 +521,7 @@ async function weeklyFaqs(admin) {
       const keywords = pickKeywords(profile, audit?.keywords ?? null, 10);
       const category = String(audit?.report?.business?.category ?? "");
       const focus = keywords.length ? keywords[list.length % keywords.length] : "";
-      const raw = await groq2(
+      const raw = await groq3(
         [
           `Write ONE new FAQ for the website of "${b.name}"${category ? ` (${category})` : ""}, ${b.address ?? ""}.`,
           trainingLines(profile, ["faqs"]),
@@ -400,14 +546,49 @@ async function weeklyFaqs(admin) {
   }
   return added;
 }
+async function blogPosts(admin) {
+  const now = /* @__PURE__ */ new Date();
+  const t = istDate(now);
+  const slot = [0, 1, 2, 3].map((back) => istDate(new Date(now.getTime() - back * DAY))).filter((x) => BLOG_DAYS.includes(x.d)).map((x) => istAt(x.y, x.m, x.d, 10)).find((at) => at <= now);
+  if (!slot || t.hour < 10 && istDate(slot).d === t.d) return 0;
+  const { data: biz } = await admin.from("businesses").select("id").eq("widget_settings->>autoBlog", "true").limit(300);
+  let written = 0;
+  for (const b of biz ?? []) {
+    if (written >= 3) break;
+    const { count } = await admin.from("blog_posts").select("id", { count: "exact", head: true }).eq("business_id", b.id).gte("created_at", istAt(istDate(slot).y, istDate(slot).m, istDate(slot).d, 0).toISOString());
+    if (count) continue;
+    try {
+      await writeBlogPost(admin, b.id, true);
+      written++;
+    } catch (e) {
+      console.error("planner blog", b.id, String(e));
+    }
+  }
+  return written;
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
+  const admin0 = adminClient();
+  if (req.headers.get("authorization")) {
+    const input = await req.clone().json().catch(() => ({}));
+    if (input.action === "blog") {
+      const user = await getUser(req, admin0);
+      if (!user) return json({ error: "Sign in again" }, 401);
+      if (!input.businessId || !await isMember(admin0, user.id, input.businessId)) return json({ error: "Not allowed" }, 403);
+      try {
+        return json({ post: await writeBlogPost(admin0, input.businessId, false) });
+      } catch (e) {
+        return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+      }
+    }
+  }
   const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
   const secret = Deno.env.get("CRON_SECRET") ?? "";
   if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
-  const admin = adminClient();
+  const admin = admin0;
   const replies = await autoReplies(admin).catch((e) => (console.error("planner replies", String(e)), 0));
   const faqs = await weeklyFaqs(admin).catch((e) => (console.error("planner faqs", String(e)), 0));
-  return json({ replies, faqs });
+  const blog = await blogPosts(admin).catch((e) => (console.error("planner blog", String(e)), 0));
+  return json({ replies, faqs, blog });
 });

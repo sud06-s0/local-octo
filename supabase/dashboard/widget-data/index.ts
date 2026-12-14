@@ -45,7 +45,7 @@ Deno.serve(async (req) => {
   if (req.method !== "GET") return json({ error: "Use GET" }, 405);
   const q = new URL(req.url).searchParams;
   const key = q.get("k") ?? "";
-  const w = q.get("w") === "reviews" ? "reviews" : q.get("w") === "gallery" ? "gallery" : "faq";
+  const w = ["reviews", "gallery", "blog"].find((x) => x === q.get("w")) ?? "faq";
   if (!/^[a-f0-9]{24}$/.test(key)) return json({ error: "Widget not found" }, 404);
   const admin = adminClient();
   const { data: b } = await admin.from("businesses").select("id, name, review_link, google_rating, google_review_count, widget_settings, widget_seen").eq("public_key", key).maybeSingle();
@@ -58,6 +58,18 @@ Deno.serve(async (req) => {
   const cache = { "Cache-Control": "public, max-age=300" };
   if (w === "faq") {
     const { data: data2 } = await admin.from("faqs").select("question, answer").eq("business_id", b.id).order("position").order("created_at").limit(50);
+    return json({ business, settings, items: data2 ?? [] }, 200, cache);
+  }
+  if (w === "blog") {
+    const slug = (q.get("p") ?? "").toLowerCase();
+    if (slug) {
+      if (!/^[a-z0-9-]{1,90}$/.test(slug)) return json({ error: "Article not found" }, 404);
+      const { data: data3 } = await admin.from("blog_posts").select("slug, title, meta_description, body, image_url, published_at").eq("business_id", b.id).eq("slug", slug).maybeSingle();
+      if (!data3) return json({ business, settings, error: "Article not found" }, 404);
+      return json({ business, settings, post: data3 }, 200, cache);
+    }
+    const count2 = Math.min(60, Math.max(3, Number(settings.count) || 12));
+    const { data: data2 } = await admin.from("blog_posts").select("slug, title, excerpt, image_url, published_at").eq("business_id", b.id).lte("published_at", (/* @__PURE__ */ new Date()).toISOString()).order("published_at", { ascending: false }).limit(count2);
     return json({ business, settings, items: data2 ?? [] }, 200, cache);
   }
   if (w === "gallery") {

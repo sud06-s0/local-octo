@@ -1,8 +1,10 @@
 /* public/widget.js
- * Local Octo website widgets (FAQ, Reviews and Gallery). Embed:
+ * Local Octo website widgets (FAQ, Reviews, Gallery and Blog). Embed:
  *   <div data-localocto="faq" data-key="BUSINESS_PUBLIC_KEY"></div>
  *   <script src="https://review.localocto.com/widget.js" data-api="https://<project>.supabase.co/functions/v1/widget-data" async></script>
  * Renders inside a Shadow DOM (the site's CSS can't break it). The FAQ widget also adds FAQPage schema to the page.
+ * Blog: put it on its own page (e.g. /blog). It lists the articles; each opens on the same page at ?post=<slug>
+ * (its own link, page title, meta description and BlogPosting schema), with a link back to the list.
  * The app uses window.LocalOctoWidget.render(el, type, data) for its live preview.
  */
 (function () {
@@ -13,7 +15,9 @@
     faq: { title: 'Frequently Asked Questions', showTitle: true, textColor: '#1c1530', backgroundColor: '#ffffff', accentColor: '#8235ec', borderRadius: 12, expandFirst: true },
     reviews: { title: 'What our customers say', showTitle: true, textColor: '#1c1530', backgroundColor: '#ffffff', accentColor: '#8235ec', borderRadius: 12, minRating: 4, count: 6, showButton: true },
     gallery: { title: 'Our photos', showTitle: true, textColor: '#1c1530', backgroundColor: '#ffffff', accentColor: '#8235ec', borderRadius: 12, columns: 3, count: 12 },
+    blog: { title: 'Blog', showTitle: true, textColor: '#1c1530', backgroundColor: '#ffffff', accentColor: '#8235ec', borderRadius: 12, count: 12, showImages: true },
   }
+  var TYPES = ['faq', 'reviews', 'gallery', 'blog']
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -73,7 +77,21 @@
       '@media (max-width:560px){.pg{grid-template-columns:repeat(2,minmax(0,1fr))}}' +
       '.pg a{display:block;overflow:hidden;border-radius:' + Math.max(0, r - 4) + 'px;background:rgba(0,0,0,.05)}' +
       '.pg img{display:block;width:100%;aspect-ratio:1/1;object-fit:cover;transition:transform .25s}' +
-      '.pg a:hover img{transform:scale(1.04)}'
+      '.pg a:hover img{transform:scale(1.04)}' +
+      '.bl{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}' +
+      '.bc{display:flex;flex-direction:column;border:1px solid rgba(0,0,0,.1);border-radius:' + Math.max(0, r - 4) + 'px;overflow:hidden;background:rgba(255,255,255,.6);text-decoration:none;color:inherit}' +
+      '.bc img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}' +
+      '.bc .in{padding:14px 16px 16px;display:flex;flex-direction:column;gap:6px;flex:1}' +
+      '.bc h3{margin:0;font-size:18px;line-height:1.3;font-weight:700}' +
+      '.bc p{margin:0;font-size:15px;opacity:.85}' +
+      '.more{margin-top:auto;padding-top:6px;font-weight:600;font-size:15px;color:' + s.accentColor + '}' +
+      '.ar{max-width:760px;margin:0 auto}' +
+      '.ar h1{margin:6px 0 6px;font-size:30px;line-height:1.2;font-weight:800}' +
+      '.ar .hero{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:' + Math.max(0, r - 4) + 'px;margin:14px 0 18px}' +
+      '.ar h2{margin:26px 0 8px;font-size:22px}' +
+      '.ar p,.ar li{font-size:17px;line-height:1.7}' +
+      '.ar p{margin:0 0 14px}.ar ul{margin:0 0 14px;padding-left:22px}' +
+      '.back{display:inline-block;font-weight:600;font-size:15px;color:' + s.accentColor + ';text-decoration:none}'
     )
   }
 
@@ -99,8 +117,88 @@
     }
   }
 
+  function day(iso) {
+    var d = new Date(iso)
+    return isNaN(d) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })
+  }
+  // Article body: paragraphs (blank line), "## " subheadings, "- " bullets. Everything is escaped.
+  function body(text) {
+    var out = ''
+    String(text || '').split(/\n{2,}/).forEach(function (block) {
+      var lines = block.split('\n').filter(function (l) { return l.trim() })
+      if (!lines.length) return
+      var para = []
+      var list = []
+      function flush() {
+        if (para.length) out += '<p>' + esc(para.join(' ')) + '</p>'
+        if (list.length) out += '<ul>' + list.map(function (l) { return '<li>' + esc(l) + '</li>' }).join('') + '</ul>'
+        para = []
+        list = []
+      }
+      lines.forEach(function (l) {
+        var t = l.trim()
+        if (/^#{1,6}\s+/.test(t)) { flush(); out += '<h2>' + esc(t.replace(/^#{1,6}\s+/, '')) + '</h2>' }
+        else if (/^[-*•]\s+/.test(t)) { if (para.length) { var p = para; para = []; out += '<p>' + esc(p.join(' ')) + '</p>' } list.push(t.replace(/^[-*•]\s+/, '')) }
+        else { if (list.length) flush(); para.push(t) }
+      })
+      flush()
+    })
+    return out
+  }
+  function postLink(slug) {
+    try {
+      var u = new URL(window.location.href)
+      if (slug) u.searchParams.set('post', slug)
+      else u.searchParams.delete('post')
+      u.hash = ''
+      return u.pathname + u.search
+    } catch (e) {
+      return '?post=' + encodeURIComponent(slug || '')
+    }
+  }
+  // Page title, meta description, canonical link and BlogPosting schema for an open article
+  function articleHead(key, post, business) {
+    try {
+      document.title = post.title + (business && business.name ? ' | ' + business.name : '')
+      var meta = document.querySelector('meta[name="description"]')
+      if (!meta) {
+        meta = document.createElement('meta')
+        meta.name = 'description'
+        document.head.appendChild(meta)
+      }
+      meta.content = post.meta_description || ''
+      var canon = document.querySelector('link[rel="canonical"]')
+      if (!canon) {
+        canon = document.createElement('link')
+        canon.rel = 'canonical'
+        document.head.appendChild(canon)
+      }
+      canon.href = window.location.origin + postLink(post.slug)
+      var id = 'localocto-blog-schema-' + key
+      var old = document.getElementById(id)
+      if (old) old.remove()
+      var el = document.createElement('script')
+      el.type = 'application/ld+json'
+      el.id = id
+      el.textContent = JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'BlogPosting',
+        headline: post.title,
+        description: post.meta_description || '',
+        image: post.image_url || undefined,
+        datePublished: post.published_at,
+        author: { '@type': 'Organization', name: (business && business.name) || '' },
+        publisher: { '@type': 'Organization', name: (business && business.name) || '' },
+        mainEntityOfPage: canon.href,
+      })
+      document.head.appendChild(el)
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
   function render(el, type, data, opts) {
-    type = type === 'reviews' || type === 'gallery' ? type : 'faq'
+    type = TYPES.indexOf(type) >= 0 ? type : 'faq'
     data = data || {}
     var s = merge(type, data.settings)
     var items = data.items || []
@@ -114,6 +212,25 @@
         html += '<details' + (s.expandFirst && i === 0 ? ' open' : '') + '><summary>' + esc(f.question) + '</summary><div class="a">' + esc(f.answer) + '</div></details>'
       })
       if (opts && opts.key) faqSchema(opts.key, items)
+    } else if (type === 'blog' && data.post) {
+      var post = data.post
+      var listHref = opts && opts.link ? opts.link('') : postLink('')
+      html += '<article class="ar"><a class="back" href="' + esc(listHref) + '">\u2190 All articles</a>'
+      html += '<h1>' + esc(post.title) + '</h1><div class="d">' + esc(day(post.published_at)) + '</div>'
+      if (s.showImages && post.image_url) html += '<img class="hero" src="' + esc(post.image_url) + '" alt="' + esc(post.title) + '" onerror="this.remove()">'
+      html += body(post.body) + '</article>'
+      if (opts && opts.key) articleHead(opts.key, post, data.business)
+    } else if (type === 'blog') {
+      if (s.showTitle) html += '<h2>' + esc(s.title) + '</h2>'
+      if (!items.length) html += '<p class="e">No articles yet.</p>'
+      html += '<div class="bl">'
+      items.forEach(function (p) {
+        var href = opts && opts.link ? opts.link(p.slug) : postLink(p.slug)
+        html += '<a class="bc" href="' + esc(href) + '">'
+        if (s.showImages && p.image_url) html += '<img src="' + esc(p.image_url) + '" alt="' + esc(p.title) + '" loading="lazy" onerror="this.remove()">'
+        html += '<div class="in"><div class="d">' + esc(day(p.published_at)) + '</div><h3>' + esc(p.title) + '</h3><p>' + esc(p.excerpt) + '</p><span class="more">Read more \u2192</span></div></a>'
+      })
+      html += '</div>'
     } else if (type === 'gallery') {
       if (s.showTitle) html += '<h2>' + esc(s.title) + '</h2>'
       if (!items.length) html += '<p class="e">No photos yet.</p>'
@@ -144,6 +261,14 @@
       html += '</div><p class="f">Google reviews</p>'
     }
     root.innerHTML = html + '</div>'
+    if (opts && opts.onOpen) {
+      root.querySelectorAll('a.bc, a.back').forEach(function (a, i) {
+        a.addEventListener('click', function (e) {
+          e.preventDefault()
+          opts.onOpen(a.classList.contains('back') ? '' : items[i] && items[i].slug)
+        })
+      })
+    }
   }
 
   var script = document.currentScript
@@ -155,12 +280,33 @@
     var type = el.getAttribute('data-localocto')
     var key = el.getAttribute('data-key')
     if (!api || !key) return
-    fetch(api + '?k=' + encodeURIComponent(key) + '&w=' + encodeURIComponent(type))
+    var slug = ''
+    if (type === 'blog') {
+      try {
+        slug = (new URL(window.location.href).searchParams.get('post') || '').toLowerCase()
+      } catch (e) {
+        slug = ''
+      }
+    }
+    var url = api + '?k=' + encodeURIComponent(key) + '&w=' + encodeURIComponent(type) + (slug ? '&p=' + encodeURIComponent(slug) : '')
+    fetch(url)
       .then(function (r) {
-        return r.ok ? r.json() : null
+        return r.ok || slug ? r.json() : null
       })
       .then(function (d) {
-        if (d) render(el, type, d, { key: key })
+        if (!d) return
+        // Unknown article: show the list instead
+        if (slug && !d.post) {
+          el.removeAttribute('data-localocto-done')
+          try {
+            history.replaceState(null, '', postLink(''))
+          } catch (e) {
+            /* ignore */
+          }
+          return load(el)
+        }
+        render(el, type, d, { key: key })
+        if (slug) el.scrollIntoView && window.scrollY > el.offsetTop && el.scrollIntoView()
       })
       .catch(function () {})
   }
