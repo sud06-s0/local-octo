@@ -173,6 +173,11 @@ export default function ProfileOptimize() {
   const [attrBusy, setAttrBusy] = useState<'' | 'toggles' | 'links'>('')
   const [flags, setFlags] = useState<{ reviews: ReviewRow[]; pending: number } | null>(null)
   const [replies, setReplies] = useState<{ reviews: ReviewRow[]; waiting: number } | null>(null)
+  // Both review lists show 5 at a time; "Load more" adds 5
+  const PAGE = 5
+  const [flagShown, setFlagShown] = useState(PAGE)
+  const [replyShown, setReplyShown] = useState(PAGE)
+  const [moreBusy, setMoreBusy] = useState(false)
   const [replyEdits, setReplyEdits] = useState<Record<string, string>>({})
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set())
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -193,6 +198,8 @@ export default function ProfileOptimize() {
     setEditing({})
     setFlags(null)
     setReplies(null)
+    setFlagShown(PAGE)
+    setReplyShown(PAGE)
     setErrors({})
     setAttrEdits({})
     setReplyEdits({})
@@ -285,8 +292,41 @@ export default function ProfileOptimize() {
       busy(r.id, false)
     }
   }
+  // Next 5 reportable reviews; when those run out, more reviews are checked first
+  const moreFlags = async () => {
+    if (!flags) return
+    if (flagShown + PAGE > flags.reviews.length && flags.pending > 0) {
+      setMoreBusy(true)
+      try {
+        setFlags(await call<typeof flags>('flags'))
+      } catch (e) {
+        toast(e instanceof Error ? e.message : 'Could not check more reviews')
+      } finally {
+        setMoreBusy(false)
+      }
+    }
+    setFlagShown((n) => n + PAGE)
+  }
+
+  // Next 5 replies: shown from what's written; when those run out, the next batch is written first
+  const moreReplies = async () => {
+    if (!replies) return
+    if (replyShown + PAGE > replies.reviews.length && replies.waiting > 0) {
+      setMoreBusy(true)
+      try {
+        setReplies(await call<typeof replies>('replies'))
+      } catch (e) {
+        toast(e instanceof Error ? e.message : 'Could not write more replies')
+      } finally {
+        setMoreBusy(false)
+      }
+    }
+    setReplyShown((n) => n + PAGE)
+  }
+
   const approveAll = async () => {
-    const list = replies?.reviews ?? []
+    // Only the replies on screen
+    const list = (replies?.reviews ?? []).slice(0, replyShown)
     let ok = 0
     for (const r of list) if (await approve(r)) ok++
     toast(`${ok} repl${ok === 1 ? 'y' : 'ies'} posted on Google`)
@@ -791,7 +831,7 @@ export default function ProfileOptimize() {
                 <Sparkles className="size-6 text-brand-600" />
               </div>
               <div className="mt-1 space-y-5">
-                {flags.reviews.map((r) => (
+                {flags.reviews.slice(0, flagShown).map((r) => (
                   <div key={r.id} className="flex flex-col gap-5 rounded-lg bg-[#fdf6c3] p-5 sm:flex-row">
                     <Person r={r} />
                     <div className="min-w-0 flex-1">
@@ -803,7 +843,13 @@ export default function ProfileOptimize() {
                   </div>
                 ))}
               </div>
-              {!!flags.pending && <p className="mt-3 text-xs text-muted">{flags.pending} more reviews will be checked next time you open this page.</p>}
+              {(flagShown < flags.reviews.length || flags.pending > 0) && (
+                <div className="mt-4 flex justify-center">
+                  <Button variant="outline" icon={moreBusy ? Loader2 : undefined} disabled={moreBusy} onClick={moreFlags}>
+                    {moreBusy ? 'Checking more reviews…' : 'Load more'}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </Step>
@@ -816,7 +862,7 @@ export default function ProfileOptimize() {
           action={
             replies?.reviews.length ? (
               <div className="flex gap-2">
-                <Button variant="outline" onClick={() => ignore(replies.reviews.map((r) => r.id))} disabled={busyIds.size > 0}>
+                <Button variant="outline" onClick={() => ignore(replies.reviews.slice(0, replyShown).map((r) => r.id))} disabled={busyIds.size > 0}>
                   Ignore All
                 </Button>
                 <Button icon={Sparkles} onClick={approveAll} disabled={busyIds.size > 0}>
@@ -834,7 +880,7 @@ export default function ProfileOptimize() {
             <GreatWork text="every review has a reply!" />
           ) : (
             <div className="space-y-4">
-              {replies.reviews.map((r) => {
+              {replies.reviews.slice(0, replyShown).map((r) => {
                 const on = busyIds.has(r.id)
                 return (
                   <div key={r.id} className="rounded-xl border border-line p-4">
@@ -866,7 +912,13 @@ export default function ProfileOptimize() {
                   </div>
                 )
               })}
-              {!!replies.waiting && <p className="text-xs text-muted">{replies.waiting} more replies will be written next time you open this page.</p>}
+              {(replyShown < replies.reviews.length || replies.waiting > 0) && (
+                <div className="flex justify-center pt-1">
+                  <Button variant="outline" icon={moreBusy ? Loader2 : undefined} disabled={moreBusy} onClick={moreReplies}>
+                    {moreBusy ? 'Writing replies…' : 'Load more'}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </Step>
