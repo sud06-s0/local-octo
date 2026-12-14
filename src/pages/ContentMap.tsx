@@ -1,0 +1,537 @@
+// src/pages/ContentMap.tsx
+// Business → Content Map: one row per target keyword (5–8), each tied to a Google category, a Google service, a website
+// page, target areas and a call to action, with the facts, customer questions and proof that make content specific.
+// Draft from keywords & Google = content-map function; everything else is edited here (tables content_map_rows /
+// content_map_items, members' RLS). Confirm map = the operations manager's sign-off (confirmed_at on every row).
+import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router'
+import { ArrowLeft, Check, CheckCircle2, Loader2, Map as MapIcon, MessageCircleQuestion, Plus, Quote, Save, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { Button, Card } from '../components/ui/primitives'
+import { useToast } from '../components/ui/Toast'
+import { useStore } from '../store/AppStore'
+import { db, invokeFn } from '../lib/supabase'
+import { cn } from '../lib/utils'
+
+type Kind = 'fact' | 'question' | 'proof'
+type Source = 'manual' | 'onboarding' | 'review' | 'call' | 'whatsapp' | 'profile' | 'ai'
+interface Row {
+  id: string
+  keyword: string
+  category: string
+  gbp_service: string
+  page_url: string
+  target_areas: string[]
+  priority: 'high' | 'normal'
+  cta_label: string
+  cta_url: string
+  position: number
+  confirmed_at: string | null
+}
+interface Item {
+  id: string
+  row_id: string
+  kind: Kind
+  text: string
+  answer: string
+  source: Source
+  last_used_at: string | null
+}
+interface Options {
+  categories: string[]
+  services: string[]
+  areas: string[]
+  website: string
+}
+
+const SOURCE_LABEL: Record<Source, string> = { manual: 'Added', onboarding: 'Onboarding', review: 'Review', call: 'Call note', whatsapp: 'WhatsApp', profile: 'Google profile — check', ai: 'Suggested — check' }
+const SOURCE_CLS: Record<Source, string> = {
+  manual: 'bg-slate-100 text-slate-900',
+  onboarding: 'bg-slate-100 text-slate-900',
+  review: 'bg-emerald-100 text-emerald-900',
+  call: 'bg-sky-100 text-sky-900',
+  whatsapp: 'bg-emerald-100 text-emerald-900',
+  profile: 'bg-amber-100 text-amber-950',
+  ai: 'bg-amber-100 text-amber-950',
+}
+const ADD_SOURCES: Source[] = ['manual', 'call', 'whatsapp', 'review', 'onboarding']
+const ROW_COLS = 'id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url, position, confirmed_at'
+const ITEM_COLS = 'id, row_id, kind, text, answer, source, last_used_at'
+const field = 'w-full rounded-lg border border-line bg-white px-3 py-2 text-[15px] text-ink outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-100'
+
+function ItemList({
+  title,
+  icon: Icon,
+  hint,
+  kind,
+  items,
+  onAdd,
+  onSave,
+  onDelete,
+  extra,
+}: {
+  title: string
+  icon: typeof Quote
+  hint: string
+  kind: Kind
+  items: Item[]
+  onAdd: (text: string, source: Source, answer: string) => Promise<boolean>
+  onSave: (id: string, patch: Partial<Item>) => Promise<void>
+  onDelete: (id: string) => Promise<void>
+  extra?: React.ReactNode
+}) {
+  const [text, setText] = useState('')
+  const [answer, setAnswer] = useState('')
+  const [source, setSource] = useState<Source>(kind === 'proof' ? 'review' : 'manual')
+  const [edit, setEdit] = useState<{ id: string; text: string; answer: string } | null>(null)
+  const add = async () => {
+    if (!text.trim()) return
+    if (await onAdd(text.trim(), source, answer.trim())) {
+      setText('')
+      setAnswer('')
+    }
+  }
+  return (
+    <div className="flex min-w-0 flex-col rounded-xl border border-line bg-canvas/40 p-3">
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <p className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
+          <Icon className="size-4 text-brand-700" /> {title} <span className="font-normal text-ink/60">({items.length})</span>
+        </p>
+        {extra}
+      </div>
+      <p className="mb-2 text-xs text-ink/70">{hint}</p>
+      <ul className="space-y-2">
+        {items.map((i) => (
+          <li key={i.id} className="rounded-lg border border-line bg-white p-2.5">
+            {edit?.id === i.id ? (
+              <div className="space-y-2">
+                <textarea value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} rows={2} maxLength={1000} className={field} />
+                {kind === 'question' && (
+                  <textarea value={edit.answer} onChange={(e) => setEdit({ ...edit, answer: e.target.value })} rows={2} maxLength={2000} placeholder="The business’s answer (used for FAQs)" className={field} />
+                )}
+                <div className="flex justify-end gap-1">
+                  <Button size="sm" variant="ghost" icon={X} onClick={() => setEdit(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    icon={Check}
+                    disabled={!edit.text.trim()}
+                    onClick={async () => {
+                      await onSave(i.id, { text: edit.text.trim(), answer: edit.answer.trim() })
+                      setEdit(null)
+                    }}
+                  >
+                    Save
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-start justify-between gap-2">
+                  <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: i.answer })} className="text-left text-[15px] text-ink hover:text-brand-800">
+                    {i.text}
+                  </button>
+                  <button onClick={() => onDelete(i.id)} aria-label="Delete" className="shrink-0 rounded p-1 text-muted hover:bg-red-50 hover:text-red-700">
+                    <Trash2 className="size-4" />
+                  </button>
+                </div>
+                {kind === 'question' &&
+                  (i.answer ? (
+                    <p className="mt-1 border-l-2 border-brand-200 pl-2 text-sm text-ink/80">{i.answer}</p>
+                  ) : (
+                    <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: '' })} className="mt-1 text-sm font-medium text-brand-800 hover:underline">
+                      + Add the answer
+                    </button>
+                  ))}
+                <span className={cn('mt-1.5 block w-fit rounded px-1.5 py-0.5 text-xs font-medium', SOURCE_CLS[i.source])}>{SOURCE_LABEL[i.source]}</span>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+      <div className="mt-2 space-y-2">
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={2}
+          maxLength={1000}
+          placeholder={kind === 'fact' ? 'e.g. ₹2,500/month, 6 AM–10 PM, 4 certified trainers' : kind === 'question' ? 'e.g. Do you have female trainers?' : 'e.g. Priya: "Lost 6 kg in 3 months"'}
+          className={field}
+        />
+        {kind === 'question' && text.trim() && (
+          <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} rows={2} maxLength={2000} placeholder="Answer (optional, used for FAQs)" className={field} />
+        )}
+        <div className="flex gap-2">
+          <select value={source} onChange={(e) => setSource(e.target.value as Source)} className="rounded-lg border border-line bg-white px-2 text-sm text-ink" aria-label="Where it came from">
+            {ADD_SOURCES.map((s) => (
+              <option key={s} value={s}>
+                From: {SOURCE_LABEL[s]}
+              </option>
+            ))}
+          </select>
+          <Button size="sm" icon={Plus} disabled={!text.trim()} onClick={add} className="flex-1">
+            Add
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function RowCard({
+  businessId,
+  row,
+  items,
+  options,
+  onChanged,
+}: {
+  businessId: string
+  row: Row
+  items: Item[]
+  options: Options | null
+  onChanged: (row: Row | null, items?: Item[]) => void
+}) {
+  const toast = useToast()
+  const [v, setV] = useState<Row>(row)
+  const [area, setArea] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [finding, setFinding] = useState(false)
+  useEffect(() => setV(row), [row])
+  const dirty = JSON.stringify(v) !== JSON.stringify(row)
+  const set = <K extends keyof Row>(k: K, val: Row[K]) => setV({ ...v, [k]: val })
+
+  const save = async () => {
+    if (!v.keyword.trim()) return toast('Add the keyword', 'error')
+    setSaving(true)
+    const patch = {
+      keyword: v.keyword.trim(),
+      category: v.category.trim(),
+      gbp_service: v.gbp_service.trim(),
+      page_url: v.page_url.trim(),
+      target_areas: v.target_areas,
+      priority: v.priority,
+      cta_label: v.cta_label.trim(),
+      cta_url: v.cta_url.trim(),
+      updated_at: new Date().toISOString(),
+    }
+    const { data, error } = await db().from('content_map_rows').update(patch).eq('id', row.id).select(ROW_COLS).single()
+    setSaving(false)
+    if (error) return toast(error.message, 'error')
+    onChanged(data as Row)
+    toast('Saved')
+  }
+  const remove = async () => {
+    if (!window.confirm(`Remove "${row.keyword}" and its facts, questions and proof from the map?`)) return
+    const { error } = await db().from('content_map_rows').delete().eq('id', row.id)
+    if (error) return toast(error.message, 'error')
+    onChanged(null)
+  }
+  const addItem = (kind: Kind) => async (text: string, source: Source, answer: string) => {
+    const { data, error } = await db()
+      .from('content_map_items')
+      .insert({ row_id: row.id, business_id: businessId, kind, text, answer, source })
+      .select(ITEM_COLS)
+      .single()
+    if (error) {
+      toast(error.message, 'error')
+      return false
+    }
+    onChanged(row, [...items, data as Item])
+    return true
+  }
+  const saveItem = async (id: string, patch: Partial<Item>) => {
+    const { error } = await db().from('content_map_items').update({ text: patch.text, answer: patch.answer ?? '' }).eq('id', id)
+    if (error) return toast(error.message, 'error')
+    onChanged(row, items.map((i) => (i.id === id ? { ...i, ...patch } : i)))
+  }
+  const deleteItem = async (id: string) => {
+    const { error } = await db().from('content_map_items').delete().eq('id', id)
+    if (error) return toast(error.message, 'error')
+    onChanged(row, items.filter((i) => i.id !== id))
+  }
+  const findProof = async () => {
+    setFinding(true)
+    try {
+      const r = await invokeFn<{ added: number }>('content-map', { action: 'proof', businessId, rowId: row.id })
+      toast(r.added ? `Added ${r.added} review${r.added === 1 ? '' : 's'} as proof` : 'No new reviews mention this service')
+      onChanged(row, undefined)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not search reviews', 'error')
+    } finally {
+      setFinding(false)
+    }
+  }
+  const of = (k: Kind) => items.filter((i) => i.row_id === row.id && i.kind === k)
+  const missing = [!of('fact').length && 'facts', !of('question').length && 'customer questions', !of('proof').length && 'proof'].filter(Boolean)
+  const listId = `cmap-${row.id}`
+
+  return (
+    <Card className="p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <label className="text-xs font-semibold uppercase tracking-wide text-ink/60">Keyword</label>
+          <input value={v.keyword} onChange={(e) => set('keyword', e.target.value)} maxLength={120} className="mt-0.5 w-full rounded-lg border border-transparent bg-transparent px-1 text-xl font-semibold text-ink outline-none hover:border-line focus:border-brand-500" />
+        </div>
+        <div className="flex items-center gap-2">
+          <select value={v.priority} onChange={(e) => set('priority', e.target.value as Row['priority'])} className="rounded-lg border border-line bg-white px-2 py-1.5 text-sm text-ink" aria-label="Priority">
+            <option value="high">High priority (about twice the content)</option>
+            <option value="normal">Normal priority</option>
+          </select>
+          <button onClick={remove} aria-label="Remove row" className="rounded p-2 text-muted hover:bg-red-50 hover:text-red-700">
+            <Trash2 className="size-5" />
+          </button>
+        </div>
+      </div>
+
+      <datalist id={`${listId}-cat`}>{options?.categories.map((c) => <option key={c} value={c} />)}</datalist>
+      <datalist id={`${listId}-svc`}>{options?.services.map((c) => <option key={c} value={c} />)}</datalist>
+      <datalist id={`${listId}-area`}>{options?.areas.map((c) => <option key={c} value={c} />)}</datalist>
+
+      <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <label className="block text-sm font-medium text-ink">
+          Google category
+          <input list={`${listId}-cat`} value={v.category} onChange={(e) => set('category', e.target.value)} className={cn(field, 'mt-1')} placeholder="e.g. Personal trainer" />
+        </label>
+        <label className="block text-sm font-medium text-ink">
+          Google service
+          <input list={`${listId}-svc`} value={v.gbp_service} onChange={(e) => set('gbp_service', e.target.value)} className={cn(field, 'mt-1')} placeholder="e.g. Personal training" />
+          {v.gbp_service && options && options.services.length > 0 && !options.services.some((s) => s.toLowerCase() === v.gbp_service.trim().toLowerCase()) && (
+            <span className="mt-1 block text-xs text-amber-900">Not on the Google profile yet — add it in Profile optimization → Services so they match.</span>
+          )}
+        </label>
+        <label className="block text-sm font-medium text-ink">
+          Website page
+          <input value={v.page_url} onChange={(e) => set('page_url', e.target.value)} className={cn(field, 'mt-1')} placeholder="https://site.com/personal-training" />
+        </label>
+        <div className="text-sm font-medium text-ink md:col-span-2">
+          Target areas <span className="font-normal text-ink/60">(2–5)</span>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            {v.target_areas.map((a) => (
+              <span key={a} className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-1 text-[15px] font-normal text-ink">
+                {a}
+                <button onClick={() => set('target_areas', v.target_areas.filter((x) => x !== a))} aria-label={`Remove ${a}`} className="rounded-full p-0.5 text-muted hover:text-ink">
+                  <X className="size-3.5" />
+                </button>
+              </span>
+            ))}
+            {v.target_areas.length < 5 && (
+              <input
+                list={`${listId}-area`}
+                value={area}
+                onChange={(e) => setArea(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ',') && area.trim()) {
+                    e.preventDefault()
+                    if (!v.target_areas.some((x) => x.toLowerCase() === area.trim().toLowerCase())) set('target_areas', [...v.target_areas, area.trim()])
+                    setArea('')
+                  }
+                }}
+                placeholder="Add an area + Enter"
+                className="min-w-40 flex-1 rounded-lg border border-line bg-white px-3 py-1.5 text-[15px] font-normal text-ink outline-none focus:border-brand-500"
+              />
+            )}
+          </div>
+        </div>
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2">
+          <label className="block text-sm font-medium text-ink">
+            Button
+            <input value={v.cta_label} onChange={(e) => set('cta_label', e.target.value)} maxLength={40} className={cn(field, 'mt-1')} placeholder="Book" />
+          </label>
+          <label className="block text-sm font-medium text-ink">
+            Button link
+            <input value={v.cta_url} onChange={(e) => set('cta_url', e.target.value)} className={cn(field, 'mt-1')} placeholder="https://site.com/personal-training#book" />
+          </label>
+        </div>
+      </div>
+      {dirty && (
+        <div className="mt-3 flex justify-end gap-2">
+          <Button size="sm" variant="ghost" onClick={() => setV(row)}>
+            Undo
+          </Button>
+          <Button size="sm" icon={saving ? Loader2 : Save} disabled={saving} onClick={save}>
+            Save row
+          </Button>
+        </div>
+      )}
+
+      {missing.length > 0 && <p className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">Missing {missing.join(', ')} — content for this keyword will be generic until they’re added.</p>}
+
+      <div className="mt-4 grid gap-3 lg:grid-cols-3">
+        <ItemList title="Facts" icon={CheckCircle2} hint="True details only the business knows: prices, timings, people, equipment, certifications, results." kind="fact" items={of('fact')} onAdd={addItem('fact')} onSave={saveItem} onDelete={deleteItem} />
+        <ItemList title="Customer questions" icon={MessageCircleQuestion} hint="Real questions customers ask about this service (calls, WhatsApp, walk-ins). Add the answer to use it for FAQs." kind="question" items={of('question')} onAdd={addItem('question')} onSave={saveItem} onDelete={deleteItem} />
+        <ItemList
+          title="Proof"
+          icon={Quote}
+          hint="Reviews and results that mention this service."
+          kind="proof"
+          items={of('proof')}
+          onAdd={addItem('proof')}
+          onSave={saveItem}
+          onDelete={deleteItem}
+          extra={
+            <button onClick={findProof} disabled={finding} className="inline-flex items-center gap-1 text-sm font-medium text-brand-800 hover:underline disabled:opacity-50">
+              {finding ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />} Find in reviews
+            </button>
+          }
+        />
+      </div>
+    </Card>
+  )
+}
+
+export default function ContentMap() {
+  const { activeBusinessId } = useStore()
+  const toast = useToast()
+  const [rows, setRows] = useState<Row[] | null>(null)
+  const [items, setItems] = useState<Item[]>([])
+  const [options, setOptions] = useState<Options | null>(null)
+  const [drafting, setDrafting] = useState(false)
+
+  const load = async () => {
+    if (!activeBusinessId) return
+    const [r, i] = await Promise.all([
+      db().from('content_map_rows').select(ROW_COLS).eq('business_id', activeBusinessId).order('position'),
+      db().from('content_map_items').select(ITEM_COLS).eq('business_id', activeBusinessId).order('created_at'),
+    ])
+    if (r.error) {
+      toast(r.error.message.includes('content_map') ? 'Run the SQL for the Content Map first (20261215000001)' : r.error.message, 'error')
+      setRows([])
+      return
+    }
+    setRows((r.data ?? []) as Row[])
+    setItems((i.data ?? []) as Item[])
+  }
+  useEffect(() => {
+    setRows(null)
+    setOptions(null)
+    void load()
+    if (activeBusinessId)
+      invokeFn<Options>('content-map', { action: 'options', businessId: activeBusinessId })
+        .then(setOptions)
+        .catch(() => setOptions({ categories: [], services: [], areas: [], website: '' }))
+  }, [activeBusinessId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const draft = async () => {
+    setDrafting(true)
+    try {
+      const r = await invokeFn<{ added: number; message?: string }>('content-map', { action: 'draft', businessId: activeBusinessId })
+      await load()
+      toast(r.added ? `Added ${r.added} row${r.added === 1 ? '' : 's'} — check each one, fill in facts and confirm the map` : r.message ?? 'Nothing to add')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not draft the map', 'error')
+    } finally {
+      setDrafting(false)
+    }
+  }
+  const addRow = async () => {
+    const { data, error } = await db()
+      .from('content_map_rows')
+      .insert({ business_id: activeBusinessId, keyword: 'new keyword', position: (rows?.length ?? 0) + 1 })
+      .select(ROW_COLS)
+      .single()
+    if (error) return toast(error.message, 'error')
+    setRows([...(rows ?? []), data as Row])
+  }
+  const confirm = async () => {
+    const { error } = await db().from('content_map_rows').update({ confirmed_at: new Date().toISOString() }).eq('business_id', activeBusinessId)
+    if (error) return toast(error.message, 'error')
+    await load()
+    toast('Content Map confirmed — content will be written from it')
+  }
+
+  const stats = useMemo(() => {
+    const n = (k: Kind) => items.filter((i) => i.kind === k).length
+    const complete = (rows ?? []).filter((r) => (['fact', 'question', 'proof'] as Kind[]).every((k) => items.some((i) => i.row_id === r.id && i.kind === k))).length
+    const confirmedAt = (rows ?? []).length && (rows ?? []).every((r) => r.confirmed_at) ? (rows ?? []).map((r) => r.confirmed_at!).sort()[0] : null
+    return { facts: n('fact'), questions: n('question'), proof: n('proof'), complete, confirmedAt }
+  }, [rows, items])
+
+  return (
+    <div className="mx-auto max-w-7xl">
+      <Link to="/business" className="mb-3 inline-flex items-center gap-1 text-sm font-medium text-brand-800 hover:underline">
+        <ArrowLeft className="size-4" /> Business
+      </Link>
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
+        <div className="max-w-3xl">
+          <h1 className="flex items-center gap-2 text-2xl font-semibold text-ink">
+            <MapIcon className="size-6 text-brand-700" /> Content Map
+          </h1>
+          <p className="mt-1 text-[15px] text-ink/80">
+            One row per target keyword, tied to a Google category, a Google service, a website page and the areas served. Posts, photos, FAQs, videos, review replies and pages are written from one row at a time — using its facts, customer questions and proof — and all point to
+            that row’s website page.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" icon={Plus} onClick={addRow} disabled={!rows || rows.length >= 8}>
+            Add row
+          </Button>
+          <Button icon={drafting ? Loader2 : Sparkles} onClick={draft} disabled={drafting || !rows || rows.length >= 8}>
+            {drafting ? 'Drafting… (up to a minute)' : rows?.length ? 'Draft more from keywords' : 'Draft from keywords & Google'}
+          </Button>
+        </div>
+      </div>
+
+      {!rows ? (
+        <div className="flex h-60 items-center justify-center">
+          <Loader2 className="size-6 animate-spin text-brand-700" />
+        </div>
+      ) : !rows.length ? (
+        <Card className="p-10 text-center">
+          <p className="text-lg font-semibold text-ink">No Content Map yet</p>
+          <p className="mx-auto mt-1 max-w-xl text-[15px] text-ink/75">
+            Draft it from the chosen keywords, the Google profile and reviews, then check each row and add the facts and customer questions only the business knows.
+          </p>
+          <Button className="mt-4" icon={drafting ? Loader2 : Sparkles} onClick={draft} disabled={drafting}>
+            {drafting ? 'Drafting… (up to a minute)' : 'Draft from keywords & Google'}
+          </Button>
+        </Card>
+      ) : (
+        <>
+          <Card className="mb-5 flex flex-wrap items-center justify-between gap-4 p-4">
+            <div className="flex flex-wrap gap-x-6 gap-y-1 text-[15px] text-ink">
+              <span>
+                <b>{rows.length}</b> keyword{rows.length === 1 ? '' : 's'} <span className="text-ink/60">(5–8 recommended)</span>
+              </span>
+              <span>
+                <b>{stats.complete}</b> of {rows.length} complete
+              </span>
+              <span>
+                <b>{stats.facts}</b> facts · <b>{stats.questions}</b> questions · <b>{stats.proof}</b> proof
+              </span>
+            </div>
+            {stats.confirmedAt ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1 text-sm font-semibold text-emerald-900">
+                <CheckCircle2 className="size-4" /> Confirmed {new Date(stats.confirmedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+              </span>
+            ) : (
+              <Button size="sm" icon={Check} onClick={confirm}>
+                Confirm map
+              </Button>
+            )}
+          </Card>
+          <div className="space-y-5">
+            {rows.map((r) => (
+              <RowCard
+                key={r.id}
+                businessId={activeBusinessId!}
+                row={r}
+                items={items.filter((i) => i.row_id === r.id)}
+                options={options}
+                onChanged={(next, nextItems) => {
+                  if (!next) {
+                    setRows(rows.filter((x) => x.id !== r.id))
+                    setItems(items.filter((i) => i.row_id !== r.id))
+                    return
+                  }
+                  setRows(rows.map((x) => (x.id === r.id ? next : x)))
+                  if (nextItems) setItems([...items.filter((i) => i.row_id !== r.id), ...nextItems])
+                  else void load()
+                }}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}

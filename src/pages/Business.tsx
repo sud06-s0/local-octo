@@ -95,6 +95,33 @@ export default function Business() {
   const [areaKm, setAreaKm] = useState(5.23)
   const [unit, setUnit] = useState<AreaUnit>('mi')
   const [savingArea, setSavingArea] = useState(false)
+  // Content Map summary (null = loading)
+  const [cmap, setCmap] = useState<{ rows: number; complete: number; facts: number; questions: number; proof: number; confirmed: boolean } | null>(null)
+  useEffect(() => {
+    if (mode !== 'live' || !activeBusinessId) return
+    let off = false
+    setCmap(null)
+    Promise.all([
+      db().from('content_map_rows').select('id, confirmed_at').eq('business_id', activeBusinessId),
+      db().from('content_map_items').select('row_id, kind').eq('business_id', activeBusinessId),
+    ]).then(([r, i]) => {
+      if (off) return
+      const rows = (r.data ?? []) as { id: string; confirmed_at: string | null }[]
+      const items = (i.data ?? []) as { row_id: string; kind: string }[]
+      const n = (k: string) => items.filter((x) => x.kind === k).length
+      setCmap({
+        rows: rows.length,
+        complete: rows.filter((row) => ['fact', 'question', 'proof'].every((k) => items.some((x) => x.row_id === row.id && x.kind === k))).length,
+        facts: n('fact'),
+        questions: n('question'),
+        proof: n('proof'),
+        confirmed: rows.length > 0 && rows.every((row) => row.confirmed_at),
+      })
+    })
+    return () => {
+      off = true
+    }
+  }, [mode, activeBusinessId])
 
   useEffect(() => {
     if (mode !== 'live' || !activeBusinessId) return
@@ -328,7 +355,7 @@ export default function Business() {
       ) : (
         <div className="grid gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <div className="min-w-0 space-y-6">
-            <div className="grid gap-6 md:grid-cols-2">
+            <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
               <Card className="flex flex-col p-5">
                 <p className="text-lg font-semibold text-ink">Profile optimization</p>
                 <p className="mt-1 text-muted">Fully optimize your profile to rank higher</p>
@@ -340,6 +367,27 @@ export default function Business() {
                 </Link>
                 <Link to="/setup" className="mx-auto mt-2 text-sm font-medium text-brand-800 hover:underline">
                   Run onboarding steps
+                </Link>
+              </Card>
+              <Card className="flex flex-col p-5">
+                <p className="text-lg font-semibold text-ink">Content Map</p>
+                <p className="mt-1 text-muted">Each keyword tied to a service, a page, areas, facts and customer questions</p>
+                {cmap === null ? (
+                  <div className="my-5 flex flex-1 items-center justify-center">
+                    <Loader2 className="size-5 animate-spin text-brand-700" />
+                  </div>
+                ) : cmap.rows === 0 ? (
+                  <p className="my-5 flex flex-1 items-center justify-center rounded-lg border border-dashed border-line px-3 text-center text-[15px] text-ink/75">Not set up yet. Draft it from the keywords and Google profile.</p>
+                ) : (
+                  <ul className="my-5 space-y-2 text-[15px] text-ink">
+                    <li className="flex justify-between"><span>Keywords mapped</span><b>{cmap.rows}</b></li>
+                    <li className="flex justify-between"><span>Complete rows</span><b className={cmap.complete < cmap.rows ? 'text-amber-800' : 'text-emerald-800'}>{cmap.complete} / {cmap.rows}</b></li>
+                    <li className="flex justify-between"><span>Facts · Questions · Proof</span><b>{cmap.facts} · {cmap.questions} · {cmap.proof}</b></li>
+                    <li className="flex justify-between"><span>Status</span><b className={cmap.confirmed ? 'text-emerald-800' : 'text-amber-800'}>{cmap.confirmed ? 'Confirmed' : 'Not confirmed'}</b></li>
+                  </ul>
+                )}
+                <Link to="/business/content-map" className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50">
+                  {cmap?.rows ? 'Open Content Map' : 'Set up Content Map'}
                 </Link>
               </Card>
               <Card className="flex flex-col p-5">

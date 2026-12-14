@@ -29,6 +29,7 @@ const Videos = lazyPage(() => import('./pages/Videos'))
 const Reports = lazyPage(() => import('./pages/Reports'))
 const Business = lazyPage(() => import('./pages/Business'))
 const ProfileOptimize = lazyPage(() => import('./pages/ProfileOptimize'))
+const ContentMap = lazyPage(() => import('./pages/ContentMap'))
 const SetupSettings = lazyPage(() => import('./pages/SetupSettings'))
 const SetupWizard = lazyPage(() => import('./pages/SetupWizard'))
 const Businesses = lazyPage(() => import('./pages/Businesses'))
@@ -127,6 +128,7 @@ function Gate() {
         <Route path="businesses" element={<AgencyOnly><Businesses /></AgencyOnly>} />
         <Route path="business" element={<Screen id="business"><Business /></Screen>} />
         <Route path="business/optimize" element={<Screen id="business"><ProfileOptimize /></Screen>} />
+        <Route path="business/content-map" element={<Screen id="business"><ContentMap /></Screen>} />
         <Route path="business/setup" element={<Screen id="business"><SetupSettings /></Screen>} />
         <Route path="setup" element={<Screen id="business"><SetupWizard /></Screen>} />
         <Route path="reports" element={<Screen id="reports"><Reports /></Screen>} />

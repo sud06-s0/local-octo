@@ -34,6 +34,7 @@ export function AppLayout() {
       ['/automation/calendar', 'Calendar'],
       ['/automation', 'Automation'],
       ['/business/optimize', 'Profile Optimization'],
+      ['/business/content-map', 'Content Map'],
       ['/business', 'Business'],
       ['/businesses', 'Businesses'],
       ['/add-contacts', 'Add Contacts'],

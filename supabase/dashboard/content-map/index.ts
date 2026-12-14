@@ -1,0 +1,331 @@
+// supabase/dashboard/content-map/index.ts
+// @ts-nocheck
+// supabase/functions/_shared/supabase.ts
+import { createClient } from "npm:@supabase/supabase-js@2";
+function secretKey() {
+  const raw = Deno.env.get("SUPABASE_SECRET_KEYS");
+  if (raw) {
+    try {
+      const keys = JSON.parse(raw);
+      const key = keys.default ?? Object.values(keys)[0];
+      if (key) return key;
+    } catch {
+    }
+  }
+  const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!legacy) throw new Error("No Supabase secret key in environment");
+  return legacy;
+}
+function adminClient() {
+  return createClient(Deno.env.get("SUPABASE_URL"), secretKey(), {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+}
+async function getUser(req, admin) {
+  const token = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  const { data, error } = await admin.auth.getUser(token);
+  if (error || !data.user) return null;
+  return data.user;
+}
+async function isMember(admin, userId, businessId) {
+  const [{ data: member }, { data: profile }] = await Promise.all([
+    admin.from("business_members").select("user_id").eq("business_id", businessId).eq("user_id", userId).maybeSingle(),
+    admin.from("profiles").select("is_platform_admin").eq("id", userId).maybeSingle()
+  ]);
+  return !!member || !!profile?.is_platform_admin;
+}
+
+// supabase/functions/_shared/http.ts
+var corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-api-key, x-cron-secret",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+};
+function json(body, status = 200, extra = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json", ...extra }
+  });
+}
+function preflight(req) {
+  return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
+}
+
+// supabase/functions/_shared/gbp.ts
+function oauthConfig() {
+  const clientId = Deno.env.get("GOOGLE_OAUTH_CLIENT_ID") ?? "";
+  const clientSecret = Deno.env.get("GOOGLE_OAUTH_CLIENT_SECRET") ?? "";
+  if (!clientId || !clientSecret) throw new Error("GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET are not set in Supabase secrets");
+  return { clientId, clientSecret };
+}
+async function tokenRequest(params) {
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(params)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(body?.error_description || body?.error || `Google token HTTP ${res.status}`);
+    err.code = body?.error;
+    throw err;
+  }
+  return body;
+}
+var GoogleDisconnected = class extends Error {
+};
+async function accessTokenFor(admin, businessId) {
+  const { data: conn } = await admin.from("google_connections").select("*").eq("business_id", businessId).maybeSingle();
+  if (!conn) throw new GoogleDisconnected("Google Business Profile is not connected");
+  const { clientId, clientSecret } = oauthConfig();
+  try {
+    const t = await tokenRequest({ refresh_token: conn.refresh_token, client_id: clientId, client_secret: clientSecret, grant_type: "refresh_token" });
+    return { token: t.access_token, conn };
+  } catch (e) {
+    if (e.code === "invalid_grant") {
+      await admin.from("google_connections").delete().eq("business_id", businessId);
+      throw new GoogleDisconnected("Google access was removed. Connect Google again.");
+    }
+    throw e;
+  }
+}
+async function gbp(token, url, init = {}) {
+  const res = await fetch(url, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...init.headers ?? {} } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message || `Google Business Profile HTTP ${res.status}`);
+  return body;
+}
+
+// supabase/functions/_shared/profile.ts
+var TRAINING_AREAS = {
+  general: "All writing",
+  posts: "Posts",
+  review_replies: "Review replies",
+  faqs: "FAQs",
+  images: "Images",
+  service_descriptions: "Service descriptions",
+  suggested_reviews: "Suggested reviews",
+  video_narration: "Video narration",
+  video_description: "Video description",
+  website: "Website",
+  reports: "Reports"
+};
+var PERSONALITY = [
+  { id: "style", label: "Writing style", low: "organic and natural", high: "SEO-optimised and keyword-rich" },
+  { id: "education", label: "Reading level", low: "very simple words a 5th-grader understands", high: "advanced, expert vocabulary" },
+  { id: "elegance", label: "Elegance", low: "casual and friendly", high: "refined and elegant" },
+  { id: "humor", label: "Humor", low: "serious", high: "light-hearted with gentle humour" },
+  { id: "enthusiasm", label: "Energy", low: "calm and understated", high: "energetic and enthusiastic" }
+];
+async function loadProfile(admin, businessId) {
+  const { data } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
+  const p = data?.profile_settings ?? {};
+  const list = (v) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : [];
+  const t = p.training ?? {};
+  const training = {
+    notes: (Array.isArray(t.notes) ? t.notes : []).map((n) => ({ area: String(n?.area ?? ""), text: String(n?.text ?? "").trim().slice(0, 2e3) })).filter((n) => n.text),
+    website: String(t.website ?? "").trim().slice(0, 4e3),
+    personality: Object.fromEntries(Object.entries(t.personality ?? {}).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v)))
+  };
+  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
+}
+function trainingLines(profile, areas = []) {
+  const t = profile.training;
+  const tone = PERSONALITY.map((x) => {
+    const v = t.personality[x.id];
+    if (v == null || v === 5) return "";
+    const strong = v <= 2 || v >= 8;
+    return `${x.label}: ${strong ? "very " : "somewhat "}${v < 5 ? x.low : x.high}`;
+  }).filter(Boolean);
+  const notes = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
+  return [
+    t.website ? `About the business (summary of its website and profile \u2014 use these facts, never invent others): ${t.website.slice(0, 1800)}` : "",
+    tone.length ? `Tone of voice: ${tone.join("; ")}.` : "",
+    ...notes.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
+  ].filter(Boolean).join("\n");
+}
+function pickKeywords(profile, auditKeywords, max = 5) {
+  const out = [];
+  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  return out.slice(0, max);
+}
+
+// supabase/functions/content-map/index.ts
+var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
+var MAX_ROWS = 8;
+async function groq(prompt, maxTokens) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set");
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model,
+      temperature: 0.3,
+      max_completion_tokens: maxTokens,
+      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+      response_format: { type: "json_object" },
+      messages: [{ role: "user", content: prompt }]
+    }),
+    signal: AbortSignal.timeout(9e4)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
+  return String(body?.choices?.[0]?.message?.content ?? "").trim();
+}
+async function profileFacts(admin, businessId) {
+  const out = { categories: [], services: [], description: "", areas: [], website: "", hours: "", phone: "" };
+  try {
+    const { token, conn } = await accessTokenFor(admin, businessId);
+    if (conn.location_name) {
+      const l = await gbp(token, `${INFO}/${conn.location_name}?readMask=categories,serviceItems,profile,regularHours,serviceArea,websiteUri,phoneNumbers`);
+      const cats = [l.categories?.primaryCategory, ...l.categories?.additionalCategories ?? []].filter(Boolean);
+      const names = /* @__PURE__ */ new Map();
+      for (const c of cats) for (const t of c?.serviceTypes ?? []) if (t.serviceTypeId) names.set(t.serviceTypeId, t.displayName);
+      out.categories = cats.map((c) => String(c.displayName ?? "")).filter(Boolean);
+      out.services = [
+        ...new Set(
+          (l.serviceItems ?? []).map((s) => s.freeFormServiceItem ? String(s.freeFormServiceItem.label?.displayName ?? "") : String(names.get(s.structuredServiceItem?.serviceTypeId ?? "") ?? "")).filter(Boolean)
+        )
+      ];
+      out.description = String(l.profile?.description ?? "");
+      out.areas = (l.serviceArea?.places?.placeInfos ?? []).map((p) => String(p.placeName ?? "").split(",")[0].trim()).filter(Boolean);
+      out.website = String(l.websiteUri ?? "");
+      out.phone = String(l.phoneNumbers?.primaryPhone ?? "");
+      const periods = l.regularHours?.periods ?? [];
+      if (periods.length) {
+        const t = (x) => `${String(x?.hours ?? 0).padStart(2, "0")}:${String(x?.minutes ?? 0).padStart(2, "0")}`;
+        out.hours = [...new Set(periods.map((p) => `${String(p.openDay).slice(0, 3)} ${t(p.openTime)}\u2013${t(p.closeTime)}`))].join(", ");
+      }
+      return out;
+    }
+  } catch {
+  }
+  const { data } = await admin.from("business_audits").select("report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  const r = data?.report ?? {};
+  if (r.business?.category) out.categories = [String(r.business.category)];
+  out.services = (r.suggestions?.services ?? []).slice(0, 30);
+  out.description = String(r.suggestions?.description ?? "");
+  return out;
+}
+var STOP = /* @__PURE__ */ new Set(["in", "near", "me", "the", "and", "for", "best", "top", "of", "a", "to", "with", "service", "services", "center", "centre", "shop", "company"]);
+function serviceWords(row, places) {
+  const placeWords = new Set(places.flatMap((p) => p.toLowerCase().split(/[^a-z0-9]+/)));
+  const words = `${row.gbp_service} ${row.keyword}`.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !STOP.has(w) && !placeWords.has(w));
+  return [...new Set(words.flatMap((w) => [w, w.replace(/(ing|er|ers|s)$/, "")]).filter((w) => w.length >= 4))];
+}
+async function addProof(admin, businessId, row, places, max = 5) {
+  const words = serviceWords(row, places);
+  if (!words.length) return 0;
+  const { data: reviews } = await admin.from("reviews").select("id, author, rating, text").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(300);
+  const { data: have } = await admin.from("content_map_items").select("review_id").eq("row_id", row.id).eq("kind", "proof");
+  const used = new Set((have ?? []).map((h) => h.review_id));
+  const hits = (reviews ?? []).filter((r) => !used.has(r.id) && words.some((w) => new RegExp(`\\b${w}`, "i").test(String(r.text))));
+  const pick = hits.slice(0, max).map((r) => {
+    const text = String(r.text).replace(/\s+/g, " ").trim();
+    const first = String(r.author ?? "").split(/\s+/)[0] || "A customer";
+    return { row_id: row.id, business_id: businessId, kind: "proof", text: `${first} (${r.rating}\u2605): "${text.length > 300 ? `${text.slice(0, 297)}\u2026` : text}"`, source: "review", review_id: r.id };
+  });
+  if (pick.length) await admin.from("content_map_items").insert(pick);
+  return pick.length;
+}
+var slug = (s) => s.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").slice(0, 60);
+async function draft(admin, businessId) {
+  const [profile, facts, { data: audit }, { data: existing }, { data: reviews }, { data: biz }, { data: faqs }] = await Promise.all([
+    loadProfile(admin, businessId),
+    profileFacts(admin, businessId),
+    admin.from("business_audits").select("keywords").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    admin.from("content_map_rows").select("id, keyword, position").eq("business_id", businessId),
+    admin.from("reviews").select("text").eq("business_id", businessId).neq("text", "").order("review_created_at", { ascending: false }).limit(60),
+    admin.from("businesses").select("name, website").eq("id", businessId).maybeSingle(),
+    admin.from("faqs").select("question").eq("business_id", businessId).limit(30)
+  ]);
+  const have = existing ?? [];
+  const room = MAX_ROWS - have.length;
+  if (room <= 0) return { added: 0, message: `The map already has ${MAX_ROWS} rows` };
+  const mapped = new Set(have.map((r) => String(r.keyword).toLowerCase()));
+  const keywords = pickKeywords(profile, audit?.keywords ?? null, 50).filter((k) => !mapped.has(k.toLowerCase()));
+  if (!keywords.length) return { added: 0, message: "Every chosen keyword is already in the map. Add keywords on the Business page first, or add a row yourself." };
+  const places = [.../* @__PURE__ */ new Set([...profile.cities, ...facts.areas])].slice(0, 20);
+  const website = (facts.website || biz?.website || "").replace(/\/+$/, "");
+  const prompt = [
+    `Business: "${biz?.name}". Build its Content Map: pick the ${Math.min(room, keywords.length)} most valuable target keywords from the list (different services first, no two rows for the same service) and fill one row for each.`,
+    `Keywords (best first): ${keywords.slice(0, 30).join(" | ")}`,
+    `Google categories (use one of these exactly): ${facts.categories.join(" | ") || "unknown"}`,
+    `Google services on the profile (use one exactly when it fits, else a short new service name): ${facts.services.join(" | ") || "none"}`,
+    `Areas served / important cities: ${places.join(", ") || "unknown"}`,
+    facts.description ? `Google description: ${facts.description.slice(0, 900)}` : "",
+    facts.hours ? `Opening hours: ${facts.hours}` : "",
+    trainingLines(profile, ["general", "faqs", "website"]),
+    (reviews ?? []).length ? `Recent customer reviews: ${(reviews ?? []).map((r) => String(r.text).slice(0, 200)).join(" | ")}` : "",
+    (faqs ?? []).length ? `Existing website FAQs: ${(faqs ?? []).map((f) => f.question).join(" | ")}` : "",
+    "For each row give:",
+    "- keyword (exactly as in the list), category, gbp_service, page (a short URL path for the page that answers this search, e.g. /personal-training), areas (2\u20135 neighbourhoods/towns from the areas list, most relevant first), cta_label (Book / Call now / Get a quote / Visit us\u2026), priority (high for the main money service, else normal)",
+    "- questions: 3\u20135 real questions a customer asks before buying THIS service (use what reviews and FAQs show people care about). Questions only, no answers.",
+    "- facts: ONLY true details stated above (description, hours, training notes) that relate to this service \u2014 prices, timings, people, equipment, certifications. Copy them, never invent. Empty list if none are stated.",
+    'Reply with JSON only: {"rows":[{"keyword":"","category":"","gbp_service":"","page":"","areas":[],"cta_label":"","priority":"normal","questions":[],"facts":[]}]}'
+  ].filter(Boolean).join("\n");
+  const raw = await groq(prompt, 5e3);
+  const rows = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)).rows ?? [];
+  let pos = Math.max(-1, ...have.map((r) => Number(r.position) || 0)) + 1;
+  let added = 0;
+  for (const r of rows.slice(0, room)) {
+    const keyword = String(r.keyword ?? "").trim().slice(0, 120);
+    if (!keyword || mapped.has(keyword.toLowerCase())) continue;
+    mapped.add(keyword.toLowerCase());
+    const page = "/" + slug(String(r.page ?? r.gbp_service ?? keyword).replace(/^\/+/, ""));
+    const { data: row, error } = await admin.from("content_map_rows").insert({
+      business_id: businessId,
+      keyword,
+      category: String(r.category ?? "").slice(0, 120),
+      gbp_service: String(r.gbp_service ?? "").slice(0, 140),
+      page_url: website ? `${website}${page}` : page,
+      target_areas: (r.areas ?? []).map((a) => String(a).trim()).filter(Boolean).slice(0, 5),
+      priority: r.priority === "high" ? "high" : "normal",
+      cta_label: String(r.cta_label ?? "Call now").slice(0, 40),
+      cta_url: website ? `${website}${page}` : page,
+      position: pos++
+    }).select("id, keyword, gbp_service, category").single();
+    if (error || !row) {
+      console.error("content-map insert", error?.message);
+      continue;
+    }
+    const items = [
+      ...(r.questions ?? []).slice(0, 5).map((q) => ({ kind: "question", text: String(q).trim().slice(0, 300), source: "ai" })),
+      ...(r.facts ?? []).slice(0, 6).map((f) => ({ kind: "fact", text: String(f).trim().slice(0, 300), source: "profile" }))
+    ].filter((i) => i.text).map((i) => ({ ...i, row_id: row.id, business_id: businessId }));
+    if (items.length) await admin.from("content_map_items").insert(items);
+    await addProof(admin, businessId, row, places, 3);
+    added++;
+  }
+  return { added };
+}
+Deno.serve(async (req) => {
+  const pre = preflight(req);
+  if (pre) return pre;
+  const admin = adminClient();
+  const user = await getUser(req, admin);
+  if (!user) return json({ error: "Sign in again" }, 401);
+  const input = await req.json().catch(() => ({}));
+  const businessId = String(input.businessId ?? "");
+  if (!businessId || !await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
+  try {
+    if (input.action === "options") {
+      const [f, profile] = await Promise.all([profileFacts(admin, businessId), loadProfile(admin, businessId)]);
+      return json({ categories: f.categories, services: f.services, areas: [.../* @__PURE__ */ new Set([...profile.cities, ...f.areas])], website: f.website });
+    }
+    if (input.action === "draft") return json(await draft(admin, businessId));
+    if (input.action === "proof") {
+      const { data: row } = await admin.from("content_map_rows").select("id, keyword, gbp_service, category, target_areas").eq("id", input.rowId).eq("business_id", businessId).maybeSingle();
+      if (!row) return json({ error: "Row not found" }, 404);
+      const profile = await loadProfile(admin, businessId);
+      return json({ added: await addProof(admin, businessId, row, [...profile.cities, ...row.target_areas ?? []], 5) });
+    }
+    return json({ error: "Unknown action" }, 400);
+  } catch (e) {
+    console.error("content-map", input.action, String(e));
+    return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
+});
