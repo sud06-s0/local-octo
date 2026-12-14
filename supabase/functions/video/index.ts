@@ -15,6 +15,7 @@ import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { istDate, VIDEO_DAYS } from '../_shared/plan.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
+import { BRIEF_RULES, briefLines, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -176,18 +177,21 @@ export function pickPhotos(photos: Photo[], count: number): { theme: string; pic
 
 /* ---------------- script ---------------- */
 
-async function writeScript(ctx: Awaited<ReturnType<typeof context>>, picked: Photo[], theme: string) {
+async function writeScript(ctx: Awaited<ReturnType<typeof context>>, picked: Photo[], theme: string, brief: Brief | null = null) {
   const n = picked.length
   const scenes = picked.map((p, i) => `${i + 1}. ${p.notes?.caption || 'photo of the business'}`).join('\n')
-  // This video's focus keyword(s), the business's keywords in turn
-  const focus = rotate(ctx.keywords, randomStart(), 2)
+  // This video's focus keyword(s): the Content Map row's keyword when there is a map, else the business's keywords in turn
+  const focus = brief ? [brief.keyword] : rotate(ctx.keywords, randomStart(), 2)
+  const mapBlock = brief
+    ? `\nThis video is written from the business's Content Map:\n${briefLines(brief)}\n- ${BRIEF_RULES}\n- The voiceover names the SERVICE once and the AREA once.${brief.cta ? ` The last line invites people to "${brief.cta.label}".` : ''}\n`
+    : ''
   const prompt = `Write the voiceover for a ${n * 6}-second photo slideshow video for a Google Business Profile.
 Business: ${ctx.name}
 Category: ${ctx.category || 'local business'}
 Address: ${ctx.address}
 Search keywords to use naturally: ${ctx.keywords.join(', ') || '(none)'}
 ${ctx.extra ? ctx.extra + '\n' : ''}${theme ? `Theme of these photos: ${theme}\n` : ''}What customers say: ${ctx.reviews.slice(0, 3).join(' | ') || '(no reviews)'}
-
+${mapBlock}
 The video shows these photos in this order:
 ${scenes}
 
@@ -267,9 +271,21 @@ async function planVideo(admin: SupabaseClient, businessId: string, userId: stri
   await describeNew(admin, businessId, ctx.name, ctx.category)
   const { data } = await admin.from('business_photos').select('id, url, notes, last_used_at, created_at').eq('business_id', businessId).order('created_at', { ascending: false }).limit(400)
   const count = Math.min(8, Math.max(3, Number(ctx.settings.photosPerVideo) || 5))
-  const { theme, picked } = pickPhotos((data ?? []) as Photo[], count)
+  // Content Map: the next row in rotation; photos that show its service go first
+  const brief = (await pickBriefs(admin, businessId, 'video', 1).catch(() => [] as Brief[]))[0] ?? null
+  const all = (data ?? []) as Photo[]
+  let { theme, picked } = pickPhotos(all, count)
+  if (brief) {
+    const ws = brief.service.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, ''))
+    const shows = (p: Photo) => ws.some((w) => `${p.notes?.caption ?? ''} ${(p.notes?.tags ?? []).join(' ')}`.toLowerCase().includes(w))
+    const own = pickPhotos(all.filter(shows), count)
+    if (own.picked.length >= 2) {
+      theme = brief.service
+      picked = [...own.picked, ...picked.filter((p) => !own.picked.includes(p))].slice(0, count)
+    }
+  }
   if (picked.length < 2) throw new Error('Upload at least 2 good photos first.')
-  const script = await writeScript(ctx, picked, theme)
+  const script = await writeScript(ctx, picked, theme, brief)
   const { data: row, error } = await admin
     .from('business_videos')
     .insert({
@@ -286,6 +302,7 @@ async function planVideo(admin: SupabaseClient, businessId: string, userId: stri
     .single()
   if (error) throw new Error(error.message)
   await admin.from('business_photos').update({ last_used_at: new Date().toISOString() }).in('id', picked.map((p) => p.id))
+  if (brief) await recordUses(admin, businessId, 'video', [brief], [row.id]).catch(() => null)
   return row
 }
 

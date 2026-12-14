@@ -2,11 +2,12 @@
 // AI reply to a Google review, used by ai-reply (Reviews page) and optimize (Profile optimization page).
 // Provider: AI_PROVIDER=gemini (default) with GEMINI_API_KEY, AI_PROVIDER=groq with GROQ_API_KEY,
 // or AI_PROVIDER=openai with OPENAI_API_KEY. Every AI call gives up after 25 seconds.
+import { loadMap, matchRow, recordUses } from './contentMap.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, randomStart, rotate, trainingLines } from './profile.ts'
 
 /** keywords: this reply's 1–2 search phrases from the business's keywords */
-function prompt(business: string, author: string, rating: number, text: string, keywords: string[], extra = ''): string {
+function prompt(business: string, author: string, rating: number, text: string, keywords: string[], extra = '', mapLine = ''): string {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
     `Write a reply to this ${rating}-star review by ${author}.`,
@@ -20,7 +21,8 @@ function prompt(business: string, author: string, rating: number, text: string, 
         ? `Work in this search phrase once, word for word, naturally and without sounding like an advert: "${keywords[0]}".`
         : `Work in ${keywords.length > 1 ? '1 or 2 of these search phrases' : 'this search phrase'} word for word, naturally: ${keywords.map((k) => `"${k}"`).join(', ')}.`
       : '',
-    'Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only.',
+    mapLine,
+    'Do not use hashtags, emojis, placeholders or quotation marks. Do not ask for another review. Reply with the text only.',
     extra,
   ]
     .filter(Boolean)
@@ -81,7 +83,7 @@ async function openai(p: string): Promise<string> {
 
 
 /** Reply text for one review row (id, business_id, author, rating, text). Uses 1–2 of the business's keywords. */
-export async function draftReply(admin: SupabaseClient, review: { business_id: string; author: string; rating: number; text: string }): Promise<string> {
+export async function draftReply(admin: SupabaseClient, review: { id?: string; business_id: string; author: string; rating: number; text: string }): Promise<string> {
   const { data: b } = await admin.from('businesses').select('name, ai').eq('id', review.business_id).maybeSingle()
   const businessName = (b?.ai as { nickname?: string } | null)?.nickname || b?.name || 'our business'
   // Business page keywords first, then the latest audit's; a different pair for each reply
@@ -89,10 +91,24 @@ export async function draftReply(admin: SupabaseClient, review: { business_id: s
     loadProfile(admin, review.business_id),
     admin.from('business_audits').select('keywords').eq('business_id', review.business_id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
   ])
-  const keywords = rotate(pickKeywords(profile, audit?.keywords as string[] | null, 10), randomStart(), 2)
-  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ['review_replies']))
+  let keywords = rotate(pickKeywords(profile, audit?.keywords as string[] | null, 10), randomStart(), 2)
+  // Content Map: the row whose service the review talks about → echo that service (area only if natural), no
+  // search-phrase stuffing. A map but no matching row → a plain thank-you. No map → the keywords as before.
+  const map = await loadMap(admin, review.business_id).catch(() => null)
+  const row = map ? matchRow(map, review.text) : null
+  let mapLine = ''
+  if (map) {
+    keywords = []
+    if (row) {
+      const area = (row.target_areas ?? [])[0] ?? ''
+      mapLine = `The review is about the business's ${row.gbp_service || row.keyword}. Echo in your own words what they said about it${area ? `; mention ${area} only if it reads naturally` : ''}. Invite them back.`
+    } else mapLine = 'Keep it a simple, genuine thank-you (or apology) about what they said.'
+  }
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ['review_replies']), mapLine)
   const provider = (Deno.env.get('AI_PROVIDER') ?? 'gemini').toLowerCase()
   const text = provider === 'groq' ? await groq(p) : provider === 'openai' ? await openai(p) : await gemini(p)
   if (!text) throw new Error('Empty reply from AI')
+  if (row)
+    await recordUses(admin, review.business_id, 'reply', [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: '', angle: 'review reply', fact: null, proof: null, question: null, cta: null }], [review.id ?? null]).catch(() => null)
   return text
 }

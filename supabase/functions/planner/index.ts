@@ -21,6 +21,7 @@ import { draftReply } from '../_shared/replyAi.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
 import { BLOG_DAYS, FAQ_WEEKDAY, istAt, istDate } from '../_shared/plan.ts'
 import { writeBlogPost } from '../_shared/blog.ts'
+import { briefLines, checkDraft, loadMap, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -103,6 +104,70 @@ async function weeklyFaqs(admin: SupabaseClient) {
       ])
       const keywords = pickKeywords(profile, (audit?.keywords as string[] | null) ?? null, 10)
       const category = String((audit?.report as Any)?.business?.category ?? '')
+      const onSite = new Set(list.map((f) => String(f.question).trim().toLowerCase()))
+      // Content Map: a real customer question with the business's answer (not on the site yet) → that FAQ, the
+      // answer tidied up without adding anything; else an FAQ about the row's service and area using its facts only.
+      // No map → a different keyword each week, as before.
+      const brief = (await pickBriefs(admin, b.id, 'faq', 1).catch(() => [] as Brief[]))[0] ?? null
+      if (brief) {
+        const map = await loadMap(admin, b.id)
+        const answered = (map?.items ?? []).filter((i) => i.row_id === brief.row.id && i.kind === 'question' && i.answer.trim() && !onSite.has(i.text.trim().toLowerCase()))
+        const q = answered.find((i) => i.id === brief.question?.id) ?? answered[0] ?? null
+        const facts = (map?.items ?? []).filter((i) => i.row_id === brief.row.id && i.kind === 'fact').map((i) => i.text)
+        let question = ''
+        let answer = ''
+        if (q) {
+          question = q.text.trim()
+          const raw = await groq(
+            [
+              `Tidy up this answer for the FAQ on the website of "${b.name}" into 2–4 clear sentences. Keep every detail; add nothing that is not here.`,
+              `Question: ${q.text}`,
+              `Answer from the business: ${q.answer}`,
+              facts.length ? `Other true facts you may use: ${facts.join(' | ')}` : '',
+              brief.area ? `Mention ${brief.area} only if it fits naturally.` : '',
+              'No markdown. Reply with JSON only: {"answer": "..."}',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            600,
+          ).catch(() => '')
+          const tidy = (() => {
+            try {
+              return String((JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as { answer?: string }).answer ?? '').trim()
+            } catch {
+              return ''
+            }
+          })()
+          answer = tidy && checkDraft(tidy, `${q.answer} ${facts.join(' ')}`, []) === 'ok' ? tidy : q.answer.trim()
+        } else {
+          const raw = await groq(
+            [
+              `Write ONE new FAQ for the website of "${b.name}"${category ? ` (${category})` : ''}, ${b.address ?? ''}.`,
+              trainingLines(profile, ['faqs']),
+              `Already on the site (do not repeat or rephrase): ${list.map((f) => f.question).join(' | ') || '(none)'}`,
+              briefLines(brief),
+              facts.length ? `True facts about this service (use only these): ${facts.join(' | ')}` : 'No facts are given: do not state prices, timings or numbers — say "contact us for details" instead.',
+              `A question real customers ask before choosing this business for ${brief.service}; a direct answer in 2–4 sentences. Mention the service once and ${brief.area || 'the area'} once where natural.`,
+              'No markdown. Reply with JSON only: {"question": "...", "answer": "..."}',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            700,
+          )
+          const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as { question?: string; answer?: string }
+          question = String(j.question ?? '').trim()
+          answer = String(j.answer ?? '').trim()
+          if (answer && checkDraft(answer, `${facts.join(' ')} ${b.address ?? ''}`, []) === 'invented') answer = ''
+        }
+        if (question && answer) {
+          const position = list.length ? Math.max(...list.map((f) => Number(f.position) || 0)) + 1 : 0
+          const { data: row, error } = await admin.from('faqs').insert({ business_id: b.id, question: question.slice(0, 300), answer: answer.slice(0, 2000), position }).select('id').single()
+          if (error) throw new Error(error.message)
+          await recordUses(admin, b.id, 'faq', [{ ...brief, question: q }], [row?.id ?? null])
+          added++
+          continue
+        }
+      }
       // A different keyword each week
       const focus = keywords.length ? keywords[list.length % keywords.length] : ''
       const raw = await groq(

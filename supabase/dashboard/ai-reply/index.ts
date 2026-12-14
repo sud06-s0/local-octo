@@ -52,6 +52,48 @@ function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
 }
 
+// supabase/functions/_shared/contentMap.ts
+async function loadMap(admin, businessId) {
+  const [{ data: rows }, { data: items }] = await Promise.all([
+    admin.from("content_map_rows").select("id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url").eq("business_id", businessId).order("position"),
+    admin.from("content_map_items").select("id, row_id, kind, text, answer, last_used_at").eq("business_id", businessId)
+  ]);
+  const list = (rows ?? []).filter((r) => r.keyword?.trim());
+  return list.length ? { rows: list, items: items ?? [] } : null;
+}
+var BRIEF_RULES = [
+  "Use only the facts and proof given. Never invent prices, results, names, numbers or offers.",
+  "Mention the SERVICE once and the AREA once, where they read naturally. Do not repeat the search keyword phrase again and again.",
+  "Write for a customer in that area deciding whether to choose this business, not for Google.",
+  "Follow the ANGLE."
+].join("\n- ");
+async function recordUses(admin, businessId, kind, briefs, refs = []) {
+  const rows = briefs.map((b, i) => b ? { business_id: businessId, row_id: b.row.id, kind, area: b.area, angle: b.angle, fact_id: b.fact?.id ?? null, proof_id: b.proof?.id ?? null, ref_id: refs[i] ?? null } : null).filter(Boolean);
+  if (!rows.length) return;
+  await admin.from("content_map_uses").insert(rows);
+  const used = [...new Set(briefs.flatMap((b) => b ? [b.fact?.id, b.proof?.id, b.question?.id] : []).filter(Boolean))];
+  if (used.length) await admin.from("content_map_items").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", used);
+}
+var STOP = /* @__PURE__ */ new Set(["in", "near", "me", "the", "and", "for", "best", "top", "of", "a", "to", "with", "service", "services", "center", "centre", "shop", "company", "your", "our"]);
+var words = (s) => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !STOP.has(w));
+var stem = (w) => w.replace(/(ing|ers|er|s)$/, "");
+function matchRow(m, text) {
+  if (!m || !text.trim()) return null;
+  const review = new Set(words(text).map(stem));
+  let best = null;
+  let bestHits = 0;
+  for (const r of m.rows) {
+    const areaWords = new Set((r.target_areas ?? []).flatMap(words).map(stem));
+    const ws = [...new Set([...words(r.gbp_service), ...words(r.keyword)].map(stem))].filter((w) => !areaWords.has(w) && w.length >= 4);
+    const hits = ws.filter((w) => review.has(w)).length;
+    if (hits > bestHits) {
+      best = r;
+      bestHits = hits;
+    }
+  }
+  return best;
+}
+
 // supabase/functions/_shared/profile.ts
 var TRAINING_AREAS = {
   general: "All writing",
@@ -113,7 +155,7 @@ function rotate(keywords, start, n = 1) {
 var randomStart = () => Math.floor(Math.random() * 1e3);
 
 // supabase/functions/_shared/replyAi.ts
-function prompt(business, author, rating, text, keywords, extra = "") {
+function prompt(business, author, rating, text, keywords, extra = "", mapLine = "") {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
     `Write a reply to this ${rating}-star review by ${author}.`,
@@ -121,7 +163,8 @@ function prompt(business, author, rating, text, keywords, extra = "") {
     "Rules: 2-3 sentences, warm and professional, use the reviewer's first name once, mention the business name once.",
     rating <= 3 ? "Apologise sincerely, do not argue or admit legal fault, and invite them to contact the business directly to make it right." : "Thank them specifically for what they mentioned.",
     keywords.length ? rating <= 3 ? `Work in this search phrase once, word for word, naturally and without sounding like an advert: "${keywords[0]}".` : `Work in ${keywords.length > 1 ? "1 or 2 of these search phrases" : "this search phrase"} word for word, naturally: ${keywords.map((k) => `"${k}"`).join(", ")}.` : "",
-    "Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only.",
+    mapLine,
+    "Do not use hashtags, emojis, placeholders or quotation marks. Do not ask for another review. Reply with the text only.",
     extra
   ].filter(Boolean).join("\n");
 }
@@ -180,11 +223,23 @@ async function draftReply(admin, review) {
     loadProfile(admin, review.business_id),
     admin.from("business_audits").select("keywords").eq("business_id", review.business_id).order("created_at", { ascending: false }).limit(1).maybeSingle()
   ]);
-  const keywords = rotate(pickKeywords(profile, audit?.keywords, 10), randomStart(), 2);
-  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]));
+  let keywords = rotate(pickKeywords(profile, audit?.keywords, 10), randomStart(), 2);
+  const map = await loadMap(admin, review.business_id).catch(() => null);
+  const row = map ? matchRow(map, review.text) : null;
+  let mapLine = "";
+  if (map) {
+    keywords = [];
+    if (row) {
+      const area = (row.target_areas ?? [])[0] ?? "";
+      mapLine = `The review is about the business's ${row.gbp_service || row.keyword}. Echo in your own words what they said about it${area ? `; mention ${area} only if it reads naturally` : ""}. Invite them back.`;
+    } else mapLine = "Keep it a simple, genuine thank-you (or apology) about what they said.";
+  }
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]), mapLine);
   const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
   const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
   if (!text) throw new Error("Empty reply from AI");
+  if (row)
+    await recordUses(admin, review.business_id, "reply", [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: "", angle: "review reply", fact: null, proof: null, question: null, cta: null }], [review.id ?? null]).catch(() => null);
   return text;
 }
 

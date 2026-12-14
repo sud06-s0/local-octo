@@ -219,6 +219,22 @@ function pickKeywords(profile, auditKeywords, max = 5) {
   return out.slice(0, max);
 }
 
+// supabase/functions/_shared/contentMap.ts
+async function loadMap(admin, businessId) {
+  const [{ data: rows }, { data: items }] = await Promise.all([
+    admin.from("content_map_rows").select("id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url").eq("business_id", businessId).order("position"),
+    admin.from("content_map_items").select("id, row_id, kind, text, answer, last_used_at").eq("business_id", businessId)
+  ]);
+  const list = (rows ?? []).filter((r) => r.keyword?.trim());
+  return list.length ? { rows: list, items: items ?? [] } : null;
+}
+var BRIEF_RULES = [
+  "Use only the facts and proof given. Never invent prices, results, names, numbers or offers.",
+  "Mention the SERVICE once and the AREA once, where they read naturally. Do not repeat the search keyword phrase again and again.",
+  "Write for a customer in that area deciding whether to choose this business, not for Google.",
+  "Follow the ANGLE."
+].join("\n- ");
+
 // supabase/functions/_shared/plan.ts
 var IST_MS = 5.5 * 36e5;
 var DEFAULT_PHOTOS_PER_WEEK = 3;
@@ -245,10 +261,11 @@ function cityFrom(address) {
   return i > 0 ? parts[i - 1].replace(/\d+/g, "").trim() : parts.length > 1 ? parts[parts.length - 2] : "";
 }
 async function context(admin, businessId) {
-  const [{ data: b }, { data: audit }, profile] = await Promise.all([
+  const [{ data: b }, { data: audit }, profile, map] = await Promise.all([
     admin.from("businesses").select("id, name, address, image_seo").eq("id", businessId).maybeSingle(),
     admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
-    loadProfile(admin, businessId)
+    loadProfile(admin, businessId),
+    loadMap(admin, businessId).catch(() => null)
   ]);
   if (!b) throw new Error("Business not found");
   const rb = audit?.report?.business ?? {};
@@ -264,7 +281,9 @@ async function context(admin, businessId) {
     lng: rb.lng ?? center?.lng ?? null,
     settings: b.image_seo ?? {},
     // Train Local Octo: website summary, tone, notes for Images
-    extra: trainingLines(profile, ["images"])
+    extra: trainingLines(profile, ["images"]),
+    // Content Map rows: a photo that shows one of these services is described with that service + one of its areas
+    mapRows: map?.rows ?? []
   };
 }
 async function vision(url, ctx, focus) {
@@ -273,8 +292,9 @@ async function vision(url, ctx, focus) {
   const model = Deno.env.get("GROQ_VISION_MODEL") || "qwen/qwen3.8-27b";
   const prompt = `This photo belongs to "${ctx.name}"${ctx.category ? ` (${ctx.category})` : ""}${ctx.city ? ` in ${ctx.city}` : ""}. It will be uploaded to its Google Business Profile.
 ${focus ? `Keyword for this photo: "${focus}"` : "No keyword for this photo."}
-Reply with JSON only:
-{"caption": "one plain sentence saying exactly what is visible",
+${ctx.mapRows.length ? `Services of this business: ${ctx.mapRows.map((r) => `"${r.gbp_service || r.keyword}"`).join(", ")}. If the photo clearly shows one of them, put it in "service" exactly as written; otherwise "service": "".
+` : ""}Reply with JSON only:
+{"caption": "one plain sentence saying exactly what is visible",${ctx.mapRows.length ? '\n "service": "",' : ""}
  "description": "1 or 2 natural sentences (max 220 characters) describing the photo for Google, mentioning the business name and city once${focus ? ` and including the keyword "${focus}" word for word` : ""}",
  "keywords": "3 to 6 words naming what the photo shows, for the file name, e.g. computer lab students practical"}
 Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? `
@@ -291,7 +311,7 @@ ${ctx.extra}` : ""}`;
   const s = text.indexOf("{");
   const e = text.lastIndexOf("}");
   const j = s >= 0 && e > s ? JSON.parse(text.slice(s, e + 1)) : {};
-  return { caption: String(j.caption ?? "").slice(0, 200), description: String(j.description ?? "").slice(0, 300), keywords: String(j.keywords ?? "") };
+  return { caption: String(j.caption ?? "").slice(0, 200), description: String(j.description ?? "").slice(0, 300), keywords: String(j.keywords ?? ""), service: String(j.service ?? "").trim() };
 }
 function toBinary(bytes) {
   let s = "";
@@ -389,10 +409,23 @@ async function optimizeOne(admin, p, ctx, conn, uploadNow = true) {
     if (!res.ok) throw new Error(`Could not read the photo (${res.status})`);
     const type = (res.headers.get("content-type") ?? "").split(";")[0];
     let bytes = new Uint8Array(await res.arrayBuffer());
-    const focus = ctx.keywords.length ? ctx.keywords[[...String(p.id)].reduce((a, c) => a + c.charCodeAt(0), 0) % ctx.keywords.length] : "";
+    const hash = [...String(p.id)].reduce((a, c) => a + c.charCodeAt(0), 0);
+    let focus = ctx.mapRows.length ? "" : ctx.keywords.length ? ctx.keywords[hash % ctx.keywords.length] : "";
     const v = await vision(p.url, ctx, focus);
     let description = v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ""}`;
-    if (focus && !description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, "")} \xB7 ${focus}`.slice(0, 300);
+    const row = v.service ? ctx.mapRows.find((r) => (r.gbp_service || r.keyword).toLowerCase() === v.service.toLowerCase()) : void 0;
+    const area = row ? (row.target_areas ?? [])[hash % Math.max(1, (row.target_areas ?? []).length)] ?? "" : "";
+    if (row) {
+      const service = row.gbp_service || row.keyword;
+      const lower = description.toLowerCase();
+      const add = [!lower.includes(service.toLowerCase()) ? service : "", area && !lower.includes(area.toLowerCase()) ? area : ""].filter(Boolean);
+      if (add.length) description = `${description.replace(/\.?\s*$/, "")} \xB7 ${add.join(", ")}`.slice(0, 300);
+      focus = area ? `${service} ${area}` : service;
+    } else if (ctx.mapRows.length && ctx.keywords.length) {
+      focus = ctx.keywords[hash % ctx.keywords.length];
+      if (!description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, "")} \xB7 ${focus}`.slice(0, 300);
+    }
+    if (!row && !ctx.mapRows.length && focus && !description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, "")} \xB7 ${focus}`.slice(0, 300);
     const isJpeg = type === "image/jpeg" || bytes[0] === 255 && bytes[1] === 216;
     const ext = isJpeg ? "jpg" : type === "image/png" ? "png" : "webp";
     const inKw = focus && ctx.city && focus.toLowerCase().includes(ctx.city.toLowerCase());

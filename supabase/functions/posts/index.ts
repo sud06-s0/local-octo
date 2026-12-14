@@ -16,6 +16,7 @@ import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
 import { gbpImport } from '../_shared/gbpPhotos.ts'
+import { BRIEF_RULES, briefLines, checkDraft, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
 import { DEFAULT_POSTS_PER_WEEK, postSlots } from '../_shared/plan.ts'
 
 // deno-lint-ignore no-explicit-any
@@ -136,37 +137,77 @@ async function generate(admin: SupabaseClient, businessId: string, userId: strin
 
   // Each post gets its own focus keyword (the business's keywords in turn)
   const kwStart = randomStart()
+  // Content Map: photo posts are written from a map row (service, area, angle, fact, proof, button link) when the
+  // business has one; anything the row lacks — or no map at all — falls back to the keyword way.
+  const photoSlots = [...Array(count).keys()].filter((i) => !reviewSlots.has(i))
+  const briefs = await pickBriefs(admin, businessId, 'post', photoSlots.length).catch(() => [] as Brief[])
+  const briefAt = new Map(photoSlots.map((slot, k) => [slot, briefs[k] ?? null]))
+  const taken = new Set<string>()
   const items = picked.map((p: Any, i: number) => {
     const review = reviewSlots.has(i) ? ctx.reviews[i % ctx.reviews.length] : null
-    return { i, photo: p, review, keyword: rotate(ctx.keywords, kwStart + i)[0] ?? '' }
+    const brief = review ? null : briefAt.get(i) ?? null
+    // A photo that shows this row's service, when there is one
+    let photo = p
+    if (brief) {
+      const ws = `${brief.service} ${brief.keyword}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4)
+      const match = usable.find((u: Any) => !taken.has(u.id) && ws.some((w) => `${u.notes?.caption ?? ''} ${(u.notes?.tags ?? []).join(' ')}`.toLowerCase().includes(w.replace(/(ing|ers|er|s)$/, ''))))
+      if (match) photo = match
+    }
+    taken.add(photo.id)
+    return { i, photo, review, brief, keyword: brief ? '' : (rotate(ctx.keywords, kwStart + i)[0] ?? '') }
   })
-  const list = items
-    .map((it) =>
-      it.review
-        ? `${it.i + 1}. REVIEW POST — customer ${String(it.review.author || 'a customer').split(' ')[0]} wrote: "${String(it.review.text).replace(/\s+/g, ' ').slice(0, 400)}"`
-        : `${it.i + 1}. PHOTO POST — photo shows: ${it.photo.notes?.caption || 'the business'}`,
-    )
-    .map((line, i) => (items[i].keyword ? `${line}\n   KEYWORD: "${items[i].keyword}"` : line))
-    .join('\n')
-  const prompt = `Write ${count} Google Business Profile posts (updates) for this business.
+  const { data: recentRows } = await admin.from('business_posts').select('summary').eq('business_id', businessId).gte('created_at', new Date(Date.now() - 90 * 86_400_000).toISOString()).order('created_at', { ascending: false }).limit(60)
+  const recent = (recentRows ?? []).map((r: Any) => String(r.summary ?? ''))
+  const openings = [...new Set(recent.slice(0, 10).map((t) => t.split(/\s+/).slice(0, 4).join(' ')).filter(Boolean))]
+  const describe = (it: (typeof items)[number], note = '') =>
+    (it.review
+      ? `${it.i + 1}. REVIEW POST — customer ${String(it.review.author || 'a customer').split(' ')[0]} wrote: "${String(it.review.text).replace(/\s+/g, ' ').slice(0, 400)}"`
+      : `${it.i + 1}. PHOTO POST — photo shows: ${it.photo.notes?.caption || 'the business'}`) +
+    (it.brief ? `\n   ${briefLines(it.brief).replace(/\n/g, '\n   ')}` : it.keyword ? `\n   KEYWORD: "${it.keyword}"` : '') +
+    (note ? `\n   (${note})` : '')
+  const list = items.map((it) => describe(it)).join('\n')
+  const mapRules = briefs.length
+    ? `\n- Posts with a SERVICE block are written from it: 100 to 200 words. ${BRIEF_RULES.replace(/\n- /g, ' ')}${openings.length ? ` Do not start the way these recent posts start: ${openings.map((o) => `"${o}…"`).join(', ')}.` : ''}`
+    : ''
+  const makePrompt = (listText: string, n: number) => `Write ${n} Google Business Profile posts (updates) for this business.
 Business: ${ctx.name}
 Category: ${ctx.category || 'local business'}
 Address: ${ctx.address}
 Keywords to use naturally (local SEO): ${ctx.keywords.join(', ') || '(none)'}
 ${ctx.extra ? ctx.extra + '\n' : ''}
 Posts to write, in order:
-${list}
+${listText}
 
 Rules:
 - Each post 90 to 160 words, 2 or 3 short paragraphs, warm and specific, simple Indian English.
 - Start with a short hook line. Mention the business name and the city once.
-- Each post MUST include its KEYWORD word for word, once, in a natural sentence (not as a tag). Other keywords only if they fit.
+- Each post with a KEYWORD MUST include it word for word, once, in a natural sentence (not as a tag). Other keywords only if they fit.
 - PHOTO POST: about what the photo shows and why it matters to customers. REVIEW POST: thank the customer and share what they liked, quoting at most one short phrase.
-- No hashtags, no emojis, no prices, no phone numbers, no facts that are not given above. End with one short call-to-action sentence.
-- Every post must be different.
+- No hashtags, no emojis, no phone numbers, no prices or facts that are not given above. End with one short call-to-action sentence.
+- Every post must be different.${mapRules}
 Reply with JSON only: {"posts": ["...", "..."]}`
+  const prompt = makePrompt(list, count)
   const out = parseJson(await groq(prompt, 3500)) ?? {}
   const texts: string[] = Array.isArray(out.posts) ? out.posts.map((t: Any) => String(t).trim()) : []
+
+  // Map posts: too similar to the last 90 days, or a number that isn't in what it was given → write once more;
+  // a number still invented → the safe fallback text
+  const allowedFor = (it: (typeof items)[number]) => [it.brief ? briefLines(it.brief) : '', ctx.extra, it.photo.notes?.caption ?? '', ctx.address].join(' ')
+  const bad = items.filter((it) => it.brief && texts[it.i] && checkDraft(texts[it.i], allowedFor(it), recent) !== 'ok')
+  if (bad.length) {
+    try {
+      const notes = bad.map((it) => (checkDraft(texts[it.i], allowedFor(it), recent) === 'similar' ? 'the last draft was too similar to an earlier post: take a new angle and new wording' : 'the last draft used a number that was not given: use only the numbers above'))
+      const again = parseJson(await groq(makePrompt(bad.map((it, k) => describe(it, notes[k])).join('\n'), bad.length), 2500)) ?? {}
+      const redo: string[] = Array.isArray(again.posts) ? again.posts.map((t: Any) => String(t).trim()) : []
+      bad.forEach((it, k) => {
+        const t = redo[k]
+        texts[it.i] = t && checkDraft(t, allowedFor(it), recent) !== 'invented' ? t : ''
+      })
+    } catch (e) {
+      console.error('posts rewrite', String(e))
+      for (const it of bad) if (checkDraft(texts[it.i], allowedFor(it), recent) === 'invented') texts[it.i] = ''
+    }
+  }
 
   // Schedule after the last scheduled/draft post (or now)
   const { data: last } = await admin
@@ -191,14 +232,14 @@ Reply with JSON only: {"posts": ["...", "..."]}`
     const status = approval === 'yes' || (approval === 'branded' && branded) ? 'draft' : 'scheduled'
     const fallback = it.review
       ? `Thank you for the kind words! We're glad you had a good experience at ${ctx.name}. Visit us or get in touch to know more.`
-      : `${it.photo.notes?.caption ? it.photo.notes.caption + '. ' : ''}At ${ctx.name}${it.keyword ? `, your choice for ${it.keyword}` : ''}, we look forward to welcoming you. Get in touch to know more.`
+      : `${it.photo.notes?.caption ? it.photo.notes.caption + '. ' : ''}At ${ctx.name}${it.brief ? `, for ${it.brief.service}${it.brief.area ? ` in ${it.brief.area}` : ''}` : it.keyword ? `, your choice for ${it.keyword}` : ''}, we look forward to welcoming you. Get in touch to know more.`
     return {
       business_id: businessId,
       status,
       kind: it.review ? 'review' : 'photo',
       summary: (texts[i] || fallback).slice(0, 1450),
       cta_type: ctaType,
-      cta_url: ctaType === 'CALL' ? '' : ctaUrl,
+      cta_url: ctaType === 'CALL' ? '' : it.brief?.cta?.url || ctaUrl, // the map row's page when there is one
       photo_id: it.photo.id,
       image_url: it.photo.url,
       brand_text: branded ? ctas[i % ctas.length] : '',
@@ -209,7 +250,8 @@ Reply with JSON only: {"posts": ["...", "..."]}`
   })
   const { data: inserted, error } = await admin.from('business_posts').insert(rows).select('*')
   if (error) throw new Error(error.message)
-  await admin.from('business_photos').update({ last_used_at: new Date().toISOString() }).in('id', [...new Set(picked.map((p: Any) => p.id))])
+  await admin.from('business_photos').update({ last_used_at: new Date().toISOString() }).in('id', [...new Set(items.map((it) => it.photo.id))])
+  await recordUses(admin, businessId, 'post', items.map((it) => it.brief), (inserted ?? []).map((r: Any) => r.id)).catch((e) => console.error('posts map uses', String(e)))
   return { posts: inserted }
 }
 

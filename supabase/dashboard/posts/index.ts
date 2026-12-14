@@ -287,6 +287,104 @@ async function gbpImport(admin, businessId, opts) {
   return { imported, failed, available: photos.length, alreadyImported: photos.length - fresh.length, remaining: Math.max(0, fresh.length - imported - failed) };
 }
 
+// supabase/functions/_shared/contentMap.ts
+var DAY = 864e5;
+var ANGLES = ["customer question", "customer result", "how it works", "behind the scenes", "who it is for", "local", "offer or season"];
+async function loadMap(admin, businessId) {
+  const [{ data: rows }, { data: items }] = await Promise.all([
+    admin.from("content_map_rows").select("id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url").eq("business_id", businessId).order("position"),
+    admin.from("content_map_items").select("id, row_id, kind, text, answer, last_used_at").eq("business_id", businessId)
+  ]);
+  const list = (rows ?? []).filter((r) => r.keyword?.trim());
+  return list.length ? { rows: list, items: items ?? [] } : null;
+}
+var leastUsed = (xs) => [...xs].sort((a, b) => String(a.last_used_at ?? "").localeCompare(String(b.last_used_at ?? "")))[0] ?? null;
+async function pickBriefs(admin, businessId, kind, n, map) {
+  const m = map === void 0 ? await loadMap(admin, businessId) : map;
+  if (!m || n <= 0) return [];
+  const { data: usesRaw } = await admin.from("content_map_uses").select("row_id, area, angle, created_at").eq("business_id", businessId).neq("kind", "reply").gte("created_at", new Date(Date.now() - 90 * DAY).toISOString()).order("created_at", { ascending: false }).limit(1e3);
+  const uses = usesRaw ?? [];
+  const out = [];
+  const factTaken = /* @__PURE__ */ new Set();
+  const proofTaken = /* @__PURE__ */ new Set();
+  for (let k = 0; k < n; k++) {
+    const since = Date.now() - 30 * DAY;
+    const score = (r) => uses.filter((u) => u.row_id === r.id && new Date(u.created_at).getTime() >= since).length * (r.priority === "high" ? 0.5 : 1);
+    const lastAt = (r) => uses.find((u) => u.row_id === r.id)?.created_at ?? "";
+    const row = [...m.rows].sort((a, b) => score(a) - score(b) || lastAt(a).localeCompare(lastAt(b)))[0];
+    const its = m.items.filter((i) => i.row_id === row.id);
+    const rowUses = uses.filter((u) => u.row_id === row.id);
+    const areas = row.target_areas ?? [];
+    const area = [...areas].sort((a, b) => (rowUses.find((u) => u.area === a)?.created_at ?? "").localeCompare(rowUses.find((u) => u.area === b)?.created_at ?? ""))[0] ?? "";
+    const facts = its.filter((i) => i.kind === "fact" && !factTaken.has(i.id));
+    const proofs = its.filter((i) => i.kind === "proof" && !proofTaken.has(i.id));
+    const answered = its.filter((i) => i.kind === "question" && i.answer?.trim());
+    const can = (a) => a === "customer question" ? answered.length > 0 : a === "customer result" ? proofs.length > 0 : a === "local" ? !!area : a === "offer or season" ? facts.some((f) => /offer|discount|free|festival|season|%/i.test(f.text)) : true;
+    const recent = rowUses.slice(0, 5).map((u) => u.angle);
+    const angle = ANGLES.find((a) => can(a) && !recent.includes(a)) ?? ANGLES.find(can) ?? "how it works";
+    const fact = leastUsed(facts);
+    const proof = angle === "customer result" || kind !== "reply" ? leastUsed(proofs) : null;
+    const question = angle === "customer question" || kind === "faq" ? leastUsed(answered) : null;
+    if (fact) factTaken.add(fact.id);
+    if (proof) proofTaken.add(proof.id);
+    out.push({
+      row,
+      keyword: row.keyword,
+      service: row.gbp_service || row.keyword,
+      area,
+      angle,
+      fact,
+      proof,
+      question,
+      cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null
+    });
+    uses.unshift({ row_id: row.id, area, angle, created_at: (/* @__PURE__ */ new Date()).toISOString() });
+  }
+  return out;
+}
+function briefLines(b) {
+  return [
+    `SERVICE: ${b.service}`,
+    b.area ? `AREA: ${b.area}` : "",
+    `ANGLE: ${b.angle}`,
+    b.fact ? `FACT (true, use it): ${b.fact.text}` : "",
+    b.proof ? `PROOF (real, use it in your own words): ${b.proof.text}` : "",
+    b.question ? `CUSTOMER QUESTION: ${b.question.text}
+ANSWER (from the business): ${b.question.answer}` : ""
+  ].filter(Boolean).join("\n");
+}
+var BRIEF_RULES = [
+  "Use only the facts and proof given. Never invent prices, results, names, numbers or offers.",
+  "Mention the SERVICE once and the AREA once, where they read naturally. Do not repeat the search keyword phrase again and again.",
+  "Write for a customer in that area deciding whether to choose this business, not for Google.",
+  "Follow the ANGLE."
+].join("\n- ");
+async function recordUses(admin, businessId, kind, briefs, refs = []) {
+  const rows = briefs.map((b, i) => b ? { business_id: businessId, row_id: b.row.id, kind, area: b.area, angle: b.angle, fact_id: b.fact?.id ?? null, proof_id: b.proof?.id ?? null, ref_id: refs[i] ?? null } : null).filter(Boolean);
+  if (!rows.length) return;
+  await admin.from("content_map_uses").insert(rows);
+  const used = [...new Set(briefs.flatMap((b) => b ? [b.fact?.id, b.proof?.id, b.question?.id] : []).filter(Boolean))];
+  if (used.length) await admin.from("content_map_items").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", used);
+}
+function overlap(a, b) {
+  const A = new Set(a.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+  const B = new Set(b.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+  if (!A.size) return 0;
+  let same = 0;
+  for (const w of A) if (B.has(w)) same++;
+  return same / A.size;
+}
+var numbers = (s) => [...s.matchAll(/(?:₹|rs\.?\s?)?\d[\d,.]*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, "").toLowerCase());
+function checkDraft(text, allowed, recent) {
+  if (recent.some((r) => overlap(text, r) > 0.6)) return "similar";
+  const y = (/* @__PURE__ */ new Date()).getFullYear();
+  const ok = /* @__PURE__ */ new Set([...numbers(allowed), String(y), String(y + 1)]);
+  const bare = (n) => n.replace(/[^\d.]/g, "");
+  const okBare = new Set([...ok].map(bare));
+  if (numbers(text).some((n) => !ok.has(n) && !okBare.has(bare(n)) && Number(bare(n)) > 3)) return "invented";
+  return "ok";
+}
+
 // supabase/functions/_shared/plan.ts
 var IST_MS = 5.5 * 36e5;
 var POST_HOUR_IST = 11;
@@ -399,33 +497,68 @@ async function generate(admin, businessId, userId, countIn) {
   const reviewSlots = s.reviewPosts !== false && ctx.reviews.length ? new Set([...Array(count).keys()].filter((i) => i % 4 === 3)) : /* @__PURE__ */ new Set();
   const picked = [...Array(count).keys()].map((i) => usable[i % usable.length]);
   const kwStart = randomStart();
+  const photoSlots = [...Array(count).keys()].filter((i) => !reviewSlots.has(i));
+  const briefs = await pickBriefs(admin, businessId, "post", photoSlots.length).catch(() => []);
+  const briefAt = new Map(photoSlots.map((slot, k) => [slot, briefs[k] ?? null]));
+  const taken = /* @__PURE__ */ new Set();
   const items = picked.map((p, i) => {
     const review = reviewSlots.has(i) ? ctx.reviews[i % ctx.reviews.length] : null;
-    return { i, photo: p, review, keyword: rotate(ctx.keywords, kwStart + i)[0] ?? "" };
+    const brief = review ? null : briefAt.get(i) ?? null;
+    let photo = p;
+    if (brief) {
+      const ws = `${brief.service} ${brief.keyword}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4);
+      const match = usable.find((u) => !taken.has(u.id) && ws.some((w) => `${u.notes?.caption ?? ""} ${(u.notes?.tags ?? []).join(" ")}`.toLowerCase().includes(w.replace(/(ing|ers|er|s)$/, ""))));
+      if (match) photo = match;
+    }
+    taken.add(photo.id);
+    return { i, photo, review, brief, keyword: brief ? "" : rotate(ctx.keywords, kwStart + i)[0] ?? "" };
   });
-  const list = items.map(
-    (it) => it.review ? `${it.i + 1}. REVIEW POST \u2014 customer ${String(it.review.author || "a customer").split(" ")[0]} wrote: "${String(it.review.text).replace(/\s+/g, " ").slice(0, 400)}"` : `${it.i + 1}. PHOTO POST \u2014 photo shows: ${it.photo.notes?.caption || "the business"}`
-  ).map((line, i) => items[i].keyword ? `${line}
-   KEYWORD: "${items[i].keyword}"` : line).join("\n");
-  const prompt = `Write ${count} Google Business Profile posts (updates) for this business.
+  const { data: recentRows } = await admin.from("business_posts").select("summary").eq("business_id", businessId).gte("created_at", new Date(Date.now() - 90 * 864e5).toISOString()).order("created_at", { ascending: false }).limit(60);
+  const recent = (recentRows ?? []).map((r) => String(r.summary ?? ""));
+  const openings = [...new Set(recent.slice(0, 10).map((t) => t.split(/\s+/).slice(0, 4).join(" ")).filter(Boolean))];
+  const describe = (it, note = "") => (it.review ? `${it.i + 1}. REVIEW POST \u2014 customer ${String(it.review.author || "a customer").split(" ")[0]} wrote: "${String(it.review.text).replace(/\s+/g, " ").slice(0, 400)}"` : `${it.i + 1}. PHOTO POST \u2014 photo shows: ${it.photo.notes?.caption || "the business"}`) + (it.brief ? `
+   ${briefLines(it.brief).replace(/\n/g, "\n   ")}` : it.keyword ? `
+   KEYWORD: "${it.keyword}"` : "") + (note ? `
+   (${note})` : "");
+  const list = items.map((it) => describe(it)).join("\n");
+  const mapRules = briefs.length ? `
+- Posts with a SERVICE block are written from it: 100 to 200 words. ${BRIEF_RULES.replace(/\n- /g, " ")}${openings.length ? ` Do not start the way these recent posts start: ${openings.map((o) => `"${o}\u2026"`).join(", ")}.` : ""}` : "";
+  const makePrompt = (listText, n) => `Write ${n} Google Business Profile posts (updates) for this business.
 Business: ${ctx.name}
 Category: ${ctx.category || "local business"}
 Address: ${ctx.address}
 Keywords to use naturally (local SEO): ${ctx.keywords.join(", ") || "(none)"}
 ${ctx.extra ? ctx.extra + "\n" : ""}
 Posts to write, in order:
-${list}
+${listText}
 
 Rules:
 - Each post 90 to 160 words, 2 or 3 short paragraphs, warm and specific, simple Indian English.
 - Start with a short hook line. Mention the business name and the city once.
-- Each post MUST include its KEYWORD word for word, once, in a natural sentence (not as a tag). Other keywords only if they fit.
+- Each post with a KEYWORD MUST include it word for word, once, in a natural sentence (not as a tag). Other keywords only if they fit.
 - PHOTO POST: about what the photo shows and why it matters to customers. REVIEW POST: thank the customer and share what they liked, quoting at most one short phrase.
-- No hashtags, no emojis, no prices, no phone numbers, no facts that are not given above. End with one short call-to-action sentence.
-- Every post must be different.
+- No hashtags, no emojis, no phone numbers, no prices or facts that are not given above. End with one short call-to-action sentence.
+- Every post must be different.${mapRules}
 Reply with JSON only: {"posts": ["...", "..."]}`;
+  const prompt = makePrompt(list, count);
   const out = parseJson(await groq(prompt, 3500)) ?? {};
   const texts = Array.isArray(out.posts) ? out.posts.map((t) => String(t).trim()) : [];
+  const allowedFor = (it) => [it.brief ? briefLines(it.brief) : "", ctx.extra, it.photo.notes?.caption ?? "", ctx.address].join(" ");
+  const bad = items.filter((it) => it.brief && texts[it.i] && checkDraft(texts[it.i], allowedFor(it), recent) !== "ok");
+  if (bad.length) {
+    try {
+      const notes = bad.map((it) => checkDraft(texts[it.i], allowedFor(it), recent) === "similar" ? "the last draft was too similar to an earlier post: take a new angle and new wording" : "the last draft used a number that was not given: use only the numbers above");
+      const again = parseJson(await groq(makePrompt(bad.map((it, k) => describe(it, notes[k])).join("\n"), bad.length), 2500)) ?? {};
+      const redo = Array.isArray(again.posts) ? again.posts.map((t) => String(t).trim()) : [];
+      bad.forEach((it, k) => {
+        const t = redo[k];
+        texts[it.i] = t && checkDraft(t, allowedFor(it), recent) !== "invented" ? t : "";
+      });
+    } catch (e) {
+      console.error("posts rewrite", String(e));
+      for (const it of bad) if (checkDraft(texts[it.i], allowedFor(it), recent) === "invented") texts[it.i] = "";
+    }
+  }
   const { data: last } = await admin.from("business_posts").select("scheduled_for").eq("business_id", businessId).in("status", ["draft", "scheduled"]).order("scheduled_for", { ascending: false }).limit(1).maybeSingle();
   const after = last?.scheduled_for && new Date(last.scheduled_for) > /* @__PURE__ */ new Date() ? new Date(last.scheduled_for) : /* @__PURE__ */ new Date();
   const when = slots(after, perWeek, count);
@@ -437,14 +570,15 @@ Reply with JSON only: {"posts": ["...", "..."]}`;
   const rows = items.map((it, i) => {
     const branded = style === "all" || style === "some" && i % 2 === 0;
     const status = approval === "yes" || approval === "branded" && branded ? "draft" : "scheduled";
-    const fallback = it.review ? `Thank you for the kind words! We're glad you had a good experience at ${ctx.name}. Visit us or get in touch to know more.` : `${it.photo.notes?.caption ? it.photo.notes.caption + ". " : ""}At ${ctx.name}${it.keyword ? `, your choice for ${it.keyword}` : ""}, we look forward to welcoming you. Get in touch to know more.`;
+    const fallback = it.review ? `Thank you for the kind words! We're glad you had a good experience at ${ctx.name}. Visit us or get in touch to know more.` : `${it.photo.notes?.caption ? it.photo.notes.caption + ". " : ""}At ${ctx.name}${it.brief ? `, for ${it.brief.service}${it.brief.area ? ` in ${it.brief.area}` : ""}` : it.keyword ? `, your choice for ${it.keyword}` : ""}, we look forward to welcoming you. Get in touch to know more.`;
     return {
       business_id: businessId,
       status,
       kind: it.review ? "review" : "photo",
       summary: (texts[i] || fallback).slice(0, 1450),
       cta_type: ctaType,
-      cta_url: ctaType === "CALL" ? "" : ctaUrl,
+      cta_url: ctaType === "CALL" ? "" : it.brief?.cta?.url || ctaUrl,
+      // the map row's page when there is one
       photo_id: it.photo.id,
       image_url: it.photo.url,
       brand_text: branded ? ctas[i % ctas.length] : "",
@@ -455,7 +589,8 @@ Reply with JSON only: {"posts": ["...", "..."]}`;
   });
   const { data: inserted, error } = await admin.from("business_posts").insert(rows).select("*");
   if (error) throw new Error(error.message);
-  await admin.from("business_photos").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", [...new Set(picked.map((p) => p.id))]);
+  await admin.from("business_photos").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", [...new Set(items.map((it) => it.photo.id))]);
+  await recordUses(admin, businessId, "post", items.map((it) => it.brief), (inserted ?? []).map((r) => r.id)).catch((e) => console.error("posts map uses", String(e)));
   return { posts: inserted };
 }
 async function publish(admin, postId) {

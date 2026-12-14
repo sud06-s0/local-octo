@@ -137,6 +137,86 @@ function profileLines(profile, ...areas) {
   ].filter(Boolean).join("\n");
 }
 
+// supabase/functions/_shared/contentMap.ts
+var DAY = 864e5;
+var ANGLES = ["customer question", "customer result", "how it works", "behind the scenes", "who it is for", "local", "offer or season"];
+async function loadMap(admin, businessId) {
+  const [{ data: rows }, { data: items }] = await Promise.all([
+    admin.from("content_map_rows").select("id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url").eq("business_id", businessId).order("position"),
+    admin.from("content_map_items").select("id, row_id, kind, text, answer, last_used_at").eq("business_id", businessId)
+  ]);
+  const list = (rows ?? []).filter((r) => r.keyword?.trim());
+  return list.length ? { rows: list, items: items ?? [] } : null;
+}
+var leastUsed = (xs) => [...xs].sort((a, b) => String(a.last_used_at ?? "").localeCompare(String(b.last_used_at ?? "")))[0] ?? null;
+async function pickBriefs(admin, businessId, kind, n, map) {
+  const m = map === void 0 ? await loadMap(admin, businessId) : map;
+  if (!m || n <= 0) return [];
+  const { data: usesRaw } = await admin.from("content_map_uses").select("row_id, area, angle, created_at").eq("business_id", businessId).neq("kind", "reply").gte("created_at", new Date(Date.now() - 90 * DAY).toISOString()).order("created_at", { ascending: false }).limit(1e3);
+  const uses = usesRaw ?? [];
+  const out = [];
+  const factTaken = /* @__PURE__ */ new Set();
+  const proofTaken = /* @__PURE__ */ new Set();
+  for (let k = 0; k < n; k++) {
+    const since = Date.now() - 30 * DAY;
+    const score = (r) => uses.filter((u) => u.row_id === r.id && new Date(u.created_at).getTime() >= since).length * (r.priority === "high" ? 0.5 : 1);
+    const lastAt = (r) => uses.find((u) => u.row_id === r.id)?.created_at ?? "";
+    const row = [...m.rows].sort((a, b) => score(a) - score(b) || lastAt(a).localeCompare(lastAt(b)))[0];
+    const its = m.items.filter((i) => i.row_id === row.id);
+    const rowUses = uses.filter((u) => u.row_id === row.id);
+    const areas = row.target_areas ?? [];
+    const area = [...areas].sort((a, b) => (rowUses.find((u) => u.area === a)?.created_at ?? "").localeCompare(rowUses.find((u) => u.area === b)?.created_at ?? ""))[0] ?? "";
+    const facts = its.filter((i) => i.kind === "fact" && !factTaken.has(i.id));
+    const proofs = its.filter((i) => i.kind === "proof" && !proofTaken.has(i.id));
+    const answered = its.filter((i) => i.kind === "question" && i.answer?.trim());
+    const can = (a) => a === "customer question" ? answered.length > 0 : a === "customer result" ? proofs.length > 0 : a === "local" ? !!area : a === "offer or season" ? facts.some((f) => /offer|discount|free|festival|season|%/i.test(f.text)) : true;
+    const recent = rowUses.slice(0, 5).map((u) => u.angle);
+    const angle = ANGLES.find((a) => can(a) && !recent.includes(a)) ?? ANGLES.find(can) ?? "how it works";
+    const fact = leastUsed(facts);
+    const proof = angle === "customer result" || kind !== "reply" ? leastUsed(proofs) : null;
+    const question = angle === "customer question" || kind === "faq" ? leastUsed(answered) : null;
+    if (fact) factTaken.add(fact.id);
+    if (proof) proofTaken.add(proof.id);
+    out.push({
+      row,
+      keyword: row.keyword,
+      service: row.gbp_service || row.keyword,
+      area,
+      angle,
+      fact,
+      proof,
+      question,
+      cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null
+    });
+    uses.unshift({ row_id: row.id, area, angle, created_at: (/* @__PURE__ */ new Date()).toISOString() });
+  }
+  return out;
+}
+function briefLines(b) {
+  return [
+    `SERVICE: ${b.service}`,
+    b.area ? `AREA: ${b.area}` : "",
+    `ANGLE: ${b.angle}`,
+    b.fact ? `FACT (true, use it): ${b.fact.text}` : "",
+    b.proof ? `PROOF (real, use it in your own words): ${b.proof.text}` : "",
+    b.question ? `CUSTOMER QUESTION: ${b.question.text}
+ANSWER (from the business): ${b.question.answer}` : ""
+  ].filter(Boolean).join("\n");
+}
+var BRIEF_RULES = [
+  "Use only the facts and proof given. Never invent prices, results, names, numbers or offers.",
+  "Mention the SERVICE once and the AREA once, where they read naturally. Do not repeat the search keyword phrase again and again.",
+  "Write for a customer in that area deciding whether to choose this business, not for Google.",
+  "Follow the ANGLE."
+].join("\n- ");
+async function recordUses(admin, businessId, kind, briefs, refs = []) {
+  const rows = briefs.map((b, i) => b ? { business_id: businessId, row_id: b.row.id, kind, area: b.area, angle: b.angle, fact_id: b.fact?.id ?? null, proof_id: b.proof?.id ?? null, ref_id: refs[i] ?? null } : null).filter(Boolean);
+  if (!rows.length) return;
+  await admin.from("content_map_uses").insert(rows);
+  const used = [...new Set(briefs.flatMap((b) => b ? [b.fact?.id, b.proof?.id, b.question?.id] : []).filter(Boolean))];
+  if (used.length) await admin.from("content_map_items").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", used);
+}
+
 // supabase/functions/video/index.ts
 var STUCK_MS = 16 * 6e4;
 var DESCRIBE_PER_CALL = 12;
@@ -247,10 +327,16 @@ function pickPhotos(photos, count) {
   }
   return { theme, picked };
 }
-async function writeScript(ctx, picked, theme) {
+async function writeScript(ctx, picked, theme, brief = null) {
   const n = picked.length;
   const scenes = picked.map((p, i) => `${i + 1}. ${p.notes?.caption || "photo of the business"}`).join("\n");
-  const focus = rotate(ctx.keywords, randomStart(), 2);
+  const focus = brief ? [brief.keyword] : rotate(ctx.keywords, randomStart(), 2);
+  const mapBlock = brief ? `
+This video is written from the business's Content Map:
+${briefLines(brief)}
+- ${BRIEF_RULES}
+- The voiceover names the SERVICE once and the AREA once.${brief.cta ? ` The last line invites people to "${brief.cta.label}".` : ""}
+` : "";
   const prompt = `Write the voiceover for a ${n * 6}-second photo slideshow video for a Google Business Profile.
 Business: ${ctx.name}
 Category: ${ctx.category || "local business"}
@@ -258,7 +344,7 @@ Address: ${ctx.address}
 Search keywords to use naturally: ${ctx.keywords.join(", ") || "(none)"}
 ${ctx.extra ? ctx.extra + "\n" : ""}${theme ? `Theme of these photos: ${theme}
 ` : ""}What customers say: ${ctx.reviews.slice(0, 3).join(" | ") || "(no reviews)"}
-
+${mapBlock}
 The video shows these photos in this order:
 ${scenes}
 
@@ -321,9 +407,20 @@ async function planVideo(admin, businessId, userId) {
   await describeNew(admin, businessId, ctx.name, ctx.category);
   const { data } = await admin.from("business_photos").select("id, url, notes, last_used_at, created_at").eq("business_id", businessId).order("created_at", { ascending: false }).limit(400);
   const count = Math.min(8, Math.max(3, Number(ctx.settings.photosPerVideo) || 5));
-  const { theme, picked } = pickPhotos(data ?? [], count);
+  const brief = (await pickBriefs(admin, businessId, "video", 1).catch(() => []))[0] ?? null;
+  const all = data ?? [];
+  let { theme, picked } = pickPhotos(all, count);
+  if (brief) {
+    const ws = brief.service.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, ""));
+    const shows = (p) => ws.some((w) => `${p.notes?.caption ?? ""} ${(p.notes?.tags ?? []).join(" ")}`.toLowerCase().includes(w));
+    const own = pickPhotos(all.filter(shows), count);
+    if (own.picked.length >= 2) {
+      theme = brief.service;
+      picked = [...own.picked, ...picked.filter((p) => !own.picked.includes(p))].slice(0, count);
+    }
+  }
   if (picked.length < 2) throw new Error("Upload at least 2 good photos first.");
-  const script = await writeScript(ctx, picked, theme);
+  const script = await writeScript(ctx, picked, theme, brief);
   const { data: row, error } = await admin.from("business_videos").insert({
     business_id: businessId,
     status: "draft",
@@ -336,6 +433,7 @@ async function planVideo(admin, businessId, userId) {
   }).select("*").single();
   if (error) throw new Error(error.message);
   await admin.from("business_photos").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", picked.map((p) => p.id));
+  if (brief) await recordUses(admin, businessId, "video", [brief], [row.id]).catch(() => null);
   return row;
 }
 Deno.serve(async (req) => {

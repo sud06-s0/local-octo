@@ -22,6 +22,7 @@ import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { getFile, putFile, removeFiles } from '../_shared/storage.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
+import { loadMap } from '../_shared/contentMap.ts'
 import { DEFAULT_PHOTOS_PER_WEEK, isPhotoDay, istDate } from '../_shared/plan.ts'
 
 // deno-lint-ignore no-explicit-any
@@ -48,10 +49,11 @@ function cityFrom(address: string): string {
 }
 
 async function context(admin: SupabaseClient, businessId: string) {
-  const [{ data: b }, { data: audit }, profile] = await Promise.all([
+  const [{ data: b }, { data: audit }, profile, map] = await Promise.all([
     admin.from('businesses').select('id, name, address, image_seo').eq('id', businessId).maybeSingle(),
     admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
     loadProfile(admin, businessId),
+    loadMap(admin, businessId).catch(() => null),
   ])
   if (!b) throw new Error('Business not found')
   const rb = (audit?.report as Any)?.business ?? {}
@@ -68,19 +70,21 @@ async function context(admin: SupabaseClient, businessId: string) {
     settings: (b.image_seo ?? {}) as { auto?: boolean; uploadToGoogle?: boolean; perWeek?: number },
     // Train Local Octo: website summary, tone, notes for Images
     extra: trainingLines(profile, ['images']),
+    // Content Map rows: a photo that shows one of these services is described with that service + one of its areas
+    mapRows: map?.rows ?? [],
   }
 }
 type Ctx = Awaited<ReturnType<typeof context>>
 
 /** focus: this photo's keyword (each photo gets one of the business's keywords in turn) */
-async function vision(url: string, ctx: Ctx, focus: string): Promise<{ description: string; keywords: string; caption: string }> {
+async function vision(url: string, ctx: Ctx, focus: string): Promise<{ description: string; keywords: string; caption: string; service: string }> {
   const key = Deno.env.get('GROQ_API_KEY')
   if (!key) throw new Error('GROQ_API_KEY is not set in Supabase secrets')
   const model = Deno.env.get('GROQ_VISION_MODEL') || 'qwen/qwen3.8-27b'
   const prompt = `This photo belongs to "${ctx.name}"${ctx.category ? ` (${ctx.category})` : ''}${ctx.city ? ` in ${ctx.city}` : ''}. It will be uploaded to its Google Business Profile.
 ${focus ? `Keyword for this photo: "${focus}"` : 'No keyword for this photo.'}
-Reply with JSON only:
-{"caption": "one plain sentence saying exactly what is visible",
+${ctx.mapRows.length ? `Services of this business: ${ctx.mapRows.map((r) => `"${r.gbp_service || r.keyword}"`).join(', ')}. If the photo clearly shows one of them, put it in "service" exactly as written; otherwise "service": "".\n` : ''}Reply with JSON only:
+{"caption": "one plain sentence saying exactly what is visible",${ctx.mapRows.length ? '\n "service": "",' : ''}
  "description": "1 or 2 natural sentences (max 220 characters) describing the photo for Google, mentioning the business name and city once${focus ? ` and including the keyword "${focus}" word for word` : ''}",
  "keywords": "3 to 6 words naming what the photo shows, for the file name, e.g. computer lab students practical"}
 Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? `\n${ctx.extra}` : ''}`
@@ -96,7 +100,7 @@ Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? 
   const s = text.indexOf('{')
   const e = text.lastIndexOf('}')
   const j = s >= 0 && e > s ? JSON.parse(text.slice(s, e + 1)) : {}
-  return { caption: String(j.caption ?? '').slice(0, 200), description: String(j.description ?? '').slice(0, 300), keywords: String(j.keywords ?? '') }
+  return { caption: String(j.caption ?? '').slice(0, 200), description: String(j.description ?? '').slice(0, 300), keywords: String(j.keywords ?? ''), service: String(j.service ?? '').trim() }
 }
 
 // --- EXIF (piexifjs works on binary strings) ---
@@ -215,10 +219,25 @@ async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { toke
     const type = (res.headers.get('content-type') ?? '').split(';')[0]
     let bytes = new Uint8Array(await res.arrayBuffer())
     // Same photo → same keyword; different photos spread across the keywords
-    const focus = ctx.keywords.length ? ctx.keywords[[...String(p.id)].reduce((a, c) => a + c.charCodeAt(0), 0) % ctx.keywords.length] : ''
+    const hash = [...String(p.id)].reduce((a, c) => a + c.charCodeAt(0), 0)
+    let focus = ctx.mapRows.length ? '' : ctx.keywords.length ? ctx.keywords[hash % ctx.keywords.length] : ''
     const v = await vision(p.url, ctx, focus)
     let description = v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ''}`
-    if (focus && !description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, '')} · ${focus}`.slice(0, 300)
+    // Content Map: the photo shows a row's service → description, file name and alt text say that service + one of
+    // its areas (no keyword stuffing). No match / no map → the keyword way.
+    const row = v.service ? ctx.mapRows.find((r) => (r.gbp_service || r.keyword).toLowerCase() === v.service.toLowerCase()) : undefined
+    const area = row ? (row.target_areas ?? [])[hash % Math.max(1, (row.target_areas ?? []).length)] ?? '' : ''
+    if (row) {
+      const service = row.gbp_service || row.keyword
+      const lower = description.toLowerCase()
+      const add = [!lower.includes(service.toLowerCase()) ? service : '', area && !lower.includes(area.toLowerCase()) ? area : ''].filter(Boolean)
+      if (add.length) description = `${description.replace(/\.?\s*$/, '')} · ${add.join(', ')}`.slice(0, 300)
+      focus = area ? `${service} ${area}` : service
+    } else if (ctx.mapRows.length && ctx.keywords.length) {
+      focus = ctx.keywords[hash % ctx.keywords.length]
+      if (!description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, '')} · ${focus}`.slice(0, 300)
+    }
+    if (!row && !ctx.mapRows.length && focus && !description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, '')} · ${focus}`.slice(0, 300)
     const isJpeg = type === 'image/jpeg' || (bytes[0] === 0xff && bytes[1] === 0xd8)
     const ext = isJpeg ? 'jpg' : type === 'image/png' ? 'png' : 'webp'
     const inKw = focus && ctx.city && focus.toLowerCase().includes(ctx.city.toLowerCase())

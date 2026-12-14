@@ -183,6 +183,123 @@ async function postReply(admin, businessId, reviewRowId, comment) {
   return { at };
 }
 
+// supabase/functions/_shared/contentMap.ts
+var DAY = 864e5;
+var ANGLES = ["customer question", "customer result", "how it works", "behind the scenes", "who it is for", "local", "offer or season"];
+async function loadMap(admin, businessId) {
+  const [{ data: rows }, { data: items }] = await Promise.all([
+    admin.from("content_map_rows").select("id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url").eq("business_id", businessId).order("position"),
+    admin.from("content_map_items").select("id, row_id, kind, text, answer, last_used_at").eq("business_id", businessId)
+  ]);
+  const list = (rows ?? []).filter((r) => r.keyword?.trim());
+  return list.length ? { rows: list, items: items ?? [] } : null;
+}
+var leastUsed = (xs) => [...xs].sort((a, b) => String(a.last_used_at ?? "").localeCompare(String(b.last_used_at ?? "")))[0] ?? null;
+async function pickBriefs(admin, businessId, kind, n, map) {
+  const m = map === void 0 ? await loadMap(admin, businessId) : map;
+  if (!m || n <= 0) return [];
+  const { data: usesRaw } = await admin.from("content_map_uses").select("row_id, area, angle, created_at").eq("business_id", businessId).neq("kind", "reply").gte("created_at", new Date(Date.now() - 90 * DAY).toISOString()).order("created_at", { ascending: false }).limit(1e3);
+  const uses = usesRaw ?? [];
+  const out = [];
+  const factTaken = /* @__PURE__ */ new Set();
+  const proofTaken = /* @__PURE__ */ new Set();
+  for (let k = 0; k < n; k++) {
+    const since = Date.now() - 30 * DAY;
+    const score = (r) => uses.filter((u) => u.row_id === r.id && new Date(u.created_at).getTime() >= since).length * (r.priority === "high" ? 0.5 : 1);
+    const lastAt = (r) => uses.find((u) => u.row_id === r.id)?.created_at ?? "";
+    const row = [...m.rows].sort((a, b) => score(a) - score(b) || lastAt(a).localeCompare(lastAt(b)))[0];
+    const its = m.items.filter((i) => i.row_id === row.id);
+    const rowUses = uses.filter((u) => u.row_id === row.id);
+    const areas = row.target_areas ?? [];
+    const area = [...areas].sort((a, b) => (rowUses.find((u) => u.area === a)?.created_at ?? "").localeCompare(rowUses.find((u) => u.area === b)?.created_at ?? ""))[0] ?? "";
+    const facts = its.filter((i) => i.kind === "fact" && !factTaken.has(i.id));
+    const proofs = its.filter((i) => i.kind === "proof" && !proofTaken.has(i.id));
+    const answered = its.filter((i) => i.kind === "question" && i.answer?.trim());
+    const can = (a) => a === "customer question" ? answered.length > 0 : a === "customer result" ? proofs.length > 0 : a === "local" ? !!area : a === "offer or season" ? facts.some((f) => /offer|discount|free|festival|season|%/i.test(f.text)) : true;
+    const recent = rowUses.slice(0, 5).map((u) => u.angle);
+    const angle = ANGLES.find((a) => can(a) && !recent.includes(a)) ?? ANGLES.find(can) ?? "how it works";
+    const fact = leastUsed(facts);
+    const proof = angle === "customer result" || kind !== "reply" ? leastUsed(proofs) : null;
+    const question = angle === "customer question" || kind === "faq" ? leastUsed(answered) : null;
+    if (fact) factTaken.add(fact.id);
+    if (proof) proofTaken.add(proof.id);
+    out.push({
+      row,
+      keyword: row.keyword,
+      service: row.gbp_service || row.keyword,
+      area,
+      angle,
+      fact,
+      proof,
+      question,
+      cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null
+    });
+    uses.unshift({ row_id: row.id, area, angle, created_at: (/* @__PURE__ */ new Date()).toISOString() });
+  }
+  return out;
+}
+function briefLines(b) {
+  return [
+    `SERVICE: ${b.service}`,
+    b.area ? `AREA: ${b.area}` : "",
+    `ANGLE: ${b.angle}`,
+    b.fact ? `FACT (true, use it): ${b.fact.text}` : "",
+    b.proof ? `PROOF (real, use it in your own words): ${b.proof.text}` : "",
+    b.question ? `CUSTOMER QUESTION: ${b.question.text}
+ANSWER (from the business): ${b.question.answer}` : ""
+  ].filter(Boolean).join("\n");
+}
+var BRIEF_RULES = [
+  "Use only the facts and proof given. Never invent prices, results, names, numbers or offers.",
+  "Mention the SERVICE once and the AREA once, where they read naturally. Do not repeat the search keyword phrase again and again.",
+  "Write for a customer in that area deciding whether to choose this business, not for Google.",
+  "Follow the ANGLE."
+].join("\n- ");
+async function recordUses(admin, businessId, kind, briefs, refs = []) {
+  const rows = briefs.map((b, i) => b ? { business_id: businessId, row_id: b.row.id, kind, area: b.area, angle: b.angle, fact_id: b.fact?.id ?? null, proof_id: b.proof?.id ?? null, ref_id: refs[i] ?? null } : null).filter(Boolean);
+  if (!rows.length) return;
+  await admin.from("content_map_uses").insert(rows);
+  const used = [...new Set(briefs.flatMap((b) => b ? [b.fact?.id, b.proof?.id, b.question?.id] : []).filter(Boolean))];
+  if (used.length) await admin.from("content_map_items").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", used);
+}
+var STOP = /* @__PURE__ */ new Set(["in", "near", "me", "the", "and", "for", "best", "top", "of", "a", "to", "with", "service", "services", "center", "centre", "shop", "company", "your", "our"]);
+var words = (s) => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !STOP.has(w));
+var stem = (w) => w.replace(/(ing|ers|er|s)$/, "");
+function matchRow(m, text) {
+  if (!m || !text.trim()) return null;
+  const review = new Set(words(text).map(stem));
+  let best = null;
+  let bestHits = 0;
+  for (const r of m.rows) {
+    const areaWords = new Set((r.target_areas ?? []).flatMap(words).map(stem));
+    const ws = [...new Set([...words(r.gbp_service), ...words(r.keyword)].map(stem))].filter((w) => !areaWords.has(w) && w.length >= 4);
+    const hits = ws.filter((w) => review.has(w)).length;
+    if (hits > bestHits) {
+      best = r;
+      bestHits = hits;
+    }
+  }
+  return best;
+}
+function overlap(a, b) {
+  const A = new Set(a.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+  const B = new Set(b.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+  if (!A.size) return 0;
+  let same = 0;
+  for (const w of A) if (B.has(w)) same++;
+  return same / A.size;
+}
+var numbers = (s) => [...s.matchAll(/(?:₹|rs\.?\s?)?\d[\d,.]*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, "").toLowerCase());
+function checkDraft(text, allowed, recent) {
+  if (recent.some((r) => overlap(text, r) > 0.6)) return "similar";
+  const y = (/* @__PURE__ */ new Date()).getFullYear();
+  const ok = /* @__PURE__ */ new Set([...numbers(allowed), String(y), String(y + 1)]);
+  const bare = (n) => n.replace(/[^\d.]/g, "");
+  const okBare = new Set([...ok].map(bare));
+  if (numbers(text).some((n) => !ok.has(n) && !okBare.has(bare(n)) && Number(bare(n)) > 3)) return "invented";
+  return "ok";
+}
+
 // supabase/functions/_shared/profile.ts
 var TRAINING_AREAS = {
   general: "All writing",
@@ -251,7 +368,7 @@ function profileLines(profile, ...areas) {
 }
 
 // supabase/functions/_shared/replyAi.ts
-function prompt(business, author, rating, text, keywords, extra = "") {
+function prompt(business, author, rating, text, keywords, extra = "", mapLine = "") {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
     `Write a reply to this ${rating}-star review by ${author}.`,
@@ -259,7 +376,8 @@ function prompt(business, author, rating, text, keywords, extra = "") {
     "Rules: 2-3 sentences, warm and professional, use the reviewer's first name once, mention the business name once.",
     rating <= 3 ? "Apologise sincerely, do not argue or admit legal fault, and invite them to contact the business directly to make it right." : "Thank them specifically for what they mentioned.",
     keywords.length ? rating <= 3 ? `Work in this search phrase once, word for word, naturally and without sounding like an advert: "${keywords[0]}".` : `Work in ${keywords.length > 1 ? "1 or 2 of these search phrases" : "this search phrase"} word for word, naturally: ${keywords.map((k) => `"${k}"`).join(", ")}.` : "",
-    "Do not use hashtags, emojis, placeholders or quotation marks. Reply with the text only.",
+    mapLine,
+    "Do not use hashtags, emojis, placeholders or quotation marks. Do not ask for another review. Reply with the text only.",
     extra
   ].filter(Boolean).join("\n");
 }
@@ -318,11 +436,23 @@ async function draftReply(admin, review) {
     loadProfile(admin, review.business_id),
     admin.from("business_audits").select("keywords").eq("business_id", review.business_id).order("created_at", { ascending: false }).limit(1).maybeSingle()
   ]);
-  const keywords = rotate(pickKeywords(profile, audit?.keywords, 10), randomStart(), 2);
-  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]));
+  let keywords = rotate(pickKeywords(profile, audit?.keywords, 10), randomStart(), 2);
+  const map = await loadMap(admin, review.business_id).catch(() => null);
+  const row = map ? matchRow(map, review.text) : null;
+  let mapLine = "";
+  if (map) {
+    keywords = [];
+    if (row) {
+      const area = (row.target_areas ?? [])[0] ?? "";
+      mapLine = `The review is about the business's ${row.gbp_service || row.keyword}. Echo in your own words what they said about it${area ? `; mention ${area} only if it reads naturally` : ""}. Invite them back.`;
+    } else mapLine = "Keep it a simple, genuine thank-you (or apology) about what they said.";
+  }
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]), mapLine);
   const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
   const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
   if (!text) throw new Error("Empty reply from AI");
+  if (row)
+    await recordUses(admin, review.business_id, "reply", [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: "", angle: "review reply", fact: null, proof: null, question: null, cta: null }], [review.id ?? null]).catch(() => null);
   return text;
 }
 
@@ -407,7 +537,7 @@ async function writeBlogPost(admin, businessId, auto) {
     admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
     admin.from("blog_posts").select("title, slug, keyword").eq("business_id", businessId).order("published_at", { ascending: false }).limit(200),
     admin.from("reviews").select("text, rating").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(6),
-    admin.from("business_photos").select("url").eq("business_id", businessId).order("created_at", { ascending: false }).limit(40)
+    admin.from("business_photos").select("url, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(60)
   ]);
   if (!biz) throw new Error("Business not found");
   const audit = auditRow?.report ?? null;
@@ -415,8 +545,18 @@ async function writeBlogPost(admin, businessId, auto) {
   const keywords = pickKeywords(profile, auditRow?.keywords ?? null, 50);
   const used = /* @__PURE__ */ new Map();
   for (const p of existing) used.set(String(p.keyword).toLowerCase(), (used.get(String(p.keyword).toLowerCase()) ?? 0) + 1);
-  const focus = keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : "";
-  const related = keywords.filter((k) => k !== focus).slice(0, 6);
+  const map = await loadMap(admin, businessId).catch(() => null);
+  const brief = map ? (await pickBriefs(admin, businessId, "blog", 1, map).catch(() => []))[0] ?? null : null;
+  const rowItems = brief ? map.items.filter((i) => i.row_id === brief.row.id) : [];
+  const focus = brief ? brief.keyword : keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : "";
+  const related = brief ? [] : keywords.filter((k) => k !== focus).slice(0, 6);
+  const mapLines = brief ? [
+    `This article is about the service "${brief.service}" for people in ${(brief.row.target_areas ?? []).join(", ") || "the area"}. Use the main area in the title if it fits.`,
+    rowItems.some((i) => i.kind === "fact") ? `True facts about this service (use them; never invent others): ${rowItems.filter((i) => i.kind === "fact").map((i) => i.text).join(" | ")}` : "No facts about prices or timings are given: do not state any.",
+    rowItems.some((i) => i.kind === "question" && i.answer) ? `Real customer questions with the business's answers (answer them in the article): ${rowItems.filter((i) => i.kind === "question" && i.answer).map((i) => `Q: ${i.text} A: ${i.answer}`).join(" | ")}` : rowItems.some((i) => i.kind === "question") ? `Questions customers ask (cover them without inventing facts): ${rowItems.filter((i) => i.kind === "question").map((i) => i.text).join(" | ")}` : "",
+    rowItems.some((i) => i.kind === "proof") ? `Real proof (mention in your own words): ${rowItems.filter((i) => i.kind === "proof").map((i) => i.text).join(" | ")}` : "",
+    brief.cta ? `The closing section invites readers to "${brief.cta.label}".` : ""
+  ].filter(Boolean).join("\n") : "";
   const facts = await gbpFacts(admin, businessId, audit);
   const prompt2 = [
     `Write ONE blog article for the website of "${biz.name}"${biz.address ? `, ${biz.address}` : ""}.`,
@@ -425,6 +565,7 @@ async function writeBlogPost(admin, businessId, auto) {
     biz.google_rating ? `- Google rating: ${biz.google_rating}\u2605 from ${biz.google_review_count ?? "many"} reviews` : "",
     (reviews ?? []).length ? `What customers say (paraphrase, never quote names): ${(reviews ?? []).map((r) => String(r.text).slice(0, 220)).join(" | ")}` : "",
     profileLines(profile, "website"),
+    mapLines,
     focus ? `Main search phrase (SEO): "${focus}". Use it word for word in the title, in the first paragraph, in one subheading and 2\u20133 more times naturally.` : "Pick the main service as the topic.",
     related.length ? `Also work in 1\u20133 of these where they fit: ${related.join(", ")}.` : "",
     existing.length ? `Earlier articles (pick a clearly different angle, do not repeat these titles): ${existing.slice(0, 30).map((p) => p.title).join(" | ")}` : "",
@@ -443,7 +584,9 @@ async function writeBlogPost(admin, businessId, auto) {
   let slug = base;
   for (let n = 2; taken.has(slug); n++) slug = `${base.slice(0, 85)}-${n}`;
   const pics = photos ?? [];
-  const image_url = pics.length ? String(pics[existing.length % pics.length].url) : null;
+  const ws = brief ? `${brief.service}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, "")) : [];
+  const match = ws.length ? pics.find((p) => ws.some((w) => String(p.notes?.caption ?? "").toLowerCase().includes(w))) : void 0;
+  const image_url = match ? match.url : pics.length ? String(pics[existing.length % pics.length].url) : null;
   const { data, error } = await admin.from("blog_posts").insert({
     business_id: businessId,
     slug,
@@ -456,11 +599,12 @@ async function writeBlogPost(admin, businessId, auto) {
     auto
   }).select("id, slug, title, meta_description, excerpt, body, keyword, image_url, published_at, auto").single();
   if (error) throw new Error(error.message);
+  if (brief) await recordUses(admin, businessId, "blog", [brief], [data.id]).catch(() => null);
   return data;
 }
 
 // supabase/functions/planner/index.ts
-var DAY = 864e5;
+var DAY2 = 864e5;
 var MAX_REPLIES_PER_RUN = 10;
 async function groq3(prompt2, maxTokens) {
   const key = Deno.env.get("GROQ_API_KEY");
@@ -494,7 +638,7 @@ async function autoReplies(admin) {
       continue;
     }
     const ignored = new Set(b.optimize?.ignoredReplies ?? []);
-    const { data: rows } = await admin.from("reviews").select("id, business_id, author, rating, text, reply_text, reply_source, google_review_id").eq("business_id", b.id).or("reply_text.is.null,reply_source.eq.draft").gte("review_created_at", new Date(Date.now() - 30 * DAY).toISOString()).order("review_created_at", { ascending: true }).limit(MAX_REPLIES_PER_RUN);
+    const { data: rows } = await admin.from("reviews").select("id, business_id, author, rating, text, reply_text, reply_source, google_review_id").eq("business_id", b.id).or("reply_text.is.null,reply_source.eq.draft").gte("review_created_at", new Date(Date.now() - 30 * DAY2).toISOString()).order("review_created_at", { ascending: true }).limit(MAX_REPLIES_PER_RUN);
     for (const r of rows ?? []) {
       if (ignored.has(r.id) || !r.google_review_id || String(r.google_review_id).startsWith("places/")) continue;
       try {
@@ -517,7 +661,7 @@ async function weeklyFaqs(admin) {
     if (added >= 10) break;
     const { data: faqs } = await admin.from("faqs").select("question, position, created_at").eq("business_id", b.id).order("position", { ascending: true }).limit(200);
     const list = faqs ?? [];
-    if (list.some((f) => Date.now() - new Date(f.created_at).getTime() < 6 * DAY)) continue;
+    if (list.some((f) => Date.now() - new Date(f.created_at).getTime() < 6 * DAY2)) continue;
     try {
       const [profile, { data: audit }] = await Promise.all([
         loadProfile(admin, b.id),
@@ -525,6 +669,63 @@ async function weeklyFaqs(admin) {
       ]);
       const keywords = pickKeywords(profile, audit?.keywords ?? null, 10);
       const category = String(audit?.report?.business?.category ?? "");
+      const onSite = new Set(list.map((f) => String(f.question).trim().toLowerCase()));
+      const brief = (await pickBriefs(admin, b.id, "faq", 1).catch(() => []))[0] ?? null;
+      if (brief) {
+        const map = await loadMap(admin, b.id);
+        const answered = (map?.items ?? []).filter((i) => i.row_id === brief.row.id && i.kind === "question" && i.answer.trim() && !onSite.has(i.text.trim().toLowerCase()));
+        const q = answered.find((i) => i.id === brief.question?.id) ?? answered[0] ?? null;
+        const facts = (map?.items ?? []).filter((i) => i.row_id === brief.row.id && i.kind === "fact").map((i) => i.text);
+        let question2 = "";
+        let answer2 = "";
+        if (q) {
+          question2 = q.text.trim();
+          const raw2 = await groq3(
+            [
+              `Tidy up this answer for the FAQ on the website of "${b.name}" into 2\u20134 clear sentences. Keep every detail; add nothing that is not here.`,
+              `Question: ${q.text}`,
+              `Answer from the business: ${q.answer}`,
+              facts.length ? `Other true facts you may use: ${facts.join(" | ")}` : "",
+              brief.area ? `Mention ${brief.area} only if it fits naturally.` : "",
+              'No markdown. Reply with JSON only: {"answer": "..."}'
+            ].filter(Boolean).join("\n"),
+            600
+          ).catch(() => "");
+          const tidy = (() => {
+            try {
+              return String(JSON.parse(raw2.slice(raw2.indexOf("{"), raw2.lastIndexOf("}") + 1)).answer ?? "").trim();
+            } catch {
+              return "";
+            }
+          })();
+          answer2 = tidy && checkDraft(tidy, `${q.answer} ${facts.join(" ")}`, []) === "ok" ? tidy : q.answer.trim();
+        } else {
+          const raw2 = await groq3(
+            [
+              `Write ONE new FAQ for the website of "${b.name}"${category ? ` (${category})` : ""}, ${b.address ?? ""}.`,
+              trainingLines(profile, ["faqs"]),
+              `Already on the site (do not repeat or rephrase): ${list.map((f) => f.question).join(" | ") || "(none)"}`,
+              briefLines(brief),
+              facts.length ? `True facts about this service (use only these): ${facts.join(" | ")}` : 'No facts are given: do not state prices, timings or numbers \u2014 say "contact us for details" instead.',
+              `A question real customers ask before choosing this business for ${brief.service}; a direct answer in 2\u20134 sentences. Mention the service once and ${brief.area || "the area"} once where natural.`,
+              'No markdown. Reply with JSON only: {"question": "...", "answer": "..."}'
+            ].filter(Boolean).join("\n"),
+            700
+          );
+          const j2 = JSON.parse(raw2.slice(raw2.indexOf("{"), raw2.lastIndexOf("}") + 1));
+          question2 = String(j2.question ?? "").trim();
+          answer2 = String(j2.answer ?? "").trim();
+          if (answer2 && checkDraft(answer2, `${facts.join(" ")} ${b.address ?? ""}`, []) === "invented") answer2 = "";
+        }
+        if (question2 && answer2) {
+          const position2 = list.length ? Math.max(...list.map((f) => Number(f.position) || 0)) + 1 : 0;
+          const { data: row, error: error2 } = await admin.from("faqs").insert({ business_id: b.id, question: question2.slice(0, 300), answer: answer2.slice(0, 2e3), position: position2 }).select("id").single();
+          if (error2) throw new Error(error2.message);
+          await recordUses(admin, b.id, "faq", [{ ...brief, question: q }], [row?.id ?? null]);
+          added++;
+          continue;
+        }
+      }
       const focus = keywords.length ? keywords[list.length % keywords.length] : "";
       const raw = await groq3(
         [
@@ -568,7 +769,7 @@ async function dailySync(admin) {
 async function blogPosts(admin) {
   const now = /* @__PURE__ */ new Date();
   const t = istDate(now);
-  const slot = [0, 1, 2, 3].map((back) => istDate(new Date(now.getTime() - back * DAY))).filter((x) => BLOG_DAYS.includes(x.d)).map((x) => istAt(x.y, x.m, x.d, 10)).find((at) => at <= now);
+  const slot = [0, 1, 2, 3].map((back) => istDate(new Date(now.getTime() - back * DAY2))).filter((x) => BLOG_DAYS.includes(x.d)).map((x) => istAt(x.y, x.m, x.d, 10)).find((at) => at <= now);
   if (!slot || t.hour < 10 && istDate(slot).d === t.d) return 0;
   const { data: biz } = await admin.from("businesses").select("id").eq("widget_settings->>autoBlog", "true").limit(300);
   let written = 0;

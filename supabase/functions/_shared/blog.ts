@@ -8,6 +8,7 @@
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp } from './gbp.ts'
 import { loadProfile, pickKeywords, profileLines } from './profile.ts'
+import { loadMap, pickBriefs, recordUses } from './contentMap.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const INFO = 'https://mybusinessbusinessinformation.googleapis.com/v1'
@@ -108,7 +109,7 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
     admin.from('blog_posts').select('title, slug, keyword').eq('business_id', businessId).order('published_at', { ascending: false }).limit(200),
     admin.from('reviews').select('text, rating').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(6),
-    admin.from('business_photos').select('url').eq('business_id', businessId).order('created_at', { ascending: false }).limit(40),
+    admin.from('business_photos').select('url, notes').eq('business_id', businessId).order('created_at', { ascending: false }).limit(60),
   ])
   if (!biz) throw new Error('Business not found')
   const audit = (auditRow?.report as Any) ?? null
@@ -118,8 +119,31 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
   const keywords = pickKeywords(profile, (auditRow?.keywords as string[] | null) ?? null, 50)
   const used = new Map<string, number>()
   for (const p of existing) used.set(String(p.keyword).toLowerCase(), (used.get(String(p.keyword).toLowerCase()) ?? 0) + 1)
-  const focus = keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : ''
-  const related = keywords.filter((k) => k !== focus).slice(0, 6)
+  // Content Map: the article is about the next row in rotation — its service, areas, facts, answered customer
+  // questions, proof and page link. No map → the least-used chosen keyword, as before.
+  const map = await loadMap(admin, businessId).catch(() => null)
+  const brief = map ? ((await pickBriefs(admin, businessId, 'blog', 1, map).catch(() => []))[0] ?? null) : null
+  const rowItems = brief ? map!.items.filter((i) => i.row_id === brief.row.id) : []
+  const focus = brief ? brief.keyword : keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : ''
+  const related = brief ? [] : keywords.filter((k) => k !== focus).slice(0, 6)
+  const mapLines = brief
+    ? [
+        `This article is about the service "${brief.service}" for people in ${(brief.row.target_areas ?? []).join(', ') || 'the area'}. Use the main area in the title if it fits.`,
+        rowItems.some((i) => i.kind === 'fact') ? `True facts about this service (use them; never invent others): ${rowItems.filter((i) => i.kind === 'fact').map((i) => i.text).join(' | ')}` : 'No facts about prices or timings are given: do not state any.',
+        rowItems.some((i) => i.kind === 'question' && i.answer)
+          ? `Real customer questions with the business's answers (answer them in the article): ${rowItems
+              .filter((i) => i.kind === 'question' && i.answer)
+              .map((i) => `Q: ${i.text} A: ${i.answer}`)
+              .join(' | ')}`
+          : rowItems.some((i) => i.kind === 'question')
+            ? `Questions customers ask (cover them without inventing facts): ${rowItems.filter((i) => i.kind === 'question').map((i) => i.text).join(' | ')}`
+            : '',
+        rowItems.some((i) => i.kind === 'proof') ? `Real proof (mention in your own words): ${rowItems.filter((i) => i.kind === 'proof').map((i) => i.text).join(' | ')}` : '',
+        brief.cta ? `The closing section invites readers to "${brief.cta.label}".` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : ''
 
   const facts = await gbpFacts(admin, businessId, audit)
   const prompt = [
@@ -129,6 +153,7 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     biz.google_rating ? `- Google rating: ${biz.google_rating}★ from ${biz.google_review_count ?? 'many'} reviews` : '',
     (reviews ?? []).length ? `What customers say (paraphrase, never quote names): ${(reviews ?? []).map((r) => String(r.text).slice(0, 220)).join(' | ')}` : '',
     profileLines(profile, 'website'),
+    mapLines,
     focus ? `Main search phrase (SEO): "${focus}". Use it word for word in the title, in the first paragraph, in one subheading and 2–3 more times naturally.` : 'Pick the main service as the topic.',
     related.length ? `Also work in 1–3 of these where they fit: ${related.join(', ')}.` : '',
     existing.length ? `Earlier articles (pick a clearly different angle, do not repeat these titles): ${existing.slice(0, 30).map((p) => p.title).join(' | ')}` : '',
@@ -160,9 +185,11 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
   let slug = base
   for (let n = 2; taken.has(slug); n++) slug = `${base.slice(0, 85)}-${n}`
 
-  // A photo of the business, a different one each time
-  const pics = photos ?? []
-  const image_url = pics.length ? String(pics[existing.length % pics.length].url) : null
+  // A photo of the business, a different one each time (one showing the map row's service when there is one)
+  const pics = (photos ?? []) as { url: string; notes?: { caption?: string } }[]
+  const ws = brief ? `${brief.service}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, '')) : []
+  const match = ws.length ? pics.find((p) => ws.some((w) => String(p.notes?.caption ?? '').toLowerCase().includes(w))) : undefined
+  const image_url = match ? match.url : pics.length ? String(pics[existing.length % pics.length].url) : null
 
   const { data, error } = await admin
     .from('blog_posts')
@@ -180,5 +207,6 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     .select('id, slug, title, meta_description, excerpt, body, keyword, image_url, published_at, auto')
     .single()
   if (error) throw new Error(error.message)
+  if (brief) await recordUses(admin, businessId, 'blog', [brief], [data.id]).catch(() => null)
   return data as WrittenPost
 }
