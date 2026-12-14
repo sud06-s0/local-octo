@@ -5,7 +5,9 @@
 //   { action: 'generate', businessId, count? }     -> writes the next posts (Groq text + library photos) and schedules them
 //   { action: 'publish', postId }                  -> publishes one post to Google now
 // Cron (cron-job.org, every 15 minutes, header x-cron-secret: <CRON_SECRET>):
-//   POST { action: 'cron' }                        -> publishes posts whose time has come
+//   POST { action: 'cron' }                        -> for businesses with Automatic posting on (post_settings.auto):
+//                                                     publishes posts whose time has come, and keeps ~2 weeks of posts
+//                                                     written ahead (every 6 h at most). Off = nothing goes out by itself.
 // Secrets: GROQ_API_KEY (optional GROQ_MODEL), CRON_SECRET. Uses the existing Google connection.
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
@@ -101,7 +103,7 @@ async function context(admin: SupabaseClient, businessId: string) {
 
 /* ---------------- generate ---------------- */
 
-async function generate(admin: SupabaseClient, businessId: string, userId: string, countIn?: number) {
+async function generate(admin: SupabaseClient, businessId: string, userId: string | null, countIn?: number) {
   const ctx = await context(admin, businessId)
   const s = ctx.settings
   const perWeek = s.frequency === 'custom' ? Math.min(7, Math.max(1, Number(s.perWeek) || TRUST_PER_WEEK)) : TRUST_PER_WEEK
@@ -196,7 +198,7 @@ Reply with JSON only: {"posts": ["...", "..."]}`
       brand_text: branded ? ctas[i % ctas.length] : '',
       needs_branding: branded,
       scheduled_for: when[i].toISOString(),
-      created_by: userId,
+      created_by: userId || null,
     }
   })
   const { data: inserted, error } = await admin.from('business_posts').insert(rows).select('*')
@@ -256,10 +258,38 @@ Deno.serve(async (req) => {
     if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
     // Posts stuck in 'publishing' for 15+ minutes go back to scheduled
     await admin.from('business_posts').update({ status: 'scheduled' }).eq('status', 'publishing').lt('updated_at', new Date(Date.now() - 15 * 60_000).toISOString())
-    const { data: due } = await admin.from('business_posts').select('id').eq('status', 'scheduled').lte('scheduled_for', new Date().toISOString()).order('scheduled_for').limit(10)
+    // Automatic posting (post_settings.auto) decides everything below: off = nothing goes out by itself
+    const { data: autoBiz } = await admin.from('businesses').select('id, post_settings').eq('post_settings->>auto', 'true')
+    const autoIds = (autoBiz ?? []).map((b) => b.id)
+    const { data: due } = autoIds.length
+      ? await admin.from('business_posts').select('id').in('business_id', autoIds).eq('status', 'scheduled').lte('scheduled_for', new Date().toISOString()).order('scheduled_for').limit(10)
+      : { data: [] as { id: string }[] }
     const results = []
     for (const p of due ?? []) results.push(await publish(admin, p.id))
-    return json({ published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length })
+
+    // Keep about two weeks of posts written ahead (at most every 6 hours per business, 2 businesses per run)
+    let written = 0
+    let tried = 0
+    for (const b of autoBiz ?? []) {
+      if (tried >= 2) break
+      const ps = ((b.post_settings as Any) ?? {}) as Any
+      if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 3600_000) continue
+      const perWeek = ps.frequency === 'custom' ? Math.min(7, Math.max(1, Number(ps.perWeek) || TRUST_PER_WEEK)) : TRUST_PER_WEEK
+      const { count } = await admin.from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).in('status', ['draft', 'scheduled']).gte('scheduled_for', new Date().toISOString())
+      const need = perWeek * 2 - (count ?? 0)
+      if (need < 1) continue
+      const { data: conn } = await admin.from('google_connections').select('location_name').eq('business_id', b.id).maybeSingle()
+      if (!conn?.location_name) continue
+      tried++
+      await admin.from('businesses').update({ post_settings: { ...ps, lastAutoGen: new Date().toISOString() } }).eq('id', b.id)
+      try {
+        const r = await generate(admin, b.id, null, Math.min(need, perWeek))
+        written += Array.isArray((r as Any)?.posts) ? (r as Any).posts.length : 0
+      } catch (e) {
+        console.error('auto posts', b.id, String(e))
+      }
+    }
+    return json({ published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written })
   }
 
   const user = await getUser(req, admin)

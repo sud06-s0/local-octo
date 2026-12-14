@@ -1,7 +1,9 @@
 // src/pages/Calendar.tsx
 // Automation → Calendar: everything done for the selected business, and what is scheduled, in one place.
 // Past: published posts, posted/ready videos, uploaded photos, review replies sent from the app, FAQs added.
-// Upcoming (dashed): scheduled posts and posts waiting for approval. Month and week views; the legend filters types.
+// Automatic posting on (post_settings.auto): also scheduled posts and posts waiting for approval (dashed), and the
+// plan ahead at the chosen frequency (dotted "Planned" — written ~2 weeks ahead by the posts cron, 11 AM IST).
+// Off: only what has gone out, up to today. Month and week views; the legend filters types.
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { Check, ChevronLeft, ChevronRight, CircleHelp, FileText, Image as ImageIcon, Loader2, Star, Video } from 'lucide-react'
@@ -16,6 +18,8 @@ interface Item {
   at: Date
   /** done (solid) or upcoming (dashed) */
   done: boolean
+  /** a planned slot with no post written yet (dotted) */
+  planned?: boolean
   title: string
   to: string
 }
@@ -39,6 +43,22 @@ export default function Calendar() {
   const [anchor, setAnchor] = useState(() => startOfDay(new Date()))
   const [items, setItems] = useState<Item[] | null>(null)
   const [hidden, setHidden] = useState<Set<Kind>>(new Set())
+  // Automatic posting and how often (from post_settings)
+  const [auto, setAuto] = useState<{ on: boolean; perWeek: number } | null>(null)
+
+  useEffect(() => {
+    if (!activeBusinessId) return
+    setAuto(null)
+    db()
+      .from('businesses')
+      .select('post_settings')
+      .eq('id', activeBusinessId)
+      .maybeSingle()
+      .then(({ data }) => {
+        const ps = (data?.post_settings ?? {}) as { auto?: boolean; frequency?: string; perWeek?: number }
+        setAuto({ on: ps.auto === true, perWeek: ps.frequency === 'custom' ? Math.min(7, Math.max(1, Number(ps.perWeek) || 2)) : 2 })
+      })
+  }, [activeBusinessId])
 
   // Visible range: whole weeks covering the month, or one week
   const { from, to } = useMemo(() => {
@@ -92,21 +112,51 @@ export default function Calendar() {
       for (const f of faqs.data ?? []) out.push({ id: `f${f.id}`, kind: 'faq', at: new Date(f.created_at), done: true, title: `FAQ added · ${f.question}`, to: '/automation/website' })
       out.sort((x, y) => x.at.getTime() - y.at.getTime())
       setItems(out)
+      setLastQueued(null)
+      // The last post already written for the future (where the plan continues from)
+      db()
+        .from('business_posts')
+        .select('scheduled_for')
+        .eq('business_id', activeBusinessId)
+        .in('status', ['draft', 'scheduled'])
+        .order('scheduled_for', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+        .then(({ data }) => !off && setLastQueued(data?.scheduled_for ? new Date(data.scheduled_for) : new Date(0)))
     })
     return () => {
       off = true
     }
   }, [activeBusinessId, from, to])
 
+  const [lastQueued, setLastQueued] = useState<Date | null>(null)
+
+  // What the calendar shows: off → only up to today; on → plus the plan ahead (same slots as the posts cron)
+  const shown = useMemo(() => {
+    if (!items || !auto) return items
+    const endToday = addDays(startOfDay(new Date()), 1)
+    if (!auto.on) return items.filter((it) => it.at < endToday)
+    const planned: Item[] = []
+    const gap = Math.round(7 / auto.perWeek)
+    const base = lastQueued && lastQueued > new Date() ? lastQueued : new Date()
+    // Same as the posts cron: the day after the last written post (or tomorrow), 11 AM, then every `gap` days
+    let t = new Date(base.getFullYear(), base.getMonth(), base.getDate() + 1, 11)
+    for (let i = 0; i < 400 && t < to; i++, t = addDays(t, gap)) {
+      if (t < from) continue
+      planned.push({ id: `plan${t.getTime()}`, kind: 'post', at: new Date(t), done: false, planned: true, title: 'Planned post — written about 2 weeks ahead, then published at 11 AM', to: '/automation/posting' })
+    }
+    return [...items, ...planned].sort((x, y) => x.at.getTime() - y.at.getTime())
+  }, [items, auto, lastQueued, from, to])
+
   const byDay = useMemo(() => {
     const m = new Map<string, Item[]>()
-    for (const it of items ?? []) {
+    for (const it of shown ?? []) {
       if (hidden.has(it.kind)) continue
       const k = dayKey(it.at)
       m.set(k, [...(m.get(k) ?? []), it])
     }
     return m
-  }, [items, hidden])
+  }, [shown, hidden])
 
   const days: Date[] = []
   for (let d = from; d < to; d = addDays(d, 1)) days.push(d)
@@ -122,7 +172,15 @@ export default function Calendar() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-lg font-semibold text-ink">Calendar</p>
-          <p className="mt-0.5 text-sm text-muted">Everything done for this business, and what is scheduled, in one place.</p>
+          <p className="mt-0.5 text-sm text-muted">Everything done for this business, and what is planned, in one place.</p>
+          {auto && (
+            <p className={cn('mt-2 inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium', auto.on ? 'bg-emerald-50 text-emerald-800' : 'bg-[#ececf2] text-ink/80')}>
+              {auto.on ? `Automatic posting is on — ${auto.perWeek} post${auto.perWeek === 1 ? '' : 's'} a week planned ahead.` : 'Automatic posting is off — showing only what has gone out, up to today.'}
+              <Link to="/automation/posting" className="font-semibold text-brand-700 hover:underline">
+                {auto.on ? 'Change' : 'Turn on'}
+              </Link>
+            </p>
+          )}
         </div>
         <div className="flex rounded-lg bg-canvas p-0.5 text-sm">
           {(['month', 'week'] as const).map((v) => (
@@ -169,6 +227,11 @@ export default function Calendar() {
           <span className="flex items-center gap-1">
             <span className="h-3 w-5 rounded border border-dashed border-blue-500" /> Scheduled
           </span>
+          {auto?.on && (
+            <span className="flex items-center gap-1">
+              <span className="h-3 w-5 rounded border border-dotted border-blue-400 bg-blue-50/50" /> Planned
+            </span>
+          )}
         </span>
       </div>
 
@@ -198,7 +261,10 @@ export default function Calendar() {
                           key={it.id}
                           to={it.to}
                           title={`${it.at.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })} · ${it.title}`}
-                          className={cn('flex items-center gap-1 rounded-md border px-1.5 py-1 text-[11px] font-medium', it.done ? k.chip : cn('border-dashed bg-white', k.dashed))}
+                          className={cn(
+                            'flex items-center gap-1 rounded-md border px-1.5 py-1 text-[11px] font-medium',
+                            it.done ? k.chip : it.planned ? cn('border-dotted bg-white/60 opacity-80', k.dashed) : cn('border-dashed bg-white', k.dashed),
+                          )}
                         >
                           <Icon className="size-3 shrink-0" />
                           <span className="min-w-0 flex-1 truncate">{view === 'week' ? it.title : k.short}</span>
@@ -213,7 +279,7 @@ export default function Calendar() {
           </div>
         </div>
       </div>
-      {items && !items.length && <p className="mt-3 text-sm text-muted">Nothing done or scheduled in this {view} yet.</p>}
+      {shown && !shown.length && <p className="mt-3 text-sm text-muted">Nothing done or scheduled in this {view} yet.</p>}
     </div>
   )
 }

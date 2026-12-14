@@ -312,7 +312,7 @@ Reply with JSON only: {"posts": ["...", "..."]}`;
       brand_text: branded ? ctas[i % ctas.length] : "",
       needs_branding: branded,
       scheduled_for: when[i].toISOString(),
-      created_by: userId
+      created_by: userId || null
     };
   });
   const { data: inserted, error } = await admin.from("business_posts").insert(rows).select("*");
@@ -355,10 +355,33 @@ Deno.serve(async (req) => {
     const secret = Deno.env.get("CRON_SECRET") ?? "";
     if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
     await admin.from("business_posts").update({ status: "scheduled" }).eq("status", "publishing").lt("updated_at", new Date(Date.now() - 15 * 6e4).toISOString());
-    const { data: due } = await admin.from("business_posts").select("id").eq("status", "scheduled").lte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString()).order("scheduled_for").limit(10);
+    const { data: autoBiz } = await admin.from("businesses").select("id, post_settings").eq("post_settings->>auto", "true");
+    const autoIds = (autoBiz ?? []).map((b) => b.id);
+    const { data: due } = autoIds.length ? await admin.from("business_posts").select("id").in("business_id", autoIds).eq("status", "scheduled").lte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString()).order("scheduled_for").limit(10) : { data: [] };
     const results = [];
     for (const p of due ?? []) results.push(await publish(admin, p.id));
-    return json({ published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length });
+    let written = 0;
+    let tried = 0;
+    for (const b of autoBiz ?? []) {
+      if (tried >= 2) break;
+      const ps = b.post_settings ?? {};
+      if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 36e5) continue;
+      const perWeek = ps.frequency === "custom" ? Math.min(7, Math.max(1, Number(ps.perWeek) || TRUST_PER_WEEK)) : TRUST_PER_WEEK;
+      const { count } = await admin.from("business_posts").select("id", { count: "exact", head: true }).eq("business_id", b.id).in("status", ["draft", "scheduled"]).gte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString());
+      const need = perWeek * 2 - (count ?? 0);
+      if (need < 1) continue;
+      const { data: conn } = await admin.from("google_connections").select("location_name").eq("business_id", b.id).maybeSingle();
+      if (!conn?.location_name) continue;
+      tried++;
+      await admin.from("businesses").update({ post_settings: { ...ps, lastAutoGen: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", b.id);
+      try {
+        const r = await generate(admin, b.id, null, Math.min(need, perWeek));
+        written += Array.isArray(r?.posts) ? r.posts.length : 0;
+      } catch (e) {
+        console.error("auto posts", b.id, String(e));
+      }
+    }
+    return json({ published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written });
   }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);

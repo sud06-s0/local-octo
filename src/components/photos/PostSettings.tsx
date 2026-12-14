@@ -12,6 +12,8 @@ import { cn } from '../../lib/utils'
 import { uploadFile } from '../../lib/storage'
 
 export interface PostSettingsValue {
+  /** Automatic posting: posts are written ahead and published on schedule; off = nothing goes out by itself */
+  auto: boolean
   imageSource: 'uploads' | 'uploads_profile'
   imageStyle: 'raw' | 'all' | 'some'
   ctas: string[]
@@ -35,6 +37,7 @@ export const CTA_LABELS: Record<PostSettingsValue['ctaType'], string> = {
 }
 
 export const POST_DEFAULTS: PostSettingsValue = {
+  auto: false,
   imageSource: 'uploads_profile',
   imageStyle: 'some',
   ctas: ['Call Us Today!'],
@@ -148,6 +151,18 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
         </div>
       ) : (
         <div className="space-y-5">
+          <label className="flex cursor-pointer items-start justify-between gap-4 rounded-xl border border-line p-4">
+            <span>
+              <span className="block font-semibold text-ink">Automatic posting</span>
+              <span className="mt-0.5 block text-sm text-ink/75">
+                {v.auto
+                  ? 'On — posts are written ahead of time and published on schedule. The Calendar shows what is planned.'
+                  : 'Off — nothing is posted by itself. Generate posts yourself; scheduled posts wait until this is on.'}
+              </span>
+            </span>
+            <input type="checkbox" role="switch" checked={v.auto} onChange={(e) => set('auto', e.target.checked)} className="peer sr-only" />
+            <span className="relative mt-1 h-6 w-11 shrink-0 rounded-full bg-[#d4d4dd] transition-colors peer-checked:bg-brand-700 after:absolute after:top-0.5 after:left-0.5 after:size-5 after:rounded-full after:bg-white after:shadow after:transition-transform peer-checked:after:translate-x-5" />
+          </label>
           <div className="rounded-xl bg-brand-700 p-5 text-white">
             <p className="flex items-center gap-2 font-medium">
               <Sparkles className="size-5" /> How often should a new post go on the profile?
