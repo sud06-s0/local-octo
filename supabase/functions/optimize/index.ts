@@ -485,8 +485,8 @@ async function replies(admin: SupabaseClient, businessId: string) {
     .order('review_created_at', { ascending: false })
     .limit(100)
   const open = (rows ?? []).filter((r) => !ignored.has(r.id))
-  // Write replies for the newest 10 without one (each AI call takes a few seconds)
-  const need = open.filter((r) => !r.reply_text).slice(0, 10)
+  // Write replies for the newest 5 without one (each AI call takes a few seconds); "Load more" calls again for the next 5
+  const need = open.filter((r) => !r.reply_text).slice(0, 5)
   await Promise.all(
     need.map(async (r) => {
       try {

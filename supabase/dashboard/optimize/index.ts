@@ -1156,7 +1156,7 @@ async function replies(admin, businessId) {
   const ignored = new Set(b?.optimize?.ignoredReplies ?? []);
   const { data: rows } = await admin.from("reviews").select("id, business_id, author, author_photo_url, avatar_color, rating, text, review_created_at, reply_text, reply_source").eq("business_id", businessId).or("reply_text.is.null,reply_source.eq.draft").order("review_created_at", { ascending: false }).limit(100);
   const open = (rows ?? []).filter((r) => !ignored.has(r.id));
-  const need = open.filter((r) => !r.reply_text).slice(0, 10);
+  const need = open.filter((r) => !r.reply_text).slice(0, 5);
   await Promise.all(
     need.map(async (r) => {
       try {
