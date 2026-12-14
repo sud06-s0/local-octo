@@ -86,8 +86,14 @@ function ItemList({
   const [answer, setAnswer] = useState('')
   const [source, setSource] = useState<Source>(kind === 'proof' ? 'review' : 'manual')
   const [edit, setEdit] = useState<{ id: string; text: string; answer: string } | null>(null)
+  const [warn, setWarn] = useState('')
   const add = async () => {
     if (!text.trim()) return
+    if (kind === 'fact' && /\?\s*$/.test(text.trim())) {
+      setWarn('That looks like a question — add it under Customer questions with its answer.')
+      return
+    }
+    setWarn('')
     if (await onAdd(text.trim(), source, answer.trim())) {
       setText('')
       setAnswer('')
@@ -108,9 +114,13 @@ function ItemList({
           <li key={i.id} className="rounded-lg border border-line bg-white p-2.5">
             {edit?.id === i.id ? (
               <div className="space-y-2">
+                {kind === 'question' && <span className="block text-xs font-semibold text-ink/70">Question</span>}
                 <textarea value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} rows={2} maxLength={1000} className={field} />
                 {kind === 'question' && (
-                  <textarea value={edit.answer} onChange={(e) => setEdit({ ...edit, answer: e.target.value })} rows={2} maxLength={2000} placeholder="The business’s answer (used for FAQs)" className={field} />
+                  <>
+                    <span className="block text-xs font-semibold text-ink/70">Answer</span>
+                    <textarea value={edit.answer} onChange={(e) => setEdit({ ...edit, answer: e.target.value })} rows={3} maxLength={2000} placeholder="The business’s answer (used for FAQs)" className={field} />
+                  </>
                 )}
                 <div className="flex justify-end gap-1">
                   <Button size="sm" variant="ghost" icon={X} onClick={() => setEdit(null)}>
@@ -132,8 +142,9 @@ function ItemList({
             ) : (
               <>
                 <div className="flex items-start justify-between gap-2">
-                  <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: i.answer })} className="text-left text-[15px] text-ink hover:text-brand-800">
-                    {i.text}
+                  <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: i.answer })} className="flex items-start gap-2 text-left text-[15px] text-ink hover:text-brand-800">
+                    {kind === 'question' && <span className="mt-0.5 shrink-0 rounded bg-brand-700 px-1.5 text-xs font-bold leading-5 text-white">Q</span>}
+                    <span>{i.text}</span>
                   </button>
                   <button onClick={() => onDelete(i.id)} aria-label="Delete" className="shrink-0 rounded p-1 text-muted hover:bg-red-50 hover:text-red-700">
                     <Trash2 className="size-4" />
@@ -141,30 +152,39 @@ function ItemList({
                 </div>
                 {kind === 'question' &&
                   (i.answer ? (
-                    <p className="mt-1 border-l-2 border-brand-200 pl-2 text-sm text-ink/80">{i.answer}</p>
+                    <p className="mt-1.5 flex items-start gap-2 text-[15px] text-ink/85">
+                      <span className="mt-0.5 shrink-0 rounded bg-emerald-700 px-1.5 text-xs font-bold leading-5 text-white">A</span>
+                      <span>{i.answer}</span>
+                    </p>
                   ) : (
-                    <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: '' })} className="mt-1 text-sm font-medium text-brand-800 hover:underline">
-                      + Add the answer
+                    <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: '' })} className="mt-1.5 flex items-center gap-2 text-sm font-medium text-red-800 hover:underline">
+                      <span className="rounded bg-red-100 px-1.5 text-xs font-bold leading-5 text-red-800">A</span> No answer yet — add it
                     </button>
                   ))}
+                {kind === 'fact' && /\?\s*$/.test(i.text) && <p className="mt-1 text-sm font-medium text-red-800">This is a question — delete it here and add it under Customer questions.</p>}
                 <span className={cn('mt-1.5 block w-fit rounded px-1.5 py-0.5 text-xs font-medium', SOURCE_CLS[i.source])}>{SOURCE_LABEL[i.source]}</span>
               </>
             )}
           </li>
         ))}
       </ul>
-      <div className="mt-2 space-y-2">
+      <div className="mt-3 space-y-1.5 border-t border-line pt-3">
+        <span className="block text-xs font-semibold text-ink/70">{kind === 'fact' ? 'New fact' : kind === 'question' ? 'New question' : 'New proof'}</span>
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value)}
           rows={2}
           maxLength={1000}
-          placeholder={kind === 'fact' ? 'e.g. ₹2,500/month, 6 AM–10 PM, 4 certified trainers' : kind === 'question' ? 'e.g. Do you have female trainers?' : 'e.g. Priya: "Lost 6 kg in 3 months"'}
+          placeholder={kind === 'fact' ? 'e.g. Fee ₹2,500 a month · Open 6 AM–10 PM · 4 certified trainers' : kind === 'question' ? 'e.g. Do you have female trainers?' : 'e.g. Priya: "Lost 6 kg in 3 months"'}
           className={field}
         />
-        {kind === 'question' && text.trim() && (
-          <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} rows={2} maxLength={2000} placeholder="Answer (optional, used for FAQs)" className={field} />
+        {kind === 'question' && (
+          <>
+            <span className="block text-xs font-semibold text-ink/70">Answer</span>
+            <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} rows={3} maxLength={2000} placeholder="e.g. Yes — Coach Anita leads the 7 AM women-only batch. (Leave empty if you don’t know yet.)" className={field} />
+          </>
         )}
+        {warn && <p className="text-sm font-medium text-red-800">{warn}</p>}
         <div className="flex gap-2">
           <select value={source} onChange={(e) => setSource(e.target.value as Source)} className="rounded-lg border border-line bg-white px-2 text-sm text-ink" aria-label="Where it came from">
             {ADD_SOURCES.map((s) => (
