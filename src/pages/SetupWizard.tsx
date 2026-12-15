@@ -1,15 +1,16 @@
 // src/pages/SetupWizard.tsx
 // Onboarding for a newly added business (/setup): one step at a time, with the business header and a progress bar.
 //  Configurations: 1 Logo → 2 Target keywords (review the found keywords grouped by source, untick / add custom, then
-//    check volume; the results table has no add-keyword box) (3–8; at most 3 Hard and 5 Easy/Average; 8 marked Recommended from city volume,
-//    local difficulty and current rank — optimize keyword_ideas / keyword_more / keyword_city) → 3 Important cities → 4 Audit area (circle)
+//    check volume; the results table has no add-keyword box) (3–8; 8 marked Recommended from city volume,
+//    Local Maps difficulty (3×3 scan; row expands to the 3 to beat) and current rank — optimize keyword_ideas / keyword_more / keyword_city) → 3 Important cities → 4 Audit area (circle)
 //  Optimize Profile: 5 Description with the chosen keywords → 6 Business categories → 7 Social profiles
 //  Done: business added.
 // Keywords, cities and area go to businesses.profile_settings (same as the Business page); the logo to post and video
 // settings; description, categories and links are saved to Google through the optimize function.
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { CheckCircle2, ImagePlus, Loader2, MapPin, Plus, Sparkles, Trash2, X } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ImagePlus, Loader2, MapPin, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
+import { useAuth } from '../store/AuthProvider'
 import { Button, Card, Input, Stars, Textarea } from '../components/ui/primitives'
 import { AreaPicker, type AreaShape, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
 import { useStore } from '../store/AppStore'
@@ -24,16 +25,28 @@ interface CatsData {
   current?: { name: string; displayName: string }[]
   recommended?: { name: string; displayName: string }[]
 }
-type Level = 'Hard' | 'Average' | 'Easy' | 'Unknown'
+type Level = 'Hard' | 'Average' | 'Easy' | 'Unknown' | 'Fix category'
+interface Bench {
+  id: string
+  name: string
+  rating: number | null
+  reviews: number | null
+  km: number | null
+}
 interface Idea {
   keyword: string
   volume: number | null
   level: Level
-  rank: number | null
+  points?: number | null // Local Maps difficulty 0–100
+  badge?: 'winning' | 'low'
+  rank: number | null // average over the 3×3 Maps scan; 21 = not in the top 20
   impressions: number | null
   why: string
   recommended: boolean
-  low?: boolean
+  low?: boolean // no search data: greyed
+  dropped?: boolean // category not in the Maps top 20
+  pending?: boolean // not scored yet
+  bench?: Bench[] // the 3 to beat
 }
 type Kind = 'category' | 'service' | 'search' | 'website' | 'competitor' | 'custom'
 interface PoolItem {
@@ -67,6 +80,7 @@ interface KwView {
   volumeError: string
   checked: number
   total: number
+  outdated?: boolean
 }
 const STEPS = ['logo', 'keywords', 'cities', 'area', 'description', 'categories', 'social', 'done'] as const
 type Step = (typeof STEPS)[number]
@@ -75,7 +89,7 @@ const STAGE = (s: Step) => (['logo', 'keywords', 'cities', 'area'].includes(s) ?
 const MIN_KW_DEFAULT = 3
 const MAX_KW_DEFAULT = 8
 const MAX_CITIES = 3
-const levelTone: Record<Level, string> = { Hard: 'text-red-700', Average: 'text-amber-700', Easy: 'text-emerald-700', Unknown: 'text-muted' }
+const levelTone: Record<Level, string> = { Hard: 'text-red-700', Average: 'text-amber-700', Easy: 'text-emerald-700', Unknown: 'text-muted', 'Fix category': 'text-violet-700' }
 
 function Ring({ value }: { value: number | null }) {
   const v = Math.max(0, Math.min(100, value ?? 0))
@@ -107,7 +121,9 @@ export default function SetupWizard() {
   const [kw, setKw] = useState<Omit<KwView, 'keywords'> | null>(null)
   const MIN_KW = kw?.pick?.min ?? MIN_KW_DEFAULT
   const MAX_KW = kw?.pick?.max ?? MAX_KW_DEFAULT
-  const [kwBusy, setKwBusy] = useState<'' | 'more' | 'city'>('')
+  const [kwBusy, setKwBusy] = useState<'' | 'more' | 'city' | 'recheck'>('')
+  const [openKw, setOpenKw] = useState<string | null>(null)
+  const { isAgency } = useAuth()
   const [newCity, setNewCity] = useState('')
   // Keyword step: 'review' (choose what goes to DataForSEO) → 'results' (volume / difficulty table)
   const [kwStage, setKwStage] = useState<'review' | 'results' | null>(null)
@@ -244,7 +260,7 @@ export default function SetupWizard() {
     setIdeasError(r.volumeError || '')
     setIdeas(keywords)
   }
-  const kwAction = async (action: string, extra: Any, mode: 'more' | 'city') => {
+  const kwAction = async (action: string, extra: Any, mode: 'more' | 'city' | 'recheck') => {
     setKwBusy(mode)
     try {
       showKw(await call<KwView>(action, extra))
@@ -644,33 +660,81 @@ export default function SetupWizard() {
                       <th className="px-4 py-2.5 font-medium" title="Google searches a month across the whole city (DataForSEO). Neighbourhood figures aren't available.">
                         Searches/month in {kw?.cityLabel ?? 'your city'}
                       </th>
-                      <th className="px-4 py-2.5 font-medium" title="From the top 3 Google Maps results near you: their reviews and category, and how many similar businesses are within 3 km">
+                      <th className="px-4 py-2.5 font-medium" title="Local Maps difficulty: how far you are from the 3 businesses that hold the Google Maps top 3 for this search in your area (9-point Maps scan). Not Google Ads competition.">
                         Difficulty
                       </th>
-                      <th className="px-4 py-2.5 font-medium" title="Your Google Maps position for it now (latest audit, else a Maps search from your location)">
+                      <th className="px-4 py-2.5 font-medium" title="Your average Google Maps position across the 9 scan points (20+ = not in the top 20)">
                         Your rank now
                       </th>
-                      <th className="px-4 py-2.5 font-medium">Why suggested</th>
+                      <th className="px-4 py-2.5 font-medium">Why</th>
                     </tr>
                   </thead>
                   <tbody>
                     {[...ideas].sort((a, z) => Number(picked.includes(z.keyword)) - Number(picked.includes(a.keyword))).map((i) => {
                       const on = picked.includes(i.keyword)
                       const blocked = !on && !canPick(i.keyword)
+                      const grey = i.low || i.dropped
+                      const open = openKw === i.keyword && !!i.bench?.length
                       return (
-                        <tr key={i.keyword} className={cn('border-t border-line', on && 'bg-brand-50/70', blocked && 'opacity-50')}>
-                          <td className="px-4 py-2.5">
-                            <label className="flex cursor-pointer items-center gap-2.5 font-medium text-ink">
-                              <input type="checkbox" checked={on} onChange={() => togglePick(i.keyword)} className="size-4 accent-brand-700" />
-                              {i.keyword}
-                              {i.recommended && <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">Recommended</span>}
-                            </label>
-                          </td>
-                          <td className="px-4 py-2.5 text-ink/80" title={i.low ? 'Google reports no number below about 10 searches a month' : undefined}>{i.volume ? i.volume.toLocaleString('en-IN') : i.low ? 'Under 10' : '—'}</td>
-                          <td className={cn('px-4 py-2.5 font-medium', levelTone[i.level])}>{i.level === 'Unknown' ? '—' : i.level}</td>
-                          <td className="px-4 py-2.5 text-ink/80">{i.rank != null ? `#${i.rank}` : i.level === 'Unknown' ? '—' : '20+'}</td>
-                          <td className="px-4 py-2.5 text-muted">{i.why}</td>
-                        </tr>
+                        <Fragment key={i.keyword}>
+                          <tr className={cn('border-t border-line', on && 'bg-brand-50/70', (blocked || grey) && 'opacity-50', grey && 'bg-[#f6f6f8]')}>
+                            <td className="px-4 py-2.5">
+                              <div className="flex items-center gap-2">
+                                <label className="flex cursor-pointer items-center gap-2.5 font-medium text-ink">
+                                  <input type="checkbox" checked={on} onChange={() => togglePick(i.keyword)} className="size-4 accent-brand-700" />
+                                  {i.keyword}
+                                </label>
+                                {i.recommended && <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">Recommended</span>}
+                                {!!i.bench?.length && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setOpenKw(open ? null : i.keyword)}
+                                    className="ml-auto inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-semibold text-brand-800 hover:bg-brand-50"
+                                    aria-expanded={open}
+                                  >
+                                    Top 3 <ChevronDown className={cn('size-3.5 transition', open && 'rotate-180')} />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-4 py-2.5 text-ink/80">{i.volume ? i.volume.toLocaleString('en-IN') : 'No search data'}</td>
+                            <td className={cn('px-4 py-2.5 font-medium', levelTone[i.level])}>
+                              {i.low || i.dropped || i.level === 'Unknown' ? (
+                                '—'
+                              ) : i.level === 'Fix category' ? (
+                                'Fix category first'
+                              ) : (
+                                <span className="flex flex-wrap items-center gap-1.5">
+                                  {i.badge === 'low' ? 'Easy (low competition)' : i.level}
+                                  {i.badge === 'winning' && <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[11px] font-semibold text-white">Already winning</span>}
+                                  {i.points != null && !i.badge && <span className="text-xs font-normal text-ink/55">{i.points} pts</span>}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 text-ink/80">{i.rank == null ? '—' : i.rank > 20 ? '20+' : `#${Math.round(i.rank)}`}</td>
+                            <td className="px-4 py-2.5 text-ink/70">{i.why}</td>
+                          </tr>
+                          {open && (
+                            <tr className="border-t border-line bg-canvas/60">
+                              <td colSpan={5} className="px-4 py-3">
+                                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink/60">Who to beat for “{i.keyword}”</p>
+                                <div className="grid gap-2 sm:grid-cols-3">
+                                  {i.bench!.map((b, n) => (
+                                    <div key={b.id} className="rounded-lg bg-white p-3 ring-1 ring-line">
+                                      <p className="font-semibold text-ink">
+                                        {n + 1}. {b.name || 'Unnamed business'}
+                                      </p>
+                                      <p className="mt-1 text-[13px] text-ink/75">
+                                        {b.rating != null ? `${b.rating.toFixed(1)}★` : 'No rating'} · {b.reviews != null ? `${b.reviews.toLocaleString('en-IN')} reviews` : 'No reviews'}
+                                        {b.km != null && ` · ${b.km.toLocaleString('en-IN')} km away`}
+                                      </p>
+                                    </div>
+                                  ))}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
                       )
                     })}
                   </tbody>
@@ -683,13 +747,21 @@ export default function SetupWizard() {
                   Search numbers are for the whole of {kw.cityLabel}: Google decides location from where people are, so there's no neighbourhood volume — any area figure is an estimate.
                   {kw.brand.impressions > 0 && ` Searches for your own name ("${kw.brand.keyword}") showed your profile about ${kw.brand.impressions.toLocaleString('en-IN')} times a month — you'll rank for those anyway.`}
                 </p>
-                {kw.more && (
-                  <Button size="sm" variant="outline" icon={kwBusy === 'more' ? Loader2 : Plus} disabled={!!kwBusy} onClick={() => kwAction('keyword_more', { city: kw.city }, 'more')}>
-                    {kwBusy === 'more' ? 'Checking 10 more…' : 'Show 10 more keywords'}
-                  </Button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {isAgency && (
+                    <Button size="sm" variant="outline" icon={kwBusy === 'recheck' ? Loader2 : RefreshCw} disabled={!!kwBusy} onClick={() => kwAction('keyword_recheck', { city: kw.city }, 'recheck')} title="New Maps scans for the scored keywords (9 Maps searches each), e.g. after a category change or a jump in reviews">
+                      {kwBusy === 'recheck' ? 'Recalculating…' : 'Recalculate difficulty'}
+                    </Button>
+                  )}
+                  {kw.more && (
+                    <Button size="sm" variant="outline" icon={kwBusy === 'more' ? Loader2 : Plus} disabled={!!kwBusy} onClick={() => kwAction('keyword_more', { city: kw.city }, 'more')}>
+                      {kwBusy === 'more' ? 'Checking 10 more…' : 'Show 10 more keywords'}
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
+            {kw?.outdated && <p className="mt-2 text-sm text-amber-700">Some keywords still show the old difficulty. {isAgency ? 'Use Recalculate difficulty to scan them on Google Maps.' : 'Ask your agency to recalculate them.'}</p>}
             {ideasError && <p className="mt-2 text-sm text-amber-700">{ideasError}</p>}
           </>
         )}

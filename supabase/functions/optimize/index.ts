@@ -14,15 +14,15 @@
 //  - ignore_reply { reviewId } / ignore_all { reviewIds }
 //  Onboarding: keyword_candidates { refresh? } (found keywords to review, no DataForSEO), keyword_submit { keywords, later, city } (ticked ≤50 checked now, later = rest for 10 more;
 //    first 25: city volume, difficulty, rank, why; saved), keyword_ideas { city? } (the checked list), keyword_more { city? } (10 more),
-//    keyword_city { city } (volume for another city) — see _shared/keywordResearch.ts; categories (current + recommended), save_categories { categories }
+//    keyword_city { city } (volume for another city), keyword_recheck { city? } (agency: new Maps scans) — see _shared/keywordResearch.ts; categories (current + recommended), save_categories { categories }
 // Google calls use the business's Google connection (business.manage). Replies are approved with google-business → reply.
 
-import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
+import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import { loadProfile, pickKeywords, profileLines, TRAINING_AREAS } from '../_shared/profile.ts'
 import { draftReply } from '../_shared/replyAi.ts'
-import { keywordCandidates, keywordCity, keywordIdeas, keywordMore, keywordSubmit } from '../_shared/keywordResearch.ts'
+import { keywordCandidates, keywordCity, keywordIdeas, keywordMore, keywordRecheck, keywordSubmit } from '../_shared/keywordResearch.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -852,6 +852,10 @@ Deno.serve(async (req) => {
         return json(await keywordSubmit(admin, businessId, Array.isArray(input.keywords) ? input.keywords.map(String) : [], Array.isArray(input.later) ? input.later.map(String) : [], input.city ? String(input.city) : ''))
       case 'keyword_more':
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : undefined))
+      case 'keyword_recheck':
+        // New Maps scans (no cache) for the scored keywords — agency only, as it costs 9 Maps searches each
+        if (!(await isAgency(admin, user.id))) return json({ error: 'Only the agency can recalculate difficulty' }, 403)
+        return json(await keywordRecheck(admin, businessId, input.city ? String(input.city) : undefined))
       case 'keyword_city':
         return json(await keywordCity(admin, businessId, String(input.city ?? '')))
       case 'training_review':

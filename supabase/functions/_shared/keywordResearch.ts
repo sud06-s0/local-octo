@@ -10,24 +10,28 @@
 //     (keyword_candidates); nothing goes to DataForSEO until the list is submitted (keyword_submit).
 //  3. City volume: DataForSEO Google Ads search volume for the city — 50 keywords first, then 10 more per request.
 //     Results are saved per business and city, so opening onboarding again doesn't pay again.
-//  4. Local difficulty from Google Maps near the business: top 3 results' reviews / rating / category, matching
-//     competitors within 3 km, and the business's own rank (latest audit grid, else this Maps search). The level is
-//     worked out each time the list is shown (levelFor), so rule changes apply to saved results without paying again.
+//  4. Local Maps difficulty (_shared/difficultyScore.ts, mapsScan.ts): keywords with search volume are screened with
+//     1 Maps search at the business (dropped when its category isn't in the top 20 at all); the top `shortlist`
+//     (default 15) by volume × relevance get a 3×3 Maps scan (cached 7 days by keyword + city + area, shared).
+//     Saved facts are scored each time the list is shown, from current reviews / rating / categories and Logic
+//     values, so cut-offs change without a new scan. Ads competition (Keyword Planner / DataForSEO) is not used.
 //  5. Opportunity = volume × relevance (primary 1.0, secondary 0.6) × ease (Easy 1.0, Average 0.6, Hard 0.3);
 //     8 recommended: 1–2 main category, 3–4 services, 1–2 quick wins (rank 4–10), at most 3 Hard and 5 Easy/Average.
-// Secrets: DATAFORSEO_LOGIN, DATAFORSEO_PASSWORD (volume), GOOGLE_PLACES_API_KEY, GROQ_API_KEY,
-//          KEYWORD_RULES (optional JSON to change the difficulty thresholds, see RULES).
+//     Never recommended: no search data, "Fix category first", category not in the Maps top 20.
+// Secrets: DATAFORSEO_LOGIN, DATAFORSEO_PASSWORD (volume), GOOGLE_PLACES_API_KEY, GROQ_API_KEY.
 
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp } from './gbp.ts'
 import { loadProfile } from './profile.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
-export type Level = 'Easy' | 'Average' | 'Hard' | 'Unknown'
+export type Level = DLevel
 type Relevance = 'primary' | 'secondary'
 type Kind = 'category' | 'service' | 'search' | 'website' | 'competitor' | 'custom'
 
 import { DEFAULT_LOGIC, loadLogic, type Logic } from './logic.ts'
+import { scanFacts, scoreDifficulty, type Bench, type Client, type DLevel, type Facts } from './difficultyScore.ts'
+import { getScan, screenKeyword } from './mapsScan.ts'
 const FIRST_BATCH = 50
 const MORE_BATCH = 10
 const MAX_CANDIDATES = 100
@@ -36,49 +40,19 @@ const MAX_HARD = 3
 const MAX_EASY = 5
 const INFO = 'https://mybusinessbusinessinformation.googleapis.com/v1'
 
-/** Difficulty thresholds. Override any of them with the KEYWORD_RULES secret, e.g. {"denseNearby":8}. */
-const DEFAULT_RULES = {
-  easyRank: 10, // already in the top 10 → Easy
-  easyReviewShare: 0.5, // or at least 50% of the top 3's average reviews…
-  easyMaxNearby: 10, // …and fewer than 10 matching competitors within nearbyKm
-  hardReviewMultiple: 3, // Hard: top 3 have more than 3× the business's reviews, and either an exact category match,
-  denseNearby: 10, // 10+ matching competitors nearby,
-  hardVolume: 1000, // or 1,000+ searches a month in the city
-  nearbyKm: 3,
-  quickWinFrom: 4,
-  quickWinTo: 10,
-  searchRadiusM: 5000,
-}
-type Rules = typeof DEFAULT_RULES & { recommend: number; maxHard: number; maxEasy: number; minPick: number; maxPick: number }
-/** Defaults ← KEYWORD_RULES secret ← Rules & Logic → Keyword research (only values changed there from its defaults). */
-function rules(L?: Logic['keywords']): Rules {
-  let base = { ...DEFAULT_RULES }
-  try {
-    base = { ...base, ...JSON.parse(Deno.env.get('KEYWORD_RULES') || '{}') }
-  } catch {
-    /* bad secret: defaults */
+type Rules = { recommend: number; maxHard: number; maxEasy: number; minPick: number; maxPick: number; quickWinFrom: number; quickWinTo: number; K: Logic['keywords'] }
+/** Rules & Logic → Keyword research (per business, with the agency-wide values and defaults behind it). */
+function rules(L: Logic['keywords'] = DEFAULT_LOGIC.keywords): Rules {
+  return {
+    recommend: L.recommendHard + L.recommendEasy,
+    maxHard: L.recommendHard,
+    maxEasy: L.recommendEasy,
+    minPick: L.minPick,
+    maxPick: Math.max(L.minPick, L.maxPick),
+    quickWinFrom: L.quickWinFrom,
+    quickWinTo: L.quickWinTo,
+    K: L,
   }
-  const out: Rules = { ...base, recommend: RECOMMEND, maxHard: MAX_HARD, maxEasy: MAX_EASY, minPick: DEFAULT_LOGIC.keywords.minPick, maxPick: DEFAULT_LOGIC.keywords.maxPick }
-  if (!L) return out
-  const D = DEFAULT_LOGIC.keywords
-  const set = <K extends keyof Rules>(k: K, v: Rules[K], d: unknown, raw: unknown) => {
-    if (raw !== d) out[k] = v
-  }
-  set('easyRank', L.easyRank, D.easyRank, L.easyRank)
-  set('easyReviewShare', L.easyReviewPct / 100, D.easyReviewPct, L.easyReviewPct)
-  set('easyMaxNearby', L.easyMaxNearby, D.easyMaxNearby, L.easyMaxNearby)
-  set('hardReviewMultiple', L.hardReviewMultiple, D.hardReviewMultiple, L.hardReviewMultiple)
-  set('denseNearby', L.denseNearby, D.denseNearby, L.denseNearby)
-  set('hardVolume', L.hardVolume, D.hardVolume, L.hardVolume)
-  set('nearbyKm', L.nearbyKm, D.nearbyKm, L.nearbyKm)
-  set('quickWinFrom', L.quickWinFrom, D.quickWinFrom, L.quickWinFrom)
-  set('quickWinTo', L.quickWinTo, D.quickWinTo, L.quickWinTo)
-  out.maxHard = L.recommendHard
-  out.maxEasy = L.recommendEasy
-  out.recommend = L.recommendHard + L.recommendEasy
-  out.minPick = L.minPick
-  out.maxPick = Math.max(L.minPick, L.maxPick)
-  return out
 }
 const rulesFor = async (admin: SupabaseClient, businessId: string) => rules((await loadLogic(admin, businessId)).keywords)
 
@@ -89,14 +63,11 @@ interface Candidate {
   why: string
   impressions: number | null
 }
-interface Local {
-  level: Level
-  rank: number | null // 1–20, null = not in the top 20
-  rankFrom: 'audit' | 'maps' | null
-  top3Reviews: number | null
-  top3Rating: number | null
-  nearby: number | null
-  categoryMatch: boolean
+/** 1 Maps search at the business: rank there, and whether its category shows in the top 20 at all. */
+interface Screen {
+  ok: boolean
+  rank: number | null
+  at: string
 }
 export interface KwState {
   v: 1
@@ -112,7 +83,10 @@ export interface KwState {
   candidates: Candidate[] // the chosen list, in order
   sent: number // how many of the chosen list have been sent for volume
   volumes: Record<string, { label: string; values: Record<string, number | null> }> // per city
-  local: Record<string, Local>
+  local: Record<string, Facts | Record<string, unknown>> // 3×3 scan facts (v 2); older saved lists hold the old format
+  screen?: Record<string, Screen>
+  scoreCap?: number // how many keywords may get a 3×3 scan (shortlist, + 10 per "Show more")
+  client?: { typeIds: string[]; categoryNames: string[]; at: string } // categories when last checked
   volumeError?: string
 }
 
@@ -166,12 +140,6 @@ const clean = (s: string) =>
     .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-
-const km = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
-  const r = (x: number) => (x * Math.PI) / 180
-  const d = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2
-  return 6371 * 2 * Math.asin(Math.sqrt(d))
-}
 
 // Words that say nothing about a brand (kept out of brand-name matching)
 const GENERIC = new Set(
@@ -248,6 +216,8 @@ interface Basics {
   lat: number | null
   lng: number | null
   reviews: number
+  rating: number | null
+  typeIds: string[] // Places primary type + types (stands in for secondary categories)
   city: string
   state: string
   area: string
@@ -262,7 +232,7 @@ interface Basics {
 async function basics(admin: SupabaseClient, businessId: string): Promise<Basics> {
   const { data: b } = await admin.from('businesses').select('name, place_id').eq('id', businessId).single()
   if (!b?.place_id) throw new Error('This business has no Google place yet')
-  const p = await placesApi(`places/${b.place_id}?languageCode=en`, 'location,primaryTypeDisplayName,addressComponents,userRatingCount,websiteUri')
+  const p = await placesApi(`places/${b.place_id}?languageCode=en`, 'location,primaryType,primaryTypeDisplayName,types,addressComponents,rating,userRatingCount,websiteUri')
   const comp = (t: string) => String(((p.addressComponents ?? []) as Any[]).find((c) => (c.types ?? []).includes(t))?.longText ?? '')
   const out: Basics = {
     name: String(b.name ?? ''),
@@ -270,6 +240,8 @@ async function basics(admin: SupabaseClient, businessId: string): Promise<Basics
     lat: p.location?.latitude ?? null,
     lng: p.location?.longitude ?? null,
     reviews: Number(p.userRatingCount ?? 0),
+    rating: p.rating == null ? null : Number(p.rating),
+    typeIds: [...new Set([p.primaryType, ...((p.types ?? []) as string[])].filter(Boolean).map(String))].filter((t) => !['point_of_interest', 'establishment'].includes(t)),
     city: comp('locality'),
     state: comp('administrative_area_level_1'),
     area: comp('sublocality_level_1') || comp('sublocality') || comp('neighborhood'),
@@ -493,63 +465,55 @@ async function cityVolume(keywords: string[], city: string, state: string): Prom
   return { label: loc.label, values }
 }
 
-/* ---------------- step 4: local difficulty ---------------- */
+/* ---------------- step 4: local Maps difficulty ---------------- */
 
-async function localDifficulty(admin: SupabaseClient, businessId: string, bz: Basics, keywords: string[]) {
-  const R = await rulesFor(admin, businessId)
-  const { data: audit } = await admin.from('business_audits').select('report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle()
-  const gridRank = new Map<string, number>()
-  for (const k of (((audit?.report as Any)?.keywords ?? []) as Any[])) if (k?.keyword && k.center) gridRank.set(clean(String(k.keyword)), Number(k.center))
-
-  const one = async (keyword: string): Promise<Local> => {
-    const unknown: Local = { level: 'Unknown', rank: null, rankFrom: null, top3Reviews: null, top3Rating: null, nearby: null, categoryMatch: false }
-    if (bz.lat == null || bz.lng == null) return unknown
-    try {
-      const r = await placesApi('places:searchText', 'places.id,places.userRatingCount,places.rating,places.primaryTypeDisplayName,places.location', {
-        method: 'POST',
-        body: JSON.stringify({ textQuery: keyword, languageCode: 'en', regionCode: 'IN', pageSize: 20, locationBias: { circle: { center: { latitude: bz.lat, longitude: bz.lng }, radius: R.searchRadiusM } } }),
-      })
-      const list = (r.places ?? []) as Any[]
-      const at = list.findIndex((x) => x.id === bz.placeId)
-      const fromGrid = gridRank.get(keyword)
-      const rank = fromGrid != null && fromGrid <= 20 ? fromGrid : at >= 0 ? at + 1 : null
-      const others = list.filter((x) => x.id !== bz.placeId)
-      const top3 = others.slice(0, 3)
-      const head = keyword.replace(/\b(near me|best|top|in [\p{L}\s]+)$/u, '').replace(/\b(near me|best|top)\b/g, '').trim()
-      const matches = (x: Any) => {
-        const cat = clean(String(x.primaryTypeDisplayName?.text ?? ''))
-        return !!cat && (head.includes(cat) || cat.includes(head) || cat.split(' ').some((w) => w.length >= 4 && head.split(' ').includes(w)))
-      }
-      const top3Reviews = top3.length ? top3.reduce((a, x) => a + Number(x.userRatingCount ?? 0), 0) / top3.length : 0
-      const top3Rating = top3.length ? top3.reduce((a, x) => a + Number(x.rating ?? 0), 0) / top3.length : null
-      const categoryMatch = top3.length > 0 && top3.filter(matches).length >= 2
-      const nearby = others.filter((x) => x.location && matches(x) && km({ lat: bz.lat!, lng: bz.lng! }, { lat: x.location.latitude, lng: x.location.longitude }) <= R.nearbyKm).length
-
-      let level: Level = 'Average'
-      if ((rank != null && rank <= R.easyRank) || (top3Reviews > 0 ? bz.reviews >= R.easyReviewShare * top3Reviews : true) && nearby < R.easyMaxNearby) level = 'Easy'
-      else if (top3Reviews > R.hardReviewMultiple * Math.max(bz.reviews, 1) && categoryMatch && nearby >= R.denseNearby) level = 'Hard'
-      return {
-        level,
-        rank,
-        rankFrom: fromGrid != null && fromGrid <= 20 ? 'audit' : at >= 0 ? 'maps' : null,
-        top3Reviews: Math.round(top3Reviews),
-        top3Rating: top3Rating == null ? null : Math.round(top3Rating * 10) / 10,
-        nearby,
-        categoryMatch,
-      }
-    } catch (e) {
-      console.error('keyword difficulty', keyword, String(e))
-      return unknown
-    }
+const isFacts = (x: unknown): x is Facts => (x as Facts)?.v === 2
+/** Screen keywords (1 Maps search each) that don't have it yet. */
+async function screenAll(bz: Basics, s: KwState, keywords: string[], radiusKm: number) {
+  s.screen ??= {}
+  const need = keywords.filter((k) => !s.screen![k])
+  if (!need.length || bz.lat == null || bz.lng == null) return
+  for (let i = 0; i < need.length; i += 8) {
+    const part = need.slice(i, i + 8)
+    const res = await Promise.all(
+      part.map((k) =>
+        screenKeyword(k, bz.lat!, bz.lng!, radiusKm, bz.placeId, bz.typeIds, bz.categories).catch((e) => {
+          console.error('keyword screen', k, String(e))
+          return null
+        }),
+      ),
+    )
+    part.forEach((k, j) => res[j] && (s.screen![k] = res[j]!))
   }
-  const out: Record<string, Local> = {}
-  // A few at a time so Places isn't flooded
-  for (let i = 0; i < keywords.length; i += 6) {
-    const part = keywords.slice(i, i + 6)
-    const res = await Promise.all(part.map(one))
-    part.forEach((k, j) => (out[k] = res[j]))
+}
+/** 3×3 scans (cached) → facts. force: ignore the cache (Recalculate). */
+async function scanAll(admin: SupabaseClient, bz: Basics, s: KwState, keywords: string[], city: string, K: Logic['keywords'], force = false) {
+  if (bz.lat == null || bz.lng == null || !keywords.length) return
+  for (let i = 0; i < keywords.length; i += 3) {
+    const part = keywords.slice(i, i + 3)
+    const res = await Promise.all(
+      part.map(async (k) => {
+        try {
+          const sc = await getScan(admin, k, city, bz.lat!, bz.lng!, K.scanRadiusKm, K.cacheDays, force)
+          return { ...scanFacts(sc.points, { placeId: bz.placeId, lat: bz.lat, lng: bz.lng }), at: sc.at, cached: sc.cached }
+        } catch (e) {
+          console.error('keyword scan', k, String(e))
+          return null
+        }
+      }),
+    )
+    part.forEach((k, j) => res[j] && (s.local[k] = res[j]!))
   }
-  return out
+}
+/** Which keywords get a 3×3 scan: passed the screen, have search volume, highest volume × relevance first
+ *  (keywords you added yourself go first), up to scoreCap. */
+function shortlist(s: KwState, city: string, cap: number) {
+  const vol = s.volumes[city]
+  const list = s.candidates
+    .slice(0, s.sent)
+    .filter((c) => (vol?.values[c.keyword] ?? 0) > 0 && (s.screen?.[c.keyword]?.ok || isFacts(s.local[c.keyword])))
+    .sort((a, z) => Number(z.kind === 'custom') - Number(a.kind === 'custom') || (vol!.values[z.keyword] ?? 0) * (z.relevance === 'primary' ? 1 : 0.6) - (vol!.values[a.keyword] ?? 0) * (a.relevance === 'primary' ? 1 : 0.6))
+  return list.slice(0, cap).map((c) => c.keyword)
 }
 
 /* ---------------- step 5: score + recommend ---------------- */
@@ -558,55 +522,75 @@ export interface KwRow {
   keyword: string
   volume: number | null
   level: Level
-  rank: number | null
+  points: number | null // difficulty points 0–100 (null: special case or not scored)
+  badge?: 'winning' | 'low'
+  rank: number | null // average rank over the 3×3 scan (21 = not in the top 20), else the rank at the business
   impressions: number | null
   why: string
   relevance: Relevance
   kind: Kind
-  score: number
+  score: number // opportunity (for recommending)
   recommended: boolean
-  low?: boolean // checked, but too few searches in the city to measure
+  low?: boolean // no search data for the city: greyed, never recommended
+  dropped?: boolean // its category isn't in the Maps top 20 at all
+  pending?: boolean // passed the screen but not scored yet (outside the shortlist)
+  bench?: Bench[] // the 3 to beat
+  checkedAt?: string
 }
 
-/** Easy: already top 10, or ≥50% of the top 3's reviews with fewer than 10 similar businesses within 3 km.
- *  Hard: top 3 have more than 3× the reviews and (same category, or 10+ similar nearby, or 1,000+ city searches).
- *  Average: in between. */
-function levelFor(l: Local | undefined, volume: number | null, reviews: number, R: Rules): Level {
-  if (!l || l.level === 'Unknown' || l.top3Reviews == null) return 'Unknown'
-  if (l.rank != null && l.rank <= R.easyRank) return 'Easy'
-  const top = l.top3Reviews
-  const nearby = l.nearby ?? 0
-  if (top > R.hardReviewMultiple * Math.max(reviews, 1) && (l.categoryMatch || nearby >= R.denseNearby || (volume ?? 0) >= R.hardVolume)) return 'Hard'
-  if ((top === 0 || reviews >= R.easyReviewShare * top) && nearby < R.easyMaxNearby) return 'Easy'
-  return 'Average'
-}
-
-function view(s: KwState, city: string, reviews: number, R: Rules) {
+function view(s: KwState, city: string, client: Client, R: Rules) {
   const vol = s.volumes[city]
   const sent = s.candidates.slice(0, s.sent)
-  const ease: Record<Level, number> = { Easy: 1, Average: 0.6, Hard: 0.3, Unknown: 0.5 }
+  const ease: Record<Level, number> = { Easy: 1, Average: 0.6, Hard: 0.3, Unknown: 0.5, 'Fix category': 0 }
   const rows: KwRow[] = []
   for (const c of sent) {
     const volume = vol ? (vol.values[c.keyword] ?? null) : null
-    // Every checked keyword is shown. No measurable volume (Google reports nothing under ~10 searches a month) → shown
-    // as "Under 10", sorted to the bottom and never recommended — it can still be ticked.
-    const low = !!vol && !volume
-    const l = s.local[c.keyword]
-    const level = levelFor(l, volume, reviews, R)
-    const quick = l?.rank != null && l.rank >= R.quickWinFrom && l.rank <= R.quickWinTo
-    const base = quick ? `Quick win: you're #${l!.rank} now` : l?.rank != null && l.rank <= 3 ? `${c.why}; you're already top 3` : c.why
-    const why = low ? `${base} · very few searches in ${vol?.label ?? city}` : base
-    const score = low ? 0 : (volume ?? Math.max(1, c.impressions ?? 1)) * (c.relevance === 'primary' ? 1 : 0.6) * ease[level]
-    rows.push({ keyword: c.keyword, volume, level, rank: l?.rank ?? null, impressions: c.impressions, why, relevance: c.relevance, kind: c.kind, score: Math.round(score), recommended: false, low })
+    // No search volume for the city (0 or missing): greyed, "No search data", never recommended or scanned
+    const low = !volume
+    const raw = s.local[c.keyword]
+    const f = isFacts(raw) ? raw : undefined
+    const scr = s.screen?.[c.keyword]
+    const dropped = !low && !f && scr?.ok === false
+    const pending = !low && !f && !!scr?.ok
+    const res = scoreDifficulty(c.keyword, f, client, R.K)
+    const rank = f ? f.avgRank : (scr?.rank ?? null)
+    const why = low
+      ? `No search data in ${vol?.label ?? city}`
+      : dropped
+        ? "Your category doesn't show in the Maps top 20 for this search"
+        : pending
+          ? 'Not scored yet: use Show more'
+          : res.why || c.why
+    const level: Level = low || dropped ? 'Unknown' : res.level
+    const score = low || dropped || level === 'Fix category' ? 0 : (volume ?? 1) * (c.relevance === 'primary' ? 1 : 0.6) * ease[level]
+    rows.push({
+      keyword: c.keyword,
+      volume,
+      level,
+      points: low || dropped ? null : res.score,
+      badge: low || dropped ? undefined : res.badge,
+      rank: rank == null ? null : Math.round(rank * 10) / 10,
+      impressions: c.impressions,
+      why,
+      relevance: c.relevance,
+      kind: c.kind,
+      score: Math.round(score),
+      recommended: false,
+      low,
+      dropped,
+      pending,
+      bench: f?.bench,
+      checkedAt: f?.at,
+    })
   }
-  rows.sort((a, z) => z.score - a.score)
+  rows.sort((a, z) => Number(!!a.low || !!a.dropped) - Number(!!z.low || !!z.dropped) || z.score - a.score)
 
   // Recommend 8: 1–2 main category, 3–4 services, 1–2 quick wins, then the best of the rest (≤3 Hard, ≤5 others)
   const picked = new Set<string>()
   let hard = 0
   let easy = 0
   const take = (r: KwRow) => {
-    if (r.low || picked.has(r.keyword) || picked.size >= R.recommend) return false
+    if (r.low || r.dropped || r.level === 'Fix category' || picked.has(r.keyword) || picked.size >= R.recommend) return false
     if (r.level === 'Hard' ? hard >= R.maxHard : easy >= R.maxEasy) return false
     picked.add(r.keyword)
     if (r.level === 'Hard') hard++
@@ -631,19 +615,32 @@ function view(s: KwState, city: string, reviews: number, R: Rules) {
     cityOptions: s.cityOptions,
     keywords: rows,
     brand: s.brand,
-    more: s.sent < s.candidates.length,
+    more: s.sent < s.candidates.length || rows.some((r) => r.pending),
     volumeError: vol ? '' : s.volumeError || '',
     checked: s.sent,
     total: s.candidates.length,
+    // Some keywords still hold the old difficulty: Recalculate gives them the Maps scan
+    outdated: sent.some((c) => s.local[c.keyword] && !isFacts(s.local[c.keyword])),
   }
 }
 
 /* ---------------- actions ---------------- */
 
-async function reviewCount(admin: SupabaseClient, businessId: string) {
-  const { data } = await admin.from('businesses').select('google_review_count').eq('id', businessId).maybeSingle()
-  return Number(data?.google_review_count ?? 0)
+/** The business as the score sees it now: current reviews and rating, categories from the last check. */
+async function clientNow(admin: SupabaseClient, businessId: string, s: KwState): Promise<Client> {
+  const { data } = await admin.from('businesses').select('place_id, google_review_count, google_rating').eq('id', businessId).maybeSingle()
+  // Lat/lng only matter for scan facts (already saved), so they're not needed here
+  return {
+    placeId: String(data?.place_id ?? ''),
+    lat: null,
+    lng: null,
+    reviews: Number(data?.google_review_count ?? 0),
+    rating: data?.google_rating == null ? null : Number(data.google_rating),
+    typeIds: s.client?.typeIds ?? [],
+    categoryNames: s.client?.categoryNames ?? [],
+  }
 }
+const render = async (admin: SupabaseClient, businessId: string, s: KwState, city: string) => view(s, city, await clientNow(admin, businessId, s), await rulesFor(admin, businessId))
 
 async function loadState(admin: SupabaseClient, businessId: string): Promise<KwState | null> {
   const { data } = await admin.from('businesses').select('optimize').eq('id', businessId).maybeSingle()
@@ -658,10 +655,11 @@ async function saveState(admin: SupabaseClient, businessId: string, s: KwState) 
     .eq('id', businessId)
 }
 
-/** Volume (for the city) and difficulty for candidates [from, to) that don't have them yet. */
-async function check(admin: SupabaseClient, businessId: string, s: KwState, city: string, from: number, to: number, bz?: Basics) {
+/** Volume (for the city) for candidates [from, to), then the Maps screen and 3×3 scans (see step 4).
+ *  force: scan again, ignoring the cache (Recalculate). */
+async function check(admin: SupabaseClient, businessId: string, s: KwState, city: string, from: number, to: number, bz?: Basics, force = false) {
   const batch = s.candidates.slice(from, to).map((c) => c.keyword)
-  if (!batch.length) return
+  if (!batch.length && !force) return
   const cur = s.volumes[city]
   const needVol = batch.filter((k) => !cur || !(k in cur.values))
   if (needVol.length) {
@@ -674,11 +672,18 @@ async function check(admin: SupabaseClient, businessId: string, s: KwState, city
       console.error('keyword volume', s.volumeError)
     }
   }
-  // Difficulty only for keywords people search (or all of them when volume isn't available)
   const vol = s.volumes[city]
-  const custom = new Set(s.candidates.filter((c) => c.kind === 'custom').map((c) => c.keyword))
-  const needLocal = batch.filter((k) => !s.local[k] && (!vol || (vol.values[k] ?? 0) > 0 || custom.has(k)))
-  if (needLocal.length) Object.assign(s.local, await localDifficulty(admin, businessId, bz ?? (await basics(admin, businessId)), needLocal))
+  const withVolume = s.candidates.slice(0, s.sent).map((c) => c.keyword).filter((k) => (vol?.values[k] ?? 0) > 0)
+  const needScreen = withVolume.filter((k) => !s.screen?.[k] && (force || !isFacts(s.local[k])))
+  const needScan = (sl: string[]) => sl.filter((k) => force || !isFacts(s.local[k]))
+  const K = (await loadLogic(admin, businessId)).keywords
+  s.scoreCap ??= K.shortlist
+  const b = bz ?? (await basics(admin, businessId))
+  s.client = { typeIds: b.typeIds, categoryNames: b.categories, at: new Date().toISOString() }
+  if (needScreen.length) await screenAll(b, s, needScreen, K.scanRadiusKm)
+  // Recalculate: a keyword whose category no longer shows in the top 20 loses its old score
+  if (force) for (const k of needScreen) if (s.screen?.[k]?.ok === false) delete s.local[k]
+  await scanAll(admin, b, s, needScan(shortlist(s, s.city, s.scoreCap)), s.city, K, force)
 }
 
 /** Saved state, or the found keywords built fresh (no DataForSEO yet). refresh rebuilds. */
@@ -747,7 +752,7 @@ export async function keywordSubmit(admin: SupabaseClient, businessId: string, k
   // Keywords checked before keep their numbers (only new ones are paid for)
   await check(admin, businessId, s, c, 0, s.sent)
   await saveState(admin, businessId, s)
-  return view(s, c, await reviewCount(admin, businessId), await rulesFor(admin, businessId))
+  return render(admin, businessId, s, c)
 }
 
 /** The checked list (after submit) for a city; a city not checked yet gets its volume now. */
@@ -759,7 +764,7 @@ export async function keywordIdeas(admin: SupabaseClient, businessId: string, ci
     await check(admin, businessId, s, c, 0, s.sent)
     await saveState(admin, businessId, s)
   }
-  return view(s, c, await reviewCount(admin, businessId), await rulesFor(admin, businessId))
+  return render(admin, businessId, s, c)
 }
 
 /** 10 more keywords (volume + difficulty) for the chosen city. */
@@ -769,11 +774,13 @@ export async function keywordMore(admin: SupabaseClient, businessId: string, cit
   const c = city && s.cityOptions.includes(city) ? city : s.city
   const from = s.sent
   s.sent = Math.min(s.candidates.length, s.sent + MORE_BATCH)
+  // 10 more keywords may get a Maps scan
+  s.scoreCap = (s.scoreCap ?? (await loadLogic(admin, businessId)).keywords.shortlist) + MORE_BATCH
   await check(admin, businessId, s, c, from, s.sent)
   // The default city's volume too, so the main list stays complete
   if (c !== s.city) await check(admin, businessId, s, s.city, from, s.sent)
   await saveState(admin, businessId, s)
-  return view(s, c, await reviewCount(admin, businessId), await rulesFor(admin, businessId))
+  return render(admin, businessId, s, c)
 }
 
 /** Add a city to the selector (its volume is fetched for the keywords already checked). */
@@ -785,5 +792,19 @@ export async function keywordCity(admin: SupabaseClient, businessId: string, cit
   if (!s.cityOptions.includes(name)) s.cityOptions.push(name)
   await check(admin, businessId, s, name, 0, s.sent)
   await saveState(admin, businessId, s)
-  return view(s, name, await reviewCount(admin, businessId), await rulesFor(admin, businessId))
+  return render(admin, businessId, s, name)
+}
+
+/** Recalculate (agency): new Maps scans for the scored keywords (no cache) and fresh categories, e.g. after the
+ *  category was changed or reviews jumped. Keywords still on the old difficulty get the Maps scan too. */
+export async function keywordRecheck(admin: SupabaseClient, businessId: string, city?: string) {
+  const s = await loadState(admin, businessId)
+  if (!s || s.approved === false) throw new Error('Choose the keywords to check first')
+  const c = city && s.cityOptions.includes(city) ? city : s.city
+  // Old-format results and earlier screens are checked again
+  for (const k of Object.keys(s.local)) if (!isFacts(s.local[k])) delete s.local[k]
+  s.screen = {}
+  await check(admin, businessId, s, s.city, 0, s.sent, undefined, true)
+  await saveState(admin, businessId, s)
+  return render(admin, businessId, s, c)
 }

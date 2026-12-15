@@ -66,6 +66,11 @@ export function GroupEditor({ group, state, scope, businessId, onSaved, onClose 
     if ('minWords' in v && n('minWords') > n('maxWords')) return toast('The shortest can’t be longer than the longest', 'error')
     if ('quickWinFrom' in v && n('quickWinFrom') > n('quickWinTo')) return toast('Quick win “from” must be lower than “to”', 'error')
     if ('minPick' in v && n('minPick') > n('maxPick')) return toast('“Pick at least” can’t be more than “Pick at most”', 'error')
+    if ('averageFrom' in v && n('averageFrom') >= n('hardFrom')) return toast('“Average from” must be lower than “Hard from”', 'error')
+    if ('reviewCut1' in v && !(n('reviewCut1') <= n('reviewCut2') && n('reviewCut2') <= n('reviewCut3'))) return toast('Review gap steps must go up', 'error')
+    if ('ratingCut1' in v && n('ratingCut1') > n('ratingCut2')) return toast('Rating gap steps must go up', 'error')
+    if ('compCut1' in v && n('compCut1') > n('compCut2')) return toast('Competition steps must go up', 'error')
+    if ('rankCut1' in v && !(n('rankCut1') <= n('rankCut2') && n('rankCut2') <= n('rankCut3'))) return toast('Rank steps must go up', 'error')
     setBusy(true)
     try {
       const patch: Vals = {}

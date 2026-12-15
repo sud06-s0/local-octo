@@ -35,6 +35,10 @@ async function isMember(admin, userId, businessId) {
   ]);
   return !!member || !!profile?.is_platform_admin;
 }
+async function isAgency(admin, userId) {
+  const { data } = await admin.from("profiles").select("account_type, is_platform_admin").eq("id", userId).maybeSingle();
+  return data?.account_type === "agency" || !!data?.is_platform_admin;
+}
 
 // supabase/functions/_shared/http.ts
 var corsHeaders = {
@@ -194,15 +198,42 @@ var DEFAULT_LOGIC = {
     maxPick: 8,
     recommendHard: 3,
     recommendEasy: 5,
-    easyRank: 10,
-    easyReviewPct: 50,
-    easyMaxNearby: 10,
-    hardReviewMultiple: 3,
-    denseNearby: 10,
-    hardVolume: 1e3,
-    nearbyKm: 3,
     quickWinFrom: 4,
-    quickWinTo: 10
+    quickWinTo: 10,
+    // Local Maps difficulty (see _shared/difficultyScore.ts): a 3×3 Maps scan per keyword, 4 factors added up
+    scanRadiusKm: 5,
+    shortlist: 15,
+    cacheDays: 7,
+    reviewCut1: 1,
+    reviewCut2: 2,
+    reviewCut3: 4,
+    reviewPts0: 0,
+    reviewPts1: 15,
+    reviewPts2: 30,
+    reviewPts3: 40,
+    ratingCut1: 0,
+    ratingCut2: 0.3,
+    ratingPts0: 0,
+    ratingPts1: 10,
+    ratingPts2: 20,
+    bestMultiplier: 2,
+    bestWords: "best, top, top rated, good",
+    compCut1: 5,
+    compCut2: 15,
+    compPts0: 0,
+    compPts1: 10,
+    compPts2: 20,
+    rankCut1: 3,
+    rankCut2: 10,
+    rankCut3: 20,
+    rankPts0: -20,
+    rankPts1: -10,
+    rankPts2: 0,
+    rankPts3: 20,
+    averageFrom: 30,
+    hardFrom: 60,
+    winningPoints: 7,
+    minBusinesses: 3
   }
 };
 var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ length: 16 }, (_, i) => [i + 6, `${(i + 6) % 12 || 12} ${i + 6 < 12 ? "AM" : "PM"}`]) });
@@ -310,21 +341,47 @@ var GROUPS = [
     id: "keywords",
     page: "logic",
     title: "Keyword research",
-    about: "How keywords are rated Easy / Average / Hard and how many can be picked in onboarding.",
+    about: "Local Maps difficulty: a 3\xD73 Google Maps scan per keyword compares the business with the 3 businesses that hold the top 3 most often. Review gap + rating gap + competition + where it ranks now = points; the points decide Easy / Average / Hard.",
     fields: [
       { key: "minPick", label: "Pick at least", type: "number", min: 1, max: 10, unit: "keywords" },
       { key: "maxPick", label: "Pick at most", type: "number", min: 3, max: 20, unit: "keywords" },
       { key: "recommendEasy", label: "Recommend Easy / Average", type: "number", min: 0, max: 10 },
       { key: "recommendHard", label: "Recommend Hard", type: "number", min: 0, max: 10 },
-      { key: "easyRank", label: "Easy if already in the top", type: "number", min: 1, max: 20 },
-      { key: "easyReviewPct", label: "Easy if reviews are at least", help: "of the top 3\u2019s average (and few competitors nearby).", type: "number", min: 10, max: 200, unit: "%" },
-      { key: "easyMaxNearby", label: "\u201CFew competitors\u201D means fewer than", type: "number", min: 1, max: 50 },
-      { key: "nearbyKm", label: "Nearby means within", type: "number", min: 1, max: 20, unit: "km" },
-      { key: "hardReviewMultiple", label: "Hard if the top 3 have more than", type: "number", min: 1, max: 20, unit: "\xD7 the reviews" },
-      { key: "denseNearby", label: "Hard if competitors nearby are", type: "number", min: 1, max: 50, unit: "or more" },
-      { key: "hardVolume", label: "Hard if searches a month are", type: "number", min: 100, max: 1e5, step: 100, unit: "or more" },
       { key: "quickWinFrom", label: "Quick win from rank", type: "number", min: 1, max: 20 },
-      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 }
+      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 },
+      { key: "scanRadiusKm", label: "Scan radius", help: "3\xD73 grid of Maps searches over this distance from the business.", type: "number", min: 1, max: 30, unit: "km" },
+      { key: "shortlist", label: "Score at most", help: "Highest search volume first; the rest wait for \u201CShow more\u201D. Each costs 9 Maps searches.", type: "number", min: 1, max: 50, unit: "keywords" },
+      { key: "cacheDays", label: "Reuse a scan for", help: "Same keyword, city and area (any business).", type: "number", min: 0, max: 30, unit: "days" },
+      { key: "reviewCut1", label: "Review gap: no points under", help: "Top 3\u2019s average reviews \xF7 this business\u2019s reviews.", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut2", label: "Review gap: 2nd step up to", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut3", label: "Review gap: 3rd step up to", type: "number", min: 0, max: 100, step: 0.1, unit: "\xD7" },
+      { key: "reviewPts0", label: "Review gap points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "reviewPts1", label: "Review gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts2", label: "Review gap points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts3", label: "Review gap points: above the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "ratingCut1", label: "Rating gap: no points at or under", help: "Top 3\u2019s average rating \u2212 this business\u2019s rating.", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingCut2", label: "Rating gap: 2nd step up to", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingPts0", label: "Rating gap points: at or under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "ratingPts1", label: "Rating gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "ratingPts2", label: "Rating gap points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "bestMultiplier", label: "Rating gap points for \u201Cbest\u201D searches", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7" },
+      { key: "bestWords", label: "\u201CBest\u201D searches contain", help: "Comma-separated words or phrases.", type: "text" },
+      { key: "compCut1", label: "Competition: no points under", help: "Businesses in the top 3\u2019s category found anywhere in the scan.", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compCut2", label: "Competition: 2nd step up to", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compPts0", label: "Competition points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "compPts1", label: "Competition points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "compPts2", label: "Competition points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "rankCut1", label: "Rank now: best step at or better than", help: "Average rank over the 9 points (not in the top 20 = 21).", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut2", label: "Rank now: 2nd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut3", label: "Rank now: 3rd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankPts0", label: "Rank points: best step", type: "number", min: -100, max: 100 },
+      { key: "rankPts1", label: "Rank points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts2", label: "Rank points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts3", label: "Rank points: worse than the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "averageFrom", label: "Average from", help: "Points are kept between 0 and 100. Below this = Easy.", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "hardFrom", label: "Hard from", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "winningPoints", label: "\u201CAlready winning\u201D when top 3 at", type: "number", min: 1, max: 9, unit: "of 9 points" },
+      { key: "minBusinesses", label: "\u201CNothing to beat\u201D when fewer than", type: "number", min: 1, max: 20, unit: "businesses found" }
     ]
   }
 ];
@@ -524,59 +581,198 @@ async function draftReplyStyled(admin, review, styleId) {
   return { text, style: style.id };
 }
 
+// supabase/functions/_shared/difficultyScore.ts
+var NOT_FOUND = 21;
+var r1 = (n) => Math.round(n * 10) / 10;
+var km = (a, b) => {
+  const R = 6371;
+  const dLat = (b.lat - a.lat) * Math.PI / 180;
+  const dLng = (b.lng - a.lng) * Math.PI / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * Math.PI / 180) * Math.cos(b.lat * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+};
+function scanFacts(points, client) {
+  const ranks = points.map((list) => {
+    const i = list.findIndex((x) => x.id === client.placeId);
+    return i === -1 ? NOT_FOUND : i + 1;
+  });
+  const avgRank = ranks.length ? ranks.reduce((a, b) => a + b, 0) / ranks.length : NOT_FOUND;
+  const seen = /* @__PURE__ */ new Map();
+  for (const list of points)
+    list.forEach((x, i) => {
+      if (x.id === client.placeId) return;
+      const e = seen.get(x.id) ?? { p: x, top3: 0, posSum: 0, n: 0 };
+      if (i < 3) e.top3++;
+      e.posSum += i + 1;
+      e.n++;
+      if (e.p.reviews == null && x.reviews != null) e.p = x;
+      seen.set(x.id, e);
+    });
+  const ranked = [...seen.values()].sort(
+    (a, z) => z.top3 - a.top3 || a.posSum / a.n - z.posSum / z.n || Number(z.p.reviews ?? 0) - Number(a.p.reviews ?? 0)
+  );
+  const here = client.lat != null && client.lng != null ? { lat: client.lat, lng: client.lng } : null;
+  const bench = ranked.slice(0, 3).map((e) => ({
+    id: e.p.id,
+    name: e.p.name,
+    rating: e.p.rating,
+    reviews: e.p.reviews,
+    km: here && e.p.lat != null && e.p.lng != null ? r1(km(here, { lat: e.p.lat, lng: e.p.lng })) : null,
+    catName: e.p.catName,
+    top3At: e.top3
+  }));
+  const benchPlaces = ranked.slice(0, 3).map((e) => e.p);
+  const avg = (xs) => {
+    const v = xs.filter((x) => x != null);
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  };
+  const count = /* @__PURE__ */ new Map();
+  for (const p of benchPlaces) if (p.cat) count.set(p.cat, (count.get(p.cat) ?? 0) + 1);
+  let topCat = "";
+  for (const p of benchPlaces) if (p.cat && (count.get(p.cat) ?? 0) > (count.get(topCat) ?? 0)) topCat = p.cat;
+  const topCatName = benchPlaces.find((p) => p.cat === topCat)?.catName ?? "";
+  const competitors2 = topCat ? [...seen.values()].filter((e) => e.p.cat === topCat || e.p.types.includes(topCat)).length : 0;
+  return {
+    v: 2,
+    at: (/* @__PURE__ */ new Date()).toISOString(),
+    points: points.length,
+    ranks,
+    avgRank: r1(avgRank),
+    top3At: ranks.filter((r) => r <= 3).length,
+    bench,
+    benchReviews: avg(benchPlaces.map((p) => p.reviews)),
+    benchRating: avg(benchPlaces.map((p) => p.rating)),
+    topCat,
+    topCatName,
+    competitors: competitors2,
+    businesses: seen.size
+  };
+}
+function step(x, cuts, points, strictFirst = false) {
+  for (let i = 0; i < cuts.length; i++) if (i === 0 && strictFirst ? x < cuts[i] : x <= cuts[i]) return points[i];
+  return points[cuts.length];
+}
+var norm = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+function isBestQuery(keyword, K) {
+  const k = ` ${norm(keyword)} `;
+  return String(K.bestWords || "").split(",").map(norm).filter(Boolean).some((w) => k.includes(` ${w} `));
+}
+function categoryMatches(f, c) {
+  if (!f.topCat) return true;
+  if (c.typeIds.includes(f.topCat)) return true;
+  const want = norm(f.topCatName);
+  return !!want && c.categoryNames.some((n) => norm(n) === want);
+}
+function scoreDifficulty(keyword, f, c, K) {
+  const none = { review: 0, rating: 0, competition: 0, rank: 0 };
+  if (!f) return { level: "Unknown", score: null, why: "", factors: none, ratio: null, gap: null };
+  const ratio = f.benchReviews == null ? null : f.benchReviews / Math.max(c.reviews, 1);
+  const gap = f.benchRating == null || c.rating == null ? null : f.benchRating - c.rating;
+  const best = isBestQuery(keyword, K);
+  if (!categoryMatches(f, c))
+    return { level: "Fix category", score: null, why: `The top 3 are listed as \u201C${f.topCatName}\u201D. Add that category to the Google profile before this keyword can rank well.`, factors: none, ratio, gap };
+  if (f.businesses < K.minBusinesses) return { level: "Easy", score: 0, badge: "low", why: "Nothing to beat: fewer than 3 businesses show up for this search.", factors: none, ratio, gap };
+  if (f.top3At >= K.winningPoints)
+    return { level: "Easy", score: 0, badge: "winning", why: `You're already in the top 3 at ${f.top3At} of ${f.points} points. Keep tracking it.`, factors: none, ratio, gap };
+  const review = ratio == null ? 0 : step(ratio, [K.reviewCut1, K.reviewCut2, K.reviewCut3], [K.reviewPts0, K.reviewPts1, K.reviewPts2, K.reviewPts3], true);
+  let rating = gap == null ? 0 : step(r1(gap), [K.ratingCut1, K.ratingCut2], [K.ratingPts0, K.ratingPts1, K.ratingPts2]);
+  if (best) rating *= K.bestMultiplier;
+  const competition = step(f.competitors, [K.compCut1, K.compCut2], [K.compPts0, K.compPts1, K.compPts2], true);
+  const rank = step(f.avgRank, [K.rankCut1, K.rankCut2, K.rankCut3], [K.rankPts0, K.rankPts1, K.rankPts2, K.rankPts3]);
+  const score = Math.min(100, Math.max(0, review + rating + competition + rank));
+  const level = score < K.averageFrom ? "Easy" : score < K.hardFrom ? "Average" : "Hard";
+  const factors = { review, rating, competition, rank };
+  const order = ["review", "rating", "competition", "rank"];
+  let top = order[0];
+  for (const k of order) if (Math.abs(factors[k]) > Math.abs(factors[top])) top = k;
+  if (factors[top] === 0) top = "rank";
+  const x1 = (n) => (Math.round(n * 10) / 10).toLocaleString("en-IN");
+  let why = "";
+  if (top === "review" && ratio != null) why = `The top 3 have about ${x1(ratio)}\xD7 your reviews.`;
+  else if (top === "rating" && gap != null) why = `The top 3 average ${x1(f.benchRating)}\u2605, you're ${x1(c.rating)}\u2605.${best ? " Searches with 'best' favour higher ratings." : ""}`;
+  else if (top === "competition") why = `${f.competitors} businesses compete for this near you.`;
+  else if (rank > 0 || f.avgRank > K.rankCut3) why = "You're not in the top 20 yet in most of your area.";
+  else why = `You already rank around #${Math.round(f.avgRank)}.`;
+  return { level, score, why, factors, ratio, gap };
+}
+
+// supabase/functions/_shared/mapsScan.ts
+var ENTERPRISE = "places.id,places.displayName,places.primaryType,places.primaryTypeDisplayName,places.types,places.rating,places.userRatingCount,places.location";
+var PRO = "places.id,places.primaryType,places.primaryTypeDisplayName,places.types";
+async function searchText(fields, keyword, lat, lng, radiusM) {
+  const key = globalThis.Deno?.env.get("GOOGLE_PLACES_API_KEY");
+  if (!key) throw new Error("GOOGLE_PLACES_API_KEY is not set in Supabase secrets");
+  const res = await fetch("https://places.googleapis.com/v1/places:searchText", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Goog-Api-Key": key, "X-Goog-FieldMask": fields },
+    body: JSON.stringify({ textQuery: keyword, languageCode: "en", regionCode: "IN", pageSize: 20, locationBias: { circle: { center: { latitude: lat, longitude: lng }, radius: radiusM } } })
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message ?? `Google Places HTTP ${res.status}`);
+  return body.places ?? [];
+}
+var toPlace = (x) => ({
+  id: String(x.id),
+  name: String(x.displayName?.text ?? ""),
+  cat: String(x.primaryType ?? ""),
+  catName: String(x.primaryTypeDisplayName?.text ?? ""),
+  types: (x.types ?? []).map(String),
+  rating: x.rating == null ? null : Number(x.rating),
+  reviews: x.userRatingCount == null ? null : Number(x.userRatingCount),
+  lat: x.location?.latitude ?? null,
+  lng: x.location?.longitude ?? null
+});
+function grid3(lat, lng, radiusKm) {
+  const dLat = radiusKm / 111.32;
+  const dLng = radiusKm / (111.32 * Math.cos(lat * Math.PI / 180));
+  const pts = [];
+  for (let r = 1; r >= -1; r--) for (let c = -1; c <= 1; c++) pts.push({ lat: lat + r * dLat, lng: lng + c * dLng });
+  return pts;
+}
+var snap = (n) => Math.round(n * 100) / 100;
+var cleanKw = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
+var scanCacheKey = (keyword, city, lat, lng, radiusKm) => `${cleanKw(keyword)}|${cleanKw(city)}|${snap(lat).toFixed(2)},${snap(lng).toFixed(2)}|${radiusKm}`;
+var liveSearch = async (keyword, lat, lng, radiusM) => (await searchText(ENTERPRISE, keyword, lat, lng, radiusM)).map(toPlace);
+async function getScan(admin, keyword, city, lat, lng, radiusKm, cacheDays, force = false, search = liveSearch) {
+  const key = scanCacheKey(keyword, city, lat, lng, radiusKm);
+  if (!force && cacheDays > 0) {
+    const since = new Date(Date.now() - cacheDays * 864e5).toISOString();
+    const { data } = await admin.from("maps_scan_cache").select("created_at, points").eq("key", key).gte("created_at", since).maybeSingle();
+    if (data?.points) return { points: data.points, cached: true, at: String(data.created_at) };
+  }
+  const centre = { lat: snap(lat), lng: snap(lng) };
+  const radiusM = Math.round(Math.min(5e4, Math.max(500, radiusKm * 750)));
+  const points = await Promise.all(grid3(centre.lat, centre.lng, radiusKm).map((p) => search(keyword, p.lat, p.lng, radiusM)));
+  const at = (/* @__PURE__ */ new Date()).toISOString();
+  const { error } = await admin.from("maps_scan_cache").upsert({ key, keyword: cleanKw(keyword), city: cleanKw(city), lat: centre.lat, lng: centre.lng, radius_km: radiusKm, points, created_at: at });
+  if (error) console.error("maps_scan_cache", error.message);
+  return { points, cached: false, at };
+}
+async function screenKeyword(keyword, lat, lng, radiusKm, placeId, typeIds, categoryNames) {
+  const list = await searchText(PRO, keyword, lat, lng, Math.round(Math.min(5e4, Math.max(500, radiusKm * 1e3))));
+  const at = list.findIndex((x) => x.id === placeId);
+  const names = new Set(categoryNames.map((n) => n.toLowerCase().trim()));
+  const ids = new Set(typeIds);
+  const ok = at >= 0 || list.some((x) => ids.has(String(x.primaryType ?? "")) || names.has(String(x.primaryTypeDisplayName?.text ?? "").toLowerCase().trim()));
+  return { ok, rank: at >= 0 ? at + 1 : null, at: (/* @__PURE__ */ new Date()).toISOString() };
+}
+
 // supabase/functions/_shared/keywordResearch.ts
 var FIRST_BATCH = 50;
 var MORE_BATCH = 10;
 var MAX_CANDIDATES = 100;
-var RECOMMEND = 8;
-var MAX_HARD = 3;
-var MAX_EASY = 5;
 var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
-var DEFAULT_RULES = {
-  easyRank: 10,
-  // already in the top 10 → Easy
-  easyReviewShare: 0.5,
-  // or at least 50% of the top 3's average reviews…
-  easyMaxNearby: 10,
-  // …and fewer than 10 matching competitors within nearbyKm
-  hardReviewMultiple: 3,
-  // Hard: top 3 have more than 3× the business's reviews, and either an exact category match,
-  denseNearby: 10,
-  // 10+ matching competitors nearby,
-  hardVolume: 1e3,
-  // or 1,000+ searches a month in the city
-  nearbyKm: 3,
-  quickWinFrom: 4,
-  quickWinTo: 10,
-  searchRadiusM: 5e3
-};
-function rules(L) {
-  let base = { ...DEFAULT_RULES };
-  try {
-    base = { ...base, ...JSON.parse(Deno.env.get("KEYWORD_RULES") || "{}") };
-  } catch {
-  }
-  const out = { ...base, recommend: RECOMMEND, maxHard: MAX_HARD, maxEasy: MAX_EASY, minPick: DEFAULT_LOGIC.keywords.minPick, maxPick: DEFAULT_LOGIC.keywords.maxPick };
-  if (!L) return out;
-  const D = DEFAULT_LOGIC.keywords;
-  const set = (k, v, d, raw) => {
-    if (raw !== d) out[k] = v;
+function rules(L = DEFAULT_LOGIC.keywords) {
+  return {
+    recommend: L.recommendHard + L.recommendEasy,
+    maxHard: L.recommendHard,
+    maxEasy: L.recommendEasy,
+    minPick: L.minPick,
+    maxPick: Math.max(L.minPick, L.maxPick),
+    quickWinFrom: L.quickWinFrom,
+    quickWinTo: L.quickWinTo,
+    K: L
   };
-  set("easyRank", L.easyRank, D.easyRank, L.easyRank);
-  set("easyReviewShare", L.easyReviewPct / 100, D.easyReviewPct, L.easyReviewPct);
-  set("easyMaxNearby", L.easyMaxNearby, D.easyMaxNearby, L.easyMaxNearby);
-  set("hardReviewMultiple", L.hardReviewMultiple, D.hardReviewMultiple, L.hardReviewMultiple);
-  set("denseNearby", L.denseNearby, D.denseNearby, L.denseNearby);
-  set("hardVolume", L.hardVolume, D.hardVolume, L.hardVolume);
-  set("nearbyKm", L.nearbyKm, D.nearbyKm, L.nearbyKm);
-  set("quickWinFrom", L.quickWinFrom, D.quickWinFrom, L.quickWinFrom);
-  set("quickWinTo", L.quickWinTo, D.quickWinTo, L.quickWinTo);
-  out.maxHard = L.recommendHard;
-  out.maxEasy = L.recommendEasy;
-  out.recommend = L.recommendHard + L.recommendEasy;
-  out.minPick = L.minPick;
-  out.maxPick = Math.max(L.minPick, L.maxPick);
-  return out;
 }
 var rulesFor = async (admin, businessId) => rules((await loadLogic(admin, businessId)).keywords);
 async function placesApi(path, fields, init = {}) {
@@ -618,11 +814,6 @@ var parseJson = (s) => {
   }
 };
 var clean = (s) => s.toLowerCase().replace(/[&+]/g, " and ").replace(/[^\p{L}\p{N}\s'-]/gu, " ").replace(/\s+/g, " ").trim();
-var km = (a, b) => {
-  const r = (x) => x * Math.PI / 180;
-  const d = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
-  return 6371 * 2 * Math.asin(Math.sqrt(d));
-};
 var GENERIC = new Set(
   "the and of in at for near me best top local new india pvt ltd private limited llp inc co company services service solutions agency studio centre center clinic shop store hub group enterprises enterprise associates international global digital media marketing india bangalore bengaluru".split(
     " "
@@ -682,7 +873,7 @@ async function websiteTerms(url) {
 async function basics(admin, businessId) {
   const { data: b } = await admin.from("businesses").select("name, place_id").eq("id", businessId).single();
   if (!b?.place_id) throw new Error("This business has no Google place yet");
-  const p = await placesApi(`places/${b.place_id}?languageCode=en`, "location,primaryTypeDisplayName,addressComponents,userRatingCount,websiteUri");
+  const p = await placesApi(`places/${b.place_id}?languageCode=en`, "location,primaryType,primaryTypeDisplayName,types,addressComponents,rating,userRatingCount,websiteUri");
   const comp = (t) => String((p.addressComponents ?? []).find((c) => (c.types ?? []).includes(t))?.longText ?? "");
   const out = {
     name: String(b.name ?? ""),
@@ -690,6 +881,8 @@ async function basics(admin, businessId) {
     lat: p.location?.latitude ?? null,
     lng: p.location?.longitude ?? null,
     reviews: Number(p.userRatingCount ?? 0),
+    rating: p.rating == null ? null : Number(p.rating),
+    typeIds: [...new Set([p.primaryType, ...p.types ?? []].filter(Boolean).map(String))].filter((t) => !["point_of_interest", "establishment"].includes(t)),
     city: comp("locality"),
     state: comp("administrative_area_level_1"),
     area: comp("sublocality_level_1") || comp("sublocality") || comp("neighborhood"),
@@ -847,19 +1040,19 @@ async function resolveLocation(city, state) {
     const body = await res.json().catch(() => ({}));
     indiaLocations = ((body?.tasks ?? [])[0]?.result ?? []).map((l) => ({ code: Number(l.location_code), name: String(l.location_name ?? ""), type: String(l.location_type ?? "") }));
   }
-  const norm = (x) => {
+  const norm2 = (x) => {
     const v = x.toLowerCase().trim();
     return ALIASES[v] ?? v;
   };
-  const c = norm(city);
-  const st = norm(state);
+  const c = norm2(city);
+  const st = norm2(state);
   if (c && c !== "india") {
-    const hits = indiaLocations.filter((l) => l.type === "City" && norm(l.name.split(",")[0]) === c);
-    const hit = hits.find((l) => !st || norm(l.name.split(",")[1] ?? "") === st) ?? hits[0];
+    const hits = indiaLocations.filter((l) => l.type === "City" && norm2(l.name.split(",")[0]) === c);
+    const hit = hits.find((l) => !st || norm2(l.name.split(",")[1] ?? "") === st) ?? hits[0];
     if (hit) return { code: hit.code, label: hit.name.split(",")[0] };
   }
   if (st) {
-    const hit = indiaLocations.find((l) => l.type === "State" && norm(l.name.split(",")[0]) === st);
+    const hit = indiaLocations.find((l) => l.type === "State" && norm2(l.name.split(",")[0]) === st);
     if (hit) return { code: hit.code, label: hit.name.split(",")[0] };
   }
   return { code: 2356, label: "India" };
@@ -882,90 +1075,91 @@ async function cityVolume(keywords, city, state) {
   for (const k of keywords) if (!(k in values)) values[k] = null;
   return { label: loc.label, values };
 }
-async function localDifficulty(admin, businessId, bz, keywords) {
-  const R = await rulesFor(admin, businessId);
-  const { data: audit } = await admin.from("business_audits").select("report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle();
-  const gridRank = /* @__PURE__ */ new Map();
-  for (const k of audit?.report?.keywords ?? []) if (k?.keyword && k.center) gridRank.set(clean(String(k.keyword)), Number(k.center));
-  const one = async (keyword) => {
-    const unknown = { level: "Unknown", rank: null, rankFrom: null, top3Reviews: null, top3Rating: null, nearby: null, categoryMatch: false };
-    if (bz.lat == null || bz.lng == null) return unknown;
-    try {
-      const r = await placesApi("places:searchText", "places.id,places.userRatingCount,places.rating,places.primaryTypeDisplayName,places.location", {
-        method: "POST",
-        body: JSON.stringify({ textQuery: keyword, languageCode: "en", regionCode: "IN", pageSize: 20, locationBias: { circle: { center: { latitude: bz.lat, longitude: bz.lng }, radius: R.searchRadiusM } } })
-      });
-      const list = r.places ?? [];
-      const at = list.findIndex((x) => x.id === bz.placeId);
-      const fromGrid = gridRank.get(keyword);
-      const rank = fromGrid != null && fromGrid <= 20 ? fromGrid : at >= 0 ? at + 1 : null;
-      const others = list.filter((x) => x.id !== bz.placeId);
-      const top3 = others.slice(0, 3);
-      const head = keyword.replace(/\b(near me|best|top|in [\p{L}\s]+)$/u, "").replace(/\b(near me|best|top)\b/g, "").trim();
-      const matches = (x) => {
-        const cat = clean(String(x.primaryTypeDisplayName?.text ?? ""));
-        return !!cat && (head.includes(cat) || cat.includes(head) || cat.split(" ").some((w) => w.length >= 4 && head.split(" ").includes(w)));
-      };
-      const top3Reviews = top3.length ? top3.reduce((a, x) => a + Number(x.userRatingCount ?? 0), 0) / top3.length : 0;
-      const top3Rating = top3.length ? top3.reduce((a, x) => a + Number(x.rating ?? 0), 0) / top3.length : null;
-      const categoryMatch = top3.length > 0 && top3.filter(matches).length >= 2;
-      const nearby = others.filter((x) => x.location && matches(x) && km({ lat: bz.lat, lng: bz.lng }, { lat: x.location.latitude, lng: x.location.longitude }) <= R.nearbyKm).length;
-      let level = "Average";
-      if (rank != null && rank <= R.easyRank || (top3Reviews > 0 ? bz.reviews >= R.easyReviewShare * top3Reviews : true) && nearby < R.easyMaxNearby) level = "Easy";
-      else if (top3Reviews > R.hardReviewMultiple * Math.max(bz.reviews, 1) && categoryMatch && nearby >= R.denseNearby) level = "Hard";
-      return {
-        level,
-        rank,
-        rankFrom: fromGrid != null && fromGrid <= 20 ? "audit" : at >= 0 ? "maps" : null,
-        top3Reviews: Math.round(top3Reviews),
-        top3Rating: top3Rating == null ? null : Math.round(top3Rating * 10) / 10,
-        nearby,
-        categoryMatch
-      };
-    } catch (e) {
-      console.error("keyword difficulty", keyword, String(e));
-      return unknown;
-    }
-  };
-  const out = {};
-  for (let i = 0; i < keywords.length; i += 6) {
-    const part = keywords.slice(i, i + 6);
-    const res = await Promise.all(part.map(one));
-    part.forEach((k, j) => out[k] = res[j]);
+var isFacts = (x) => x?.v === 2;
+async function screenAll(bz, s, keywords, radiusKm) {
+  s.screen ??= {};
+  const need = keywords.filter((k) => !s.screen[k]);
+  if (!need.length || bz.lat == null || bz.lng == null) return;
+  for (let i = 0; i < need.length; i += 8) {
+    const part = need.slice(i, i + 8);
+    const res = await Promise.all(
+      part.map(
+        (k) => screenKeyword(k, bz.lat, bz.lng, radiusKm, bz.placeId, bz.typeIds, bz.categories).catch((e) => {
+          console.error("keyword screen", k, String(e));
+          return null;
+        })
+      )
+    );
+    part.forEach((k, j) => res[j] && (s.screen[k] = res[j]));
   }
-  return out;
 }
-function levelFor(l, volume, reviews, R) {
-  if (!l || l.level === "Unknown" || l.top3Reviews == null) return "Unknown";
-  if (l.rank != null && l.rank <= R.easyRank) return "Easy";
-  const top = l.top3Reviews;
-  const nearby = l.nearby ?? 0;
-  if (top > R.hardReviewMultiple * Math.max(reviews, 1) && (l.categoryMatch || nearby >= R.denseNearby || (volume ?? 0) >= R.hardVolume)) return "Hard";
-  if ((top === 0 || reviews >= R.easyReviewShare * top) && nearby < R.easyMaxNearby) return "Easy";
-  return "Average";
+async function scanAll(admin, bz, s, keywords, city, K, force = false) {
+  if (bz.lat == null || bz.lng == null || !keywords.length) return;
+  for (let i = 0; i < keywords.length; i += 3) {
+    const part = keywords.slice(i, i + 3);
+    const res = await Promise.all(
+      part.map(async (k) => {
+        try {
+          const sc = await getScan(admin, k, city, bz.lat, bz.lng, K.scanRadiusKm, K.cacheDays, force);
+          return { ...scanFacts(sc.points, { placeId: bz.placeId, lat: bz.lat, lng: bz.lng }), at: sc.at, cached: sc.cached };
+        } catch (e) {
+          console.error("keyword scan", k, String(e));
+          return null;
+        }
+      })
+    );
+    part.forEach((k, j) => res[j] && (s.local[k] = res[j]));
+  }
 }
-function view(s, city, reviews, R) {
+function shortlist(s, city, cap) {
+  const vol = s.volumes[city];
+  const list = s.candidates.slice(0, s.sent).filter((c) => (vol?.values[c.keyword] ?? 0) > 0 && (s.screen?.[c.keyword]?.ok || isFacts(s.local[c.keyword]))).sort((a, z) => Number(z.kind === "custom") - Number(a.kind === "custom") || (vol.values[z.keyword] ?? 0) * (z.relevance === "primary" ? 1 : 0.6) - (vol.values[a.keyword] ?? 0) * (a.relevance === "primary" ? 1 : 0.6));
+  return list.slice(0, cap).map((c) => c.keyword);
+}
+function view(s, city, client, R) {
   const vol = s.volumes[city];
   const sent = s.candidates.slice(0, s.sent);
-  const ease = { Easy: 1, Average: 0.6, Hard: 0.3, Unknown: 0.5 };
+  const ease = { Easy: 1, Average: 0.6, Hard: 0.3, Unknown: 0.5, "Fix category": 0 };
   const rows = [];
   for (const c of sent) {
     const volume = vol ? vol.values[c.keyword] ?? null : null;
-    const low = !!vol && !volume;
-    const l = s.local[c.keyword];
-    const level = levelFor(l, volume, reviews, R);
-    const quick = l?.rank != null && l.rank >= R.quickWinFrom && l.rank <= R.quickWinTo;
-    const base = quick ? `Quick win: you're #${l.rank} now` : l?.rank != null && l.rank <= 3 ? `${c.why}; you're already top 3` : c.why;
-    const why = low ? `${base} \xB7 very few searches in ${vol?.label ?? city}` : base;
-    const score = low ? 0 : (volume ?? Math.max(1, c.impressions ?? 1)) * (c.relevance === "primary" ? 1 : 0.6) * ease[level];
-    rows.push({ keyword: c.keyword, volume, level, rank: l?.rank ?? null, impressions: c.impressions, why, relevance: c.relevance, kind: c.kind, score: Math.round(score), recommended: false, low });
+    const low = !volume;
+    const raw = s.local[c.keyword];
+    const f = isFacts(raw) ? raw : void 0;
+    const scr = s.screen?.[c.keyword];
+    const dropped = !low && !f && scr?.ok === false;
+    const pending = !low && !f && !!scr?.ok;
+    const res = scoreDifficulty(c.keyword, f, client, R.K);
+    const rank = f ? f.avgRank : scr?.rank ?? null;
+    const why = low ? `No search data in ${vol?.label ?? city}` : dropped ? "Your category doesn't show in the Maps top 20 for this search" : pending ? "Not scored yet: use Show more" : res.why || c.why;
+    const level = low || dropped ? "Unknown" : res.level;
+    const score = low || dropped || level === "Fix category" ? 0 : (volume ?? 1) * (c.relevance === "primary" ? 1 : 0.6) * ease[level];
+    rows.push({
+      keyword: c.keyword,
+      volume,
+      level,
+      points: low || dropped ? null : res.score,
+      badge: low || dropped ? void 0 : res.badge,
+      rank: rank == null ? null : Math.round(rank * 10) / 10,
+      impressions: c.impressions,
+      why,
+      relevance: c.relevance,
+      kind: c.kind,
+      score: Math.round(score),
+      recommended: false,
+      low,
+      dropped,
+      pending,
+      bench: f?.bench,
+      checkedAt: f?.at
+    });
   }
-  rows.sort((a, z) => z.score - a.score);
+  rows.sort((a, z) => Number(!!a.low || !!a.dropped) - Number(!!z.low || !!z.dropped) || z.score - a.score);
   const picked = /* @__PURE__ */ new Set();
   let hard = 0;
   let easy = 0;
   const take = (r) => {
-    if (r.low || picked.has(r.keyword) || picked.size >= R.recommend) return false;
+    if (r.low || r.dropped || r.level === "Fix category" || picked.has(r.keyword) || picked.size >= R.recommend) return false;
     if (r.level === "Hard" ? hard >= R.maxHard : easy >= R.maxEasy) return false;
     picked.add(r.keyword);
     if (r.level === "Hard") hard++;
@@ -989,16 +1183,27 @@ function view(s, city, reviews, R) {
     cityOptions: s.cityOptions,
     keywords: rows,
     brand: s.brand,
-    more: s.sent < s.candidates.length,
+    more: s.sent < s.candidates.length || rows.some((r) => r.pending),
     volumeError: vol ? "" : s.volumeError || "",
     checked: s.sent,
-    total: s.candidates.length
+    total: s.candidates.length,
+    // Some keywords still hold the old difficulty: Recalculate gives them the Maps scan
+    outdated: sent.some((c) => s.local[c.keyword] && !isFacts(s.local[c.keyword]))
   };
 }
-async function reviewCount(admin, businessId) {
-  const { data } = await admin.from("businesses").select("google_review_count").eq("id", businessId).maybeSingle();
-  return Number(data?.google_review_count ?? 0);
+async function clientNow(admin, businessId, s) {
+  const { data } = await admin.from("businesses").select("place_id, google_review_count, google_rating").eq("id", businessId).maybeSingle();
+  return {
+    placeId: String(data?.place_id ?? ""),
+    lat: null,
+    lng: null,
+    reviews: Number(data?.google_review_count ?? 0),
+    rating: data?.google_rating == null ? null : Number(data.google_rating),
+    typeIds: s.client?.typeIds ?? [],
+    categoryNames: s.client?.categoryNames ?? []
+  };
 }
+var render = async (admin, businessId, s, city) => view(s, city, await clientNow(admin, businessId, s), await rulesFor(admin, businessId));
 async function loadState(admin, businessId) {
   const { data } = await admin.from("businesses").select("optimize").eq("id", businessId).maybeSingle();
   const s = data?.optimize?.kw;
@@ -1008,9 +1213,9 @@ async function saveState(admin, businessId, s) {
   const { data } = await admin.from("businesses").select("optimize").eq("id", businessId).maybeSingle();
   await admin.from("businesses").update({ optimize: { ...data?.optimize ?? {}, kw: s } }).eq("id", businessId);
 }
-async function check(admin, businessId, s, city, from, to, bz) {
+async function check(admin, businessId, s, city, from, to, bz, force = false) {
   const batch = s.candidates.slice(from, to).map((c) => c.keyword);
-  if (!batch.length) return;
+  if (!batch.length && !force) return;
   const cur = s.volumes[city];
   const needVol = batch.filter((k) => !cur || !(k in cur.values));
   if (needVol.length) {
@@ -1024,9 +1229,18 @@ async function check(admin, businessId, s, city, from, to, bz) {
     }
   }
   const vol = s.volumes[city];
-  const custom = new Set(s.candidates.filter((c) => c.kind === "custom").map((c) => c.keyword));
-  const needLocal = batch.filter((k) => !s.local[k] && (!vol || (vol.values[k] ?? 0) > 0 || custom.has(k)));
-  if (needLocal.length) Object.assign(s.local, await localDifficulty(admin, businessId, bz ?? await basics(admin, businessId), needLocal));
+  const withVolume = s.candidates.slice(0, s.sent).map((c) => c.keyword).filter((k) => (vol?.values[k] ?? 0) > 0);
+  const needScreen = withVolume.filter((k) => !s.screen?.[k] && (force || !isFacts(s.local[k])));
+  const needScan = (sl) => sl.filter((k) => force || !isFacts(s.local[k]));
+  const K = (await loadLogic(admin, businessId)).keywords;
+  s.scoreCap ??= K.shortlist;
+  const b = bz ?? await basics(admin, businessId);
+  s.client = { typeIds: b.typeIds, categoryNames: b.categories, at: (/* @__PURE__ */ new Date()).toISOString() };
+  if (needScreen.length) await screenAll(b, s, needScreen, K.scanRadiusKm);
+  if (force) {
+    for (const k of needScreen) if (s.screen?.[k]?.ok === false) delete s.local[k];
+  }
+  await scanAll(admin, b, s, needScan(shortlist(s, s.city, s.scoreCap)), s.city, K, force);
 }
 async function ensureState(admin, businessId, refresh = false) {
   const saved = refresh ? null : await loadState(admin, businessId);
@@ -1086,7 +1300,7 @@ async function keywordSubmit(admin, businessId, keywords, later = [], city = "")
   if (!s.cityOptions.includes(c)) s.cityOptions.push(c);
   await check(admin, businessId, s, c, 0, s.sent);
   await saveState(admin, businessId, s);
-  return view(s, c, await reviewCount(admin, businessId), await rulesFor(admin, businessId));
+  return render(admin, businessId, s, c);
 }
 async function keywordIdeas(admin, businessId, city) {
   const s = await loadState(admin, businessId);
@@ -1096,7 +1310,7 @@ async function keywordIdeas(admin, businessId, city) {
     await check(admin, businessId, s, c, 0, s.sent);
     await saveState(admin, businessId, s);
   }
-  return view(s, c, await reviewCount(admin, businessId), await rulesFor(admin, businessId));
+  return render(admin, businessId, s, c);
 }
 async function keywordMore(admin, businessId, city) {
   const s = await loadState(admin, businessId);
@@ -1104,10 +1318,11 @@ async function keywordMore(admin, businessId, city) {
   const c = city && s.cityOptions.includes(city) ? city : s.city;
   const from = s.sent;
   s.sent = Math.min(s.candidates.length, s.sent + MORE_BATCH);
+  s.scoreCap = (s.scoreCap ?? (await loadLogic(admin, businessId)).keywords.shortlist) + MORE_BATCH;
   await check(admin, businessId, s, c, from, s.sent);
   if (c !== s.city) await check(admin, businessId, s, s.city, from, s.sent);
   await saveState(admin, businessId, s);
-  return view(s, c, await reviewCount(admin, businessId), await rulesFor(admin, businessId));
+  return render(admin, businessId, s, c);
 }
 async function keywordCity(admin, businessId, city) {
   const s = await loadState(admin, businessId);
@@ -1117,7 +1332,17 @@ async function keywordCity(admin, businessId, city) {
   if (!s.cityOptions.includes(name)) s.cityOptions.push(name);
   await check(admin, businessId, s, name, 0, s.sent);
   await saveState(admin, businessId, s);
-  return view(s, name, await reviewCount(admin, businessId), await rulesFor(admin, businessId));
+  return render(admin, businessId, s, name);
+}
+async function keywordRecheck(admin, businessId, city) {
+  const s = await loadState(admin, businessId);
+  if (!s || s.approved === false) throw new Error("Choose the keywords to check first");
+  const c = city && s.cityOptions.includes(city) ? city : s.city;
+  for (const k of Object.keys(s.local)) if (!isFacts(s.local[k])) delete s.local[k];
+  s.screen = {};
+  await check(admin, businessId, s, s.city, 0, s.sent, void 0, true);
+  await saveState(admin, businessId, s);
+  return render(admin, businessId, s, c);
 }
 
 // supabase/functions/optimize/index.ts
@@ -1795,6 +2020,9 @@ Deno.serve(async (req) => {
         return json(await keywordSubmit(admin, businessId, Array.isArray(input.keywords) ? input.keywords.map(String) : [], Array.isArray(input.later) ? input.later.map(String) : [], input.city ? String(input.city) : ""));
       case "keyword_more":
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : void 0));
+      case "keyword_recheck":
+        if (!await isAgency(admin, user.id)) return json({ error: "Only the agency can recalculate difficulty" }, 403);
+        return json(await keywordRecheck(admin, businessId, input.city ? String(input.city) : void 0));
       case "keyword_city":
         return json(await keywordCity(admin, businessId, String(input.city ?? "")));
       case "training_review":
