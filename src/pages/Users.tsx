@@ -4,7 +4,7 @@
 // Delete business: removes a business and everything in it (and client logins that only had it); typed name to confirm.
 
 import { useEffect, useState } from 'react'
-import { Check, Copy, Eye, EyeOff, Loader2, Pencil, Plus, RefreshCw, Trash2, UserRound } from 'lucide-react'
+import { Check, Copy, Eye, EyeOff, Loader2, Pencil, Plus, RefreshCw, Search, Trash2, UserRound } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
 import { Modal } from '../components/ui/Modal'
 import { useToast } from '../components/ui/Toast'
@@ -77,6 +77,23 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
   }, [])
 
   const bizName = (id: string) => businesses.find((b) => b.id === id)?.name ?? 'Business'
+  // Search: users by name, email or business; businesses by name
+  const [q, setQ] = useState('')
+  const term = q.trim().toLowerCase()
+  const shownUsers = (users ?? []).filter((u) => !term || [u.full_name, u.email, ...u.businessIds.map(bizName)].some((x) => String(x ?? '').toLowerCase().includes(term)))
+  const shownBusinesses = businesses.filter((b) => !term || b.name.toLowerCase().includes(term))
+  const searchBox = (placeholder: string) => (
+    <div className="relative w-full max-w-sm">
+      <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+      <input
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder={placeholder}
+        aria-label={placeholder}
+        className="h-10 w-full rounded-lg border border-line bg-white pl-9 pr-3 text-[15px] outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-100"
+      />
+    </div>
+  )
 
   const openNew = () =>
     setDraft({ email: '', firstName: '', lastName: '', password: newPassword(), businessIds: activeBusinessId ? [activeBusinessId] : [], permissions: { ...CLIENT_DEFAULTS } })
@@ -140,6 +157,7 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
       <Card className="p-0">
         <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
           <p className="text-lg font-semibold text-ink">Users</p>
+          <div className="ml-auto">{searchBox('Search users by name, email or business')}</div>
           <Button icon={Plus} onClick={openNew}>
             Add New User
           </Button>
@@ -152,6 +170,8 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
           </div>
         ) : !users.length ? (
           <p className="p-8 text-center text-muted">No user logins yet. Click Add New User to give a client or team member access.</p>
+        ) : !shownUsers.length ? (
+          <p className="p-8 text-center text-muted">No users match “{q.trim()}”.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
@@ -165,7 +185,7 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {users.map((u) => {
+                {shownUsers.map((u) => {
                   const p = withDefaults(u.permissions)
                   const open = MENU_PERMS.filter((m) => p[m.ids[0]] !== 'hide').map((m) => ({ id: m.ids[0], label: m.label }))
                   return (
@@ -227,14 +247,18 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
       {view === 'business' && (
       <Card className="p-0">
         <div className="border-b border-line px-5 py-4">
-          <p className="text-lg font-semibold text-ink">Delete a business</p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-lg font-semibold text-ink">Delete a business</p>
+            {searchBox('Search businesses')}
+          </div>
           <p className="mt-0.5 text-sm text-muted">
             Removes the business and everything in it: reviews, contacts, messages, posts, videos, photos, audits, reports and its Google connection. Client logins that only had this business are deleted too. This
             can’t be undone — to bring it back, add it again and connect Google.
           </p>
         </div>
         <ul className="divide-y divide-line">
-          {businesses.map((b) => (
+          {!shownBusinesses.length && <li className="px-5 py-6 text-center text-muted">No businesses match “{q.trim()}”.</li>}
+          {shownBusinesses.map((b) => (
             <li key={b.id} className="flex items-center justify-between gap-3 px-5 py-3">
               <span className="font-medium text-ink">{b.name}</span>
               <button
