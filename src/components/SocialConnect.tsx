@@ -13,6 +13,7 @@ import { useToast } from './ui/Toast'
 import { useStore } from '../store/AppStore'
 import { invokeFn, isLive } from '../lib/supabase'
 import { cn } from '../lib/utils'
+import { LINK_ORIGIN } from '../lib/links'
 
 export type Platform = 'meta' | 'linkedin'
 export interface SocialAccount {
@@ -76,7 +77,7 @@ export function SocialInviteButton({ platform, className }: { platform: Platform
     setBusy(true)
     try {
       const r = await invokeFn<{ id: string }>('social', { action: 'invite', businessId: activeBusinessId, platform })
-      const url = `${window.location.origin}/connect/${r.id}`
+      const url = `${LINK_ORIGIN}/connect/${r.id}` // customer-facing links use the review domain (give-review.com)
       setLink(url)
       await navigator.clipboard?.writeText(url).then(() => setCopied(true), () => null)
     } catch (e) {
