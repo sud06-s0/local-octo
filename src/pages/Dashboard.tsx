@@ -15,7 +15,7 @@ import { useToast } from '../components/ui/Toast'
 import { cn, copyText } from '../lib/utils'
 import { brand } from '../config/brand'
 import { LINK_ORIGIN } from '../lib/links'
-import { ReviewSlugField, useReviewSlug } from '../components/ReviewSlugField'
+import { ReviewSlugField, savePendingReviewSlug, useReviewSlug } from '../components/ReviewSlugField'
 
 type Range = '7d' | '30d' | 'all'
 const DAY = 86_400_000
@@ -37,7 +37,7 @@ function StatTile({ label, value, icon: Icon }: { label: string; value: number; 
 }
 
 export default function Dashboard() {
-  const { state, updateSettings, publicKey, requestsThisMonth } = useStore()
+  const { state, updateSettings, publicKey, requestsThisMonth, activeBusinessId } = useStore()
   const { user } = useAuth()
   // Link to share / put in the QR code: the business-name link (give-review.com/<name>), else the short review link
   // once its code is set, else the long public link
@@ -279,6 +279,9 @@ export default function Dashboard() {
                   reviewLink: details.reviewLink.trim(),
                   mapsUrl: details.mapsUrl.trim(),
                 })
+                // The review link name typed in the dialog is saved too (not only with its own Set button)
+                const slugErr = await savePendingReviewSlug(activeBusinessId)
+                if (slugErr) return toast(slugErr, 'error')
                 setDetailsOpen(false)
                 toast('Business details saved')
               }}

@@ -15,6 +15,9 @@ export const cleanSlug = (v: string) => v.toLowerCase().replace(/[^a-z0-9_-]+/g,
 // One copy per business for the whole app, so the Dashboard's Copy Review Link / QR code switch to the name link the
 // moment it's saved (no reload)
 const slugs = new Map<string, string>()
+const loadErrors = new Map<string, string>()
+// What's typed in the field and not saved yet, so the dialog's Save button saves it too
+const pending = new Map<string, string>()
 const subs = new Set<() => void>()
 const setShared = (businessId: string, v: string) => {
   slugs.set(businessId, v)
@@ -38,7 +41,10 @@ export function useReviewSlug() {
       .eq('id', activeBusinessId)
       .maybeSingle()
       .then(({ data, error }) => {
-        if (error) console.warn('review_slug', error.message)
+        if (error) {
+          console.warn('review_slug', error.message)
+          loadErrors.set(activeBusinessId, /review_slug/.test(error.message) ? 'The review link name needs the SQL 20261215000009_review_slug.sql run in Supabase first.' : error.message)
+        }
         setShared(activeBusinessId, String((data as { review_slug?: string } | null)?.review_slug ?? ''))
       })
   }, [activeBusinessId])
@@ -47,23 +53,48 @@ export function useReviewSlug() {
   return [slug, set] as const
 }
 
+const friendly = (m: string) =>
+  /unique|duplicate/i.test(m) ? 'Another business already uses that name. Try adding the area, e.g. -jp-nagar.' : /review_slug/.test(m) ? 'Run 20261215000009_review_slug.sql in Supabase first, then set the name.' : m
+
+/** Saves a name for the business. Returns an error message, or null when saved. */
+export async function saveReviewSlug(businessId: string, value: string): Promise<string | null> {
+  const clean = cleanSlug(value).replace(/^-+|-+$/g, '')
+  if (!/^[a-z0-9_-]{1,60}$/.test(clean) || RESERVED.includes(clean)) return 'Choose another review link name'
+  const { data, error } = await db().from('businesses').update({ review_slug: clean }).eq('id', businessId).select('id')
+  if (error) return friendly(error.message)
+  if (!data?.length) return "This login can't change the review link. Ask the agency."
+  pending.delete(businessId)
+  setShared(businessId, clean)
+  return null
+}
+/** For the dialog's Save button: saves the name typed in the field, if it was changed. */
+export async function savePendingReviewSlug(businessId: string | null): Promise<string | null> {
+  if (!businessId) return null
+  const v = pending.get(businessId)
+  if (v == null || v === (slugs.get(businessId) ?? '')) return null
+  return saveReviewSlug(businessId, v)
+}
+
 export function ReviewSlugField() {
   const { activeBusinessId } = useStore()
   const toast = useToast()
-  const [current, setCurrent] = useReviewSlug()
+  const [current] = useReviewSlug()
   const [v, setV] = useState('')
   const [busy, setBusy] = useState(false)
-  useEffect(() => setV(current), [current])
+  useEffect(() => {
+    setV(current)
+    if (activeBusinessId) pending.delete(activeBusinessId)
+  }, [current, activeBusinessId])
   const clean = v.replace(/^-+|-+$/g, '')
   const valid = /^[a-z0-9_-]{1,60}$/.test(clean) && !RESERVED.includes(clean)
+  const loadError = activeBusinessId ? loadErrors.get(activeBusinessId) : ''
 
   const save = async () => {
     if (!activeBusinessId) return
     setBusy(true)
-    const { error } = await db().from('businesses').update({ review_slug: clean }).eq('id', activeBusinessId)
+    const err = await saveReviewSlug(activeBusinessId, clean)
     setBusy(false)
-    if (error) return toast(/unique|duplicate/i.test(error.message) ? 'Another business already uses that name. Try adding the area, e.g. -jp-nagar.' : /review_slug/.test(error.message) ? 'Run the SQL for name links first (20261215000009)' : error.message, 'error')
-    setCurrent(clean)
+    if (err) return toast(err, 'error')
     toast('Review link saved')
   }
 
@@ -72,14 +103,29 @@ export function ReviewSlugField() {
       <Label htmlFor="bd-slug">Review link (business name)</Label>
       <div className="flex items-center gap-2">
         <span className="shrink-0 text-sm text-muted">{LINK_HOST}/</span>
-        <Input id="bd-slug" value={v} maxLength={60} disabled={busy} placeholder="sir-mv-pu-college" onChange={(e) => setV(cleanSlug(e.target.value))} />
+        <Input
+          id="bd-slug"
+          value={v}
+          maxLength={60}
+          disabled={busy}
+          placeholder="your-business-name"
+          onChange={(e) => {
+            const nv = cleanSlug(e.target.value)
+            setV(nv)
+            if (activeBusinessId) pending.set(activeBusinessId, nv)
+          }}
+        />
         <Button variant="outline" disabled={!valid || clean === current || busy} onClick={save}>
           {busy ? 'Saving…' : 'Set'}
         </Button>
       </div>
-      <p className="mt-1.5 text-xs text-muted">
-        Any name up to 60 characters; spaces and symbols become hyphens. Customers get {LINK_HOST}/{clean || 'name'}/their-code; SMS keeps the short format it was approved with.
-      </p>
+      {loadError ? (
+        <p className="mt-1.5 text-sm font-medium text-red-700">{loadError}</p>
+      ) : (
+        <p className="mt-1.5 text-xs text-muted">
+          {current ? `Live: ${LINK_HOST}/${current}. ` : 'Not set yet. '}Any name up to 60 characters; spaces and symbols become hyphens. Customers get {LINK_HOST}/{clean || 'name'}/their-code; SMS keeps the short format it was approved with.
+        </p>
+      )}
     </div>
   )
 }
