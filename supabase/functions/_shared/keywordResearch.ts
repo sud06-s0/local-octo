@@ -539,6 +539,7 @@ export interface KwRow {
   kind: Kind
   score: number
   recommended: boolean
+  low?: boolean // checked, but too few searches in the city to measure
 }
 
 /** Easy: already top 10, or ≥50% of the top 3's reviews with fewer than 10 similar businesses within 3 km.
@@ -563,14 +564,16 @@ function view(s: KwState, city: string, reviews: number) {
   const rows: KwRow[] = []
   for (const c of sent) {
     const volume = vol ? (vol.values[c.keyword] ?? null) : null
-    // No search volume → not a real search (hidden), unless volume isn't available at all; your own keywords always show
-    if (vol && !volume && c.kind !== 'custom') continue
+    // Every checked keyword is shown. No measurable volume (Google reports nothing under ~10 searches a month) → shown
+    // as "Under 10", sorted to the bottom and never recommended — it can still be ticked.
+    const low = !!vol && !volume
     const l = s.local[c.keyword]
     const level = levelFor(l, volume, reviews)
     const quick = l?.rank != null && l.rank >= R.quickWinFrom && l.rank <= R.quickWinTo
-    const why = quick ? `Quick win: you're #${l!.rank} now` : l?.rank != null && l.rank <= 3 ? `${c.why}; you're already top 3` : c.why
-    const score = (volume ?? Math.max(1, c.impressions ?? 1)) * (c.relevance === 'primary' ? 1 : 0.6) * ease[level]
-    rows.push({ keyword: c.keyword, volume, level, rank: l?.rank ?? null, impressions: c.impressions, why, relevance: c.relevance, kind: c.kind, score: Math.round(score), recommended: false })
+    const base = quick ? `Quick win: you're #${l!.rank} now` : l?.rank != null && l.rank <= 3 ? `${c.why}; you're already top 3` : c.why
+    const why = low ? `${base} · very few searches in ${vol?.label ?? city}` : base
+    const score = low ? 0 : (volume ?? Math.max(1, c.impressions ?? 1)) * (c.relevance === 'primary' ? 1 : 0.6) * ease[level]
+    rows.push({ keyword: c.keyword, volume, level, rank: l?.rank ?? null, impressions: c.impressions, why, relevance: c.relevance, kind: c.kind, score: Math.round(score), recommended: false, low })
   }
   rows.sort((a, z) => z.score - a.score)
 
@@ -579,7 +582,7 @@ function view(s: KwState, city: string, reviews: number) {
   let hard = 0
   let easy = 0
   const take = (r: KwRow) => {
-    if (picked.has(r.keyword) || picked.size >= RECOMMEND) return false
+    if (r.low || picked.has(r.keyword) || picked.size >= RECOMMEND) return false
     if (r.level === 'Hard' ? hard >= MAX_HARD : easy >= MAX_EASY) return false
     picked.add(r.keyword)
     if (r.level === 'Hard') hard++

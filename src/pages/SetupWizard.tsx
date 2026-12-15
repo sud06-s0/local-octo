@@ -33,6 +33,7 @@ interface Idea {
   impressions: number | null
   why: string
   recommended: boolean
+  low?: boolean
 }
 type Kind = 'category' | 'service' | 'search' | 'website' | 'competitor' | 'custom'
 interface PoolItem {
@@ -593,7 +594,7 @@ export default function SetupWizard() {
             </p>
             <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
               <p className="font-semibold text-ink">
-                {picked.length} selected · {hard}/{MAX_HARD} Hard · {easy}/{MAX_EASY} Easy or Average
+                {ideas ? `${ideas.length} checked · ` : ""}{picked.length} selected · {hard}/{MAX_HARD} Hard · {easy}/{MAX_EASY} Easy or Average
               </p>
               {kw && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -666,7 +667,7 @@ export default function SetupWizard() {
                               {i.recommended && <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700">Recommended</span>}
                             </label>
                           </td>
-                          <td className="px-4 py-2.5 text-ink/80">{i.volume ? i.volume.toLocaleString('en-IN') : '—'}</td>
+                          <td className="px-4 py-2.5 text-ink/80" title={i.low ? 'Google reports no number below about 10 searches a month' : undefined}>{i.volume ? i.volume.toLocaleString('en-IN') : i.low ? 'Under 10' : '—'}</td>
                           <td className={cn('px-4 py-2.5 font-medium', levelTone[i.level])}>{i.level === 'Unknown' ? '—' : i.level}</td>
                           <td className="px-4 py-2.5 text-ink/80">{i.rank != null ? `#${i.rank}` : i.level === 'Unknown' ? '—' : '20+'}</td>
                           <td className="px-4 py-2.5 text-muted">{i.why}</td>

@@ -702,20 +702,21 @@ function view(s, city, reviews) {
   const rows = [];
   for (const c of sent) {
     const volume = vol ? vol.values[c.keyword] ?? null : null;
-    if (vol && !volume && c.kind !== "custom") continue;
+    const low = !!vol && !volume;
     const l = s.local[c.keyword];
     const level = levelFor(l, volume, reviews);
     const quick = l?.rank != null && l.rank >= R.quickWinFrom && l.rank <= R.quickWinTo;
-    const why = quick ? `Quick win: you're #${l.rank} now` : l?.rank != null && l.rank <= 3 ? `${c.why}; you're already top 3` : c.why;
-    const score = (volume ?? Math.max(1, c.impressions ?? 1)) * (c.relevance === "primary" ? 1 : 0.6) * ease[level];
-    rows.push({ keyword: c.keyword, volume, level, rank: l?.rank ?? null, impressions: c.impressions, why, relevance: c.relevance, kind: c.kind, score: Math.round(score), recommended: false });
+    const base = quick ? `Quick win: you're #${l.rank} now` : l?.rank != null && l.rank <= 3 ? `${c.why}; you're already top 3` : c.why;
+    const why = low ? `${base} \xB7 very few searches in ${vol?.label ?? city}` : base;
+    const score = low ? 0 : (volume ?? Math.max(1, c.impressions ?? 1)) * (c.relevance === "primary" ? 1 : 0.6) * ease[level];
+    rows.push({ keyword: c.keyword, volume, level, rank: l?.rank ?? null, impressions: c.impressions, why, relevance: c.relevance, kind: c.kind, score: Math.round(score), recommended: false, low });
   }
   rows.sort((a, z) => z.score - a.score);
   const picked = /* @__PURE__ */ new Set();
   let hard = 0;
   let easy = 0;
   const take = (r) => {
-    if (picked.has(r.keyword) || picked.size >= RECOMMEND) return false;
+    if (r.low || picked.has(r.keyword) || picked.size >= RECOMMEND) return false;
     if (r.level === "Hard" ? hard >= MAX_HARD : easy >= MAX_EASY) return false;
     picked.add(r.keyword);
     if (r.level === "Hard") hard++;
