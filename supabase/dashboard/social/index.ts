@@ -269,6 +269,39 @@ Deno.serve(async (req) => {
     if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
     return json(await publishDueSocial(admin));
   }
+  if (input.action?.startsWith("invite-")) {
+    try {
+      const { data: inv } = await admin.from("social_invites").select("id, business_id, platform, created_at, expires_at, used_at").eq("id", /^[0-9a-f-]{36}$/i.test(input.id ?? "") ? input.id : "00000000-0000-0000-0000-000000000000").maybeSingle();
+      if (!inv) return json({ error: "This link is not valid" }, 404);
+      const { data: biz } = await admin.from("businesses").select("name").eq("id", inv.business_id).maybeSingle();
+      const { data: conn } = await admin.from("social_connections").select("page_id, page_name, ig_username, account_name, connected_at, choices").eq("business_id", inv.business_id).eq("platform", inv.platform).maybeSingle();
+      const signedIn = !!conn && new Date(conn.connected_at).getTime() >= new Date(inv.created_at).getTime() - 1e3;
+      const expired = !inv.used_at && new Date(inv.expires_at).getTime() < Date.now();
+      const status = inv.used_at ? "done" : expired ? "expired" : signedIn && !conn.page_id ? "choose" : "open";
+      if (input.action === "invite-info")
+        return json({ business: biz?.name ?? "", platform: inv.platform, status, pageName: inv.used_at ? conn?.page_name ?? "" : "", igUsername: inv.used_at ? conn?.ig_username ?? "" : "" });
+      if (status === "done") return json({ error: "This link was already used" }, 400);
+      if (status === "expired") return json({ error: "This link has expired. Ask for a new one." }, 400);
+      const p = inv.platform;
+      if (input.action === "invite-start") {
+        if (!input.returnUrl) return json({ error: "returnUrl is required" }, 400);
+        const state = await signState({ b: inv.business_id, u: "", r: input.returnUrl, e: Date.now() + 15 * 6e4, p, i: inv.id });
+        return json({ url: socialAuthUrl(p, state) });
+      }
+      if (input.action === "invite-choices") {
+        if (!conn) return json({ error: "Sign in first" }, 400);
+        return json({ choices: (conn.choices ?? []).map((x) => ({ id: x.id, name: x.name, picture: x.picture ?? "", igUsername: x.igUsername ?? "", kind: x.kind ?? "page" })) });
+      }
+      if (input.action === "invite-choose") {
+        await chooseSocial(admin, inv.business_id, p, input.id2 ?? "");
+        await admin.from("social_invites").update({ used_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", inv.id);
+        return json({ ok: true });
+      }
+      return json({ error: "Unknown action" }, 400);
+    } catch (e) {
+      return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+    }
+  }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
   try {
@@ -305,6 +338,11 @@ Deno.serve(async (req) => {
     if (input.action === "choose") {
       await chooseSocial(admin, businessId, p, input.id ?? "");
       return json({ ok: true });
+    }
+    if (input.action === "invite") {
+      const { data, error } = await admin.from("social_invites").insert({ business_id: businessId, platform: p, created_by: user.id }).select("id").single();
+      if (error) throw new Error(error.message.includes("social_invites") ? "Run the SQL for social invite links first (20261215000008)" : error.message);
+      return json({ id: data.id });
     }
     if (input.action === "disconnect") {
       await admin.from("social_connections").delete().eq("business_id", businessId).eq("platform", p);

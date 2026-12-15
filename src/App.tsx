@@ -40,6 +40,7 @@ const Users = lazyPage(() => import('./pages/Users'))
 const Competition = lazyPage(() => import('./pages/Competition'))
 const UploadPage = lazyPage(() => import('./pages/UploadPage'))
 const InvitePage = lazyPage(() => import('./pages/InvitePage'))
+const SocialInvitePage = lazyPage(() => import('./pages/SocialInvitePage'))
 const NotFound = lazyPage(() => import('./pages/NotFound'))
 const Login = lazyPage(() => import('./pages/Login'))
 const Onboarding = lazyPage(() => import('./pages/Onboarding'))
@@ -180,6 +181,15 @@ export default function App() {
     return (
       <Suspense fallback={<FullPageSpinner />}>
         <InvitePage id={invite[1]} />
+      </Suspense>
+    )
+  }
+  // Public social invite link: /connect/<id> (Facebook & Instagram or LinkedIn)
+  const socialInvite = window.location.pathname.match(/\/connect\/([0-9a-f-]{36})\/?$/i)
+  if (socialInvite) {
+    return (
+      <Suspense fallback={<FullPageSpinner />}>
+        <SocialInvitePage id={socialInvite[1]} />
       </Suspense>
     )
   }

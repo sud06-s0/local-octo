@@ -61,6 +61,8 @@ Deno.serve(async (req) => {
     if (error) throw new Error(error.message)
     if (got.choices.length === 1) {
       await chooseSocial(admin, state.b, p, (got.choices[0] as Choice).id)
+      // From an invite link: that link is now used
+      if (state.i) await admin.from('social_invites').update({ used_at: new Date().toISOString() }).eq('id', state.i)
       return back(state.r, p, 'connected')
     }
     return back(state.r, p, 'choose')

@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
-import { Camera, Loader2 } from 'lucide-react'
+import { Camera, Check, Copy, Link2, Loader2 } from 'lucide-react'
 import { Badge, Button, Card } from './ui/primitives'
 import { Modal } from './ui/Modal'
 import { useToast } from './ui/Toast'
@@ -63,6 +63,52 @@ export function useSocialStatus() {
 }
 
 const NAME: Record<Platform, string> = { meta: 'Facebook', linkedin: 'LinkedIn' }
+
+/** "Invite link": a link for the business owner to connect their own Facebook & Instagram or LinkedIn (valid 7 days). */
+export function SocialInviteButton({ platform, className }: { platform: Platform; className?: string }) {
+  const { activeBusinessId } = useStore()
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  const [link, setLink] = useState('')
+  const [copied, setCopied] = useState(false)
+  const make = async () => {
+    setBusy(true)
+    try {
+      const r = await invokeFn<{ id: string }>('social', { action: 'invite', businessId: activeBusinessId, platform })
+      const url = `${window.location.origin}/connect/${r.id}`
+      setLink(url)
+      await navigator.clipboard?.writeText(url).then(() => setCopied(true), () => null)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not make the link', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <Button size="sm" variant="outline" icon={busy ? Loader2 : Link2} disabled={busy || !activeBusinessId} onClick={make} className={className}>
+        Invite link
+      </Button>
+      <Modal
+        open={!!link}
+        onClose={() => (setLink(''), setCopied(false))}
+        title={`${platform === 'meta' ? 'Facebook & Instagram' : 'LinkedIn'} invite link`}
+        footer={<Button onClick={() => (setLink(''), setCopied(false))}>Done</Button>}
+      >
+        <p className="text-[15px] text-ink/80">Send this to the business owner. They open it, sign in to {NAME[platform]} and pick the {platform === 'meta' ? 'Page' : 'profile or page'} — no Local Octo login needed. It works for 7 days, once.</p>
+        <div className="mt-4 flex gap-2">
+          <input readOnly value={link} onFocus={(e) => e.target.select()} className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-sm text-ink" />
+          <Button
+            icon={copied ? Check : Copy}
+            onClick={() => navigator.clipboard?.writeText(link).then(() => setCopied(true), () => toast('Copy the link from the box', 'error'))}
+          >
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
+        </div>
+      </Modal>
+    </>
+  )
+}
 
 function Picker({ platform, open, onClose, onDone }: { platform: Platform; open: boolean; onClose: () => void; onDone: () => void }) {
   const { activeBusinessId } = useStore()
@@ -211,9 +257,12 @@ function AccountCard({ platform, acc, onChange }: { platform: Platform; acc: Soc
         )}
       </p>
       {acc && !acc.connected && (
-        <Button className="mt-4 w-full" size="sm" disabled={!!busy || !activeBusinessId} onClick={connect}>
-          {busy === 'connect' ? `Opening ${NAME[platform]}…` : `Connect ${NAME[platform]}`}
-        </Button>
+        <div className="mt-4 flex gap-2">
+          <Button className="flex-1" size="sm" disabled={!!busy || !activeBusinessId} onClick={connect}>
+            {busy === 'connect' ? `Opening ${NAME[platform]}…` : `Connect ${NAME[platform]}`}
+          </Button>
+          <SocialInviteButton platform={platform} />
+        </div>
       )}
       {acc?.connected && (
         <div className="mt-4 flex gap-2">
@@ -224,6 +273,11 @@ function AccountCard({ platform, acc, onChange }: { platform: Platform; acc: Soc
           )}
           <Button size="sm" variant="outline" disabled={!!busy} onClick={connect}>{expiring ? 'Reconnect' : 'Sign in again'}</Button>
           <Button size="sm" variant="outline" disabled={!!busy} onClick={disconnect}>{busy === 'disconnect' ? '…' : 'Disconnect'}</Button>
+        </div>
+      )}
+      {acc?.connected && (
+        <div className="mt-2 flex justify-end">
+          <SocialInviteButton platform={platform} />
         </div>
       )}
       <Picker platform={platform} open={picking} onClose={() => setPicking(false)} onDone={onChange} />

@@ -10,7 +10,8 @@ import { useToast } from '../ui/Toast'
 import { db } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { uploadFile } from '../../lib/storage'
-import { useSocialStatus } from '../SocialConnect'
+import { SocialInviteButton, useSocialStatus } from '../SocialConnect'
+import { Link } from 'react-router'
 
 export interface PostSettingsValue {
   /** Automatic posting: posts are written ahead and published on schedule; off = nothing goes out by itself */
@@ -371,12 +372,24 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
                   ['youtube', 'YouTube', 'Community post · connection coming soon'],
                 ] as const
               ).map(([k, label, hint]) => (
-                <div key={k} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2.5 ring-1 ring-line">
-                  <span>
-                    <span className="block text-sm font-medium text-ink">{label}</span>
-                    <span className="block text-xs text-muted">{hint}</span>
-                  </span>
-                  <Toggle checked={v.publishTo[k]} onChange={(on) => set('publishTo', { ...v.publishTo, [k]: on })} label={label} />
+                <div key={k} className="rounded-lg bg-white px-3 py-2.5 ring-1 ring-line">
+                  <div className="flex items-center justify-between gap-3">
+                    <span>
+                      <span className="block text-sm font-medium text-ink">{label}</span>
+                      <span className="block text-xs text-muted">{hint}</span>
+                    </span>
+                    <Toggle checked={v.publishTo[k]} onChange={(on) => set('publishTo', { ...v.publishTo, [k]: on })} label={label} />
+                  </div>
+                  {(k === 'facebook' || k === 'instagram' || k === 'linkedin') && (
+                    <div className="mt-2.5 flex gap-2">
+                      {!(k === 'linkedin' ? social?.linkedin : social?.meta)?.connected && (
+                        <Link to="/integrations" className="inline-flex h-8 items-center rounded-lg bg-brand-700 px-3 text-sm font-medium text-white hover:bg-brand-800">
+                          Connect{k === 'instagram' ? ' through Facebook' : ''}
+                        </Link>
+                      )}
+                      <SocialInviteButton platform={k === 'linkedin' ? 'linkedin' : 'meta'} />
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
