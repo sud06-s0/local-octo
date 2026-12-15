@@ -154,8 +154,8 @@ export function RankMap({
   }
 
   const mPerPx0 = 156543.03 * Math.cos((lat * Math.PI) / 180) // metres per world px at zoom 0
-  // Grid sits in the middle ~55% of the map with the area around it showing (as in the reference heatmap)
-  const spanM = Math.max(size - 1, 2) * stepKm * 1000 * 1.8
+  // Same spacing as the reference heatmap: one grid step ≈ 4.5% of the map width, with the area around showing
+  const spanM = (stepKm * 1000) / 0.045
   const z = Math.max(6, Math.min(17, Math.round(Math.log2((mPerPx0 * BOX) / spanM))))
   // Resize the tiles so the grid fills the box at that zoom level (scale about 0.7–1.4)
   const scale = (mPerPx0 * BOX) / 2 ** z / spanM
@@ -170,10 +170,9 @@ export function RankMap({
     const w = world(p.lat, p.lng, z)
     return { x: (w.x - left) * scale, y: (w.y - top) * scale }
   })
-  // Pins nearly touch: diameter ≈ 84% of the gap between grid points
-  const gap = size > 1 ? Math.abs(pinPos[1].x - pinPos[0].x) : BOX * 0.1
-  const d = Math.min(9, ((gap * 0.84) / BOX) * 100)
-  const pin = { w: `clamp(14px, ${d.toFixed(2)}cqw, 56px)`, f: `clamp(7px, ${(d * 0.38).toFixed(2)}cqw, 18px)` }
+  // Same pin size as the reference heatmap whatever the grid: ~3.7% of the map width (28px on a 750px map)
+  const d = 3.7
+  const pin = { w: `clamp(14px, ${d}cqw, 34px)`, f: `clamp(7px, ${(d * 0.39).toFixed(2)}cqw, 13px)` }
 
   // Drilldown panel next to the clicked dot (right of it on the left half, left of it on the right half)
   let panel: CSSProperties | null = null
