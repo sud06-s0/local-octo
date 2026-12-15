@@ -17,6 +17,20 @@ export const SCREENS: { id: ScreenId; label: string }[] = [
   { id: 'integrations', label: 'Integrations' },
 ]
 
+/** Permissions as the sidebar menu shows them (Settings → Users). One menu item can cover several screens:
+ *  Reviews = its Dashboard, Reviews, Contacts and Messaging; Settings = the Integrations tab (Users, Rules and Logic are
+ *  agency only). Setting an item sets all of its screens. */
+export const MENU_PERMS: { label: string; ids: ScreenId[]; note?: string }[] = [
+  { label: 'Dashboard', ids: ['dashboard'] },
+  { label: 'Business', ids: ['business'], note: 'Their own business page' },
+  { label: 'Automation', ids: ['automation'] },
+  { label: 'Reviews', ids: ['reviews', 'contacts', 'messaging'], note: 'Dashboard, Reviews, Contacts, Messaging' },
+  { label: 'Reports', ids: ['reports'] },
+  { label: 'Competition', ids: ['competition'] },
+  { label: 'Audit', ids: ['audit'] },
+  { label: 'Settings', ids: ['integrations'], note: 'Integrations tab only' },
+]
+
 /** What a client login gets when no permissions were set (same as before permissions existed). */
 export const CLIENT_DEFAULTS: Record<ScreenId, Access> = {
   dashboard: 'edit',

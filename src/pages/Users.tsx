@@ -11,7 +11,7 @@ import { useToast } from '../components/ui/Toast'
 import { useStore } from '../store/AppStore'
 import { invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
-import { CLIENT_DEFAULTS, SCREENS, withDefaults, type Access, type ScreenId } from '../lib/screens'
+import { CLIENT_DEFAULTS, MENU_PERMS, withDefaults, type Access, type ScreenId } from '../lib/screens'
 
 interface UserRow {
   id: string
@@ -164,7 +164,7 @@ export default function Users() {
               <tbody className="divide-y divide-line">
                 {users.map((u) => {
                   const p = withDefaults(u.permissions)
-                  const open = SCREENS.filter((s) => p[s.id] !== 'hide')
+                  const open = MENU_PERMS.filter((m) => p[m.ids[0]] !== 'hide').map((m) => ({ id: m.ids[0], label: m.label }))
                   return (
                     <tr key={u.id} className="align-top">
                       <td className="px-5 py-3">
@@ -347,23 +347,33 @@ export default function Users() {
                   <span>Screens</span>
                   <span>Permissions</span>
                 </div>
-                {SCREENS.map((s) => (
-                  <div key={s.id} className={cn('flex items-center justify-between border-t border-line px-4 py-2', draft.permissions[s.id] !== 'hide' && 'bg-emerald-50/50')}>
-                    <span className="text-sm font-medium text-ink">{s.label}</span>
-                    <select
-                      value={draft.permissions[s.id]}
-                      onChange={(e) => setDraft({ ...draft, permissions: { ...draft.permissions, [s.id]: e.target.value as Access } })}
-                      className="h-9 w-28 rounded-lg border border-line bg-white px-2 text-sm"
-                      aria-label={`${s.label} permission`}
-                    >
-                      <option value="edit">Edit</option>
-                      <option value="view">View</option>
-                      <option value="hide">Hide</option>
-                    </select>
-                  </div>
-                ))}
+                {MENU_PERMS.map((m) => {
+                  const v = draft.permissions[m.ids[0]]
+                  return (
+                    <div key={m.label} className={cn('flex items-center justify-between gap-3 border-t border-line px-4 py-2', v !== 'hide' && 'bg-emerald-50/50')}>
+                      <span>
+                        <span className="block text-sm font-medium text-ink">{m.label}</span>
+                        {m.note && <span className="block text-xs text-muted">{m.note}</span>}
+                      </span>
+                      <select
+                        value={v}
+                        onChange={(e) => {
+                          const next = { ...draft.permissions }
+                          for (const id of m.ids) next[id] = e.target.value as Access
+                          setDraft({ ...draft, permissions: next })
+                        }}
+                        className="h-9 w-28 shrink-0 rounded-lg border border-line bg-white px-2 text-sm"
+                        aria-label={`${m.label} permission`}
+                      >
+                        <option value="edit">Edit</option>
+                        <option value="view">View</option>
+                        <option value="hide">Hide</option>
+                      </select>
+                    </div>
+                  )
+                })}
               </div>
-              <p className="mt-3 text-xs text-muted">Settings (this page) is always agency only.</p>
+              <p className="mt-3 text-xs text-muted">Users, Rules and Logic in Settings are always agency only.</p>
             </div>
           </div>
         )}
