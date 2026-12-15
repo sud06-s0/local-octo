@@ -59,7 +59,7 @@ function MapFor({ s, pins = true }: { s: Side; pins?: boolean }) {
       marker={pins && moved ? { lat: r.business.lat!, lng: r.business.lng! } : undefined}
       pins={pins}
       flush
-      spread={0.72}
+      spread={0.52}
     />
   )
 }

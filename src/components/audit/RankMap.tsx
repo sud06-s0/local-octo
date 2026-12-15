@@ -174,8 +174,9 @@ export function RankMap({
     return { x: (w.x - left) * scale, y: (w.y - top) * scale }
   })
   // Same pin size as the reference heatmap whatever the grid: ~3.7% of the map width (28px on a 750px map)
-  const d = 3.7
-  const pin = { w: `clamp(14px, ${d}cqw, 34px)`, f: `clamp(7px, ${(d * 0.39).toFixed(2)}cqw, 13px)` }
+  // With `spread` (Reports) the dots nearly touch: ~80% of the gap between grid points
+  const d = spread && size > 1 ? Math.min(7, ((spread * 100) / (size - 1)) * 0.8) : 3.7
+  const pin = { w: `clamp(14px, ${d.toFixed(2)}cqw, 48px)`, f: `clamp(7px, ${(d * 0.39).toFixed(2)}cqw, 17px)` }
 
   // Drilldown panel next to the clicked dot (right of it on the left half, left of it on the right half)
   let panel: CSSProperties | null = null
