@@ -1,12 +1,20 @@
 // src/pages/Automation.tsx
-// Automation hub (agency only while in testing): settings list on the left, the chosen automation on the right.
-// Upload Images (/automation/images), Automate Posting (/automation/posting), Automate Videos (/automation/videos), Website & AI SEO (/automation/website), Account Manager (/automation/account-manager), Calendar (/automation/calendar).
+// Automation hub (agency only while in testing): settings list on the left with an on/off switch per automation,
+// the chosen automation on the right. Switches save straight away into the same settings the pages use:
+//   Upload Images → image_seo.uploadToGoogle · Image SEO & Geotags → image_seo.auto · Automate Posting → post_settings.auto
+//   Social Posts → post_settings.publishTo (Facebook / Instagram / LinkedIn copies, connected accounts only)
+//   Automate Videos → video_settings.auto · Website & AI SEO → widget_settings.autoFaq + autoBlog
+//   Account Manager → account_manager.paused (off = no emails) · Calendar has no switch.
 
-import { NavLink, Outlet } from 'react-router'
-import { ChevronRight } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
+import { useStore } from '../store/AppStore'
+import { db, invokeFn } from '../lib/supabase'
+import { useToast } from '../components/ui/Toast'
 import { cn } from '../lib/utils'
 
-const ITEMS = [
+type Key = 'images' | 'image-seo' | 'posting' | 'social' | 'videos' | 'website' | 'account-manager' | 'calendar'
+const ITEMS: [Key, string][] = [
   ['images', 'Upload Images'],
   ['image-seo', 'Image SEO & Geotags'],
   ['posting', 'Automate Posting'],
@@ -15,30 +23,156 @@ const ITEMS = [
   ['website', 'Website & AI SEO'],
   ['account-manager', 'Account Manager'],
   ['calendar', 'Calendar'],
-] as const
+]
+const COLS = 'image_seo, post_settings, video_settings, widget_settings, account_manager'
+type J = Record<string, unknown>
+type Row = Record<'image_seo' | 'post_settings' | 'video_settings' | 'widget_settings' | 'account_manager', J>
+const SOCIAL = ['facebook', 'instagram', 'linkedin'] as const
+
+function isOn(k: Key, r: Row): boolean | null {
+  switch (k) {
+    case 'images':
+      return r.image_seo.uploadToGoogle === true
+    case 'image-seo':
+      return r.image_seo.auto === true
+    case 'posting':
+      return r.post_settings.auto === true
+    case 'social': {
+      const to = (r.post_settings.publishTo ?? {}) as J
+      return SOCIAL.some((c) => to[c] === true)
+    }
+    case 'videos':
+      return r.video_settings.auto === true
+    case 'website':
+      return r.widget_settings.autoFaq === true || r.widget_settings.autoBlog === true
+    case 'account-manager':
+      return !!r.account_manager.me && r.account_manager.paused !== true
+    default:
+      return null
+  }
+}
+
+/** Small on/off switch; on the purple (open) row it's drawn white-on-purple. */
+function Switch({ on, active, disabled, label, onFlip }: { on: boolean; active: boolean; disabled: boolean; label: string; onFlip: () => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={`${label}: ${on ? 'on' : 'off'}`}
+      disabled={disabled}
+      onClick={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        onFlip()
+      }}
+      className={cn(
+        'relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50',
+        active ? (on ? 'bg-white/20 ring-2 ring-white' : 'bg-white/10 ring-2 ring-white/60') : on ? 'bg-[#a855f7]' : 'bg-[#d4d4dd]',
+      )}
+    >
+      <span className={cn('absolute top-1 left-1 size-5 rounded-full bg-white shadow transition-transform', on && 'translate-x-5')} />
+    </button>
+  )
+}
 
 export default function Automation() {
+  const { activeBusinessId } = useStore()
+  const toast = useToast()
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const [row, setRow] = useState<Row | null>(null)
+  const [busy, setBusy] = useState<Key | null>(null)
+  const [reload, setReload] = useState(0) // remounts the open page after its switch changes here
+
+  const load = useCallback(async () => {
+    if (!activeBusinessId) return
+    const { data } = await db().from('businesses').select(COLS).eq('id', activeBusinessId).maybeSingle()
+    const d = (data ?? {}) as Partial<Row>
+    setRow({ image_seo: d.image_seo ?? {}, post_settings: d.post_settings ?? {}, video_settings: d.video_settings ?? {}, widget_settings: d.widget_settings ?? {}, account_manager: d.account_manager ?? {} })
+  }, [activeBusinessId])
+  // Fresh on every page change, so switches flipped inside a page show here too
+  useEffect(() => {
+    void load()
+  }, [load, pathname])
+
+  const flip = async (k: Key) => {
+    if (!row || !activeBusinessId) return
+    const next = !isOn(k, row)
+    setBusy(k)
+    try {
+      // Read the column again so nothing saved in the page meanwhile is lost
+      const col = k === 'images' || k === 'image-seo' ? 'image_seo' : k === 'posting' || k === 'social' ? 'post_settings' : k === 'videos' ? 'video_settings' : k === 'website' ? 'widget_settings' : 'account_manager'
+      const { data, error: readErr } = await db().from('businesses').select(col).eq('id', activeBusinessId).maybeSingle()
+      if (readErr) throw new Error(readErr.message)
+      const cur = ((data as J | null)?.[col] ?? {}) as J
+      let patch: J
+      if (k === 'images') patch = { ...cur, uploadToGoogle: next }
+      else if (k === 'image-seo') patch = { ...cur, auto: next }
+      else if (k === 'posting' || k === 'videos') patch = { ...cur, auto: next }
+      else if (k === 'website') patch = { ...cur, autoFaq: next, autoBlog: next }
+      else if (k === 'account-manager') {
+        if (next && !cur.me) {
+          toast('Set up the Account Manager first, then save it', 'error')
+          navigate('account-manager')
+          return
+        }
+        patch = { ...cur, paused: !next }
+      } else {
+        // Social: switch on the connected accounts only
+        const to = { ...((cur.publishTo ?? {}) as J) }
+        if (next) {
+          const st = await invokeFn<Record<'meta' | 'linkedin', { connected?: boolean; needsChoice?: boolean; igUsername?: string }>>('social', { action: 'status', businessId: activeBusinessId }).catch(() => null)
+          const ready = (p: 'meta' | 'linkedin') => !!st?.[p]?.connected && !st[p].needsChoice
+          const on = { facebook: ready('meta'), instagram: ready('meta') && !!st?.meta.igUsername, linkedin: ready('linkedin') }
+          if (!SOCIAL.some((c) => on[c])) {
+            toast('Connect Facebook, Instagram or LinkedIn in Integrations first', 'error')
+            return
+          }
+          for (const c of SOCIAL) to[c] = on[c]
+        } else for (const c of SOCIAL) to[c] = false
+        patch = { ...cur, publishTo: to }
+      }
+      const { error } = await db().from('businesses').update({ [col]: patch }).eq('id', activeBusinessId)
+      if (error) throw new Error(error.message)
+      setRow({ ...row, [col]: patch })
+      toast(`${ITEMS.find(([x]) => x === k)![1]}: ${next ? 'on' : 'off'}`)
+      if (pathname.endsWith(`/automation/${k}`)) setReload((n) => n + 1)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not save', 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
   return (
     <div className="w-full">
       <h1 className="mb-6 text-[26px] font-medium tracking-tight text-ink">Automation</h1>
-      <div className="grid items-start gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <div className="grid items-start gap-6 lg:grid-cols-[270px_minmax(0,1fr)]">
         <nav className="overflow-hidden rounded-xl border border-black/[0.04] bg-white shadow-[0_1px_3px_rgba(16,24,40,0.05)] lg:sticky lg:top-[106px]" aria-label="Automation settings">
           <p className="bg-[#ececf1] px-5 py-4 text-[17px] font-semibold text-ink">Automation Settings</p>
-          {ITEMS.map(([to, label]) => (
-            <NavLink
-              key={to}
-              to={to}
-              className={({ isActive }) =>
-                cn('flex items-center justify-between border-t border-line px-5 py-4 text-[15px] transition-colors', isActive ? 'bg-brand-700 font-medium text-white' : 'text-[#33333f] hover:bg-canvas')
-              }
-            >
-              {label}
-              <ChevronRight className="size-4 opacity-60" />
-            </NavLink>
-          ))}
+          {ITEMS.map(([to, label]) => {
+            const on = row ? isOn(to, row) : null
+            return (
+              <NavLink
+                key={to}
+                to={to}
+                className={({ isActive }) =>
+                  cn('flex min-h-[58px] items-center justify-between gap-3 border-t border-line px-5 py-3 text-[15px] transition-colors', isActive ? 'bg-[#a855f7] font-medium text-white' : 'text-[#5b5b6e] hover:bg-canvas')
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <span>{label}</span>
+                    {to !== 'calendar' && <Switch on={!!on} active={isActive} disabled={on === null || busy !== null} label={label} onFlip={() => flip(to)} />}
+                  </>
+                )}
+              </NavLink>
+            )
+          })}
         </nav>
         <div className="min-w-0">
-          <Outlet />
+          <Outlet key={reload} />
         </div>
       </div>
     </div>

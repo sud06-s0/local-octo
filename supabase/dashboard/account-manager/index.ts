@@ -213,6 +213,7 @@ async function performance30(admin, businessId) {
 }
 async function runBusiness(admin, b, force) {
   const am = b.account_manager ?? {};
+  if (am.paused === true && !force) return [];
   const sent = { ...am.sent ?? {} };
   const now = Date.now();
   const due = (key, every) => force || !sent[key] || now - new Date(sent[key]).getTime() >= every - 36e5;

@@ -142,6 +142,8 @@ async function performance30(admin: SupabaseClient, businessId: string) {
 
 async function runBusiness(admin: SupabaseClient, b: Any, force: boolean) {
   const am = (b.account_manager ?? {}) as AM
+  // Switched off from the Automation menu: nothing is sent (a test send with force still works)
+  if ((am as Any).paused === true && !force) return []
   const sent = { ...(am.sent ?? {}) }
   const now = Date.now()
   const due = (key: string, every: number) => force || !sent[key] || now - new Date(sent[key]).getTime() >= every - 3_600_000
