@@ -28,7 +28,7 @@ interface Day extends Totals {
 interface AuditInfo {
   createdAt: string
   score: number | null
-  competitor: { name: string; address: string; rating: number | null; reviews: number | null } | null
+  competitor: { name: string; address: string; rating: number | null; reviews: number | null; photo?: string } | null
   market: { people: number | null; monthly: number | null } | null
 }
 interface ReportData {
@@ -142,6 +142,16 @@ function MetricCard({ icon: Icon, label, k, data }: { icon: typeof Phone; label:
         </ResponsiveContainer>
       </div>
     </Card>
+  )
+}
+
+/** Competitor's Google photo; the first letter of the name if there is none or it fails to load. */
+function CompetitorPhoto({ name, photo }: { name: string; photo?: string }) {
+  const [broken, setBroken] = useState(false)
+  return photo && !broken ? (
+    <img src={photo} alt={name} onError={() => setBroken(true)} className="mt-5 size-14 rounded-full object-cover ring-1 ring-line" referrerPolicy="no-referrer" />
+  ) : (
+    <span className="mt-5 flex size-14 items-center justify-center rounded-full bg-canvas text-xl font-semibold text-ink/60 ring-1 ring-line">{name.trim().charAt(0).toUpperCase()}</span>
   )
 }
 
@@ -330,9 +340,7 @@ export default function Reports() {
               <p className="text-xl font-semibold text-ink">Top Competitor</p>
               {audit?.competitor ? (
                 <>
-                  <span className="mt-5 flex size-14 items-center justify-center rounded-full bg-canvas text-xl font-semibold text-ink/60 ring-1 ring-line">
-                    {audit.competitor.name.trim().charAt(0).toUpperCase()}
-                  </span>
+                  <CompetitorPhoto name={audit.competitor.name} photo={audit.competitor.photo} />
                   <p className="mt-5 text-lg font-semibold text-ink">{audit.competitor.name}</p>
                   {audit.competitor.address && <p className="mt-1 text-ink/70">{audit.competitor.address}</p>}
                   {audit.competitor.rating !== null && (

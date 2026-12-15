@@ -167,6 +167,42 @@ var totals = (days) => ({
   search: sum(days, "search"),
   maps: sum(days, "maps")
 });
+var PLACES = "https://places.googleapis.com/v1";
+async function competitorPhoto(admin, audit, top) {
+  const r = audit.report ?? {};
+  const same = (x) => top.placeId && x?.placeId === top.placeId || String(x?.name ?? "").trim().toLowerCase() === String(top.name ?? "").trim().toLowerCase();
+  const fromCompetition = (audit.competition?.rows ?? []).find((x) => same(x) && x.photo)?.photo;
+  if (fromCompetition) return String(fromCompetition);
+  if (r.competitorPhoto && same(r.competitorPhoto)) return String(r.competitorPhoto.url ?? "");
+  const key = Deno.env.get("GOOGLE_PLACES_API_KEY");
+  if (!key) return "";
+  let url = "";
+  try {
+    let name = "";
+    if (top.placeId) {
+      const res = await fetch(`${PLACES}/places/${top.placeId}`, { headers: { "X-Goog-Api-Key": key, "X-Goog-FieldMask": "photos" } });
+      const body = res.ok ? await res.json().catch(() => ({})) : {};
+      name = body?.photos?.[0]?.name ?? "";
+    } else {
+      const res = await fetch(`${PLACES}/places:searchText`, {
+        method: "POST",
+        headers: { "X-Goog-Api-Key": key, "X-Goog-FieldMask": "places.photos", "Content-Type": "application/json" },
+        body: JSON.stringify({ textQuery: `${top.name} ${top.address ?? ""}`.trim(), pageSize: 1 })
+      });
+      const body = res.ok ? await res.json().catch(() => ({})) : {};
+      name = body?.places?.[0]?.photos?.[0]?.name ?? "";
+    }
+    if (name) {
+      const res = await fetch(`${PLACES}/${name}/media?maxWidthPx=160&maxHeightPx=160&skipHttpRedirect=true`, { headers: { "X-Goog-Api-Key": key } });
+      const body = res.ok ? await res.json().catch(() => ({})) : {};
+      url = String(body?.photoUri ?? "");
+    }
+  } catch {
+    return "";
+  }
+  await admin.from("business_audits").update({ report: { ...r, competitorPhoto: { placeId: top.placeId ?? null, name: top.name, url } } }).eq("id", audit.id);
+  return url;
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
@@ -182,7 +218,7 @@ Deno.serve(async (req) => {
   const months = [1, 3, 6, 12].includes(Number(input.months)) ? Number(input.months) : 3;
   const [{ data: b }, { data: audit }] = await Promise.all([
     admin.from("businesses").select("id, name, created_at").eq("id", businessId).maybeSingle(),
-    admin.from("business_audits").select("created_at, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle()
+    admin.from("business_audits").select("id, created_at, report, competition").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle()
   ]);
   if (!b) return json({ error: "Business not found" }, 404);
   const r = audit?.report ?? {};
@@ -190,7 +226,7 @@ Deno.serve(async (req) => {
   const auditInfo = audit ? {
     createdAt: audit.created_at,
     score: r.optimizationScore ?? null,
-    competitor: top ? { name: top.name, address: top.address, rating: top.rating, reviews: top.reviews } : null,
+    competitor: top ? { name: top.name, address: top.address, rating: top.rating, reviews: top.reviews, photo: await competitorPhoto(admin, audit, top) } : null,
     market: r.market ? { people: r.market.people ?? null, monthly: r.market.monthly ?? null } : null
   } : null;
   try {

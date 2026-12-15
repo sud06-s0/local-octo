@@ -901,6 +901,7 @@ Deno.serve(async (req) => {
         .sort((a, b) => overall(a) - overall(b))
         .slice(0, 5)
         .map((c) => ({
+          placeId: c.placeId,
           name: c.name,
           address: c.address,
           rating: c.rating,

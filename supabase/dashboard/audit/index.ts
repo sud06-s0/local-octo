@@ -1273,6 +1273,7 @@ Deno.serve(async (req) => {
         }
       const overall = (c2) => (c2.rankSum + (rows.length - c2.times) * NOT_FOUND) / rows.length;
       const competitors = [...comp.values()].sort((a, b) => overall(a) - overall(b)).slice(0, 5).map((c2) => ({
+        placeId: c2.placeId,
         name: c2.name,
         address: c2.address,
         rating: c2.rating,
