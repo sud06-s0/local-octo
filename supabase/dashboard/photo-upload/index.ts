@@ -194,8 +194,12 @@ async function gbpImport(admin, businessId, opts) {
   const lists = await Promise.all([listMedia(token, `${base}/media`, 1e3), opts.customers ? listMedia(token, `${base}/media/customers`, 500).catch(() => []) : Promise.resolve([])]);
   const skip = new Set(opts.skipLogo === false ? [] : ["LOGO", "PROFILE"]);
   const photos = lists.flat().filter((m) => m?.mediaFormat === "PHOTO" && m?.googleUrl && m?.name && !skip.has(m?.locationAssociation?.category ?? ""));
-  const { data: have } = await admin.from("business_photos").select("gbp_media_id").eq("business_id", businessId).not("gbp_media_id", "is", null);
+  const { data: have } = await admin.from("business_photos").select("id, gbp_media_id, gbp_uploaded_at").eq("business_id", businessId).not("gbp_media_id", "is", null);
   const already = new Set((have ?? []).map((r) => r.gbp_media_id));
+  const dates = new Map(lists.flat().map((m) => [m?.name, m?.createTime]));
+  const undated = (have ?? []).filter((r) => !r.gbp_uploaded_at && dates.get(r.gbp_media_id));
+  for (let i = 0; i < undated.length; i += 20)
+    await Promise.all(undated.slice(i, i + 20).map((r) => admin.from("business_photos").update({ gbp_uploaded_at: dates.get(r.gbp_media_id) }).eq("id", r.id)));
   const fresh = photos.filter((m) => !already.has(m.name)).sort((a, b) => String(b.createTime ?? "").localeCompare(String(a.createTime ?? "")));
   const todo = fresh.slice(0, limit);
   let imported = 0;
@@ -221,6 +225,8 @@ async function gbpImport(admin, businessId, opts) {
             size_bytes: bytes.byteLength,
             source: "gbp",
             gbp_media_id: m.name,
+            gbp_uploaded_at: m.createTime ?? null,
+            // when it was added to Google, not when it was imported
             // A description already on Google means the photo is already optimized
             ...String(m.description ?? "").trim() ? { seo_description: String(m.description).trim().slice(0, 300), optimized_at: (/* @__PURE__ */ new Date()).toISOString() } : {}
           });
@@ -237,6 +243,28 @@ async function gbpImport(admin, businessId, opts) {
     );
   }
   return { imported, failed, available: photos.length, alreadyImported: photos.length - fresh.length, remaining: Math.max(0, fresh.length - imported - failed) };
+}
+var datesTried = /* @__PURE__ */ new Map();
+async function fillGoogleDates(admin, businessId) {
+  const filled = /* @__PURE__ */ new Map();
+  if (Date.now() - (datesTried.get(businessId) ?? 0) < 10 * 6e4) return filled;
+  const { data: undated } = await admin.from("business_photos").select("id, gbp_media_id").eq("business_id", businessId).not("gbp_media_id", "is", null).is("gbp_uploaded_at", null);
+  if (!undated?.length) return filled;
+  datesTried.set(businessId, Date.now());
+  const { token, base } = await gbpBase(admin, businessId);
+  const lists = await Promise.all([listMedia(token, `${base}/media`, 1e3), listMedia(token, `${base}/media/customers`, 500).catch(() => [])]);
+  const dates = new Map(lists.flat().map((m) => [m?.name, m?.createTime]));
+  const todo = undated.filter((r) => dates.get(r.gbp_media_id));
+  for (let i = 0; i < todo.length; i += 20)
+    await Promise.all(
+      todo.slice(i, i + 20).map(async (r) => {
+        const at = dates.get(r.gbp_media_id);
+        const { error } = await admin.from("business_photos").update({ gbp_uploaded_at: at }).eq("id", r.id);
+        if (error) console.error("gbp photo date", r.id, error.message);
+        else filled.set(r.id, at);
+      })
+    );
+  return filled;
 }
 
 // supabase/functions/photo-upload/index.ts
@@ -305,12 +333,13 @@ Save this link on your phone's home screen to upload quickly.`;
     return json({ error: "Wrong password" }, 401);
   }
   if (form.get("action") === "list") {
+    await fillGoogleDates(admin, b.id).catch((e) => console.error("google photo dates", String(e)));
     const cols = "id, url, seo_description, created_at, gbp_uploaded_at";
     const [queued, uploaded] = await Promise.all([
       admin.from("business_photos").select(cols, { count: "exact" }).eq("business_id", b.id).neq("source", "gbp").is("gbp_uploaded_at", null).order("created_at", { ascending: false }).limit(200),
-      admin.from("business_photos").select(cols, { count: "exact" }).eq("business_id", b.id).or("gbp_uploaded_at.not.is.null,source.eq.gbp").order("created_at", { ascending: false }).limit(200)
+      admin.from("business_photos").select(cols, { count: "exact" }).eq("business_id", b.id).or("gbp_uploaded_at.not.is.null,source.eq.gbp").order("gbp_uploaded_at", { ascending: false, nullsFirst: false }).order("created_at", { ascending: false }).limit(200)
     ]);
-    const out = (rows) => (rows ?? []).map((r) => ({ id: r.id, url: r.url, description: r.seo_description ?? "", at: r.gbp_uploaded_at ?? r.created_at }));
+    const out = (rows) => (rows ?? []).map((r) => ({ id: r.id, url: r.url, description: r.seo_description ?? "", at: r.gbp_uploaded_at ?? r.created_at, googleAt: r.gbp_uploaded_at ?? null }));
     return json({ queued: out(queued.data), uploaded: out(uploaded.data), queuedCount: queued.count ?? 0, uploadedCount: uploaded.count ?? 0 });
   }
   if (!(file instanceof File)) return json({ ok: true, checked: true });
