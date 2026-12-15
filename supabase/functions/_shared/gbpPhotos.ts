@@ -95,3 +95,27 @@ export async function gbpImport(admin: Any, businessId: string, opts: { limit?: 
   return { imported, failed, available: photos.length, alreadyImported: photos.length - fresh.length, remaining: Math.max(0, fresh.length - imported - failed) }
 }
 
+const datesTried = new Map<string, number>()
+/** Photos imported before Google's own date was saved: read the dates from Google and save them. Returns id -> date.
+ *  Asks Google at most once every 10 minutes per business (some photos may no longer be on Google). */
+export async function fillGoogleDates(admin: Any, businessId: string): Promise<Map<string, string>> {
+  const filled = new Map<string, string>()
+  if (Date.now() - (datesTried.get(businessId) ?? 0) < 10 * 60_000) return filled
+  const { data: undated } = await admin.from('business_photos').select('id, gbp_media_id').eq('business_id', businessId).not('gbp_media_id', 'is', null).is('gbp_uploaded_at', null)
+  if (!undated?.length) return filled
+  datesTried.set(businessId, Date.now())
+  const { token, base } = await gbpBase(admin, businessId)
+  const lists = await Promise.all([listMedia(token, `${base}/media`, 1000), listMedia(token, `${base}/media/customers`, 500).catch(() => [])])
+  const dates = new Map<string, string>(lists.flat().map((m) => [m?.name, m?.createTime]))
+  const todo = undated.filter((r: Any) => dates.get(r.gbp_media_id))
+  for (let i = 0; i < todo.length; i += 20)
+    await Promise.all(
+      todo.slice(i, i + 20).map(async (r: Any) => {
+        const at = dates.get(r.gbp_media_id)!
+        const { error } = await admin.from('business_photos').update({ gbp_uploaded_at: at }).eq('id', r.id)
+        if (error) console.error('gbp photo date', r.id, error.message)
+        else filled.set(r.id, at)
+      }),
+    )
+  return filled
+}
