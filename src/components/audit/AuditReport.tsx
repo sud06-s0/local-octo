@@ -598,11 +598,17 @@ export function WebsiteSection({
         <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{w.error || 'The website could not be checked.'}</p>
       ) : (
         <div className="overflow-x-auto rounded-xl ring-1 ring-line">
-          <table className="w-full text-sm">
+          {/* Fixed layout so long code in "Recommended" can't squeeze "Current value" */}
+          <table className="w-full min-w-[640px] table-fixed text-sm">
+            <colgroup>
+              <col className="w-[22%]" />
+              <col className="w-[39%]" />
+              <col className="w-[39%]" />
+            </colgroup>
             <thead>
               <tr className="bg-[#f1f1f5] text-left text-[#5b5b6e]">
-                <th className="w-[24%] px-4 py-2.5 font-medium">Item</th>
-                <th className="w-[36%] px-4 py-2.5 font-medium">Current value</th>
+                <th className="px-4 py-2.5 font-medium">Item</th>
+                <th className="px-4 py-2.5 font-medium">Current value</th>
                 <th className="px-4 py-2.5 font-medium">Recommended</th>
               </tr>
             </thead>
@@ -630,7 +636,7 @@ export function WebsiteSection({
                                 <span className="text-xs font-medium text-muted">Paste in the homepage &lt;head&gt;</span>
                                 <CopyButton text={row.code} label="Copy code" />
                               </div>
-                              <pre className="max-h-48 overflow-auto p-3 text-xs text-ink print:max-h-none">{row.code}</pre>
+                              <pre className="max-h-48 overflow-auto whitespace-pre-wrap p-3 text-xs text-ink [overflow-wrap:anywhere] print:max-h-none">{row.code}</pre>
                             </div>
                           )}
                           {row.widget &&
