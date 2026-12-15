@@ -1,14 +1,17 @@
 // src/pages/UploadPage.tsx
 // Public photo upload page: /upload/<public_key>. No login — the link password unlocks it.
-// Photos are shrunk on the phone (max 2400px JPEG) before upload so they go fast on mobile data.
+// Left: upload box (choose files / drag & drop / take photo on phones). Right: the business's photos —
+// "Waiting to go to your Google profile" and "On your Google profile" (photo-upload action=list), click one to see it
+// bigger with its description. Photos are shrunk on the phone (max 2400px JPEG) before upload so they go fast on mobile data.
 
-import { useEffect, useRef, useState } from 'react'
-import { Camera, Check, ImagePlus, Loader2, Lock } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Camera, Check, ChevronDown, ChevronUp, ImagePlus, Loader2, Lock, Plus, X } from 'lucide-react'
 import { brand } from '../config/brand'
 import { toJpegWithSize } from '../lib/image'
 
 const API = `${((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim()}/functions/v1/photo-upload`
 const KEY = ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? '').trim()
+const FIRST = 10 // photos shown per section before "Show all"
 
 interface Item {
   id: number
@@ -17,12 +20,73 @@ interface Item {
   state: 'working' | 'done' | 'error'
   error?: string
 }
+interface Photo {
+  id: string
+  url: string
+  description: string
+  at: string
+}
+interface Lists {
+  queued: Photo[]
+  uploaded: Photo[]
+  queuedCount: number
+  uploadedCount: number
+}
 
 async function post(form: FormData) {
   const res = await fetch(API, { method: 'POST', headers: { apikey: KEY }, body: form })
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(body?.error ?? 'Upload failed')
   return body
+}
+
+function Section({ title, hint, photos, count, uploads, onOpen }: { title: string; hint: string; photos: Photo[]; count: number; uploads?: Item[]; onOpen: (p: Photo) => void }) {
+  const [all, setAll] = useState(false)
+  const extra = uploads?.filter((u) => u.state !== 'done') ?? []
+  const shown = all ? photos : photos.slice(0, Math.max(0, FIRST - extra.length))
+  const total = count + extra.length
+  return (
+    <section>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-[19px] font-bold text-ink">{title}</h2>
+        <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-sm font-semibold text-brand-800">{total}</span>
+      </div>
+      <p className="mt-1 text-[15px] text-ink/65">{hint}</p>
+      {total === 0 ? (
+        <p className="mt-3 rounded-xl border border-dashed border-line bg-white/60 px-4 py-6 text-center text-[15px] text-ink/60">Nothing here yet.</p>
+      ) : (
+        <div className="mt-3 grid grid-cols-3 gap-2.5 sm:grid-cols-4 lg:grid-cols-5">
+          {extra.map((it) => (
+            <div key={it.id} className="relative overflow-hidden rounded-xl bg-white ring-1 ring-line">
+              <img src={it.preview} alt="" className="aspect-square w-full object-cover" />
+              <span className="absolute inset-0 flex items-center justify-center bg-black/20">
+                {it.state === 'working' ? (
+                  <span className="rounded-full bg-white/95 p-1.5">
+                    <Loader2 className="size-5 animate-spin text-brand-700" />
+                  </span>
+                ) : (
+                  <span className="mx-1 rounded bg-red-700 px-1.5 py-0.5 text-center text-xs text-white">{it.error}</span>
+                )}
+              </span>
+            </div>
+          ))}
+          {shown.map((p) => (
+            <button key={p.id} type="button" onClick={() => onOpen(p)} className="overflow-hidden rounded-xl bg-white ring-1 ring-line transition hover:ring-2 hover:ring-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500">
+              <img src={p.url} alt={p.description || 'Business photo'} loading="lazy" className="aspect-square w-full object-cover" />
+            </button>
+          ))}
+        </div>
+      )}
+      {photos.length + extra.length > FIRST && (
+        <div className="mt-4 flex justify-center">
+          <button type="button" onClick={() => setAll(!all)} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-4 py-2 text-sm font-semibold text-ink shadow-sm hover:bg-canvas">
+            {all ? 'Show less' : `Show all${count > photos.length ? ` (latest ${photos.length})` : ''}`}
+            {all ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+          </button>
+        </div>
+      )}
+    </section>
+  )
 }
 
 export default function UploadPage({ publicKey }: { publicKey: string }) {
@@ -33,6 +97,9 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const [unlocked, setUnlocked] = useState('')
   const [checking, setChecking] = useState(false)
   const [items, setItems] = useState<Item[]>([])
+  const [lists, setLists] = useState<Lists | null>(null)
+  const [open, setOpen] = useState<Photo | null>(null)
+  const [drag, setDrag] = useState(false)
   const camera = useRef<HTMLInputElement>(null)
   const gallery = useRef<HTMLInputElement>(null)
 
@@ -52,6 +119,34 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'Link not found'))
   }, [publicKey, store])
+
+  const forget = useCallback(() => {
+    setUnlocked('')
+    try {
+      sessionStorage.removeItem(store)
+    } catch {
+      /* private mode */
+    }
+  }, [store])
+
+  // The business's photos (queued for Google / already on Google)
+  const loadLists = useCallback(
+    async (pw: string) => {
+      const f = new FormData()
+      f.set('k', publicKey)
+      f.set('password', pw)
+      f.set('action', 'list')
+      try {
+        setLists((await post(f)) as Lists)
+      } catch (e) {
+        if (e instanceof Error && e.message === 'Wrong password') forget()
+      }
+    },
+    [publicKey, forget],
+  )
+  useEffect(() => {
+    if (unlocked) void loadLists(unlocked)
+  }, [unlocked, loadLists])
 
   const unlock = async () => {
     if (!password.trim()) return
@@ -75,8 +170,9 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     }
   }
 
-  const upload = async (files: FileList) => {
-    const list = [...files].slice(0, 30)
+  const upload = async (files: FileList | File[]) => {
+    const list = [...files].filter((f) => f.type.startsWith('image/')).slice(0, 30)
+    if (!list.length) return
     const start = Date.now()
     const added: Item[] = list.map((f, i) => ({ id: start + i, name: f.name, preview: URL.createObjectURL(f), state: 'working' }))
     setItems((cur) => [...added, ...cur])
@@ -96,30 +192,28 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
         const msg = e instanceof Error ? e.message : 'Upload failed'
         setItems((cur) => cur.map((it) => (it.id === id ? { ...it, state: 'error', error: msg } : it)))
         if (msg === 'Wrong password') {
-          setUnlocked('')
-          try {
-            sessionStorage.removeItem(store)
-          } catch {
-            /* private mode */
-          }
+          forget()
           break
         }
       }
     }
+    // The new photos now show in the queued list
+    await loadLists(unlocked)
+    setItems((cur) => cur.filter((it) => it.state === 'error'))
   }
 
-  const done = items.filter((i) => i.state === 'done').length
   const working = items.some((i) => i.state === 'working')
+  const justDone = items.length === 0 ? 0 : items.filter((i) => i.state === 'done').length
 
   return (
-    <div className="min-h-screen bg-canvas">
+    <div className="min-h-screen bg-[#f4f3ef]">
       <header className="border-b border-line bg-white">
-        <div className="mx-auto flex max-w-[560px] items-center gap-2 px-4 py-3">
+        <div className="mx-auto flex max-w-[1100px] items-center gap-2 px-4 py-3">
           <img src={brand.logoUrl} alt="" className="size-8 object-contain" />
           <span className="font-semibold text-ink">{brand.appName}</span>
         </div>
       </header>
-      <main className="mx-auto max-w-[560px] px-4 py-8">
+      <main className="mx-auto max-w-[1100px] px-4 py-8">
         {!info ? (
           error ? (
             <p className="py-20 text-center text-muted">{error}</p>
@@ -129,7 +223,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
             </div>
           )
         ) : !unlocked ? (
-          <div className="rounded-2xl border border-line bg-white p-6 shadow-sm">
+          <div className="mx-auto max-w-[480px] rounded-2xl border border-line bg-white p-6 shadow-sm">
             <div className="mb-4 flex size-11 items-center justify-center rounded-full bg-brand-50 text-brand-700">
               <Lock className="size-5" />
             </div>
@@ -164,50 +258,94 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
             )}
           </div>
         ) : (
-          <div>
-            <h1 className="text-xl font-semibold text-ink">Upload photos for {info.name}</h1>
-            <p className="mt-1 text-muted">Take a photo or choose from your gallery. You can pick many at once.</p>
-            <div className="mt-5 grid grid-cols-2 gap-3">
-              <button onClick={() => camera.current?.click()} className="flex flex-col items-center gap-2 rounded-2xl bg-brand-700 px-4 py-6 font-medium text-white hover:bg-brand-800">
-                <Camera className="size-7" /> Take photo
-              </button>
-              <button onClick={() => gallery.current?.click()} className="flex flex-col items-center gap-2 rounded-2xl border border-line bg-white px-4 py-6 font-medium text-ink hover:border-brand-300">
-                <ImagePlus className="size-7 text-brand-700" /> Choose photos
-              </button>
-            </div>
-            <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => (e.target.files?.length && upload(e.target.files), (e.target.value = ''))} />
-            <input ref={gallery} type="file" accept="image/*" multiple hidden onChange={(e) => (e.target.files?.length && upload(e.target.files), (e.target.value = ''))} />
+          <>
+            <h1 className="text-[24px] font-bold tracking-tight text-ink">Photos for {info.name}</h1>
+            <p className="mt-1 text-[15px] text-ink/70">Add photos here. They're described and added to the Google profile for you, a few each week.</p>
 
-            {items.length > 0 && (
-              <>
-                <p className="mt-6 mb-2 text-sm font-medium text-ink">
-                  {working ? 'Uploading…' : `${done} photo${done === 1 ? '' : 's'} uploaded`}
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {items.map((it) => (
-                    <div key={it.id} className="relative overflow-hidden rounded-lg border border-line bg-white">
-                      <img src={it.preview} alt="" className="aspect-square w-full object-cover" />
-                      <span className="absolute inset-0 flex items-center justify-center">
-                        {it.state === 'working' ? (
-                          <span className="rounded-full bg-white/90 p-1.5">
-                            <Loader2 className="size-5 animate-spin text-brand-700" />
-                          </span>
-                        ) : it.state === 'done' ? (
-                          <span className="absolute right-1.5 top-1.5 rounded-full bg-emerald-600 p-1 text-white">
-                            <Check className="size-3.5" />
-                          </span>
-                        ) : (
-                          <span className="mx-1 rounded bg-red-700 px-1.5 py-0.5 text-center text-xs text-white">{it.error}</span>
-                        )}
-                      </span>
-                    </div>
-                  ))}
+            <div className="mt-6 grid items-start gap-8 lg:grid-cols-[330px_minmax(0,1fr)]">
+              {/* Upload box */}
+              <div className="lg:sticky lg:top-6">
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    setDrag(true)
+                  }}
+                  onDragLeave={() => setDrag(false)}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    setDrag(false)
+                    if (e.dataTransfer.files?.length) void upload(e.dataTransfer.files)
+                  }}
+                  className={`rounded-3xl border-2 border-dashed bg-white px-6 py-9 text-center transition ${drag ? 'border-brand-600 bg-brand-50' : 'border-brand-300'}`}
+                >
+                  <div className="relative mx-auto mb-5 h-20 w-28">
+                    <span className="absolute left-0 top-3 h-14 w-16 -rotate-12 rounded-lg bg-[#e9e6df]" />
+                    <span className="absolute right-0 top-3 h-14 w-16 rotate-12 rounded-lg bg-[#e9e6df]" />
+                    <span className="absolute left-1/2 top-0 flex size-16 -translate-x-1/2 items-center justify-center rounded-2xl bg-brand-600 text-white shadow-lg">
+                      <Plus className="size-8" strokeWidth={2.5} />
+                    </span>
+                  </div>
+                  <p className="text-[21px] font-bold text-ink">Upload photos</p>
+                  <p className="mt-2 text-[15px] text-ink/65">Click to choose files, or drag &amp; drop them here.</p>
+                  <button type="button" onClick={() => gallery.current?.click()} className="mt-5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand-600 text-[16px] font-semibold text-white shadow-md hover:bg-brand-700">
+                    <ImagePlus className="size-5" /> Choose files
+                  </button>
+                  <button type="button" onClick={() => camera.current?.click()} className="mt-2.5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-line bg-white text-[15px] font-semibold text-ink hover:bg-canvas lg:hidden">
+                    <Camera className="size-5 text-brand-700" /> Take photo
+                  </button>
                 </div>
-              </>
-            )}
-          </div>
+                <p className="mt-2 text-center text-sm text-ink/60">JPG, PNG or WebP · up to 30 at a time</p>
+                {(working || justDone > 0) && (
+                  <p className="mt-3 flex items-center justify-center gap-2 text-[15px] font-medium text-ink">
+                    {working ? <Loader2 className="size-4 animate-spin text-brand-700" /> : <Check className="size-4 text-emerald-600" />}
+                    {working ? 'Uploading…' : `${justDone} photo${justDone === 1 ? '' : 's'} added`}
+                  </p>
+                )}
+                <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => (e.target.files?.length && upload(e.target.files), (e.target.value = ''))} />
+                <input ref={gallery} type="file" accept="image/*" multiple hidden onChange={(e) => (e.target.files?.length && upload(e.target.files), (e.target.value = ''))} />
+              </div>
+
+              {/* The business's photos */}
+              <div className="min-w-0 space-y-9">
+                {!lists ? (
+                  <div className="flex h-40 items-center justify-center">
+                    <Loader2 className="size-6 animate-spin text-brand-700" />
+                  </div>
+                ) : (
+                  <>
+                    <Section
+                      title="Waiting to go to your Google profile"
+                      hint="Added here and not on Google yet. Click one to see it bigger."
+                      photos={lists.queued}
+                      count={lists.queuedCount}
+                      uploads={items}
+                      onOpen={setOpen}
+                    />
+                    <Section title="On your Google profile" hint="Photos already on the Google Business Profile. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen} />
+                  </>
+                )}
+              </div>
+            </div>
+          </>
         )}
       </main>
+      <footer className="border-t border-line py-5 text-center text-xs font-semibold tracking-wide text-ink/50">POWERED BY {brand.appName.toUpperCase()}</footer>
+
+      {/* Bigger view */}
+      {open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" onClick={() => setOpen(null)} role="dialog" aria-modal="true">
+          <div className="relative max-h-full w-full max-w-3xl overflow-auto rounded-2xl bg-white" onClick={(e) => e.stopPropagation()}>
+            <button type="button" onClick={() => setOpen(null)} aria-label="Close" className="absolute right-3 top-3 rounded-full bg-white/90 p-1.5 text-ink shadow hover:bg-white">
+              <X className="size-5" />
+            </button>
+            <img src={open.url} alt={open.description || 'Business photo'} className="max-h-[70vh] w-full bg-black object-contain" />
+            <div className="p-4">
+              <p className="text-sm font-semibold text-ink/60">Description</p>
+              <p className="mt-1 text-[15px] text-ink">{open.description || 'Written automatically before it goes to Google.'}</p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

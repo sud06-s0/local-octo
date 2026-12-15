@@ -2,6 +2,8 @@
 // Photos for a business.
 //   GET  ?k=<public_key>                         -> { name, hasPassword }  (the public upload page)
 //   POST multipart k, password, file             -> { ok }  photo uploaded from the password-protected link (/upload/<public_key>)
+//   POST multipart k, password, action=list      -> { queued, uploaded } photos waiting to go to Google / already on Google
+//                                                   (each { id, url, description, at }, newest first; counts in queuedCount, uploadedCount)
 //   POST JSON { action: 'email', businessId, link } (signed in) -> emails the upload link + password to the signed-in user (Gmail)
 //   POST JSON { action: 'gbp-info', businessId } (signed in) -> how many photos the Google Business Profile has
 //   POST JSON { action: 'gbp-import', businessId, limit, customers, skipLogo } (signed in) -> copies the newest
@@ -85,6 +87,16 @@ Deno.serve(async (req) => {
   if (!b.upload_password || !sameText(password, b.upload_password)) {
     await new Promise((r) => setTimeout(r, 800)) // slow down guessing
     return json({ error: 'Wrong password' }, 401)
+  }
+  // The photos on the upload page: queued for Google, and already on Google
+  if (form.get('action') === 'list') {
+    const cols = 'id, url, seo_description, created_at, gbp_uploaded_at'
+    const [queued, uploaded] = await Promise.all([
+      admin.from('business_photos').select(cols, { count: 'exact' }).eq('business_id', b.id).neq('source', 'gbp').is('gbp_uploaded_at', null).order('created_at', { ascending: false }).limit(200),
+      admin.from('business_photos').select(cols, { count: 'exact' }).eq('business_id', b.id).or('gbp_uploaded_at.not.is.null,source.eq.gbp').order('created_at', { ascending: false }).limit(200),
+    ])
+    const out = (rows: Any[] | null) => (rows ?? []).map((r) => ({ id: r.id, url: r.url, description: r.seo_description ?? '', at: r.gbp_uploaded_at ?? r.created_at }))
+    return json({ queued: out(queued.data), uploaded: out(uploaded.data), queuedCount: queued.count ?? 0, uploadedCount: uploaded.count ?? 0 })
   }
   if (!(file instanceof File)) return json({ ok: true, checked: true }) // password check only
   if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return json({ error: 'Only JPG, PNG or WebP photos' }, 400)

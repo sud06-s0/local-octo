@@ -304,6 +304,15 @@ Save this link on your phone's home screen to upload quickly.`;
     await new Promise((r) => setTimeout(r, 800));
     return json({ error: "Wrong password" }, 401);
   }
+  if (form.get("action") === "list") {
+    const cols = "id, url, seo_description, created_at, gbp_uploaded_at";
+    const [queued, uploaded] = await Promise.all([
+      admin.from("business_photos").select(cols, { count: "exact" }).eq("business_id", b.id).neq("source", "gbp").is("gbp_uploaded_at", null).order("created_at", { ascending: false }).limit(200),
+      admin.from("business_photos").select(cols, { count: "exact" }).eq("business_id", b.id).or("gbp_uploaded_at.not.is.null,source.eq.gbp").order("created_at", { ascending: false }).limit(200)
+    ]);
+    const out = (rows) => (rows ?? []).map((r) => ({ id: r.id, url: r.url, description: r.seo_description ?? "", at: r.gbp_uploaded_at ?? r.created_at }));
+    return json({ queued: out(queued.data), uploaded: out(uploaded.data), queuedCount: queued.count ?? 0, uploadedCount: uploaded.count ?? 0 });
+  }
   if (!(file instanceof File)) return json({ ok: true, checked: true });
   if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return json({ error: "Only JPG, PNG or WebP photos" }, 400);
   if (file.size > MAX_BYTES) return json({ error: "Photo is too large (max 12 MB)" }, 400);
