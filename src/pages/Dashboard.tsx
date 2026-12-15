@@ -81,8 +81,11 @@ export default function Dashboard() {
 
       {/* Google reviews summary */}
       <Card className="h-fit p-6">
-        <h2 className="text-lg font-semibold">Google Reviews</h2>
-        <p className="mt-1 text-[15px] font-medium text-ink/80">{settings.business.name}</p>
+        {/* Business name and address (centred) */}
+        <div className="text-center">
+          <h2 className="text-lg font-bold text-ink">{settings.business.name}</h2>
+          {settings.business.address && <p className="mt-1 text-sm text-ink/70">{settings.business.address}</p>}
+        </div>
         <div className="mt-8 flex flex-col items-center text-center">
           <span className="flex size-14 items-center justify-center rounded-full bg-canvas">
             <GoogleG className="size-7" />
