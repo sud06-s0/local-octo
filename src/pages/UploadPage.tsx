@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Camera, Check, ChevronDown, ChevronUp, ImagePlus, Loader2, Lock, Plus, X } from 'lucide-react'
 import { brand } from '../config/brand'
 import { toJpegWithSize } from '../lib/image'
+import { formatDate } from '../lib/utils'
 
 const API = `${((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim()}/functions/v1/photo-upload`
 const KEY = ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? '').trim()
@@ -25,6 +26,8 @@ interface Photo {
   url: string
   description: string
   at: string
+  /** When the photo went on Google; null while waiting, or if Google's date isn't saved yet */
+  googleAt?: string | null
 }
 interface Lists {
   queued: Photo[]
@@ -55,7 +58,7 @@ function Section({ title, hint, photos, count, uploads, onOpen }: { title: strin
       {total === 0 ? (
         <p className="mt-3 rounded-xl border border-dashed border-line bg-white/60 px-4 py-6 text-center text-[15px] text-ink/60">Nothing here yet.</p>
       ) : (
-        <div className="mt-3 grid grid-cols-3 gap-2.5 sm:grid-cols-4 lg:grid-cols-5">
+        <div className="mt-3 grid grid-cols-3 items-start gap-2.5 sm:grid-cols-4 lg:grid-cols-5">
           {extra.map((it) => (
             <div key={it.id} className="relative overflow-hidden rounded-xl bg-white ring-1 ring-line">
               <img src={it.preview} alt="" className="aspect-square w-full object-cover" />
@@ -73,6 +76,7 @@ function Section({ title, hint, photos, count, uploads, onOpen }: { title: strin
           {shown.map((p) => (
             <button key={p.id} type="button" onClick={() => onOpen(p)} className="overflow-hidden rounded-xl bg-white ring-1 ring-line transition hover:ring-2 hover:ring-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500">
               <img src={p.url} alt={p.description || 'Business photo'} loading="lazy" className="aspect-square w-full object-cover" />
+              {p.googleAt && <span className="block px-1 py-1.5 text-center text-xs font-medium text-ink/70">{formatDate(p.googleAt)}</span>}
             </button>
           ))}
         </div>
@@ -321,7 +325,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                       uploads={items}
                       onOpen={setOpen}
                     />
-                    <Section title="On your Google profile" hint="Photos already on the Google Business Profile. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen} />
+                    <Section title="On your Google profile" hint="Photos already on the Google Business Profile, with the date each was uploaded. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen} />
                   </>
                 )}
               </div>
@@ -340,6 +344,11 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
             </button>
             <img src={open.url} alt={open.description || 'Business photo'} className="max-h-[70vh] w-full bg-black object-contain" />
             <div className="p-4">
+              {open.googleAt && (
+                <p className="mb-3 text-[15px] text-ink">
+                  <span className="font-semibold text-ink/60">Uploaded to Google:</span> {formatDate(open.googleAt)}
+                </p>
+              )}
               <p className="text-sm font-semibold text-ink/60">Description</p>
               <p className="mt-1 text-[15px] text-ink">{open.description || 'Written automatically before it goes to Google.'}</p>
             </div>
