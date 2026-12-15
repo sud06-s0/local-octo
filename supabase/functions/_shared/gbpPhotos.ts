@@ -44,8 +44,13 @@ export async function gbpImport(admin: Any, businessId: string, opts: { limit?: 
   const photos = lists
     .flat()
     .filter((m) => m?.mediaFormat === 'PHOTO' && m?.googleUrl && m?.name && !skip.has(m?.locationAssociation?.category ?? ''))
-  const { data: have } = await admin.from('business_photos').select('gbp_media_id').eq('business_id', businessId).not('gbp_media_id', 'is', null)
+  const { data: have } = await admin.from('business_photos').select('id, gbp_media_id, gbp_uploaded_at').eq('business_id', businessId).not('gbp_media_id', 'is', null)
   const already = new Set((have ?? []).map((r: Any) => r.gbp_media_id))
+  // Photos imported before the Google date was saved: fill it in now
+  const dates = new Map(lists.flat().map((m) => [m?.name, m?.createTime]))
+  const undated = (have ?? []).filter((r: Any) => !r.gbp_uploaded_at && dates.get(r.gbp_media_id))
+  for (let i = 0; i < undated.length; i += 20)
+    await Promise.all(undated.slice(i, i + 20).map((r: Any) => admin.from('business_photos').update({ gbp_uploaded_at: dates.get(r.gbp_media_id) }).eq('id', r.id)))
   const fresh = photos.filter((m) => !already.has(m.name)).sort((a, b) => String(b.createTime ?? '').localeCompare(String(a.createTime ?? '')))
   const todo = fresh.slice(0, limit)
   let imported = 0
@@ -71,6 +76,7 @@ export async function gbpImport(admin: Any, businessId: string, opts: { limit?: 
             size_bytes: bytes.byteLength,
             source: 'gbp',
             gbp_media_id: m.name,
+            gbp_uploaded_at: m.createTime ?? null, // when it was added to Google, not when it was imported
             // A description already on Google means the photo is already optimized
             ...(String(m.description ?? '').trim() ? { seo_description: String(m.description).trim().slice(0, 300), optimized_at: new Date().toISOString() } : {}),
           })
