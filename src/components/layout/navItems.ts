@@ -8,7 +8,6 @@ import {
   Zap,
   ScrollText,
   Workflow,
-  LayoutDashboard,
   Plug,
   Star,
   Settings,
@@ -31,7 +30,6 @@ export interface NavItem {
 }
 
 export const navItems: NavItem[] = [
-  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, screen: 'dashboard' },
   { to: '/businesses', label: 'Businesses', icon: Store, agencyOnly: true },
   // Agency opens a business from Businesses → View details; client logins (one business) keep this item
   { to: '/business', label: 'Business', icon: Building2, screen: 'business', clientOnly: true },
@@ -39,12 +37,13 @@ export const navItems: NavItem[] = [
   // Agency only: how content is made and posted (editable), and how the map / audit / keywords decide things
   { to: '/rules', label: 'Rules', icon: ScrollText, agencyOnly: true },
   { to: '/logic', label: 'Logic', icon: Workflow, agencyOnly: true },
-  // Reviews, Contacts and Messaging: one item, with their own menu on the page (pages/ReviewHub.tsx)
+  // Dashboard, Reviews, Contacts and Messaging: one item, with their own menu on the page (pages/ReviewHub.tsx)
   {
-    to: '/reviews',
+    to: '/dashboard',
     label: 'Reviews',
     icon: Star,
     group: [
+      { to: '/dashboard', screen: 'dashboard' },
       { to: '/reviews', screen: 'reviews' },
       { to: '/contacts', screen: 'contacts' },
       { to: '/messaging', screen: 'messaging' },

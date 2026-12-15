@@ -69,7 +69,8 @@ export default function Dashboard() {
         ))}
       </div>
     </div>
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
+    {/* Side by side when there is room (inside the Reviews menu), else the Google card first, then Recent work and My Tasks */}
+    <div className="@container"><div className="grid gap-6 @4xl:grid-cols-[minmax(0,1fr)_380px]">
       <div className="min-w-0 space-y-6">
         {/* Recent work (the business header, performance and Review History are on the Reviews page) */}
         <RecentAutomations title="Recent work" />
@@ -80,7 +81,7 @@ export default function Dashboard() {
       <BusinessDetailsModal open={detailsOpen} onClose={() => setDetailsOpen(false)} />
 
       {/* Google reviews summary */}
-      <Card className="h-fit p-6">
+      <Card className="order-first h-fit p-6 @4xl:order-none">
         {/* Business name and address (centred) */}
         <div className="text-center">
           <h2 className="text-lg font-bold text-ink">{settings.business.name}</h2>
@@ -126,7 +127,7 @@ export default function Dashboard() {
           <ReviewQrButton link={shareLink} onNeedShortLink={() => setDetailsOpen(true)} />
         </div>
       </Card>
-    </div>
+    </div></div>
     </>
   )
 }
