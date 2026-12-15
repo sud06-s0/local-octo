@@ -1,5 +1,5 @@
 // src/pages/ContentRules.tsx
-// Automation → Content Rules: one page that says how every automation creates and posts content — Google posts,
+// Rules (sidebar, agency only): one page that says how every automation creates and posts content — Google posts,
 // photos, videos, website FAQ / blog, review replies, social copies, reports — with this business's live settings
 // (on/off, how often, which days, approval). Read-only; the rules here mirror the edge functions
 // (posts, image-seo, video, planner, _shared/contentMap.ts, _shared/social.ts) and src/lib/plan.ts.
@@ -168,7 +168,7 @@ export default function ContentRules() {
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="text-[20px] font-semibold text-ink">Content Rules</h2>
+        <h1 className="text-[26px] font-medium tracking-tight text-ink">Rules</h1>
         <p className="mt-1 max-w-3xl text-[15px] text-ink/75">How Local Octo creates and posts everything for this business: when it runs, what it writes from and the rules it follows. Times are India time. Use <b>Edit rules</b> on a card to change it.</p>
       </div>
       {logicError && <p className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900 ring-1 ring-amber-200">{logicError}</p>}
@@ -178,7 +178,7 @@ export default function ContentRules() {
         icon={MapIcon}
         title="Rules for all written content"
         status={<Status on={live.map > 0}>{live.map ? `Content Map: ${live.map} keyword${live.map === 1 ? '' : 's'}` : 'No Content Map yet'}</Status>}
-        to="/automation/logic"
+        to="/logic"
         when="Every post, photo description, video script, FAQ, blog article, service page and review reply."
         uses={
           live.map

@@ -6,6 +6,8 @@ import {
   ChartColumn,
   ClipboardCheck,
   Zap,
+  ScrollText,
+  Workflow,
   LayoutDashboard,
   MessageSquare,
   Plug,
@@ -36,6 +38,9 @@ export const navItems: NavItem[] = [
   { to: '/contacts', label: 'Contacts', icon: Users, screen: 'contacts' },
   { to: '/messaging', label: 'Messaging', icon: MessageSquare, screen: 'messaging' },
   { to: '/automation', label: 'Automation', icon: Zap, screen: 'automation' },
+  // Agency only: how content is made and posted (editable), and how the map / audit / keywords decide things
+  { to: '/rules', label: 'Rules', icon: ScrollText, agencyOnly: true },
+  { to: '/logic', label: 'Logic', icon: Workflow, agencyOnly: true },
   { to: '/reviews', label: 'Reviews', icon: Star, screen: 'reviews' },
   { to: '/reports', label: 'Reports', icon: ChartLine, screen: 'reports' },
   { to: '/competition', label: 'Competition', icon: ChartColumn, screen: 'competition' },

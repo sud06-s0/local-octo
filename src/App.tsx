@@ -121,8 +121,9 @@ function Gate() {
           <Route path="image-seo" element={<ImageSeo />} />
           <Route path="posting" element={<Posting />} />
           <Route path="social" element={<SocialPosts />} />
-          <Route path="rules" element={<ContentRules />} />
-          <Route path="logic" element={<Logic />} />
+          {/* Old addresses: Rules and Logic are now their own sidebar items */}
+          <Route path="rules" element={<Navigate to="/rules" replace />} />
+          <Route path="logic" element={<Navigate to="/logic" replace />} />
           <Route path="videos" element={<Videos />} />
           <Route path="website" element={<Website />} />
           <Route path="account-manager" element={<AccountManager />} />
@@ -132,6 +133,8 @@ function Gate() {
         <Route path="videos" element={<Navigate to="/automation/videos" replace />} />
         <Route path="website" element={<WebsiteRedirect />} />
         <Route path="businesses" element={<AgencyOnly><Businesses /></AgencyOnly>} />
+        <Route path="rules" element={<AgencyOnly><ContentRules /></AgencyOnly>} />
+        <Route path="logic" element={<AgencyOnly><Logic /></AgencyOnly>} />
         <Route path="business" element={<Screen id="business"><Business /></Screen>} />
         <Route path="business/optimize" element={<Screen id="business"><ProfileOptimize /></Screen>} />
         <Route path="business/content-map" element={<Screen id="business"><ContentMap /></Screen>} />

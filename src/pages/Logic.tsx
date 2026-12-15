@@ -1,5 +1,5 @@
 // src/pages/Logic.tsx
-// Automation → Logic (agency only): how the Content Map, ranking audit, competition and keyword research decide
+// Logic (sidebar, agency only): how the Content Map, ranking audit, competition and keyword research decide
 // things, with every value editable for all businesses or only this one (see components/logic/LogicEditor.tsx).
 // Values are read by the edge functions through _shared/logic.ts.
 
@@ -35,7 +35,7 @@ export default function Logic() {
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="text-[20px] font-semibold text-ink">Logic</h2>
+        <h1 className="text-[26px] font-medium tracking-tight text-ink">Logic</h1>
         <p className="mt-1 max-w-3xl text-[15px] text-ink/75">How Local Octo decides things behind the Content Map, the ranking audit, Competition and keyword research. Use <b>Edit</b> on a card to change it.</p>
       </div>
       {error && <p className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900 ring-1 ring-amber-200">{error}</p>}
