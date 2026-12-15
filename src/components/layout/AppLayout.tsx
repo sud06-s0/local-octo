@@ -29,6 +29,7 @@ export function AppLayout() {
       ['/automation/image-seo', 'Image SEO & Geotags'],
       ['/automation/posting', 'Automate Posting'],
       ['/automation/social', 'Social Posts'],
+      ['/automation/rules', 'Content Rules'],
       ['/automation/videos', 'Automate Videos'],
       ['/automation/website', 'Website & AI SEO'],
       ['/automation/account-manager', 'Account Manager'],

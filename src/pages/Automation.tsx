@@ -4,7 +4,7 @@
 //   Upload Images → image_seo.uploadToGoogle · Image SEO & Geotags → image_seo.auto · Automate Posting → post_settings.auto
 //   Social Posts → post_settings.publishTo (Facebook / Instagram / LinkedIn copies, connected accounts only)
 //   Automate Videos → video_settings.auto · Website & AI SEO → widget_settings.autoFaq + autoBlog
-//   Account Manager → account_manager.paused (off = no emails) · Calendar has no switch.
+//   Account Manager → account_manager.paused (off = no emails) · Content Rules (how everything is made) and Calendar have no switch.
 
 import { useCallback, useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
@@ -13,8 +13,9 @@ import { db, invokeFn } from '../lib/supabase'
 import { useToast } from '../components/ui/Toast'
 import { cn } from '../lib/utils'
 
-type Key = 'images' | 'image-seo' | 'posting' | 'social' | 'videos' | 'website' | 'account-manager' | 'calendar'
+type Key = 'rules' | 'images' | 'image-seo' | 'posting' | 'social' | 'videos' | 'website' | 'account-manager' | 'calendar'
 const ITEMS: [Key, string][] = [
+  ['rules', 'Content Rules'],
   ['images', 'Upload Images'],
   ['image-seo', 'Image SEO & Geotags'],
   ['posting', 'Automate Posting'],
@@ -164,7 +165,7 @@ export default function Automation() {
                 {({ isActive }) => (
                   <>
                     <span>{label}</span>
-                    {to !== 'calendar' && <Switch on={!!on} active={isActive} disabled={on === null || busy !== null} label={label} onFlip={() => flip(to)} />}
+                    {to !== 'calendar' && to !== 'rules' && <Switch on={!!on} active={isActive} disabled={on === null || busy !== null} label={label} onFlip={() => flip(to)} />}
                   </>
                 )}
               </NavLink>
