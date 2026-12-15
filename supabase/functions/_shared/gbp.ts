@@ -36,6 +36,7 @@ export interface OAuthState {
   r: string // where to send the user back
   e: number // expiry (ms)
   i?: string // invite id, when the business owner came from an invite link
+  p?: string // social platform ('meta' | 'linkedin') for Connect Facebook / LinkedIn
 }
 
 export async function signState(s: OAuthState): Promise<string> {

@@ -10,6 +10,7 @@ import { useToast } from '../ui/Toast'
 import { db } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { uploadFile } from '../../lib/storage'
+import { useSocialStatus } from '../SocialConnect'
 
 export interface PostSettingsValue {
   /** Automatic posting: posts are written ahead and published on schedule; off = nothing goes out by itself */
@@ -106,6 +107,16 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
   }, [businessId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = <K extends keyof PostSettingsValue>(k: K, val: PostSettingsValue[K]) => setV((cur) => ({ ...cur, [k]: val }))
+  // Social accounts: posts are copied there after they go out on Google
+  const { status: social } = useSocialStatus()
+  const socialHint = (c: 'facebook' | 'instagram' | 'linkedin') => {
+    if (!social) return 'Same post, after it goes out on Google'
+    const acc = c === 'linkedin' ? social.linkedin : social.meta
+    if (!acc?.connected) return 'Not connected — connect it in Integrations'
+    if (acc.needsChoice) return 'Choose a page in Integrations'
+    if (c === 'instagram') return acc.igUsername ? `@${acc.igUsername} · same post, after Google` : 'No Instagram linked to the Facebook Page'
+    return `${acc.pageName} · same post, after Google`
+  }
   const toggleCta = (c: string) => set('ctas', v.ctas.includes(c) ? v.ctas.filter((x) => x !== c) : [...v.ctas, c])
   const addCustom = () => {
     const c = (custom ?? '').trim()
@@ -354,9 +365,9 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
               {(
                 [
                   ['gbp', 'Google Business Profile', 'Uses the Google connection in Integrations'],
-                  ['facebook', 'Facebook', 'Connection coming soon'],
-                  ['instagram', 'Instagram', 'Connection coming soon'],
-                  ['linkedin', 'LinkedIn', 'Connection coming soon'],
+                  ['facebook', 'Facebook', socialHint('facebook')],
+                  ['instagram', 'Instagram', socialHint('instagram')],
+                  ['linkedin', 'LinkedIn', socialHint('linkedin')],
                   ['youtube', 'YouTube', 'Community post · connection coming soon'],
                 ] as const
               ).map(([k, label, hint]) => (

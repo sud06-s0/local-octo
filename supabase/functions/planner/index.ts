@@ -21,6 +21,7 @@ import { draftReply } from '../_shared/replyAi.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
 import { BLOG_DAYS, FAQ_WEEKDAY, istAt, istDate } from '../_shared/plan.ts'
 import { writeBlogPost } from '../_shared/blog.ts'
+import { publishDueSocial } from '../_shared/social.ts'
 import { briefLines, checkDraft, loadMap, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
@@ -277,5 +278,7 @@ Deno.serve(async (req) => {
   const faqs = await weeklyFaqs(admin).catch((e) => (console.error('planner faqs', String(e)), 0))
   const blog = await blogPosts(admin).catch((e) => (console.error('planner blog', String(e)), 0))
   const synced = await dailySync(admin).catch((e) => (console.error('planner daily sync', String(e)), 0))
-  return json({ replies, faqs, blog, synced })
+  // Scheduled social posts (the posts cron sends them too; a post is only ever sent once)
+  const social = await publishDueSocial(admin).catch((e) => (console.error('planner social', String(e)), null))
+  return json({ replies, faqs, blog, synced, social })
 })

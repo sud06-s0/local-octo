@@ -18,6 +18,7 @@ import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '..
 import { gbpImport } from '../_shared/gbpPhotos.ts'
 import { BRIEF_RULES, briefLines, checkDraft, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
 import { DEFAULT_POSTS_PER_WEEK, postSlots } from '../_shared/plan.ts'
+import { copyGooglePost, publishDueSocial } from '../_shared/social.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -285,6 +286,8 @@ async function publish(admin: SupabaseClient, postId: string) {
       .update({ status: 'published', published_at: new Date().toISOString(), gbp_post_name: res?.name ?? null, gbp_post_url: res?.searchUrl ?? null, error: null, updated_at: new Date().toISOString() })
       .eq('id', postId)
     if (claimed.photo_id) await admin.from('business_photos').update({ status: 'posted' }).eq('id', claimed.photo_id)
+    // Same post on Facebook / Instagram / LinkedIn when switched on in post settings (never fails the Google post)
+    await copyGooglePost(admin, claimed).catch((e) => console.error('social copy', String(e)))
     return { ok: true, url: res?.searchUrl ?? null }
   } catch (e) {
     const msg = e instanceof GoogleDisconnected ? 'Google Business Profile is not connected. Connect it in Integrations.' : e instanceof Error ? e.message : String(e)
@@ -316,6 +319,8 @@ Deno.serve(async (req) => {
       : { data: [] as { id: string }[] }
     const results = []
     for (const p of due ?? []) results.push(await publish(admin, p.id))
+    // Scheduled social posts written in Social Posts
+    const social = await publishDueSocial(admin).catch((e) => ({ error: String(e) }))
 
     // Keep about two weeks of posts written ahead (at most every 6 hours per business, 2 businesses per run)
     let written = 0
@@ -339,7 +344,7 @@ Deno.serve(async (req) => {
         console.error('auto posts', b.id, String(e))
       }
     }
-    return json({ published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written })
+    return json({ published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written, social })
   }
 
   const user = await getUser(req, admin)

@@ -9,6 +9,10 @@
       "destination": "https://cdvtkvfpcjgmujbswgei.supabase.co/functions/v1/google-oauth"
     },
     {
+      "source": "/social/callback",
+      "destination": "https://cdvtkvfpcjgmujbswgei.supabase.co/functions/v1/social-oauth"
+    },
+    {
       "source": "/((?!assets/|r$).*)",
       "destination": "/index.html"
     }

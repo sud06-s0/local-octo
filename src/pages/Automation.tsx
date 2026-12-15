@@ -10,6 +10,7 @@ const ITEMS = [
   ['images', 'Upload Images'],
   ['image-seo', 'Image SEO & Geotags'],
   ['posting', 'Automate Posting'],
+  ['social', 'Social Posts'],
   ['videos', 'Automate Videos'],
   ['website', 'Website & AI SEO'],
   ['account-manager', 'Account Manager'],

@@ -414,6 +414,172 @@ function postSlots(after, perWeek, count) {
   return out;
 }
 
+// supabase/functions/_shared/social.ts
+var CHANNELS = ["facebook", "instagram", "linkedin"];
+var platformOf = (c) => c === "linkedin" ? "linkedin" : "meta";
+var GRAPH_VERSION = "v25.0";
+var GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
+var LI_VERSION = "202609";
+function cfg(p) {
+  const id = Deno.env.get(p === "meta" ? "META_APP_ID" : "LINKEDIN_CLIENT_ID") ?? "";
+  const secret = Deno.env.get(p === "meta" ? "META_APP_SECRET" : "LINKEDIN_CLIENT_SECRET") ?? "";
+  if (!id || !secret) throw new Error(p === "meta" ? "META_APP_ID / META_APP_SECRET are not set in Supabase secrets" : "LINKEDIN_CLIENT_ID / LINKEDIN_CLIENT_SECRET are not set in Supabase secrets");
+  return { id, secret };
+}
+async function graph(path, init = {}) {
+  const res = await fetch(path.startsWith("http") ? path : `${GRAPH}${path}`, init);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body?.error) throw new Error(`Facebook: ${body?.error?.error_user_msg || body?.error?.message || `error ${res.status}`}`);
+  return body;
+}
+var form = (o) => ({ method: "POST", body: new URLSearchParams(o) });
+function liHeaders(token, json2 = true) {
+  return {
+    Authorization: `Bearer ${token}`,
+    "LinkedIn-Version": LI_VERSION,
+    "X-Restli-Protocol-Version": "2.0.0",
+    ...json2 ? { "Content-Type": "application/json" } : {}
+  };
+}
+async function li(path, token, init = {}) {
+  const res = await fetch(path.startsWith("http") ? path : `https://api.linkedin.com${path}`, { ...init, headers: { ...liHeaders(token), ...init.headers ?? {} } });
+  const text = await res.text();
+  let body = {};
+  try {
+    body = text ? JSON.parse(text) : {};
+  } catch {
+    body = { message: text.slice(0, 200) };
+  }
+  if (!res.ok) throw new Error(`LinkedIn: ${body?.message || `error ${res.status}`}`);
+  return { body, res };
+}
+async function linkedinToken(admin, conn) {
+  const exp = conn.user_token_expires_at ? new Date(conn.user_token_expires_at).getTime() : Infinity;
+  if (exp - Date.now() > 24 * 36e5) return conn.user_token;
+  if (!conn.refresh_token) {
+    if (exp > Date.now()) return conn.user_token;
+    throw new Error("LinkedIn sign-in has expired. Connect LinkedIn again in Integrations.");
+  }
+  const { id, secret } = cfg("linkedin");
+  const res = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: conn.refresh_token, client_id: id, client_secret: secret })
+  });
+  const t = await res.json().catch(() => ({}));
+  if (!res.ok || !t.access_token) throw new Error("LinkedIn sign-in has expired. Connect LinkedIn again in Integrations.");
+  const patch = { user_token: t.access_token, user_token_expires_at: t.expires_in ? new Date(Date.now() + t.expires_in * 1e3).toISOString() : null };
+  if (t.refresh_token) patch.refresh_token = t.refresh_token;
+  await admin.from("social_connections").update(patch).eq("id", conn.id);
+  return String(t.access_token);
+}
+var withLink = (text, link) => link && !text.includes(link) ? `${text.trim()}
+
+${link}` : text.trim();
+async function postFacebook(conn, text, link, image) {
+  const token = conn.page_token;
+  if (image) {
+    const r3 = await graph(`/${conn.page_id}/photos`, form({ url: image, message: withLink(text, link), access_token: token }));
+    return `https://www.facebook.com/${r3.post_id || r3.id}`;
+  }
+  const r = await graph(`/${conn.page_id}/feed`, form({ message: text.trim(), ...link ? { link } : {}, access_token: token }));
+  return `https://www.facebook.com/${r.id}`;
+}
+async function postInstagram(conn, text, image) {
+  if (!conn.ig_id) throw new Error("No Instagram professional account is linked to this Facebook Page");
+  if (!image) throw new Error("Instagram posts need a photo");
+  const token = conn.page_token;
+  const c = await graph(`/${conn.ig_id}/media`, form({ image_url: image, caption: text.trim().slice(0, 2200), access_token: token }));
+  for (let i = 0; i < 10; i++) {
+    const s = await graph(`/${c.id}?fields=status_code&access_token=${encodeURIComponent(token)}`).catch(() => ({}));
+    if (s.status_code === "FINISHED") break;
+    if (s.status_code === "ERROR" || s.status_code === "EXPIRED") throw new Error("Instagram could not use this photo (it needs a JPEG between 4:5 and 1.91:1)");
+    await new Promise((r) => setTimeout(r, 2e3));
+  }
+  const pub = await graph(`/${conn.ig_id}/media_publish`, form({ creation_id: c.id, access_token: token }));
+  const m = await graph(`/${pub.id}?fields=permalink&access_token=${encodeURIComponent(token)}`).catch(() => ({}));
+  return String(m.permalink || `https://www.instagram.com/${conn.ig_username}/`);
+}
+function littleText(s) {
+  return s.split(/(#[\p{L}\p{N}_]+)/u).map(
+    (part) => /^#[\p{L}\p{N}_]+$/u.test(part) ? `{hashtag|\\#|${part.slice(1)}}` : part.replace(/[\\|{}@[\]()<>#*_~]/g, (c) => `\\${c}`)
+  ).join("");
+}
+async function postLinkedin(admin, conn, text, link, image) {
+  const token = await linkedinToken(admin, conn);
+  const author = conn.page_id;
+  const body = {
+    author,
+    commentary: littleText(withLink(text, link)).slice(0, 2900),
+    visibility: "PUBLIC",
+    distribution: { feedDistribution: "MAIN_FEED", targetEntities: [], thirdPartyDistributionChannels: [] },
+    lifecycleState: "PUBLISHED",
+    isReshareDisabledByAuthor: false
+  };
+  if (image) {
+    const init = await li("/rest/images?action=initializeUpload", token, { method: "POST", body: JSON.stringify({ initializeUploadRequest: { owner: author } }) });
+    const { uploadUrl, image: imageUrn } = init.body.value ?? {};
+    const img = await fetch(image);
+    if (!img.ok) throw new Error("Could not read the photo");
+    const up = await fetch(uploadUrl, { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: await img.arrayBuffer() });
+    if (!up.ok) throw new Error(`LinkedIn: photo upload failed (${up.status})`);
+    body.content = { media: { id: imageUrn, altText: text.slice(0, 120) } };
+  }
+  const { res } = await li("/rest/posts", token, { method: "POST", body: JSON.stringify(body) });
+  const urn = res.headers.get("x-restli-id") ?? "";
+  return urn ? `https://www.linkedin.com/feed/update/${urn}/` : "https://www.linkedin.com/feed/";
+}
+async function publishSocial(admin, postId) {
+  const { data: post } = await admin.from("social_posts").update({ status: "publishing", updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", postId).in("status", ["draft", "scheduled", "failed", "partial"]).select("*").maybeSingle();
+  if (!post) return { ok: false, status: "", results: {}, error: "This post is already published or being published" };
+  const { data: conns } = await admin.from("social_connections").select("*").eq("business_id", post.business_id);
+  const byPlatform = new Map((conns ?? []).map((c) => [c.platform, c]));
+  const results = { ...post.results ?? {} };
+  for (const ch of post.channels ?? []) {
+    if (results[ch]?.ok) continue;
+    const at = (/* @__PURE__ */ new Date()).toISOString();
+    const conn = byPlatform.get(platformOf(ch));
+    try {
+      if (!conn?.page_id) throw new Error(`${ch === "linkedin" ? "LinkedIn" : "Facebook"} is not connected. Connect it in Integrations.`);
+      const url = ch === "facebook" ? await postFacebook(conn, post.text, post.link, post.image_url) : ch === "instagram" ? await postInstagram(conn, post.text, post.image_url) : await postLinkedin(admin, conn, post.text, post.link, post.image_url);
+      results[ch] = { ok: true, url, at };
+    } catch (e) {
+      results[ch] = { ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 300), at };
+    }
+  }
+  const chans = post.channels ?? [];
+  const good = chans.filter((c) => results[c]?.ok).length;
+  const status = good === chans.length && chans.length ? "published" : good ? "partial" : "failed";
+  await admin.from("social_posts").update({ status, results, published_at: good ? post.published_at ?? (/* @__PURE__ */ new Date()).toISOString() : post.published_at, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", postId);
+  return { ok: good > 0, status, results };
+}
+async function copyGooglePost(admin, gp) {
+  const { data: b } = await admin.from("businesses").select("post_settings").eq("id", gp.business_id).maybeSingle();
+  const to = b?.post_settings?.publishTo ?? {};
+  const channels = CHANNELS.filter((c) => to[c]);
+  if (!channels.length) return;
+  const { data: row, error } = await admin.from("social_posts").insert({
+    business_id: gp.business_id,
+    text: gp.summary ?? "",
+    link: gp.cta_type === "CALL" ? "" : gp.cta_url ?? "",
+    image_url: gp.image_url ?? "",
+    channels,
+    status: "scheduled",
+    scheduled_for: (/* @__PURE__ */ new Date()).toISOString(),
+    source_post_id: gp.id,
+    created_by: gp.created_by ?? null
+  }).select("id").single();
+  if (error || !row) return console.error("social copy", error?.message);
+  await publishSocial(admin, row.id);
+}
+async function publishDueSocial(admin) {
+  await admin.from("social_posts").update({ status: "scheduled" }).eq("status", "publishing").lt("updated_at", new Date(Date.now() - 15 * 6e4).toISOString());
+  const { data: due } = await admin.from("social_posts").select("id").eq("status", "scheduled").lte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString()).order("scheduled_for").limit(10);
+  let ok = 0;
+  for (const p of due ?? []) if ((await publishSocial(admin, p.id)).ok) ok++;
+  return { due: (due ?? []).length, ok };
+}
+
 // supabase/functions/posts/index.ts
 var TRUST_PER_WEEK = DEFAULT_POSTS_PER_WEEK;
 var CTA_TYPES = ["LEARN_MORE", "BOOK", "ORDER", "SHOP", "SIGN_UP", "CALL"];
@@ -614,6 +780,7 @@ async function publish(admin, postId) {
     });
     await admin.from("business_posts").update({ status: "published", published_at: (/* @__PURE__ */ new Date()).toISOString(), gbp_post_name: res?.name ?? null, gbp_post_url: res?.searchUrl ?? null, error: null, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", postId);
     if (claimed.photo_id) await admin.from("business_photos").update({ status: "posted" }).eq("id", claimed.photo_id);
+    await copyGooglePost(admin, claimed).catch((e) => console.error("social copy", String(e)));
     return { ok: true, url: res?.searchUrl ?? null };
   } catch (e) {
     const msg = e instanceof GoogleDisconnected ? "Google Business Profile is not connected. Connect it in Integrations." : e instanceof Error ? e.message : String(e);
@@ -637,6 +804,7 @@ Deno.serve(async (req) => {
     const { data: due } = autoIds.length ? await admin.from("business_posts").select("id").in("business_id", autoIds).eq("status", "scheduled").lte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString()).order("scheduled_for").limit(10) : { data: [] };
     const results = [];
     for (const p of due ?? []) results.push(await publish(admin, p.id));
+    const social = await publishDueSocial(admin).catch((e) => ({ error: String(e) }));
     let written = 0;
     let tried = 0;
     for (const b of autoBiz ?? []) {
@@ -658,7 +826,7 @@ Deno.serve(async (req) => {
         console.error("auto posts", b.id, String(e));
       }
     }
-    return json({ published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written });
+    return json({ published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written, social });
   }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
