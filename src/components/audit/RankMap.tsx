@@ -14,9 +14,23 @@ const DRILL_API = `${((import.meta.env.VITE_SUPABASE_URL as string | undefined) 
 const API_KEY = ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? '').trim()
 
 export const rankText = (r: number) => (r > 20 ? '20+' : String(r))
-/** 1–3 green, 4–10 lime, 11–20 orange, 20+ dark red (white text on all, strong contrast). */
+/** Graded like the reference heatmap: bright green (1–3) → light green → yellow → orange → red → dark red (20+). */
 export const rankTone = (r: number) =>
-  r <= 3 ? 'bg-emerald-700 text-white' : r <= 10 ? 'bg-lime-700 text-white' : r <= 20 ? 'bg-orange-600 text-white' : 'bg-red-800 text-white'
+  r <= 3
+    ? 'bg-[#1fc23a] text-white'
+    : r <= 6
+      ? 'bg-[#7cc520] text-white'
+      : r <= 7
+        ? 'bg-[#a6cf1f] text-white'
+        : r <= 10
+          ? 'bg-[#f2c40f] text-ink'
+          : r <= 14
+            ? 'bg-[#ff8a1a] text-white'
+            : r <= 17
+              ? 'bg-[#ff5a1f] text-white'
+              : r <= 19
+                ? 'bg-[#f42a2a] text-white'
+                : 'bg-[#a80f12] text-white'
 
 export function world(lat: number, lng: number, z: number) {
   const scale = 256 * 2 ** z
@@ -140,8 +154,8 @@ export function RankMap({
   }
 
   const mPerPx0 = 156543.03 * Math.cos((lat * Math.PI) / 180) // metres per world px at zoom 0
-  // Map shows the grid plus a margin of about half a step on each side
-  const spanM = (size + 0.4) * stepKm * 1000
+  // Grid sits in the middle ~55% of the map with the area around it showing (as in the reference heatmap)
+  const spanM = Math.max(size - 1, 2) * stepKm * 1000 * 1.8
   const z = Math.max(6, Math.min(17, Math.round(Math.log2((mPerPx0 * BOX) / spanM))))
   // Resize the tiles so the grid fills the box at that zoom level (scale about 0.7–1.4)
   const scale = (mPerPx0 * BOX) / 2 ** z / spanM
@@ -156,8 +170,10 @@ export function RankMap({
     const w = world(p.lat, p.lng, z)
     return { x: (w.x - left) * scale, y: (w.y - top) * scale }
   })
-  const mid = (pinPos.length - 1) / 2
-  const pin = size >= 9 ? { w: 'clamp(18px, 5.4cqw, 44px)', f: 'clamp(8px, 2cqw, 15px)' } : size >= 7 ? { w: 'clamp(22px, 6.6cqw, 54px)', f: 'clamp(9px, 2.4cqw, 17px)' } : { w: 'clamp(30px, 12cqw, 64px)', f: 'clamp(11px, 4cqw, 20px)' }
+  // Pins nearly touch: diameter ≈ 84% of the gap between grid points
+  const gap = size > 1 ? Math.abs(pinPos[1].x - pinPos[0].x) : BOX * 0.1
+  const d = Math.min(9, ((gap * 0.84) / BOX) * 100)
+  const pin = { w: `clamp(14px, ${d.toFixed(2)}cqw, 56px)`, f: `clamp(7px, ${(d * 0.38).toFixed(2)}cqw, 18px)` }
 
   // Drilldown panel next to the clicked dot (right of it on the left half, left of it on the right half)
   let panel: CSSProperties | null = null
@@ -191,7 +207,7 @@ export function RankMap({
         {sel != null && (
           <span
             className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-blue-600 bg-blue-500/20 print:hidden"
-            style={{ left: pct(pinPos[sel].x), top: pct(pinPos[sel].y), width: size >= 7 ? '14cqw' : '24cqw', height: size >= 7 ? '14cqw' : '24cqw' }}
+            style={{ left: pct(pinPos[sel].x), top: pct(pinPos[sel].y), width: `${(d * 1.7).toFixed(2)}cqw`, height: `${(d * 1.7).toFixed(2)}cqw` }}
           />
         )}
 
@@ -200,9 +216,8 @@ export function RankMap({
           if (grid[i] === 0) return null // outside the circle audit area
           const r = live[i] ?? grid[i] ?? 21
           const cls = cn(
-            'absolute z-10 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full font-bold leading-none shadow-md ring-2 ring-white',
+            'absolute z-10 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full font-bold leading-none shadow-sm ring-[1.5px] ring-white',
             rankTone(r),
-            i === mid && 'outline outline-[3px] outline-offset-2 outline-ink',
           )
           const style = { left: pct(p.x), top: pct(p.y), width: pin.w, height: pin.w, fontSize: pin.f }
           return drill ? (
