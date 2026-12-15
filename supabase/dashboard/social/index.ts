@@ -127,7 +127,7 @@ async function linkedinToken(admin, conn) {
   if (exp - Date.now() > 24 * 36e5) return conn.user_token;
   if (!conn.refresh_token) {
     if (exp > Date.now()) return conn.user_token;
-    throw new Error("LinkedIn sign-in has expired. Connect LinkedIn again in Integrations.");
+    throw new Error("LinkedIn sign-in has expired. Connect LinkedIn again in Automate Posting \u2192 Social media.");
   }
   const { id, secret } = cfg("linkedin");
   const res = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
@@ -136,7 +136,7 @@ async function linkedinToken(admin, conn) {
     body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: conn.refresh_token, client_id: id, client_secret: secret })
   });
   const t = await res.json().catch(() => ({}));
-  if (!res.ok || !t.access_token) throw new Error("LinkedIn sign-in has expired. Connect LinkedIn again in Integrations.");
+  if (!res.ok || !t.access_token) throw new Error("LinkedIn sign-in has expired. Connect LinkedIn again in Automate Posting \u2192 Social media.");
   const patch = { user_token: t.access_token, user_token_expires_at: t.expires_in ? new Date(Date.now() + t.expires_in * 1e3).toISOString() : null };
   if (t.refresh_token) patch.refresh_token = t.refresh_token;
   await admin.from("social_connections").update(patch).eq("id", conn.id);
@@ -209,7 +209,7 @@ async function publishSocial(admin, postId) {
     const at = (/* @__PURE__ */ new Date()).toISOString();
     const conn = byPlatform.get(platformOf(ch));
     try {
-      if (!conn?.page_id) throw new Error(`${ch === "linkedin" ? "LinkedIn" : "Facebook"} is not connected. Connect it in Integrations.`);
+      if (!conn?.page_id) throw new Error(`${ch === "linkedin" ? "LinkedIn" : "Facebook"} is not connected. Connect it in Automate Posting \u2192 Social media.`);
       const url = ch === "facebook" ? await postFacebook(conn, post.text, post.link, post.image_url) : ch === "instagram" ? await postInstagram(conn, post.text, post.image_url) : await postLinkedin(admin, conn, post.text, post.link, post.image_url);
       results[ch] = { ok: true, url, at };
     } catch (e) {

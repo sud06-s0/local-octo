@@ -1,12 +1,13 @@
 // src/components/SocialConnect.tsx
 // Facebook & Instagram (one Meta login: the Facebook Page and the Instagram account linked to it) and LinkedIn
 // (personal profile, or a company page once LinkedIn approves it). Connect → sign in on Facebook / LinkedIn →
-// back here; if the login has several pages, pick one. Used on Integrations; status is reused by Social Posts.
+// back here; if the login has several pages, pick one. Used in Automate Posting → Social media; status is reused by
+// Social Posts.
 
 import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { Camera, Check, Copy, Link2, Loader2 } from 'lucide-react'
-import { Badge, Button, Card } from './ui/primitives'
+import { Button } from './ui/primitives'
 import { Modal } from './ui/Modal'
 import { useToast } from './ui/Toast'
 import { useStore } from '../store/AppStore'
@@ -176,7 +177,12 @@ function Picker({ platform, open, onClose, onDone }: { platform: Platform; open:
   )
 }
 
-function AccountCard({ platform, acc, onChange }: { platform: Platform; acc: SocialAccount | undefined; onChange: () => void }) {
+/**
+ * Connect / choose page / disconnect / invite link for one social account, shown in Automate Posting → Social media.
+ * handleReturn: this one handles the return from Facebook / LinkedIn (?social=…) — set it on one control per platform.
+ * via: Instagram uses the Facebook connection ("Connect through Facebook").
+ */
+export function SocialControls({ platform, acc, onChange, handleReturn = false, via = false }: { platform: Platform; acc: SocialAccount | undefined; onChange: () => void; handleReturn?: boolean; via?: boolean }) {
   const { activeBusinessId } = useStore()
   const toast = useToast()
   const [busy, setBusy] = useState('')
@@ -185,7 +191,7 @@ function AccountCard({ platform, acc, onChange }: { platform: Platform; acc: Soc
 
   // Back from Facebook / LinkedIn
   useEffect(() => {
-    if (params.get('social') !== platform) return
+    if (!handleReturn || params.get('social') !== platform) return
     const st = params.get('social_status')
     if (st === 'connected') toast(`${NAME[platform]} connected`)
     else if (st === 'choose') setPicking(true)
@@ -194,12 +200,12 @@ function AccountCard({ platform, acc, onChange }: { platform: Platform; acc: Soc
     for (const k of ['social', 'social_status', 'social_message']) next.delete(k)
     setParams(next, { replace: true })
     onChange()
-  }, [params, platform, setParams, toast, onChange])
+  }, [params, platform, setParams, toast, onChange, handleReturn])
 
   const connect = async () => {
     setBusy('connect')
     try {
-      const returnUrl = `${window.location.origin}/integrations`
+      const returnUrl = `${window.location.origin}${window.location.pathname}`
       const r = await invokeFn<{ url: string }>('social', { action: 'connect', businessId: activeBusinessId, platform, returnUrl })
       window.location.href = r.url
     } catch (e) {
@@ -208,6 +214,7 @@ function AccountCard({ platform, acc, onChange }: { platform: Platform; acc: Soc
     }
   }
   const disconnect = async () => {
+    if (!window.confirm(`Disconnect ${platform === 'meta' ? 'Facebook & Instagram' : 'LinkedIn'} from this business?`)) return
     setBusy('disconnect')
     try {
       await invokeFn('social', { action: 'disconnect', businessId: activeBusinessId, platform })
@@ -221,77 +228,38 @@ function AccountCard({ platform, acc, onChange }: { platform: Platform; acc: Soc
   }
 
   const ready = acc?.connected && !acc.needsChoice
-  const expiring = ready && acc?.expiresAt && new Date(acc.expiresAt).getTime() - Date.now() < 7 * 86400_000
   return (
-    <Card className="flex flex-col p-5">
-      <div className="flex items-start justify-between gap-3">
-        <span className="flex gap-1.5">
-          {platform === 'meta' ? (
-            <>
-              <ChannelMark channel="facebook" className="size-10 text-lg" />
-              <ChannelMark channel="instagram" className="size-10" />
-            </>
-          ) : (
-            <ChannelMark channel="linkedin" className="size-10 text-base" />
-          )}
-        </span>
-        {!acc ? null : ready ? <Badge tone={expiring ? 'amber' : 'green'}>{expiring ? 'Reconnect soon' : 'Connected'}</Badge> : acc.connected ? <Badge tone="amber">Choose page</Badge> : <Badge tone="gray">Not connected</Badge>}
-      </div>
-      <p className="mt-4 text-[16px] font-semibold">{platform === 'meta' ? 'Facebook & Instagram' : 'LinkedIn'}</p>
-      <p className="mt-1 flex-1 text-sm text-muted">
+    <div className="mt-2.5 space-y-2">
+      {ready && (
+        <p className="text-sm text-ink">
+          Connected to <b>{acc!.pageName}</b>
+          {platform === 'meta' && acc!.igUsername ? <span className="text-ink/70"> · Instagram @{acc!.igUsername}</span> : null}
+          {acc!.expiresAt && <span className="block text-xs text-muted">Sign-in lasts until {new Date(acc!.expiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>}
+        </p>
+      )}
+      {acc?.connected && acc.needsChoice && <p className="text-sm font-medium text-amber-800">Signed in as {acc.accountName || 'you'} — pick where to post.</p>}
+      <div className="flex flex-wrap gap-2">
         {!acc ? (
-          'Loading…'
-        ) : ready ? (
-          <>
-            <span className="font-medium text-ink">{acc.pageName}</span>
-            {platform === 'meta' && <span className="block">{acc.igUsername ? `Instagram: @${acc.igUsername}` : 'No Instagram account linked to this Page'}</span>}
-            {acc.accountName && <span className="block text-xs">Signed in as {acc.accountName}</span>}
-            {acc.expiresAt && <span className="block text-xs">Sign-in lasts until {new Date(acc.expiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>}
-          </>
-        ) : acc.connected ? (
-          `Signed in as ${acc.accountName || 'you'}. Pick where to post.`
-        ) : platform === 'meta' ? (
-          'Post to your Facebook Page and the Instagram professional account linked to it'
-        ) : (
-          'Post to your LinkedIn profile or company page'
-        )}
-      </p>
-      {acc && !acc.connected && (
-        <div className="mt-4 flex gap-2">
-          <Button className="flex-1" size="sm" disabled={!!busy || !activeBusinessId} onClick={connect}>
-            {busy === 'connect' ? `Opening ${NAME[platform]}…` : `Connect ${NAME[platform]}`}
+          <span className="text-sm text-muted">Loading…</span>
+        ) : !acc.connected ? (
+          <Button size="sm" disabled={!!busy || !activeBusinessId} onClick={connect}>
+            {busy === 'connect' ? `Opening ${NAME[platform]}…` : via ? 'Connect through Facebook' : `Connect ${NAME[platform]}`}
           </Button>
-          <SocialInviteButton platform={platform} />
-        </div>
-      )}
-      {acc?.connected && (
-        <div className="mt-4 flex gap-2">
-          {!ready ? (
-            <Button className="flex-1" size="sm" disabled={!!busy} onClick={() => setPicking(true)}>Choose page</Button>
-          ) : (
-            <Button className="flex-1" size="sm" variant="outline" disabled={!!busy} onClick={() => setPicking(true)}>Change</Button>
-          )}
-          <Button size="sm" variant="outline" disabled={!!busy} onClick={connect}>{expiring ? 'Reconnect' : 'Sign in again'}</Button>
-          <Button size="sm" variant="outline" disabled={!!busy} onClick={disconnect}>{busy === 'disconnect' ? '…' : 'Disconnect'}</Button>
-        </div>
-      )}
-      {acc?.connected && (
-        <div className="mt-2 flex justify-end">
-          <SocialInviteButton platform={platform} />
-        </div>
-      )}
+        ) : (
+          <>
+            <Button size="sm" variant={acc.needsChoice ? 'primary' : 'outline'} disabled={!!busy} onClick={() => setPicking(true)}>
+              {acc.needsChoice ? 'Choose page' : 'Change page'}
+            </Button>
+            {!via && (
+              <Button size="sm" variant="outline" disabled={!!busy} onClick={disconnect} className="text-red-700">
+                {busy === 'disconnect' ? '…' : 'Disconnect'}
+              </Button>
+            )}
+          </>
+        )}
+        <SocialInviteButton platform={platform} />
+      </div>
       <Picker platform={platform} open={picking} onClose={() => setPicking(false)} onDone={onChange} />
-    </Card>
-  )
-}
-
-/** Integrations page cards */
-export function SocialConnectCards() {
-  const { status, error, reload } = useSocialStatus()
-  return (
-    <>
-      <AccountCard platform="meta" acc={status?.meta ?? (error ? { connected: false } : undefined)} onChange={reload} />
-      <AccountCard platform="linkedin" acc={status?.linkedin ?? (error ? { connected: false } : undefined)} onChange={reload} />
-    </>
+    </div>
   )
 }

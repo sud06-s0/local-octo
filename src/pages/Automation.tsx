@@ -126,7 +126,7 @@ export default function Automation() {
           const ready = (p: 'meta' | 'linkedin') => !!st?.[p]?.connected && !st[p].needsChoice
           const on = { facebook: ready('meta'), instagram: ready('meta') && !!st?.meta.igUsername, linkedin: ready('linkedin') }
           if (!SOCIAL.some((c) => on[c])) {
-            toast('Connect Facebook, Instagram or LinkedIn in Integrations first', 'error')
+            toast('Connect Facebook, Instagram or LinkedIn in Automate Posting → Social media first', 'error')
             return
           }
           for (const c of SOCIAL) to[c] = on[c]

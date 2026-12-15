@@ -10,8 +10,7 @@ import { useToast } from '../ui/Toast'
 import { db } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { uploadFile } from '../../lib/storage'
-import { SocialInviteButton, useSocialStatus } from '../SocialConnect'
-import { Link } from 'react-router'
+import { SocialControls, useSocialStatus } from '../SocialConnect'
 
 export interface PostSettingsValue {
   /** Automatic posting: posts are written ahead and published on schedule; off = nothing goes out by itself */
@@ -109,12 +108,12 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
 
   const set = <K extends keyof PostSettingsValue>(k: K, val: PostSettingsValue[K]) => setV((cur) => ({ ...cur, [k]: val }))
   // Social accounts: posts are copied there after they go out on Google
-  const { status: social } = useSocialStatus()
+  const { status: social, reload: reloadSocial } = useSocialStatus()
   const socialHint = (c: 'facebook' | 'instagram' | 'linkedin') => {
     if (!social) return 'Same post, after it goes out on Google'
     const acc = c === 'linkedin' ? social.linkedin : social.meta
-    if (!acc?.connected) return 'Not connected — connect it in Integrations'
-    if (acc.needsChoice) return 'Choose a page in Integrations'
+    if (!acc?.connected) return 'Not connected yet'
+    if (acc.needsChoice) return 'Signed in — choose a page below'
     if (c === 'instagram') return acc.igUsername ? `@${acc.igUsername} · same post, after Google` : 'No Instagram linked to the Facebook Page'
     return `${acc.pageName} · same post, after Google`
   }
@@ -381,14 +380,13 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
                     <Toggle checked={v.publishTo[k]} onChange={(on) => set('publishTo', { ...v.publishTo, [k]: on })} label={label} />
                   </div>
                   {(k === 'facebook' || k === 'instagram' || k === 'linkedin') && (
-                    <div className="mt-2.5 flex gap-2">
-                      {!(k === 'linkedin' ? social?.linkedin : social?.meta)?.connected && (
-                        <Link to="/integrations" className="inline-flex h-8 items-center rounded-lg bg-brand-700 px-3 text-sm font-medium text-white hover:bg-brand-800">
-                          Connect{k === 'instagram' ? ' through Facebook' : ''}
-                        </Link>
-                      )}
-                      <SocialInviteButton platform={k === 'linkedin' ? 'linkedin' : 'meta'} />
-                    </div>
+                    <SocialControls
+                      platform={k === 'linkedin' ? 'linkedin' : 'meta'}
+                      acc={k === 'linkedin' ? social?.linkedin : social?.meta}
+                      onChange={reloadSocial}
+                      handleReturn={k !== 'instagram'}
+                      via={k === 'instagram'}
+                    />
                   )}
                 </div>
               ))}

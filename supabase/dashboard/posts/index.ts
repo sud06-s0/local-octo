@@ -288,6 +288,19 @@ async function gbpImport(admin, businessId, opts) {
 }
 
 // supabase/functions/_shared/logicSchema.ts
+var STYLES = [
+  { id: "short", name: "Short & simple", text: "1 or 2 short sentences. Plain, everyday words." },
+  { id: "warm", name: "Warm & friendly", text: "Friendly and warm, 2 or 3 sentences, like talking to a friend." },
+  { id: "detailed", name: "Detailed", text: "3 or 4 sentences that go through each thing mentioned, one by one." },
+  { id: "direct", name: "Straight to the point", text: "What was good, in 2 sentences. No fluff, no filler words." },
+  { id: "enthusiastic", name: "Enthusiastic", text: "Upbeat and excited, 2 or 3 sentences, at most one exclamation mark." },
+  { id: "formal", name: "Calm & formal", text: "Calm and polite, slightly formal, 2 or 3 sentences." },
+  { id: "grateful", name: "Grateful", text: "Mostly about thanks and appreciation, 2 or 3 sentences." },
+  { id: "practical", name: "Practical", text: "Matter-of-fact: what worked well and why that mattered, 2 or 3 sentences." },
+  { id: "relaxed", name: "Relaxed everyday", text: "Casual and relaxed, short sentences, simple Indian English." },
+  { id: "leadin", name: "Leads with the best part", text: "Opens with the thing liked most, then one line about the whole experience. 2 or 3 sentences." }
+];
+var styleDefaults = Object.fromEntries(STYLES.flatMap((x) => [[x.id, "on"], [`${x.id}Text`, x.text]]));
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
   photos: { perWeek: 3, hour: 12, instructions: "" },
@@ -298,6 +311,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
+  styles: styleDefaults,
   keywords: {
     minPick: 3,
     maxPick: 8,
@@ -318,6 +332,16 @@ var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ 
 var day = (key, label) => ({ key, label, type: "number", min: 1, max: 28, unit: "of the month" });
 var notes = (help) => ({ key: "instructions", label: "Extra rules for the AI", help, type: "text" });
 var GROUPS = [
+  {
+    id: "styles",
+    page: "rules",
+    title: "Review & reply styles",
+    about: "Review drafts on the review page and replies to reviews take turns through these styles, so they don\u2019t read alike. Tone and length only \u2014 never invented people or experiences.",
+    fields: STYLES.flatMap((x) => [
+      { key: x.id, label: x.name, type: "select", options: [["on", "On"], ["off", "Off"]] },
+      { key: `${x.id}Text`, label: `${x.name} \u2014 how it sounds`, type: "text" }
+    ])
+  },
   {
     id: "posts",
     page: "rules",
@@ -645,7 +669,7 @@ async function linkedinToken(admin, conn) {
   if (exp - Date.now() > 24 * 36e5) return conn.user_token;
   if (!conn.refresh_token) {
     if (exp > Date.now()) return conn.user_token;
-    throw new Error("LinkedIn sign-in has expired. Connect LinkedIn again in Integrations.");
+    throw new Error("LinkedIn sign-in has expired. Connect LinkedIn again in Automate Posting \u2192 Social media.");
   }
   const { id, secret } = cfg("linkedin");
   const res = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
@@ -654,7 +678,7 @@ async function linkedinToken(admin, conn) {
     body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: conn.refresh_token, client_id: id, client_secret: secret })
   });
   const t = await res.json().catch(() => ({}));
-  if (!res.ok || !t.access_token) throw new Error("LinkedIn sign-in has expired. Connect LinkedIn again in Integrations.");
+  if (!res.ok || !t.access_token) throw new Error("LinkedIn sign-in has expired. Connect LinkedIn again in Automate Posting \u2192 Social media.");
   const patch = { user_token: t.access_token, user_token_expires_at: t.expires_in ? new Date(Date.now() + t.expires_in * 1e3).toISOString() : null };
   if (t.refresh_token) patch.refresh_token = t.refresh_token;
   await admin.from("social_connections").update(patch).eq("id", conn.id);
@@ -727,7 +751,7 @@ async function publishSocial(admin, postId) {
     const at = (/* @__PURE__ */ new Date()).toISOString();
     const conn = byPlatform.get(platformOf(ch));
     try {
-      if (!conn?.page_id) throw new Error(`${ch === "linkedin" ? "LinkedIn" : "Facebook"} is not connected. Connect it in Integrations.`);
+      if (!conn?.page_id) throw new Error(`${ch === "linkedin" ? "LinkedIn" : "Facebook"} is not connected. Connect it in Automate Posting \u2192 Social media.`);
       const url = ch === "facebook" ? await postFacebook(conn, post.text, post.link, post.image_url) : ch === "instagram" ? await postInstagram(conn, post.text, post.image_url) : await postLinkedin(admin, conn, post.text, post.link, post.image_url);
       results[ch] = { ok: true, url, at };
     } catch (e) {

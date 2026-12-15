@@ -168,7 +168,7 @@ async function linkedinToken(admin: SupabaseClient, conn: Any): Promise<string> 
   if (exp - Date.now() > 24 * 3600_000) return conn.user_token
   if (!conn.refresh_token) {
     if (exp > Date.now()) return conn.user_token
-    throw new Error('LinkedIn sign-in has expired. Connect LinkedIn again in Integrations.')
+    throw new Error('LinkedIn sign-in has expired. Connect LinkedIn again in Automate Posting → Social media.')
   }
   const { id, secret } = cfg('linkedin')
   const res = await fetch('https://www.linkedin.com/oauth/v2/accessToken', {
@@ -177,7 +177,7 @@ async function linkedinToken(admin: SupabaseClient, conn: Any): Promise<string> 
     body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: conn.refresh_token, client_id: id, client_secret: secret }),
   })
   const t = await res.json().catch(() => ({}))
-  if (!res.ok || !t.access_token) throw new Error('LinkedIn sign-in has expired. Connect LinkedIn again in Integrations.')
+  if (!res.ok || !t.access_token) throw new Error('LinkedIn sign-in has expired. Connect LinkedIn again in Automate Posting → Social media.')
   const patch: Any = { user_token: t.access_token, user_token_expires_at: t.expires_in ? new Date(Date.now() + t.expires_in * 1000).toISOString() : null }
   if (t.refresh_token) patch.refresh_token = t.refresh_token
   await admin.from('social_connections').update(patch).eq('id', conn.id)
@@ -279,7 +279,7 @@ export async function publishSocial(admin: SupabaseClient, postId: string): Prom
     const at = new Date().toISOString()
     const conn = byPlatform.get(platformOf(ch))
     try {
-      if (!conn?.page_id) throw new Error(`${ch === 'linkedin' ? 'LinkedIn' : 'Facebook'} is not connected. Connect it in Integrations.`)
+      if (!conn?.page_id) throw new Error(`${ch === 'linkedin' ? 'LinkedIn' : 'Facebook'} is not connected. Connect it in Automate Posting → Social media.`)
       const url =
         ch === 'facebook'
           ? await postFacebook(conn, post.text, post.link, post.image_url)

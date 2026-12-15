@@ -58,7 +58,7 @@ function ready(status: SocialStatus | null, c: Channel): { ok: boolean; why: str
   if (!status) return { ok: false, why: 'Loading…' }
   const acc = c === 'linkedin' ? status.linkedin : status.meta
   if (!acc?.connected) return { ok: false, why: 'Not connected' }
-  if (acc.needsChoice) return { ok: false, why: 'Choose a page in Integrations' }
+  if (acc.needsChoice) return { ok: false, why: 'Choose a page in Automate Posting' }
   if (c === 'instagram' && !acc.igUsername) return { ok: false, why: 'No Instagram linked to the Page' }
   return { ok: true, why: c === 'linkedin' ? (acc.pageName ?? '') : c === 'instagram' ? `@${acc.igUsername}` : (acc.pageName ?? '') }
 }
@@ -189,7 +189,7 @@ function Composer({ status, onCreated }: { status: SocialStatus | null; onCreate
       {none && (
         <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 ring-1 ring-amber-200">
           No social account is connected yet.{' '}
-          <Link to="/integrations" className="font-semibold underline">Connect Facebook, Instagram or LinkedIn in Integrations</Link>.
+          <Link to="/automation/posting" className="font-semibold underline">Connect Facebook, Instagram or LinkedIn in Automate Posting → Social media</Link>.
         </p>
       )}
 
