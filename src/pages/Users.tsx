@@ -37,7 +37,8 @@ const newPassword = () => {
 }
 const ACCESS_STYLE: Record<Access, string> = { edit: 'bg-emerald-50 text-emerald-800', view: 'bg-sky-50 text-sky-800', hide: 'bg-canvas text-muted' }
 
-export default function Users() {
+/** Settings → Users (logins), or view 'business': Settings → Business (delete a business). */
+export default function Users({ view = 'users' }: { view?: 'users' | 'business' } = {}) {
   const { businesses, activeBusinessId, refreshBusinesses } = useStore()
   const toast = useToast()
   const [users, setUsers] = useState<UserRow[] | null>(null)
@@ -130,6 +131,8 @@ export default function Users() {
 
   return (
     <div className="space-y-6">
+      {view === 'users' && (
+      <>
       <div>
         <p className="text-muted">Logins for your clients and team: which businesses they can open and which screens they can see or change.</p>
       </div>
@@ -218,7 +221,10 @@ export default function Users() {
           </div>
         )}
       </Card>
+      </>
+      )}
 
+      {view === 'business' && (
       <Card className="p-0">
         <div className="border-b border-line px-5 py-4">
           <p className="text-lg font-semibold text-ink">Delete a business</p>
@@ -245,6 +251,7 @@ export default function Users() {
           ))}
         </ul>
       </Card>
+      )}
 
       {/* Add / edit */}
       <Modal

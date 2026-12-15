@@ -1,5 +1,6 @@
 // src/pages/SettingsLayout.tsx
-// Settings (sidebar): tabs for Users, Integrations, Rules and Logic (/settings/<tab>). Users, Rules and Logic are
+// Settings (sidebar): tabs for Users, Business (delete a business), Integrations, Rules and Logic (/settings/<tab>).
+// Users, Business, Rules and Logic are
 // agency only; Integrations follows the login's screen permission. Old /integrations, /rules, /logic links redirect here.
 import { NavLink, Outlet } from 'react-router'
 import { useAuth } from '../store/AuthProvider'
@@ -8,6 +9,7 @@ import type { ScreenId } from '../lib/screens'
 
 export const SETTINGS_TABS: { to: string; label: string; agencyOnly?: boolean; screen?: ScreenId }[] = [
   { to: '/settings/users', label: 'Users', agencyOnly: true },
+  { to: '/settings/business', label: 'Business', agencyOnly: true },
   { to: '/settings/integrations', label: 'Integrations', screen: 'integrations' },
   { to: '/settings/rules', label: 'Rules', agencyOnly: true },
   { to: '/settings/logic', label: 'Logic', agencyOnly: true },

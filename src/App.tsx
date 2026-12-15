@@ -163,6 +163,7 @@ function Gate() {
         <Route path="settings" element={<SettingsLayout />}>
           <Route index element={<SettingsHome />} />
           <Route path="users" element={<AgencyOnly><Users /></AgencyOnly>} />
+          <Route path="business" element={<AgencyOnly><Users view="business" /></AgencyOnly>} />
           <Route path="integrations" element={<Screen id="integrations"><Integrations /></Screen>} />
           <Route path="rules" element={<AgencyOnly><ContentRules /></AgencyOnly>} />
           <Route path="logic" element={<AgencyOnly><Logic /></AgencyOnly>} />
