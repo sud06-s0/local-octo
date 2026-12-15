@@ -24,7 +24,7 @@ export function Sidebar({ onNavigate, onHelp, locked }: { onNavigate?: () => voi
       <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-4" aria-label="Main">
         {navItems
           .filter((n) => !locked || n.to === '/dashboard')
-          .filter((n) => (!n.agencyOnly || isAgency) && (!n.clientOnly || !isAgency) && (!n.screen || access(n.screen) !== 'hide'))
+          .filter((n) => (!n.agencyOnly || isAgency) && (!n.clientOnly || !isAgency) && (!n.screen || access(n.screen) !== 'hide' || (!!n.alsoAgency && isAgency)))
           // A group shows when any of its pages is visible, and opens the first visible one
           .flatMap((n) => {
             if (!n.group) return [n]

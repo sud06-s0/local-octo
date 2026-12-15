@@ -69,7 +69,7 @@ export async function loadSetup(businessId: string, settings: Settings, google: 
     {
       key: 'google',
       title: 'Google & Review Link Settings',
-      to: '/integrations',
+      to: '/settings/integrations',
       items: [
         { label: 'Google Business Profile', value: google?.connected && !google.needsLocation ? 'Connected' : 'Not connected', ok: !!google?.connected && !google.needsLocation, recommended: 'Connected' },
         { label: 'Google review link', value: biz.reviewLink ? 'Added' : 'Missing', ok: !!biz.reviewLink, recommended: 'Added' },

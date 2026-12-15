@@ -40,6 +40,7 @@ const SetupSettings = lazyPage(() => import('./pages/SetupSettings'))
 const SetupWizard = lazyPage(() => import('./pages/SetupWizard'))
 const Businesses = lazyPage(() => import('./pages/Businesses'))
 const Users = lazyPage(() => import('./pages/Users'))
+const SettingsLayout = lazyPage(() => import('./pages/SettingsLayout'))
 const Competition = lazyPage(() => import('./pages/Competition'))
 const UploadPage = lazyPage(() => import('./pages/UploadPage'))
 const InvitePage = lazyPage(() => import('./pages/InvitePage'))
@@ -92,6 +93,14 @@ function Screen({ id, children }: { id: ScreenId; children: React.ReactNode }) {
   return <>{children}</>
 }
 
+/** /settings → the first tab this login can open */
+function SettingsHome() {
+  const { isAgency, access, roleReady } = useAuth()
+  if (!roleReady) return <FullPageSpinner />
+  const to = isAgency ? '/settings/users' : access('integrations') !== 'hide' ? '/settings/integrations' : '/dashboard'
+  return <Navigate to={to} replace />
+}
+
 function AgencyOnly({ children }: { children: React.ReactNode }) {
   const { isAgency, roleReady } = useAuth()
   if (!roleReady) return <FullPageSpinner />
@@ -121,7 +130,7 @@ function Gate() {
         </Route>
         <Route path="add-contacts" element={<Navigate to="/contacts?tab=add" replace />} />
         <Route path="request-scheduling" element={<Navigate to="/contacts?tab=schedule" replace />} />
-        <Route path="integrations" element={<Screen id="integrations"><Integrations /></Screen>} />
+        <Route path="integrations" element={<Navigate to="/settings/integrations" replace />} />
         <Route path="audit" element={<Screen id="audit"><Audit /></Screen>} />
         <Route path="automation" element={<Screen id="automation"><Automation /></Screen>}>
           <Route index element={<Navigate to="images" replace />} />
@@ -129,9 +138,9 @@ function Gate() {
           <Route path="image-seo" element={<ImageSeo />} />
           <Route path="posting" element={<Posting />} />
           <Route path="social" element={<SocialPosts />} />
-          {/* Old addresses: Rules and Logic are now their own sidebar items */}
-          <Route path="rules" element={<Navigate to="/rules" replace />} />
-          <Route path="logic" element={<Navigate to="/logic" replace />} />
+          {/* Old addresses: Rules and Logic are now tabs in Settings */}
+          <Route path="rules" element={<Navigate to="/settings/rules" replace />} />
+          <Route path="logic" element={<Navigate to="/settings/logic" replace />} />
           <Route path="videos" element={<Videos />} />
           <Route path="website" element={<Website />} />
           <Route path="account-manager" element={<AccountManager />} />
@@ -141,8 +150,8 @@ function Gate() {
         <Route path="videos" element={<Navigate to="/automation/videos" replace />} />
         <Route path="website" element={<WebsiteRedirect />} />
         <Route path="businesses" element={<AgencyOnly><Businesses /></AgencyOnly>} />
-        <Route path="rules" element={<AgencyOnly><ContentRules /></AgencyOnly>} />
-        <Route path="logic" element={<AgencyOnly><Logic /></AgencyOnly>} />
+        <Route path="rules" element={<Navigate to="/settings/rules" replace />} />
+        <Route path="logic" element={<Navigate to="/settings/logic" replace />} />
         <Route path="business" element={<Screen id="business"><Business /></Screen>} />
         <Route path="business/optimize" element={<Screen id="business"><ProfileOptimize /></Screen>} />
         <Route path="business/content-map" element={<Screen id="business"><ContentMap /></Screen>} />
@@ -150,8 +159,14 @@ function Gate() {
         <Route path="setup" element={<Screen id="business"><SetupWizard /></Screen>} />
         <Route path="reports" element={<Screen id="reports"><Reports /></Screen>} />
         <Route path="competition" element={<Screen id="competition"><Competition /></Screen>} />
-        <Route path="settings" element={<Navigate to="/settings/users" replace />} />
-        <Route path="settings/users" element={<AgencyOnly><Users /></AgencyOnly>} />
+        {/* Settings: tabs Users, Integrations, Rules, Logic */}
+        <Route path="settings" element={<SettingsLayout />}>
+          <Route index element={<SettingsHome />} />
+          <Route path="users" element={<AgencyOnly><Users /></AgencyOnly>} />
+          <Route path="integrations" element={<Screen id="integrations"><Integrations /></Screen>} />
+          <Route path="rules" element={<AgencyOnly><ContentRules /></AgencyOnly>} />
+          <Route path="logic" element={<AgencyOnly><Logic /></AgencyOnly>} />
+        </Route>
         <Route path="no-access" element={<div className="p-10 text-center text-muted">You don't have access to any screens yet. Ask your agency.</div>} />
         <Route path="*" element={<NotFound />} />
       </Route>

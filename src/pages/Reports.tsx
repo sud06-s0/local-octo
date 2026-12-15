@@ -292,7 +292,7 @@ export default function Reports() {
           <p className="font-medium text-ink">{data && !data.connected ? 'Google Business Profile is not connected' : 'Could not load the report'}</p>
           <p className="mt-1 text-sm text-muted">{error || data?.error}</p>
           {data && !data.connected && (
-            <Link to="/integrations" className="mt-3 inline-block text-sm font-medium text-brand-800 hover:underline">
+            <Link to="/settings/integrations" className="mt-3 inline-block text-sm font-medium text-brand-800 hover:underline">
               Connect Google in Integrations
             </Link>
           )}
@@ -300,7 +300,7 @@ export default function Reports() {
       ) : data?.needsLocation ? (
         <Card className="p-8 text-center text-muted">
           Choose which Google business to use in{' '}
-          <Link to="/integrations" className="font-medium text-brand-800 hover:underline">
+          <Link to="/settings/integrations" className="font-medium text-brand-800 hover:underline">
             Integrations
           </Link>
           .

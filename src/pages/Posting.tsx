@@ -264,7 +264,7 @@ export default function Posting() {
       {info && !info.connected && (
         <Card className="mb-6 flex flex-wrap items-center justify-between gap-3 border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
           Google Business Profile isn't connected for this business, so posts can be written but not published.
-          <Link to="/integrations" className="font-medium text-brand-800 hover:underline">
+          <Link to="/settings/integrations" className="font-medium text-brand-800 hover:underline">
             Connect in Integrations
           </Link>
         </Card>

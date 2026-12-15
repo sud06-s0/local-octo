@@ -178,7 +178,7 @@ export default function ContentRules() {
         icon={MapIcon}
         title="Rules for all written content"
         status={<Status on={live.map > 0}>{live.map ? `Content Map: ${live.map} keyword${live.map === 1 ? '' : 's'}` : 'No Content Map yet'}</Status>}
-        to="/logic"
+        to="/settings/logic"
         when="Every post, photo description, video script, FAQ, blog article, service page and review reply."
         uses={
           live.map

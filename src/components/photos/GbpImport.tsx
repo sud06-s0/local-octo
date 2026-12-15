@@ -67,7 +67,7 @@ export function GbpImport({ businessId, onImported }: { businessId: string; onIm
       <div className="rounded-lg bg-canvas p-4 text-sm text-muted ring-1 ring-line">
         {error}{' '}
         {/Integrations/.test(error) && (
-          <Link to="/integrations" className="font-medium text-brand-800 hover:underline">
+          <Link to="/settings/integrations" className="font-medium text-brand-800 hover:underline">
             Open Integrations
           </Link>
         )}

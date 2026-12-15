@@ -227,7 +227,7 @@ export default function Business() {
   // Setup score: our own settings that matter for results
   const checks = useMemo(
     () => [
-      { label: 'Google Business Profile connected', done: !!google?.connected && !google.needsLocation, to: '/integrations' },
+      { label: 'Google Business Profile connected', done: !!google?.connected && !google.needsLocation, to: '/settings/integrations' },
       { label: 'Google review link added', done: !!business.reviewLink, action: 'details' as const },
       { label: 'Review link (business name) set', done: !!reviewSlug, action: 'details' as const },
       { label: 'At least 5 target keywords', done: p.keywords.length >= 5, action: 'keywords' as const },

@@ -6,10 +6,7 @@ import {
   ChartColumn,
   ClipboardCheck,
   Zap,
-  ScrollText,
-  Workflow,
   LayoutDashboard,
-  Plug,
   Star,
   Settings,
   type LucideIcon,
@@ -26,6 +23,8 @@ export interface NavItem {
   clientOnly?: boolean
   /** Shown when the login's permission for this screen isn't 'hide' */
   screen?: ScreenId
+  /** Agency logins always see it, whatever `screen` says */
+  alsoAgency?: boolean
   /** A group (Reviews → Reviews, Contacts, Messaging): shown when any of these is visible, active on any of them */
   group?: { to: string; screen: ScreenId }[]
 }
@@ -36,9 +35,6 @@ export const navItems: NavItem[] = [
   // Agency opens a business from Businesses → View details; client logins (one business) keep this item
   { to: '/business', label: 'Business', icon: Building2, screen: 'business', clientOnly: true },
   { to: '/automation', label: 'Automation', icon: Zap, screen: 'automation' },
-  // Agency only: how content is made and posted (editable), and how the map / audit / keywords decide things
-  { to: '/rules', label: 'Rules', icon: ScrollText, agencyOnly: true },
-  { to: '/logic', label: 'Logic', icon: Workflow, agencyOnly: true },
   // Reviews, Contacts and Messaging: one item, with their own menu on the page (pages/ReviewHub.tsx)
   {
     to: '/review-dashboard',
@@ -54,6 +50,6 @@ export const navItems: NavItem[] = [
   { to: '/reports', label: 'Reports', icon: ChartLine, screen: 'reports' },
   { to: '/competition', label: 'Competition', icon: ChartColumn, screen: 'competition' },
   { to: '/audit', label: 'Audit', icon: ClipboardCheck, screen: 'audit' },
-  { to: '/integrations', label: 'Integrations', icon: Plug, screen: 'integrations' },
-  { to: '/settings/users', label: 'Settings', icon: Settings, agencyOnly: true },
+  // Settings: tabs Users, Integrations, Rules, Logic (pages/SettingsLayout.tsx). Client logins see it for Integrations.
+  { to: '/settings', label: 'Settings', icon: Settings, screen: 'integrations', alsoAgency: true },
 ]

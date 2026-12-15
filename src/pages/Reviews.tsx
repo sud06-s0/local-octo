@@ -324,7 +324,7 @@ export default function Reviews() {
         <div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white p-4">
           <GoogleG className="size-6" />
           <p className="flex-1 text-[15px] text-ink/85">Connect your Google Business Profile to get all your reviews and post replies straight to Google.</p>
-          <Link to="/integrations" className="text-sm font-medium text-brand-800 hover:underline">
+          <Link to="/settings/integrations" className="text-sm font-medium text-brand-800 hover:underline">
             Connect in Integrations →
           </Link>
         </div>
