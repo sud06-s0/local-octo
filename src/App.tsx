@@ -121,8 +121,9 @@ function Gate() {
           <Route path="image-seo" element={<ImageSeo />} />
           <Route path="posting" element={<Posting />} />
           <Route path="social" element={<SocialPosts />} />
-          <Route path="rules" element={<ContentRules />} />
-          <Route path="logic" element={<Logic />} />
+          {/* Old addresses: Rules and Logic are now their own sidebar items */}
+          <Route path="rules" element={<Navigate to="/rules" replace />} />
+          <Route path="logic" element={<Navigate to="/logic" replace />} />
           <Route path="videos" element={<Videos />} />
           <Route path="website" element={<Website />} />
           <Route path="account-manager" element={<AccountManager />} />
