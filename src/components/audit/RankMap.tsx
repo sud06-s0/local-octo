@@ -101,6 +101,7 @@ export function RankMap({
   marker,
   pins = true,
   flush = false,
+  spread,
 }: {
   lat: number
   lng: number
@@ -114,6 +115,8 @@ export function RankMap({
   pins?: boolean
   /** edge to edge inside a card: no border, no rounded corners, no hint line */
   flush?: boolean
+  /** Share of the map width the dots span (e.g. 0.7 on Reports). Not set = the reference spacing (one step ≈ 4.5%). */
+  spread?: number
 }) {
   const gSession = useTileSession()
 
@@ -155,7 +158,7 @@ export function RankMap({
 
   const mPerPx0 = 156543.03 * Math.cos((lat * Math.PI) / 180) // metres per world px at zoom 0
   // Same spacing as the reference heatmap: one grid step ≈ 4.5% of the map width, with the area around showing
-  const spanM = (stepKm * 1000) / 0.045
+  const spanM = spread && size > 1 ? (Math.max(size - 1, 1) * stepKm * 1000) / spread : (stepKm * 1000) / 0.045
   const z = Math.max(6, Math.min(17, Math.round(Math.log2((mPerPx0 * BOX) / spanM))))
   // Resize the tiles so the grid fills the box at that zoom level (scale about 0.7–1.4)
   const scale = (mPerPx0 * BOX) / 2 ** z / spanM
