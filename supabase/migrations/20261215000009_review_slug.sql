@@ -48,3 +48,6 @@ begin
 end $$;
 drop trigger if exists businesses_fill_review_slug on public.businesses;
 create trigger businesses_fill_review_slug before insert on public.businesses for each row execute function public.fill_review_slug();
+
+-- Signed-in users read / change it (businesses uses column-level grants)
+grant select (review_slug), update (review_slug) on public.businesses to authenticated;

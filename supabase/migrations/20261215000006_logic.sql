@@ -26,3 +26,6 @@ begin
 end $$;
 drop trigger if exists businesses_logic_agency_only on public.businesses;
 create trigger businesses_logic_agency_only before update of logic on public.businesses for each row execute function public.logic_agency_only();
+
+-- Signed-in users read / change it (businesses uses column-level grants; the trigger keeps changes agency-only)
+grant select (logic), update (logic) on public.businesses to authenticated;
