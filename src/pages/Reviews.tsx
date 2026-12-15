@@ -8,6 +8,7 @@ import { FeedbackList } from '../components/FeedbackList'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { Modal } from '../components/ui/Modal'
+import { BusinessOverview } from '../components/BusinessOverview'
 import { brand } from '../config/brand'
 import { cn, timeAgo } from '../lib/utils'
 import type { Review } from '../types'
@@ -306,8 +307,12 @@ export default function Reviews() {
           </div>
         )}
       </div>
+      {/* Business, last 30 days performance, review requests this month, Review History (moved from the Dashboard) */}
+      <div className="mt-5">
+        <BusinessOverview />
+      </div>
       <Segmented
-        className="mt-5"
+        className="mt-6"
         value={view}
         onChange={(v) => setParams(v === 'feedback' ? { view: 'feedback' } : {}, { replace: true })}
         options={[
