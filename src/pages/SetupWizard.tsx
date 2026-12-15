@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { CheckCircle2, ImagePlus, Loader2, MapPin, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { Button, Card, Input, Stars, Textarea } from '../components/ui/primitives'
-import { AreaPicker, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
+import { AreaPicker, type AreaShape, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
@@ -122,6 +122,7 @@ export default function SetupWizard() {
   const [center, setCenter] = useState<LatLng | null>(null)
   const [areaKm, setAreaKm] = useState(10.46)
   const [unit, setUnit] = useState<AreaUnit>('mi')
+  const [shape, setShape] = useState<AreaShape>('circle')
   const [desc, setDesc] = useState<{ connected: boolean; current?: string; suggested?: string } | null>(null)
   const [descText, setDescText] = useState('')
   const [cats, setCats] = useState<CatsData | null>(null)
@@ -155,6 +156,7 @@ export default function SetupWizard() {
           setCenter({ lat: profile.area.lat, lng: profile.area.lng })
           setAreaKm(profile.area.areaKm)
           setUnit(profile.area.unit ?? 'mi')
+          setShape(profile.area.shape === 'square' ? 'square' : 'circle')
         }
       })
     invokeFn<{ lat: number | null; lng: number | null }>('audit', { action: 'center', businessId: bid })
@@ -330,7 +332,7 @@ export default function SetupWizard() {
         await saveProfile({ keywords: picked })
       }
       if (step === 'cities') await saveProfile({ cities })
-      if (step === 'area' && center) await saveProfile({ area: { lat: center.lat, lng: center.lng, areaKm, unit } })
+      if (step === 'area' && center) await saveProfile({ area: { lat: center.lat, lng: center.lng, areaKm, unit, shape } })
       if (step === 'description' && desc?.connected && descText.trim() && descText.trim() !== (desc.current ?? '').trim()) {
         await call('save_description', { text: descText.trim() })
         toast('Description updated on Google')
@@ -742,7 +744,7 @@ export default function SetupWizard() {
             <p className="text-lg font-semibold text-ink">Select the area you’d like to audit</p>
             <p className="mt-1 mb-4 text-sm text-muted">Your ranking is checked across this circle for each keyword. Keep it as small as possible while still covering your target cities. Once set, avoid changing it so results stay comparable.</p>
             {center ? (
-              <AreaPicker center={center} onCenter={setCenter} areaKm={areaKm} onArea={setAreaKm} unit={unit} onUnit={setUnit} business={location} onSearch={geocode} />
+              <AreaPicker center={center} onCenter={setCenter} areaKm={areaKm} onArea={setAreaKm} unit={unit} onUnit={setUnit} shape={shape} onShape={setShape} business={location} onSearch={geocode} />
             ) : (
               <p className="text-sm text-muted">The business location isn’t known yet. Connect Google or add the address, then set the area on the Business page.</p>
             )}

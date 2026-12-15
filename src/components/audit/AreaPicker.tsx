@@ -1,6 +1,7 @@
 // src/components/audit/AreaPicker.tsx
-// "Location & Radius" for the audit: centre point (drag/click the map or search an address) and the circle audit area,
-// shown in km or miles (1–100 km). The preview draws the circle and the 49 points the audit will check.
+// "Location & Radius" for the audit: centre point (drag/click the map or search an address) and the audit area —
+// a circle (default: the 49 points of a 9 × 9 grid that fall inside it) or a square (a full 7 × 7 grid, also 49
+// points) — shown in km or miles (1–100 km). The preview draws the shape and the points the audit will check.
 
 import { useRef, useState, type PointerEvent } from 'react'
 import { Crosshair, Loader2, MapPin, Search } from 'lucide-react'
@@ -14,6 +15,7 @@ export const MIN_AREA_KM = 1
 export const MAX_AREA_KM = 100
 
 export type AreaUnit = 'km' | 'mi'
+export type AreaShape = 'circle' | 'square'
 export interface LatLng {
   lat: number
   lng: number
@@ -40,6 +42,8 @@ export function AreaPicker({
   business,
   onSearch,
   disabled,
+  shape = 'circle',
+  onShape,
 }: {
   center: LatLng
   onCenter: (c: LatLng) => void
@@ -50,6 +54,8 @@ export function AreaPicker({
   business: LatLng | null
   onSearch: (query: string) => Promise<GeoResult[]>
   disabled?: boolean
+  shape?: AreaShape
+  onShape?: (s: AreaShape) => void
 }) {
   const gSession = useTileSession()
   const box = useRef<HTMLDivElement>(null)
@@ -80,8 +86,12 @@ export function AreaPicker({
   const nw = px({ lat: center.lat + halfLat, lng: center.lng - halfLng })
   const se = px({ lat: center.lat - halfLat, lng: center.lng + halfLng })
   const dots: { x: number; y: number }[] = []
-  // Circle audit area: only the dots inside the circle are checked (same rule as the audit function)
-  for (let r = 0; r < 9; r++) for (let col = 0; col < 9; col++) if (Math.hypot(r - 4, col - 4) <= 4.01) dots.push({ x: nw.x + ((se.x - nw.x) * col) / 8, y: nw.y + ((se.y - nw.y) * r) / 8 })
+  // Circle: only the dots of the 9 × 9 grid inside the circle are checked. Square: the full 7 × 7 grid.
+  // (Same rules as the audit function; both are 49 points.)
+  const n = shape === 'square' ? 7 : 9
+  const h = (n - 1) / 2
+  for (let r = 0; r < n; r++)
+    for (let col = 0; col < n; col++) if (shape === 'square' || Math.hypot(r - h, col - h) <= h + 0.01) dots.push({ x: nw.x + ((se.x - nw.x) * col) / (n - 1), y: nw.y + ((se.y - nw.y) * r) / (n - 1) })
   const biz = business ? px(business) : null
 
   const wPct = (v: number) => `${(v / W) * 100}%`
@@ -217,8 +227,26 @@ export function AreaPicker({
             className="w-full accent-[var(--color-brand-700)]"
             aria-label="Audit area size"
           />
+          {onShape && (
+            <div className="mt-3 flex rounded-lg border border-line p-0.5 text-sm font-medium" role="radiogroup" aria-label="Area shape">
+              {(['circle', 'square'] as const).map((sh) => (
+                <button
+                  key={sh}
+                  type="button"
+                  role="radio"
+                  aria-checked={shape === sh}
+                  disabled={disabled}
+                  onClick={() => onShape(sh)}
+                  className={cn('flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-1.5', shape === sh ? 'bg-brand-700 text-white' : 'text-ink/70 hover:text-ink')}
+                >
+                  <span className={cn('inline-block size-3 border-2', sh === 'circle' ? 'rounded-full' : 'rounded-[2px]', shape === sh ? 'border-white' : 'border-current')} />
+                  {sh === 'circle' ? 'Circle' : 'Square'}
+                </button>
+              ))}
+            </div>
+          )}
           <p className="mt-2 text-sm text-muted">
-            Checks a circle {fmt(shown)} {unit} across with 49 points, {fmt(shown / 8)} {unit} apart.
+            Checks a {shape} {fmt(shown)} {unit} across with 49 points, {fmt(shown / (shape === 'square' ? 6 : 8))} {unit} apart.
           </p>
         </div>
       </div>
@@ -246,7 +274,7 @@ export function AreaPicker({
               />
             ))}
           <div
-            className="pointer-events-none absolute rounded-full border-2 border-blue-600 bg-blue-500/10"
+            className={cn('pointer-events-none absolute border-2 border-blue-600 bg-blue-500/10', shape === 'circle' ? 'rounded-full' : 'rounded-sm')}
             style={{ left: wPct(nw.x), top: hPct(nw.y), width: wPct(se.x - nw.x), height: hPct(se.y - nw.y) }}
           />
           {dots.map((d, i) => (

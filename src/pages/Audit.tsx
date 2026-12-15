@@ -12,7 +12,7 @@ import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
 import { AuditReport, type Report } from '../components/audit/AuditReport'
-import { AreaPicker, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
+import { AreaPicker, type AreaShape, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
 
 const MIN_KEYWORDS = 3
 const MAX_KEYWORDS = 8
@@ -74,6 +74,7 @@ export default function Audit() {
   const [business, setBusiness] = useState<LatLng | null>(null)
   const [center, setCenter] = useState<LatLng | null>(null)
   const [areaKm, setAreaKm] = useState(DEFAULT_AREA_KM)
+  const [shape, setShape] = useState<AreaShape>('circle')
   const [unit, setUnitState] = useState<AreaUnit>(savedUnit)
   const setUnit = (u: AreaUnit) => {
     setUnitState(u)
@@ -133,14 +134,16 @@ export default function Audit() {
           .maybeSingle()
           .then(({ data: b }) => {
             if (off) return
-            const ps = (b?.profile_settings ?? {}) as { keywords?: string[]; area?: { lat: number; lng: number; areaKm: number; unit?: AreaUnit } }
+            const ps = (b?.profile_settings ?? {}) as { keywords?: string[]; area?: { lat: number; lng: number; areaKm: number; unit?: AreaUnit; shape?: AreaShape } }
             if (ps.area) {
               setCenter({ lat: ps.area.lat, lng: ps.area.lng })
               setAreaKm(ps.area.areaKm)
               if (ps.area.unit === 'km' || ps.area.unit === 'mi') setUnitState(ps.area.unit) // same unit as the Business page
+              setShape(ps.area.shape === 'square' ? 'square' : 'circle')
             } else {
               if (row?.report.center) setCenter(row.report.center)
               if (row?.report.areaKm) setAreaKm(row.report.areaKm)
+              if ((row?.report as { shape?: string } | undefined)?.shape === 'square') setShape('square')
             }
             if (!row && ps.keywords?.length) setKeywords(ps.keywords.slice(0, MAX_KEYWORDS).map((k) => k.toLowerCase()))
           })
@@ -202,6 +205,7 @@ export default function Audit() {
         keywords,
         center: center ?? undefined,
         areaKm,
+        shape,
       })
       const saved: Saved = { id: r.id, created_at: r.createdAt, keywords, share_token: r.shareToken, report: r.report }
       setCurrent(saved)
@@ -353,6 +357,8 @@ export default function Audit() {
               business={business}
               onSearch={geocode}
               disabled={running}
+              shape={shape}
+              onShape={setShape}
             />
           ) : (
             <p className="flex items-center gap-2 text-sm text-muted">
@@ -367,7 +373,7 @@ export default function Audit() {
               ? usedThisMonth
                 ? `You've used this month's audit. The next one is available on ${nextMonthStart()}.`
                 : 'You can run 1 audit per month.'
-              : 'Each audit checks 49 points in a circle per keyword. It takes about a minute.'}
+              : `Each audit checks 49 points in a ${shape} per keyword. It takes about a minute.`}
           </p>
           <Button icon={running ? Loader2 : Play} onClick={run} disabled={running || keywords.length < MIN_KEYWORDS || usedThisMonth}>
             {running ? 'Running…' : 'Run audit'}

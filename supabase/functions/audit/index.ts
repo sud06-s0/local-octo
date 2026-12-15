@@ -5,7 +5,7 @@
 //       { action: 'geocode', businessId, query, center? }  -> { results: [{ name, address, lat, lng }] }
 //       { action: 'faqs', businessId, count?, existing? }  -> { faqs: [{ question, answer }] }  (FAQ widget ideas, Groq)
 //       { action: 'site', businessId, url?, keywords? }    -> { checkedAt, keywords, report }  (Website & AI SEO check; saved in businesses.site_check)
-//       { action: 'run', businessId, keywords[], center?, areaKm? } -> { id, createdAt, shareToken, report }  (saved in business_audits)
+//       { action: 'run', businessId, keywords[], center?, areaKm?, shape? ('circle' default | 'square') } -> { id, createdAt, shareToken, report }  (saved in business_audits)
 // The run also checks the business website (Website & AI SEO, see _shared/siteCheck.ts).
 // Secrets: GOOGLE_PLACES_API_KEY (Places API (New)); GROQ_API_KEY (optional, writes the summary).
 // Uses the Google Business Profile connection when the business has one (services, posts, photos, service area).
@@ -23,7 +23,8 @@ const PLACES = 'https://places.googleapis.com/v1'
 const MIN_KEYWORDS = 3
 const MAX_KEYWORDS = 8 // per audit (each gets a 49-point circle heatmap)
 const MAX_SUGGESTIONS = 10 // Suggest offers up to 10 to pick from
-const GRID = 9 // 9 x 9 grid over the chosen area; only the 49 points inside the circle are checked
+const GRID = 9 // circle: 9 x 9 grid over the chosen area; only the 49 points inside the circle are checked
+const GRID_SQUARE = 7 // square: the full 7 x 7 grid (also 49 points)
 const DEFAULT_AREA_KM = 6 // area side when none is chosen
 const MAX_AREA_KM = 100
 const NOT_FOUND = 21 // shown as "20+"
@@ -291,8 +292,8 @@ interface Nearby {
   category: string
 }
 
-async function rankKeyword(keyword: string, placeId: string, lat: number, lng: number, stepKm: number) {
-  const g = { size: GRID, stepKm }
+async function rankKeyword(keyword: string, placeId: string, lat: number, lng: number, stepKm: number, shape: 'circle' | 'square' = 'circle') {
+  const g = { size: shape === 'square' ? GRID_SQUARE : GRID, stepKm }
   const radiusM = biasRadius(stepKm)
   const pts = gridPoints(lat, lng, g.size, g.stepKm)
   const mid = (pts.length - 1) / 2
@@ -301,7 +302,7 @@ async function rankKeyword(keyword: string, placeId: string, lat: number, lng: n
   const ids: string[][] = new Array(pts.length)
   const ranks = await pool(
     pts.map((pt, i) => async () => {
-      if (!inCircle(i, g.size)) {
+      if (shape === 'circle' && !inCircle(i, g.size)) {
         ids[i] = []
         return 0 // outside the circle: not checked
       }
@@ -340,7 +341,7 @@ async function rankKeyword(keyword: string, placeId: string, lat: number, lng: n
     foundIn: checked.filter((r) => r <= 20).length,
     top3In: checked.filter((r) => r <= 3).length,
     points: checked.length,
-    shape: 'circle',
+    shape,
     // Estimate: map-pack clicks fall roughly with rank^1.5, so moving from the average rank to #1 multiplies them by about this much
     growth: Math.round(Math.pow(Math.min(average, 20), 1.52) * 100) / 100,
     nearby: nearby.filter((x) => x.placeId !== placeId),
@@ -705,7 +706,7 @@ Deno.serve(async (req) => {
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
 
-  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; keywords?: string[]; query?: string; center?: { lat?: number; lng?: number }; areaKm?: number; count?: number; existing?: string[]; url?: string }
+  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; keywords?: string[]; query?: string; center?: { lat?: number; lng?: number }; areaKm?: number; shape?: string; count?: number; existing?: string[]; url?: string }
   const businessId = input.businessId
   if (!businessId) return json({ error: 'businessId is required' }, 400)
   if (!(await isMember(admin, user.id, businessId))) return json({ error: 'Not allowed' }, 403)
@@ -857,7 +858,8 @@ Deno.serve(async (req) => {
       const c = input.center
       const center = c && Number.isFinite(c.lat) && Number.isFinite(c.lng) && Math.abs(c.lat!) <= 90 && Math.abs(c.lng!) <= 180 ? { lat: c.lat!, lng: c.lng! } : { lat: profile.lat, lng: profile.lng }
       const areaKm = Math.min(MAX_AREA_KM, Math.max(1, Number(input.areaKm) || DEFAULT_AREA_KM))
-      const stepKm = areaKm / (GRID - 1)
+      const shape = input.shape === 'square' ? 'square' : 'circle'
+      const stepKm = areaKm / ((shape === 'square' ? GRID_SQUARE : GRID) - 1)
 
       // Website & AI SEO check runs alongside the rank checks
       const siteP = checkSite(
@@ -881,7 +883,7 @@ Deno.serve(async (req) => {
 
       // Keywords one after another; the grid points of each run in parallel
       const rows: Awaited<ReturnType<typeof rankKeyword>>[] = []
-      for (let i = 0; i < keywords.length; i++) rows.push(await rankKeyword(keywords[i], placeId, center.lat, center.lng, stepKm))
+      for (let i = 0; i < keywords.length; i++) rows.push(await rankKeyword(keywords[i], placeId, center.lat, center.lng, stepKm, shape))
       const website = await siteP
 
       // Top competitors: businesses that show up most often and highest at the business location, across all keywords
@@ -936,6 +938,7 @@ Deno.serve(async (req) => {
         business: { name: profile.name, address: profile.address, rating: profile.rating, reviewCount: profile.reviewCount, category: profile.primaryCategory, lat: profile.lat, lng: profile.lng },
         center,
         areaKm,
+        shape,
         website,
         source: profile.source,
         gbpNote: g ? '' : gbpError || 'Google Business Profile is not connected, so services, posts, photos and service area could not be checked.',

@@ -12,7 +12,7 @@ import { Modal } from '../components/ui/Modal'
 import { Dropdown, MenuItem } from '../components/layout/Dropdown'
 import { BusinessDetailsForm, businessDetailsValid, type BusinessDetails } from '../components/BusinessDetailsForm'
 import { ShortLinkField } from '../components/ShortLinkField'
-import { AreaPicker, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
+import { AreaPicker, type AreaShape, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
@@ -24,7 +24,7 @@ export interface ProfileSettings {
   keywords: string[]
   cities: string[]
   notes: string
-  area: { lat: number; lng: number; areaKm: number; unit: AreaUnit } | null
+  area: { lat: number; lng: number; areaKm: number; unit: AreaUnit; shape?: AreaShape } | null
   training?: Training
 }
 const EMPTY: ProfileSettings = { keywords: [], cities: [], notes: '', area: null }
@@ -94,6 +94,7 @@ export default function Business() {
   const [center, setCenter] = useState<LatLng | null>(null)
   const [areaKm, setAreaKm] = useState(5.23)
   const [unit, setUnit] = useState<AreaUnit>('mi')
+  const [shape, setShape] = useState<AreaShape>('circle')
   const [savingArea, setSavingArea] = useState(false)
   // Content Map summary (null = loading)
   const [cmap, setCmap] = useState<{ rows: number; complete: number; facts: number; questions: number; proof: number; confirmed: boolean } | null>(null)
@@ -156,6 +157,7 @@ export default function Business() {
         setCenter({ lat: s.area.lat, lng: s.area.lng })
         setAreaKm(s.area.areaKm)
         setUnit(s.area.unit ?? 'mi')
+        setShape(s.area.shape === 'square' ? 'square' : 'circle')
       } else setCenter(here)
       setLoaded(true)
     })
@@ -456,7 +458,7 @@ export default function Business() {
                       icon={savingArea ? Loader2 : Check}
                       onClick={async () => {
                         setSavingArea(true)
-                        await save({ ...p, area: { lat: center!.lat, lng: center!.lng, areaKm, unit } }, 'Tracking area saved')
+                        await save({ ...p, area: { lat: center!.lat, lng: center!.lng, areaKm, unit, shape } }, 'Tracking area saved')
                         setSavingArea(false)
                       }}
                     >
@@ -465,7 +467,7 @@ export default function Business() {
                   </div>
                 </div>
                 {center ? (
-                  <AreaPicker center={center} onCenter={setCenter} areaKm={areaKm} onArea={setAreaKm} unit={unit} onUnit={setUnit} business={location} onSearch={geocode} />
+                  <AreaPicker center={center} onCenter={setCenter} areaKm={areaKm} onArea={setAreaKm} unit={unit} onUnit={setUnit} shape={shape} onShape={setShape} business={location} onSearch={geocode} />
                 ) : (
                   <p className="text-sm text-muted">The business location isn't known yet. Connect Google or add the address in Settings.</p>
                 )}

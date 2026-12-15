@@ -583,6 +583,7 @@ var MIN_KEYWORDS = 3;
 var MAX_KEYWORDS = 8;
 var MAX_SUGGESTIONS = 10;
 var GRID = 9;
+var GRID_SQUARE = 7;
 var DEFAULT_AREA_KM = 6;
 var MAX_AREA_KM = 100;
 var NOT_FOUND = 21;
@@ -764,8 +765,8 @@ var searchBody = (keyword, p, radiusM) => JSON.stringify({
   locationBias: { circle: { center: { latitude: p.lat, longitude: p.lng }, radius: radiusM } }
 });
 var biasRadius = (stepKm) => Math.round(Math.min(5e4, Math.max(500, stepKm * 750)));
-async function rankKeyword(keyword, placeId, lat, lng, stepKm) {
-  const g = { size: GRID, stepKm };
+async function rankKeyword(keyword, placeId, lat, lng, stepKm, shape = "circle") {
+  const g = { size: shape === "square" ? GRID_SQUARE : GRID, stepKm };
   const radiusM = biasRadius(stepKm);
   const pts = gridPoints(lat, lng, g.size, g.stepKm);
   const mid = (pts.length - 1) / 2;
@@ -773,7 +774,7 @@ async function rankKeyword(keyword, placeId, lat, lng, stepKm) {
   const ids = new Array(pts.length);
   const ranks = await pool(
     pts.map((pt, i) => async () => {
-      if (!inCircle(i, g.size)) {
+      if (shape === "circle" && !inCircle(i, g.size)) {
         ids[i] = [];
         return 0;
       }
@@ -811,7 +812,7 @@ async function rankKeyword(keyword, placeId, lat, lng, stepKm) {
     foundIn: checked.filter((r) => r <= 20).length,
     top3In: checked.filter((r) => r <= 3).length,
     points: checked.length,
-    shape: "circle",
+    shape,
     // Estimate: map-pack clicks fall roughly with rank^1.5, so moving from the average rank to #1 multiplies them by about this much
     growth: Math.round(Math.pow(Math.min(average, 20), 1.52) * 100) / 100,
     nearby: nearby.filter((x) => x.placeId !== placeId)
@@ -1239,7 +1240,8 @@ Deno.serve(async (req) => {
       const c = input.center;
       const center = c && Number.isFinite(c.lat) && Number.isFinite(c.lng) && Math.abs(c.lat) <= 90 && Math.abs(c.lng) <= 180 ? { lat: c.lat, lng: c.lng } : { lat: profile.lat, lng: profile.lng };
       const areaKm = Math.min(MAX_AREA_KM, Math.max(1, Number(input.areaKm) || DEFAULT_AREA_KM));
-      const stepKm = areaKm / (GRID - 1);
+      const shape = input.shape === "square" ? "square" : "circle";
+      const stepKm = areaKm / ((shape === "square" ? GRID_SQUARE : GRID) - 1);
       const siteP = checkSite(
         {
           url: profile.websiteUrl,
@@ -1259,7 +1261,7 @@ Deno.serve(async (req) => {
         (prompt) => groq(prompt, 1500, 0.5)
       ).catch((e) => ({ url: profile.websiteUrl, finalUrl: "", reachable: false, error: e instanceof Error ? e.message : "Website check failed", score: 0, pagesChecked: 0, rows: [], pagespeed: null }));
       const rows = [];
-      for (let i = 0; i < keywords.length; i++) rows.push(await rankKeyword(keywords[i], placeId, center.lat, center.lng, stepKm));
+      for (let i = 0; i < keywords.length; i++) rows.push(await rankKeyword(keywords[i], placeId, center.lat, center.lng, stepKm, shape));
       const website = await siteP;
       const comp = /* @__PURE__ */ new Map();
       for (const r of rows)
@@ -1305,6 +1307,7 @@ Deno.serve(async (req) => {
         business: { name: profile.name, address: profile.address, rating: profile.rating, reviewCount: profile.reviewCount, category: profile.primaryCategory, lat: profile.lat, lng: profile.lng },
         center,
         areaKm,
+        shape,
         website,
         source: profile.source,
         gbpNote: g ? "" : gbpError || "Google Business Profile is not connected, so services, posts, photos and service area could not be checked.",
