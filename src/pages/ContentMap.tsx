@@ -7,7 +7,7 @@
 // content_map_rows / content_map_items, members' RLS). Confirm map = the sign-off (confirmed_at on every row).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ArrowLeft, Check, CheckCircle2, ImageIcon, Loader2, Map as MapIcon, MessageCircleQuestion, Plus, Quote, Save, Search, Sparkles, Trash2, Upload, X } from 'lucide-react'
+import { ArrowLeft, Check, CheckCircle2, ChevronDown, ImageIcon, Loader2, Map as MapIcon, Pencil, Plus, Save, Search, Sparkles, Trash2, Upload, X } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
 import { useToast } from '../components/ui/Toast'
 import { Modal } from '../components/ui/Modal'
@@ -55,88 +55,150 @@ interface Options {
   website: string
 }
 
-const SOURCE_LABEL: Record<Source, string> = { manual: 'Added', onboarding: 'Onboarding', review: 'Review', call: 'Call note', whatsapp: 'WhatsApp', profile: 'Google profile — check', ai: 'Suggested — check', photo: 'Matched photo' }
+const SOURCE_LABEL: Record<Source, string> = { manual: 'Added', onboarding: 'Onboarding', review: 'Review', call: 'Call note', whatsapp: 'WhatsApp', profile: 'From Google · check', ai: 'Suggested · check', photo: 'Matched photo' }
 const SOURCE_CLS: Record<Source, string> = {
-  manual: 'bg-slate-100 text-slate-900',
-  onboarding: 'bg-slate-100 text-slate-900',
-  review: 'bg-emerald-100 text-emerald-900',
-  call: 'bg-sky-100 text-sky-900',
-  whatsapp: 'bg-emerald-100 text-emerald-900',
-  profile: 'bg-amber-100 text-amber-950',
-  ai: 'bg-amber-100 text-amber-950',
-  photo: 'bg-sky-100 text-sky-900',
+  manual: 'bg-slate-100 text-slate-800',
+  onboarding: 'bg-slate-100 text-slate-800',
+  review: 'bg-emerald-50 text-emerald-900',
+  call: 'bg-sky-50 text-sky-900',
+  whatsapp: 'bg-emerald-50 text-emerald-900',
+  profile: 'bg-amber-50 text-amber-900',
+  ai: 'bg-amber-50 text-amber-900',
+  photo: 'bg-sky-50 text-sky-900',
 }
 const ADD_SOURCES: Source[] = ['manual', 'call', 'whatsapp', 'review', 'onboarding']
 const ROW_COLS = 'id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url, position, confirmed_at'
 const ITEM_COLS = 'id, row_id, kind, text, answer, source, photo_id, last_used_at'
-const Missing = () => <span className="ml-1.5 rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-800">Missing</span>
-const field = 'w-full rounded-lg border border-line bg-white px-3 py-2 text-[15px] text-ink outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-100'
+const field = 'w-full rounded-lg border border-line bg-white px-3 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink/40 focus:border-brand-500 focus:ring-3 focus:ring-brand-100'
+const missingField = 'border-amber-400 bg-amber-50/40'
 
-function ItemList({
-  title,
-  icon: Icon,
-  hint,
+function SourceTag({ s }: { s: Source }) {
+  return <span className={cn('shrink-0 rounded-md px-2 py-0.5 text-xs font-medium', SOURCE_CLS[s])}>{SOURCE_LABEL[s]}</span>
+}
+
+/** Label above a field; "Missing" on the right when empty. */
+function FieldLabel({ label, hint, missing, htmlFor }: { label: string; hint?: string; missing?: boolean; htmlFor?: string }) {
+  return (
+    <label htmlFor={htmlFor} className="mb-1.5 flex items-baseline justify-between gap-2 text-sm font-medium text-ink">
+      <span>
+        {label}
+        {hint && <span className="ml-1 font-normal text-ink/55">{hint}</span>}
+      </span>
+      {missing && <span className="text-xs font-semibold text-amber-800">Missing</span>}
+    </label>
+  )
+}
+
+/** One list (facts, questions or written proof): items as clean rows, "+ Add" opens a small form. */
+function ItemPanel({
   kind,
   items,
+  hint,
   onAdd,
   onSave,
   onDelete,
-  extra,
-  middle,
+  action,
 }: {
-  title: string
-  icon: typeof Quote
-  hint: string
   kind: Kind
   items: Item[]
+  hint: string
   onAdd: (text: string, source: Source, answer: string) => Promise<boolean>
   onSave: (id: string, patch: Partial<Item>) => Promise<void>
   onDelete: (id: string) => Promise<void>
-  extra?: React.ReactNode
-  middle?: React.ReactNode
+  action?: React.ReactNode
 }) {
+  const [adding, setAdding] = useState(false)
   const [text, setText] = useState('')
   const [answer, setAnswer] = useState('')
   const [source, setSource] = useState<Source>(kind === 'proof' ? 'review' : 'manual')
   const [edit, setEdit] = useState<{ id: string; text: string; answer: string } | null>(null)
   const [warn, setWarn] = useState('')
+  const noun = kind === 'fact' ? 'fact' : kind === 'question' ? 'question' : 'proof'
   const add = async () => {
     if (!text.trim()) return
-    if (kind === 'fact' && /\?\s*$/.test(text.trim())) {
-      setWarn('That looks like a question — add it under Customer questions with its answer.')
-      return
-    }
+    if (kind === 'fact' && /\?\s*$/.test(text.trim())) return setWarn('That looks like a question — add it under Customer questions with its answer.')
     setWarn('')
     if (await onAdd(text.trim(), source, answer.trim())) {
       setText('')
       setAnswer('')
+      setAdding(false)
     }
   }
+
   return (
-    <div className="flex min-w-0 flex-col rounded-xl border border-line bg-canvas/40 p-3">
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <p className="flex items-center gap-1.5 text-[15px] font-semibold text-ink">
-          <Icon className="size-4 text-brand-700" /> {title} <span className="font-normal text-ink/60">({items.length})</span>
-          {!items.length && !middle && <Missing />}
-        </p>
-        {extra}
+    <div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-2xl text-sm text-ink/70">{hint}</p>
+        <div className="flex gap-2">
+          {action}
+          {!adding && (
+            <Button size="sm" variant="outline" icon={Plus} onClick={() => setAdding(true)}>
+              Add {noun}
+            </Button>
+          )}
+        </div>
       </div>
-      <p className="mb-2 text-xs text-ink/70">{hint}</p>
-      <ul className="space-y-2">
-        {items.map((i) => (
-          <li key={i.id} className="rounded-lg border border-line bg-white p-2.5">
-            {edit?.id === i.id ? (
-              <div className="space-y-2">
-                {kind === 'question' && <span className="block text-xs font-semibold text-ink/70">Question</span>}
-                <textarea value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} rows={2} maxLength={1000} className={field} />
+
+      {adding && (
+        <div className="mb-4 space-y-3 rounded-xl border border-brand-200 bg-brand-50/40 p-4">
+          <div>
+            <FieldLabel label={kind === 'question' ? 'Question' : kind === 'fact' ? 'Fact' : 'Proof'} />
+            <textarea
+              autoFocus
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              rows={2}
+              maxLength={1000}
+              placeholder={kind === 'fact' ? 'e.g. Fee ₹2,500 a month · Open 6 AM–10 PM · 4 certified trainers' : kind === 'question' ? 'e.g. Do you have female trainers?' : 'e.g. Priya: "Lost 6 kg in 3 months"'}
+              className={field}
+            />
+          </div>
+          {kind === 'question' && (
+            <div>
+              <FieldLabel label="Answer" hint="(leave empty if you don’t know yet)" />
+              <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} rows={3} maxLength={2000} placeholder="e.g. Yes — Coach Anita leads the 7 AM women-only batch." className={field} />
+            </div>
+          )}
+          {warn && <p className="text-sm font-medium text-red-800">{warn}</p>}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <select value={source} onChange={(e) => setSource(e.target.value as Source)} className="h-9 rounded-lg border border-line bg-white px-2 text-sm text-ink" aria-label="Where it came from">
+              {ADD_SOURCES.map((s) => (
+                <option key={s} value={s}>
+                  From: {SOURCE_LABEL[s]}
+                </option>
+              ))}
+            </select>
+            <div className="flex gap-2">
+              <Button size="sm" variant="ghost" onClick={() => (setAdding(false), setWarn(''))}>
+                Cancel
+              </Button>
+              <Button size="sm" icon={Plus} disabled={!text.trim()} onClick={add}>
+                Add
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!items.length ? (
+        <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[15px] text-ink/60">No {kind === 'proof' ? 'written proof' : `${noun}s`} yet.</p>
+      ) : (
+        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-white">
+          {items.map((i) =>
+            edit?.id === i.id ? (
+              <li key={i.id} className="space-y-3 bg-canvas/50 p-4">
+                <div>
+                  {kind === 'question' && <FieldLabel label="Question" />}
+                  <textarea value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} rows={2} maxLength={1000} className={field} />
+                </div>
                 {kind === 'question' && (
-                  <>
-                    <span className="block text-xs font-semibold text-ink/70">Answer</span>
-                    <textarea value={edit.answer} onChange={(e) => setEdit({ ...edit, answer: e.target.value })} rows={3} maxLength={2000} placeholder="The business’s answer (used for FAQs)" className={field} />
-                  </>
+                  <div>
+                    <FieldLabel label="Answer" />
+                    <textarea autoFocus={!i.answer} value={edit.answer} onChange={(e) => setEdit({ ...edit, answer: e.target.value })} rows={3} maxLength={2000} placeholder="The business’s answer (used for FAQs)" className={field} />
+                  </div>
                 )}
-                <div className="flex justify-end gap-1">
-                  <Button size="sm" variant="ghost" icon={X} onClick={() => setEdit(null)}>
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setEdit(null)}>
                     Cancel
                   </Button>
                   <Button
@@ -151,67 +213,40 @@ function ItemList({
                     Save
                   </Button>
                 </div>
-              </div>
+              </li>
             ) : (
-              <>
-                <div className="flex items-start justify-between gap-2">
-                  <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: i.answer })} className="flex items-start gap-2 text-left text-[15px] text-ink hover:text-brand-800">
-                    {kind === 'question' && <span className="mt-0.5 shrink-0 rounded bg-brand-700 px-1.5 text-xs font-bold leading-5 text-white">Q</span>}
-                    <span>{i.text}</span>
+              <li key={i.id} className="group flex items-start gap-4 px-4 py-3.5">
+                <div className="min-w-0 flex-1">
+                  {kind === 'question' ? (
+                    <>
+                      <p className="text-[15px] font-semibold leading-snug text-ink">{i.text}</p>
+                      {i.answer ? (
+                        <p className="mt-1.5 text-[15px] leading-relaxed text-ink/80">{i.answer}</p>
+                      ) : (
+                        <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: '' })} className="mt-1.5 inline-flex items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-sm font-medium text-amber-900 ring-1 ring-amber-200 hover:bg-amber-100">
+                          <Plus className="size-3.5" /> Add the answer
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <p className={cn('text-[15px] leading-relaxed text-ink', kind === 'proof' && 'italic text-ink/85')}>{i.text}</p>
+                  )}
+                  {kind === 'fact' && /\?\s*$/.test(i.text) && <p className="mt-1 text-sm font-medium text-red-800">This is a question — delete it here and add it under Customer questions.</p>}
+                </div>
+                <SourceTag s={i.source} />
+                <div className="flex shrink-0 gap-0.5">
+                  <button onClick={() => setEdit({ id: i.id, text: i.text, answer: i.answer })} aria-label="Edit" className="rounded-md p-1.5 text-muted hover:bg-canvas hover:text-ink">
+                    <Pencil className="size-4" />
                   </button>
-                  <button onClick={() => onDelete(i.id)} aria-label="Delete" className="shrink-0 rounded p-1 text-muted hover:bg-red-50 hover:text-red-700">
+                  <button onClick={() => onDelete(i.id)} aria-label="Delete" className="rounded-md p-1.5 text-muted hover:bg-red-50 hover:text-red-700">
                     <Trash2 className="size-4" />
                   </button>
                 </div>
-                {kind === 'question' &&
-                  (i.answer ? (
-                    <p className="mt-1.5 flex items-start gap-2 text-[15px] text-ink/85">
-                      <span className="mt-0.5 shrink-0 rounded bg-emerald-700 px-1.5 text-xs font-bold leading-5 text-white">A</span>
-                      <span>{i.answer}</span>
-                    </p>
-                  ) : (
-                    <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: '' })} className="mt-1.5 flex items-center gap-2 text-sm font-medium text-red-800 hover:underline">
-                      <span className="rounded bg-red-100 px-1.5 text-xs font-bold leading-5 text-red-800">A</span> No answer yet — add it
-                    </button>
-                  ))}
-                {kind === 'fact' && /\?\s*$/.test(i.text) && <p className="mt-1 text-sm font-medium text-red-800">This is a question — delete it here and add it under Customer questions.</p>}
-                <span className={cn('mt-1.5 block w-fit rounded px-1.5 py-0.5 text-xs font-medium', SOURCE_CLS[i.source])}>{SOURCE_LABEL[i.source]}</span>
-              </>
-            )}
-          </li>
-        ))}
-      </ul>
-      {middle}
-      <div className="mt-3 space-y-1.5 border-t border-line pt-3">
-        <span className="block text-xs font-semibold text-ink/70">{kind === 'fact' ? 'New fact' : kind === 'question' ? 'New question' : 'New proof'}</span>
-        <textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          rows={2}
-          maxLength={1000}
-          placeholder={kind === 'fact' ? 'e.g. Fee ₹2,500 a month · Open 6 AM–10 PM · 4 certified trainers' : kind === 'question' ? 'e.g. Do you have female trainers?' : 'e.g. Priya: "Lost 6 kg in 3 months"'}
-          className={field}
-        />
-        {kind === 'question' && (
-          <>
-            <span className="block text-xs font-semibold text-ink/70">Answer</span>
-            <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} rows={3} maxLength={2000} placeholder="e.g. Yes — Coach Anita leads the 7 AM women-only batch. (Leave empty if you don’t know yet.)" className={field} />
-          </>
-        )}
-        {warn && <p className="text-sm font-medium text-red-800">{warn}</p>}
-        <div className="flex gap-2">
-          <select value={source} onChange={(e) => setSource(e.target.value as Source)} className="rounded-lg border border-line bg-white px-2 text-sm text-ink" aria-label="Where it came from">
-            {ADD_SOURCES.map((s) => (
-              <option key={s} value={s}>
-                From: {SOURCE_LABEL[s]}
-              </option>
-            ))}
-          </select>
-          <Button size="sm" icon={Plus} disabled={!text.trim()} onClick={add} className="flex-1">
-            Add
-          </Button>
-        </div>
-      </div>
+              </li>
+            ),
+          )}
+        </ul>
+      )}
     </div>
   )
 }
@@ -277,19 +312,29 @@ function PhotoProof({
   }
 
   return (
-    <div className="mt-3 border-t border-line pt-3">
-      <p className="flex items-center gap-1.5 text-sm font-semibold text-ink">
-        <ImageIcon className="size-4 text-brand-700" /> Photos ({linked.length})
-      </p>
-      <p className="mb-2 text-xs text-ink/70">Photos that show this service. Used first for this keyword’s posts, videos, blog and service page.</p>
-      {linked.length > 0 && (
-        <div className="mb-2 grid grid-cols-3 gap-2">
+    <div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-2xl text-sm text-ink/70">Photos that show this service. They’re used first for this keyword’s posts, videos, blog and service page.</p>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" icon={ImageIcon} onClick={() => setPicking(true)} disabled={!library.length}>
+            Pick from library
+          </Button>
+          <label className={cn('inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium text-ink hover:bg-canvas', uploading > 0 && 'pointer-events-none opacity-60')}>
+            {uploading > 0 ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />} {uploading > 0 ? `Uploading ${uploading}…` : 'Upload'}
+            <input type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
+          </label>
+        </div>
+      </div>
+      {!linked.length ? (
+        <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[15px] text-ink/60">No photos linked yet.</p>
+      ) : (
+        <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-6">
           {linked.map((i) => {
             const p = i.photo_id ? byId.get(i.photo_id) : undefined
             return (
-              <div key={i.id} className="group relative aspect-square overflow-hidden rounded-lg border border-line bg-white" title={i.text}>
+              <div key={i.id} className="group relative aspect-square overflow-hidden rounded-xl border border-line bg-canvas" title={i.text}>
                 {p ? <img src={p.url} alt={i.text} loading="lazy" className="size-full object-cover" /> : <span className="flex size-full items-center justify-center p-1 text-center text-xs text-ink/60">Photo</span>}
-                <button onClick={() => unlink(i)} aria-label="Remove photo" className="absolute right-1 top-1 rounded-full bg-white/95 p-1 text-ink shadow hover:text-red-700">
+                <button onClick={() => unlink(i)} aria-label="Remove photo" className="absolute right-1.5 top-1.5 rounded-full bg-white/95 p-1 text-ink shadow hover:text-red-700">
                   <X className="size-3.5" />
                 </button>
               </div>
@@ -297,15 +342,6 @@ function PhotoProof({
           })}
         </div>
       )}
-      <div className="flex gap-2">
-        <Button size="sm" variant="outline" icon={ImageIcon} onClick={() => setPicking(true)} disabled={!library.length} className="flex-1">
-          Pick photos
-        </Button>
-        <label className={cn('inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-sm font-medium text-ink hover:bg-canvas', uploading > 0 && 'pointer-events-none opacity-60')}>
-          {uploading > 0 ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />} {uploading > 0 ? `Uploading ${uploading}…` : 'Upload'}
-          <input type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
-        </label>
-      </div>
       <Modal open={picking} onClose={() => setPicking(false)} title="Photos that show this service" size="xl" footer={<Button onClick={() => setPicking(false)}>Done</Button>}>
         <p className="mb-3 text-[15px] text-ink/80">Tap a photo to link it to this keyword; tap again to remove it.</p>
         <div className="grid max-h-[60vh] grid-cols-3 gap-2 overflow-y-auto sm:grid-cols-5">
@@ -334,6 +370,8 @@ function PhotoProof({
   )
 }
 
+type Tab = 'fact' | 'question' | 'proof' | 'photos'
+
 export function RowCard({
   businessId,
   row,
@@ -344,6 +382,7 @@ export function RowCard({
   onFill,
   library = [],
   onLibrary = () => {},
+  defaultOpen = false,
 }: {
   businessId: string
   row: Row
@@ -354,8 +393,11 @@ export function RowCard({
   onFill: () => void
   library?: LibPhoto[]
   onLibrary?: (p: LibPhoto) => void
+  defaultOpen?: boolean
 }) {
   const toast = useToast()
+  const [open, setOpen] = useState(defaultOpen)
+  const [tab, setTab] = useState<Tab>('fact')
   const [v, setV] = useState<Row>(row)
   const [area, setArea] = useState('')
   const [saving, setSaving] = useState(false)
@@ -428,142 +470,240 @@ export function RowCard({
   const of = (k: Kind) => items.filter((i) => i.row_id === row.id && i.kind === k && (k !== 'proof' || !i.photo_id))
   const photoItems = items.filter((i) => i.row_id === row.id && i.kind === 'proof' && i.photo_id)
   const emptyFields = !row.category || !row.gbp_service || !row.page_url || !row.target_areas.length || !row.cta_label
-  const unanswered = of('question').filter((q) => !q.answer).length
+  const questions = of('question')
+  const unanswered = questions.filter((q) => !q.answer).length
   const ask = [
-    !of('fact').length && 'Facts — ask the client for prices, timings, who does the work, equipment, certifications and results for this service.',
-    !of('question').length && 'Customer questions — ask what customers usually ask on calls or WhatsApp about this service.',
-    unanswered > 0 && `Answers — ${unanswered} customer question${unanswered === 1 ? ' has' : 's have'} no answer yet (needed for FAQs).`,
-    !of('proof').length && !photoItems.length && 'Proof — no review or photo shows this service yet. Ask happy customers of this service for a review, or add photos of it.',
-    !photoItems.length && of('proof').length > 0 && 'Photos — none linked to this service yet. Pick or upload photos that show it.',
+    !row.category && 'Google category',
+    !row.gbp_service && 'Google service',
+    !row.page_url && 'Website page',
+    !row.target_areas.length && 'Target areas',
+    !row.cta_label && 'Button',
+    !of('fact').length && 'Facts — prices, timings, who does the work, equipment, results',
+    !questions.length && 'Customer questions — what people ask on calls or WhatsApp',
+    unanswered > 0 && `Answers to ${unanswered} customer question${unanswered === 1 ? '' : 's'} (needed for FAQs)`,
+    !of('proof').length && !photoItems.length && 'Proof — a review or photo that shows this service',
+    !photoItems.length && of('proof').length > 0 && 'Photos of this service',
   ].filter(Boolean) as string[]
   const listId = `cmap-${row.id}`
+  let pagePath = row.page_url
+  try {
+    pagePath = new URL(row.page_url).pathname
+  } catch {
+    /* not a full URL */
+  }
+
+  const TABS: [Tab, string, number, string?][] = [
+    ['fact', 'Facts', of('fact').length],
+    ['question', 'Customer questions', questions.length, unanswered ? `${unanswered} unanswered` : undefined],
+    ['proof', 'Reviews & proof', of('proof').length],
+    ['photos', 'Photos', photoItems.length],
+  ]
 
   return (
-    <Card className="p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <label className="text-xs font-semibold uppercase tracking-wide text-ink/60">Keyword</label>
-          <input value={v.keyword} onChange={(e) => set('keyword', e.target.value)} maxLength={120} className="mt-0.5 w-full rounded-lg border border-transparent bg-transparent px-1 text-xl font-semibold text-ink outline-none hover:border-line focus:border-brand-500" />
-        </div>
-        <div className="flex items-center gap-2">
-          {(emptyFields || filling) && (
-            <Button size="sm" variant="outline" icon={filling ? Loader2 : Sparkles} disabled={filling} onClick={onFill}>
-              {filling ? 'Filling from Google…' : 'Fill from Google'}
-            </Button>
+    <Card className="overflow-hidden p-0">
+      {/* Summary line — click to open */}
+      <div className="flex items-center gap-3 px-5 py-4 sm:px-6">
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-4 text-left">
+          <ChevronDown className={cn('size-5 shrink-0 text-ink/50 transition', !open && '-rotate-90')} />
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="text-lg font-semibold text-ink">{row.keyword}</span>
+              {row.priority === 'high' && <span className="rounded-md bg-brand-50 px-2 py-0.5 text-xs font-semibold text-brand-800">High priority</span>}
+            </span>
+            <span className="mt-0.5 block truncate text-sm text-ink/65">
+              {[row.gbp_service || 'No Google service', pagePath || 'No page', row.target_areas.join(', ')].filter(Boolean).join('  ·  ')}
+            </span>
+          </span>
+          <span className="hidden shrink-0 gap-4 text-sm text-ink/70 md:flex">
+            <span>
+              <b className="text-ink">{of('fact').length}</b> fact{of('fact').length === 1 ? '' : 's'}
+            </span>
+            <span>
+              {questions.length ? (
+                <>
+                  <b className="text-ink">{questions.length - unanswered}</b>/{questions.length} answered
+                </>
+              ) : (
+                <>
+                  <b className="text-ink">0</b> questions
+                </>
+              )}
+            </span>
+            <span>
+              <b className="text-ink">{of('proof').length + photoItems.length}</b> proof
+            </span>
+          </span>
+          {ask.length ? (
+            <span className="shrink-0 rounded-full bg-amber-50 px-3 py-1 text-sm font-semibold text-amber-900 ring-1 ring-amber-200">{ask.length} to add</span>
+          ) : (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-800 ring-1 ring-emerald-200">
+              <CheckCircle2 className="size-4" /> Complete
+            </span>
           )}
-          <select value={v.priority} onChange={(e) => set('priority', e.target.value as Row['priority'])} className="rounded-lg border border-line bg-white px-2 py-1.5 text-sm text-ink" aria-label="Priority">
-            <option value="high">High priority (about twice the content)</option>
-            <option value="normal">Normal priority</option>
-          </select>
-          <button onClick={remove} aria-label="Remove row" className="rounded p-2 text-muted hover:bg-red-50 hover:text-red-700">
-            <Trash2 className="size-5" />
-          </button>
-        </div>
+        </button>
       </div>
 
-      <datalist id={`${listId}-cat`}>{options?.categories.map((c) => <option key={c} value={c} />)}</datalist>
-      <datalist id={`${listId}-svc`}>{options?.services.map((c) => <option key={c} value={c} />)}</datalist>
-      <datalist id={`${listId}-area`}>{options?.areas.map((c) => <option key={c} value={c} />)}</datalist>
-
-      <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        <label className="block text-sm font-medium text-ink">
-          Google category{!v.category.trim() && <Missing />}
-          <input list={`${listId}-cat`} value={v.category} onChange={(e) => set('category', e.target.value)} className={cn(field, 'mt-1')} placeholder="e.g. Personal trainer" />
-        </label>
-        <label className="block text-sm font-medium text-ink">
-          Google service{!v.gbp_service.trim() && <Missing />}
-          <input list={`${listId}-svc`} value={v.gbp_service} onChange={(e) => set('gbp_service', e.target.value)} className={cn(field, 'mt-1')} placeholder="e.g. Personal training" />
-          {v.gbp_service && options && options.services.length > 0 && !options.services.some((s) => s.toLowerCase() === v.gbp_service.trim().toLowerCase()) && (
-            <span className="mt-1 block text-xs text-amber-900">Not on the Google profile yet — add it in Profile optimization → Services so they match.</span>
-          )}
-        </label>
-        <label className="block text-sm font-medium text-ink">
-          Website page{!v.page_url.trim() && <Missing />}
-          <input value={v.page_url} onChange={(e) => set('page_url', e.target.value)} className={cn(field, 'mt-1')} placeholder="https://site.com/personal-training" />
-        </label>
-        <div className="text-sm font-medium text-ink md:col-span-2">
-          Target areas <span className="font-normal text-ink/60">(2–5)</span>
-          {!v.target_areas.length && <Missing />}
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            {v.target_areas.map((a) => (
-              <span key={a} className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-1 text-[15px] font-normal text-ink">
-                {a}
-                <button onClick={() => set('target_areas', v.target_areas.filter((x) => x !== a))} aria-label={`Remove ${a}`} className="rounded-full p-0.5 text-muted hover:text-ink">
-                  <X className="size-3.5" />
+      {open && (
+        <div className="border-t border-line">
+          {/* Details */}
+          <section className="px-5 py-5 sm:px-6">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-[15px] font-semibold uppercase tracking-wide text-ink/60">Details</h3>
+              <div className="flex items-center gap-2">
+                {(emptyFields || filling) && (
+                  <Button size="sm" variant="outline" icon={filling ? Loader2 : Sparkles} disabled={filling} onClick={onFill}>
+                    {filling ? 'Filling from Google…' : 'Fill from Google'}
+                  </Button>
+                )}
+                <select value={v.priority} onChange={(e) => set('priority', e.target.value as Row['priority'])} className="h-9 rounded-lg border border-line bg-white px-2 text-sm text-ink" aria-label="Priority">
+                  <option value="high">High priority (about twice the content)</option>
+                  <option value="normal">Normal priority</option>
+                </select>
+                <button onClick={remove} aria-label="Remove keyword" title="Remove keyword" className="rounded-lg p-2 text-muted hover:bg-red-50 hover:text-red-700">
+                  <Trash2 className="size-5" />
                 </button>
-              </span>
-            ))}
-            {v.target_areas.length < 5 && (
-              <input
-                list={`${listId}-area`}
-                value={area}
-                onChange={(e) => setArea(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.key === 'Enter' || e.key === ',') && area.trim()) {
-                    e.preventDefault()
-                    if (!v.target_areas.some((x) => x.toLowerCase() === area.trim().toLowerCase())) set('target_areas', [...v.target_areas, area.trim()])
-                    setArea('')
-                  }
-                }}
-                placeholder="Add an area + Enter"
-                className="min-w-40 flex-1 rounded-lg border border-line bg-white px-3 py-1.5 text-[15px] font-normal text-ink outline-none focus:border-brand-500"
-              />
+              </div>
+            </div>
+
+            <datalist id={`${listId}-cat`}>{options?.categories.map((c) => <option key={c} value={c} />)}</datalist>
+            <datalist id={`${listId}-svc`}>{options?.services.map((c) => <option key={c} value={c} />)}</datalist>
+            <datalist id={`${listId}-area`}>{options?.areas.map((c) => <option key={c} value={c} />)}</datalist>
+
+            <div className="grid gap-x-6 gap-y-4 md:grid-cols-2">
+              <div>
+                <FieldLabel label="Keyword" htmlFor={`${listId}-kw`} />
+                <input id={`${listId}-kw`} value={v.keyword} onChange={(e) => set('keyword', e.target.value)} maxLength={120} className={field} />
+              </div>
+              <div>
+                <FieldLabel label="Google category" missing={!v.category.trim()} htmlFor={`${listId}-c`} />
+                <input id={`${listId}-c`} list={`${listId}-cat`} value={v.category} onChange={(e) => set('category', e.target.value)} className={cn(field, !v.category.trim() && missingField)} placeholder="e.g. Personal trainer" />
+              </div>
+              <div>
+                <FieldLabel label="Google service" missing={!v.gbp_service.trim()} htmlFor={`${listId}-s`} />
+                <input id={`${listId}-s`} list={`${listId}-svc`} value={v.gbp_service} onChange={(e) => set('gbp_service', e.target.value)} className={cn(field, !v.gbp_service.trim() && missingField)} placeholder="e.g. Personal training" />
+                {v.gbp_service && options && options.services.length > 0 && !options.services.some((x) => x.toLowerCase() === v.gbp_service.trim().toLowerCase()) && (
+                  <p className="mt-1 text-xs text-amber-900">Not on the Google profile yet — add it in Profile optimization → Services so they match.</p>
+                )}
+              </div>
+              <div>
+                <FieldLabel label="Website page" missing={!v.page_url.trim()} htmlFor={`${listId}-p`} />
+                <input id={`${listId}-p`} value={v.page_url} onChange={(e) => set('page_url', e.target.value)} className={cn(field, !v.page_url.trim() && missingField)} placeholder="https://site.com/personal-training" />
+              </div>
+              <div>
+                <FieldLabel label="Target areas" hint="(2–5)" missing={!v.target_areas.length} />
+                <div className={cn('flex min-h-[46px] flex-wrap items-center gap-1.5 rounded-lg border border-line bg-white px-2 py-1.5 focus-within:border-brand-500', !v.target_areas.length && missingField)}>
+                  {v.target_areas.map((a) => (
+                    <span key={a} className="inline-flex items-center gap-1 rounded-md bg-brand-50 py-1 pl-2.5 pr-1 text-sm text-ink">
+                      {a}
+                      <button onClick={() => set('target_areas', v.target_areas.filter((x) => x !== a))} aria-label={`Remove ${a}`} className="rounded p-0.5 text-muted hover:text-ink">
+                        <X className="size-3.5" />
+                      </button>
+                    </span>
+                  ))}
+                  {v.target_areas.length < 5 && (
+                    <input
+                      list={`${listId}-area`}
+                      value={area}
+                      onChange={(e) => setArea(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ',') && area.trim()) {
+                          e.preventDefault()
+                          if (!v.target_areas.some((x) => x.toLowerCase() === area.trim().toLowerCase())) set('target_areas', [...v.target_areas, area.trim()])
+                          setArea('')
+                        }
+                      }}
+                      placeholder="Type an area, press Enter"
+                      aria-label="Add an area"
+                      className="min-w-40 flex-1 bg-transparent px-1 py-1 text-[15px] text-ink outline-none placeholder:text-ink/40"
+                    />
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-3">
+                <div>
+                  <FieldLabel label="Button" missing={!v.cta_label.trim()} htmlFor={`${listId}-b`} />
+                  <input id={`${listId}-b`} value={v.cta_label} onChange={(e) => set('cta_label', e.target.value)} maxLength={40} className={cn(field, !v.cta_label.trim() && missingField)} placeholder="Book" />
+                </div>
+                <div>
+                  <FieldLabel label="Button link" htmlFor={`${listId}-bl`} />
+                  <input id={`${listId}-bl`} value={v.cta_url} onChange={(e) => set('cta_url', e.target.value)} className={field} placeholder="https://site.com/page#book" />
+                </div>
+              </div>
+            </div>
+            {dirty && (
+              <div className="mt-4 flex items-center justify-end gap-3 rounded-lg bg-brand-50/60 px-4 py-2.5">
+                <span className="mr-auto text-sm font-medium text-brand-900">You have unsaved changes</span>
+                <Button size="sm" variant="ghost" onClick={() => setV(row)}>
+                  Undo
+                </Button>
+                <Button size="sm" icon={saving ? Loader2 : Save} disabled={saving} onClick={save}>
+                  Save
+                </Button>
+              </div>
             )}
-          </div>
-        </div>
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2">
-          <label className="block text-sm font-medium text-ink">
-            Button{!v.cta_label.trim() && <Missing />}
-            <input value={v.cta_label} onChange={(e) => set('cta_label', e.target.value)} maxLength={40} className={cn(field, 'mt-1')} placeholder="Book" />
-          </label>
-          <label className="block text-sm font-medium text-ink">
-            Button link
-            <input value={v.cta_url} onChange={(e) => set('cta_url', e.target.value)} className={cn(field, 'mt-1')} placeholder="https://site.com/personal-training#book" />
-          </label>
-        </div>
-      </div>
-      {dirty && (
-        <div className="mt-3 flex justify-end gap-2">
-          <Button size="sm" variant="ghost" onClick={() => setV(row)}>
-            Undo
-          </Button>
-          <Button size="sm" icon={saving ? Loader2 : Save} disabled={saving} onClick={save}>
-            Save row
-          </Button>
+          </section>
+
+          {/* Still to add */}
+          {ask.length > 0 && (
+            <section className="border-t border-line bg-amber-50/50 px-5 py-4 sm:px-6">
+              <p className="mb-2 text-sm font-semibold text-amber-950">Still to add — fill these when the client gives the answers</p>
+              <ul className="grid gap-x-6 gap-y-1.5 text-[15px] text-amber-950 md:grid-cols-2">
+                {ask.map((a) => (
+                  <li key={a} className="flex items-start gap-2">
+                    <span className="mt-2 size-1.5 shrink-0 rounded-full bg-amber-600" />
+                    {a}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {/* Facts · Questions · Proof · Photos */}
+          <section className="border-t border-line">
+            <div className="flex gap-1 overflow-x-auto border-b border-line px-3 sm:px-4" role="tablist">
+              {TABS.map(([t, label, n, note]) => (
+                <button
+                  key={t}
+                  role="tab"
+                  aria-selected={tab === t}
+                  onClick={() => setTab(t)}
+                  className={cn('-mb-px flex shrink-0 items-center gap-2 border-b-2 px-3 py-3.5 text-[15px] font-medium', tab === t ? 'border-brand-700 text-brand-800' : 'border-transparent text-ink/65 hover:text-ink')}
+                >
+                  {label}
+                  <span className={cn('rounded-full px-2 py-0.5 text-xs font-semibold', n ? 'bg-canvas text-ink/80' : 'bg-amber-100 text-amber-900')}>{n}</span>
+                  {note && <span className="text-xs font-semibold text-amber-800">{note}</span>}
+                </button>
+              ))}
+            </div>
+            <div className="px-5 py-5 sm:px-6">
+              {tab === 'fact' && (
+                <ItemPanel kind="fact" items={of('fact')} hint="True details only the business knows: prices, timings, people, equipment, certifications, results." onAdd={addItem('fact')} onSave={saveItem} onDelete={deleteItem} />
+              )}
+              {tab === 'question' && (
+                <ItemPanel kind="question" items={questions} hint="Real questions customers ask about this service. Add the business’s answer to use it in FAQs." onAdd={addItem('question')} onSave={saveItem} onDelete={deleteItem} />
+              )}
+              {tab === 'proof' && (
+                <ItemPanel
+                  kind="proof"
+                  items={of('proof')}
+                  hint="Reviews and results that mention this service."
+                  onAdd={addItem('proof')}
+                  onSave={saveItem}
+                  onDelete={deleteItem}
+                  action={
+                    <Button size="sm" variant="outline" icon={finding ? Loader2 : Search} disabled={finding} onClick={findProof}>
+                      Find in reviews
+                    </Button>
+                  }
+                />
+              )}
+              {tab === 'photos' && (
+                <PhotoProof businessId={businessId} rowId={row.id} linked={photoItems} library={library} onLibrary={onLibrary} onLinked={(added) => onChanged(row, [...items, ...added])} onUnlinked={(id) => onChanged(row, items.filter((i) => i.id !== id))} />
+              )}
+            </div>
+          </section>
         </div>
       )}
-
-      {ask.length > 0 && (
-        <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-[15px] text-amber-950">
-          <p className="font-semibold">Missing — add these when you have the answers:</p>
-          <ul className="mt-1 list-disc space-y-0.5 pl-5">
-            {ask.map((a) => (
-              <li key={a}>{a}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <div className="mt-4 grid gap-3 lg:grid-cols-3">
-        <ItemList title="Facts" icon={CheckCircle2} hint="True details only the business knows: prices, timings, people, equipment, certifications, results." kind="fact" items={of('fact')} onAdd={addItem('fact')} onSave={saveItem} onDelete={deleteItem} />
-        <ItemList title="Customer questions" icon={MessageCircleQuestion} hint="Real questions customers ask about this service (calls, WhatsApp, walk-ins). Add the answer to use it for FAQs." kind="question" items={of('question')} onAdd={addItem('question')} onSave={saveItem} onDelete={deleteItem} />
-        <ItemList
-          title="Proof"
-          icon={Quote}
-          hint="Reviews and results that mention this service."
-          kind="proof"
-          items={of('proof')}
-          onAdd={addItem('proof')}
-          onSave={saveItem}
-          onDelete={deleteItem}
-          middle={<PhotoProof businessId={businessId} rowId={row.id} linked={photoItems} library={library} onLibrary={onLibrary} onLinked={(added) => onChanged(row, [...items, ...added])} onUnlinked={(id) => onChanged(row, items.filter((i) => i.id !== id))} />}
-          extra={
-            <button onClick={findProof} disabled={finding} className="inline-flex items-center gap-1 text-sm font-medium text-brand-800 hover:underline disabled:opacity-50">
-              {finding ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />} Find in reviews
-            </button>
-          }
-        />
-      </div>
     </Card>
   )
 }
@@ -661,11 +801,22 @@ export default function ContentMap() {
     const n = (k: Kind) => items.filter((i) => i.kind === k).length
     const complete = (rows ?? []).filter((r) => (['fact', 'question', 'proof'] as Kind[]).every((k) => items.some((i) => i.row_id === r.id && i.kind === k))).length
     const confirmedAt = (rows ?? []).length && (rows ?? []).every((r) => r.confirmed_at) ? (rows ?? []).map((r) => r.confirmed_at!).sort()[0] : null
-    return { facts: n('fact'), questions: n('question'), proof: n('proof'), complete, confirmedAt }
+    const answered = items.filter((i) => i.kind === 'question' && i.answer).length
+    return { facts: n('fact'), questions: n('question'), answered, proof: n('proof'), complete, confirmedAt }
   }, [rows, items])
 
+  // Open the first keyword that still needs something; the rest stay folded
+  const firstOpen = useMemo(() => {
+    const i = (rows ?? []).findIndex((r) => {
+      const its = items.filter((x) => x.row_id === r.id)
+      const has = (k: Kind) => its.some((x) => x.kind === k)
+      return !has('fact') || !has('question') || !has('proof') || its.some((x) => x.kind === 'question' && !x.answer) || !r.category || !r.gbp_service || !r.page_url
+    })
+    return i < 0 ? 0 : i
+  }, [rows === null]) // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
-    <div className="mx-auto max-w-7xl">
+    <div className="mx-auto max-w-6xl">
       <Link to="/business" className="mb-3 inline-flex items-center gap-1 text-sm font-medium text-brand-800 hover:underline">
         <ArrowLeft className="size-4" /> Business
       </Link>
@@ -674,15 +825,14 @@ export default function ContentMap() {
           <h1 className="flex items-center gap-2 text-2xl font-semibold text-ink">
             <MapIcon className="size-6 text-brand-700" /> Content Map
           </h1>
-          <p className="mt-1 text-[15px] text-ink/80">
-            One row per target keyword, tied to a Google category, a Google service, a website page and the areas served. Posts, photos, FAQs, videos, review replies and pages are written from one row at a time — using its facts, customer questions and proof — and all point to
-            that row’s website page.
+          <p className="mt-1.5 text-[15px] leading-relaxed text-ink/75">
+            Each keyword is tied to a Google service, a website page and the areas served. Posts, FAQs, videos, review replies and pages are written from its facts, customer questions and proof.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {newKw === null ? (
             <Button variant="outline" icon={Plus} onClick={() => setNewKw('')} disabled={!rows || rows.length >= 8}>
-              Add row
+              Add keyword
             </Button>
           ) : (
             <form
@@ -723,17 +873,22 @@ export default function ContentMap() {
         </Card>
       ) : (
         <>
-          <Card className="mb-5 flex flex-wrap items-center justify-between gap-4 p-4">
-            <div className="flex flex-wrap gap-x-6 gap-y-1 text-[15px] text-ink">
-              <span>
-                <b>{rows.length}</b> keyword{rows.length === 1 ? '' : 's'} <span className="text-ink/60">(5–8 recommended)</span>
-              </span>
-              <span>
-                <b>{stats.complete}</b> of {rows.length} complete
-              </span>
-              <span>
-                <b>{stats.facts}</b> facts · <b>{stats.questions}</b> questions · <b>{stats.proof}</b> proof
-              </span>
+          <Card className="mb-6 flex flex-wrap items-center justify-between gap-4 p-5">
+            <div className="grid flex-1 grid-cols-2 gap-4 sm:grid-cols-4">
+              {(
+                [
+                  ['Keywords', `${rows.length}`, '5–8 recommended'],
+                  ['Complete', `${stats.complete} / ${rows.length}`, 'facts, questions and proof'],
+                  ['Questions answered', `${stats.answered} / ${stats.questions}`, 'used for FAQs'],
+                  ['Facts · Proof', `${stats.facts} · ${stats.proof}`, 'proof includes photos'],
+                ] as const
+              ).map(([label, value, sub]) => (
+                <div key={label} className="min-w-0">
+                  <p className="text-sm text-ink/65">{label}</p>
+                  <p className="mt-0.5 text-2xl font-semibold text-ink">{value}</p>
+                  <p className="text-xs text-ink/55">{sub}</p>
+                </div>
+              ))}
             </div>
             {stats.confirmedAt ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1 text-sm font-semibold text-emerald-900">
@@ -745,10 +900,11 @@ export default function ContentMap() {
               </Button>
             )}
           </Card>
-          <div className="space-y-5">
-            {rows.map((r) => (
+          <div className="space-y-4">
+            {rows.map((r, idx) => (
               <RowCard
                 key={r.id}
+                defaultOpen={idx === firstOpen}
                 businessId={activeBusinessId!}
                 row={r}
                 items={items.filter((i) => i.row_id === r.id)}
