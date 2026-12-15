@@ -110,9 +110,9 @@ function Gate() {
     <Routes>
       <Route element={<AppLayout />}>
         <Route index element={<Navigate to="/dashboard" replace />} />
+        <Route path="dashboard" element={<Screen id="dashboard"><Dashboard /></Screen>} />
         {/* Reviews hub: Reviews, Contacts, Messaging with their own menu (pages keep their addresses) */}
         <Route element={<ReviewHub />}>
-          <Route path="dashboard" element={<Screen id="dashboard"><Dashboard /></Screen>} />
           <Route path="reviews" element={<Screen id="reviews"><Reviews /></Screen>} />
           <Route path="contacts" element={<Screen id="contacts"><Contacts /></Screen>} />
           <Route path="messaging" element={<Screen id="messaging"><Messaging /></Screen>} />
