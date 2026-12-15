@@ -1,5 +1,5 @@
 // src/pages/Dashboard.tsx
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Copy, ExternalLink, Star } from 'lucide-react'
 import { Button, Card, Stars } from '../components/ui/primitives'
 import { GoogleG } from '../components/ui/BrandIcons'
@@ -10,12 +10,13 @@ import { RecentAutomations } from '../components/RecentAutomations'
 import { MyTasks } from '../components/MyTasks'
 import { useToast } from '../components/ui/Toast'
 import { copyText } from '../lib/utils'
+import { db, isLive } from '../lib/supabase'
 import { LINK_ORIGIN } from '../lib/links'
 import { useReviewSlug } from '../components/ReviewSlugField'
 import { BusinessDetailsModal } from '../components/BusinessOverview'
 
 export default function Dashboard() {
-  const { state, publicKey } = useStore()
+  const { state, publicKey, activeBusinessId } = useStore()
   const { user } = useAuth()
   // Link to share / put in the QR code: the business-name link (give-review.com/<name>), else the short review link
   // once its code is set, else the long public link
@@ -36,9 +37,24 @@ export default function Dashboard() {
   const avg = settings.business.googleRating ?? storedAvg
   const totalReviews = settings.business.googleReviewCount ?? reviews.length
 
-  // 5-star reviews needed to lift the average to 4.9
-  const ratingSum = avg * totalReviews
-  const toNext = avg >= 4.9 ? null : Math.ceil((4.9 * totalReviews - ratingSum) / 0.1)
+  // Google reviews left since the business was added (onboarded) to Local Octo
+  const [since, setSince] = useState<{ from: string; count: number } | null>(null)
+  useEffect(() => {
+    setSince(null)
+    if (!isLive || !activeBusinessId) return
+    let off = false
+    ;(async () => {
+      const { data: b } = await db().from('businesses').select('created_at').eq('id', activeBusinessId).maybeSingle()
+      const from = String((b as { created_at?: string } | null)?.created_at ?? '')
+      if (!from) return
+      const { count } = await db().from('reviews').select('id', { count: 'exact', head: true }).eq('business_id', activeBusinessId).gte('review_created_at', from)
+      if (!off) setSince({ from, count: count ?? 0 })
+    })().catch(() => null)
+    return () => {
+      off = true
+    }
+    // reviews.length: count again after a Google sync
+  }, [activeBusinessId, reviews.length])
 
   return (
     <>
@@ -79,17 +95,12 @@ export default function Dashboard() {
         </div>
 
         <div className="my-6 h-px bg-line" />
+        {/* New Google reviews since the business was added to Local Octo */}
         <div className="text-center">
-          <p className="font-medium">{avg >= 4.8 ? 'Maintain Excellence' : 'Room to Grow'}</p>
-          <p className="mt-1.5 text-xs text-muted">
-            {avg >= 4.8 ? 'Keep getting 5-star reviews to maintain your perfect score!' : 'Send more review requests to lift your average rating.'}
-          </p>
+          <p className="text-sm font-medium text-ink/75">Reviews added since onboarding</p>
+          <p className="mt-1 text-4xl font-bold text-brand-800">{since ? since.count.toLocaleString('en-IN') : '—'}</p>
+          {since && <p className="mt-1 text-sm text-muted">Since {new Date(since.from).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</p>}
         </div>
-        <div className="my-6 h-px bg-line" />
-
-        <p className="text-center text-sm text-muted">
-          {toNext === null ? `You're at ${avg.toFixed(1)} stars! 🎉` : `${toNext} more 5-star reviews to reach 4.9`}
-        </p>
 
         <div className="mt-8 space-y-2.5">
           <a
