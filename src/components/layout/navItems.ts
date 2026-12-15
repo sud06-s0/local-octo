@@ -9,10 +9,8 @@ import {
   ScrollText,
   Workflow,
   LayoutDashboard,
-  MessageSquare,
   Plug,
   Star,
-  Users,
   Settings,
   type LucideIcon,
 } from 'lucide-react'
@@ -28,6 +26,8 @@ export interface NavItem {
   clientOnly?: boolean
   /** Shown when the login's permission for this screen isn't 'hide' */
   screen?: ScreenId
+  /** A group (Reviews → Reviews, Contacts, Messaging): shown when any of these is visible, active on any of them */
+  group?: { to: string; screen: ScreenId }[]
 }
 
 export const navItems: NavItem[] = [
@@ -35,13 +35,21 @@ export const navItems: NavItem[] = [
   { to: '/businesses', label: 'Businesses', icon: Store, agencyOnly: true },
   // Agency opens a business from Businesses → View details; client logins (one business) keep this item
   { to: '/business', label: 'Business', icon: Building2, screen: 'business', clientOnly: true },
-  { to: '/contacts', label: 'Contacts', icon: Users, screen: 'contacts' },
-  { to: '/messaging', label: 'Messaging', icon: MessageSquare, screen: 'messaging' },
   { to: '/automation', label: 'Automation', icon: Zap, screen: 'automation' },
   // Agency only: how content is made and posted (editable), and how the map / audit / keywords decide things
   { to: '/rules', label: 'Rules', icon: ScrollText, agencyOnly: true },
   { to: '/logic', label: 'Logic', icon: Workflow, agencyOnly: true },
-  { to: '/reviews', label: 'Reviews', icon: Star, screen: 'reviews' },
+  // Reviews, Contacts and Messaging: one item, with their own menu on the page (pages/ReviewHub.tsx)
+  {
+    to: '/reviews',
+    label: 'Reviews',
+    icon: Star,
+    group: [
+      { to: '/reviews', screen: 'reviews' },
+      { to: '/contacts', screen: 'contacts' },
+      { to: '/messaging', screen: 'messaging' },
+    ],
+  },
   { to: '/reports', label: 'Reports', icon: ChartLine, screen: 'reports' },
   { to: '/competition', label: 'Competition', icon: ChartColumn, screen: 'competition' },
   { to: '/audit', label: 'Audit', icon: ClipboardCheck, screen: 'audit' },

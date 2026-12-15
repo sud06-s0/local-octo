@@ -16,6 +16,7 @@ const Dashboard = lazyPage(() => import('./pages/Dashboard'))
 const Contacts = lazyPage(() => import('./pages/Contacts'))
 const Messaging = lazyPage(() => import('./pages/Messaging'))
 const Reviews = lazyPage(() => import('./pages/Reviews'))
+const ReviewHub = lazyPage(() => import('./pages/ReviewHub'))
 const Integrations = lazyPage(() => import('./pages/Integrations'))
 const Audit = lazyPage(() => import('./pages/Audit'))
 const Website = lazyPage(() => import('./pages/Website'))
@@ -110,11 +111,14 @@ function Gate() {
       <Route element={<AppLayout />}>
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<Screen id="dashboard"><Dashboard /></Screen>} />
-        <Route path="contacts" element={<Screen id="contacts"><Contacts /></Screen>} />
+        {/* Reviews hub: Reviews, Contacts, Messaging with their own menu (pages keep their addresses) */}
+        <Route element={<ReviewHub />}>
+          <Route path="reviews" element={<Screen id="reviews"><Reviews /></Screen>} />
+          <Route path="contacts" element={<Screen id="contacts"><Contacts /></Screen>} />
+          <Route path="messaging" element={<Screen id="messaging"><Messaging /></Screen>} />
+        </Route>
         <Route path="add-contacts" element={<Navigate to="/contacts?tab=add" replace />} />
-        <Route path="messaging" element={<Screen id="messaging"><Messaging /></Screen>} />
         <Route path="request-scheduling" element={<Navigate to="/contacts?tab=schedule" replace />} />
-        <Route path="reviews" element={<Screen id="reviews"><Reviews /></Screen>} />
         <Route path="integrations" element={<Screen id="integrations"><Integrations /></Screen>} />
         <Route path="audit" element={<Screen id="audit"><Audit /></Screen>} />
         <Route path="automation" element={<Screen id="automation"><Automation /></Screen>}>
