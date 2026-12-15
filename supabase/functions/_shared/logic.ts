@@ -6,7 +6,7 @@
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { mergeLogic, type Logic, type LogicPatch } from './logicSchema.ts'
 
-export { DEFAULT_LOGIC, extraRules, mergeLogic, type Logic } from './logicSchema.ts'
+export { activeStyles, DEFAULT_LOGIC, extraRules, mergeLogic, pickStyle, STYLES, type Logic, type Style } from './logicSchema.ts'
 
 let cached: { at: number; value: LogicPatch } | null = null
 

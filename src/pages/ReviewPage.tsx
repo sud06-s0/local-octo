@@ -6,7 +6,7 @@
 // (Reviews → Negative Reviews) and Google never opens.
 
 import { useEffect, useRef, useState } from 'react'
-import { ExternalLink, Loader2, Pencil, Sparkles, ThumbsUp } from 'lucide-react'
+import { ExternalLink, Loader2, Pencil, RefreshCw, Sparkles, ThumbsUp } from 'lucide-react'
 import { brand } from '../config/brand'
 import { cn } from '../lib/utils'
 
@@ -66,6 +66,9 @@ export default function ReviewPage() {
   const [drafting, setDrafting] = useState(false)
   const [editing, setEditing] = useState(false)
   const draftId = useRef(0)
+  // The style the current draft was written in (one of 10); "Write it differently" asks for another
+  const [style, setStyle] = useState('')
+  const [again, setAgain] = useState(0)
   const textRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => {
@@ -133,10 +136,11 @@ export default function ReviewPage() {
     const id = ++draftId.current
     const timer = setTimeout(() => {
       setDrafting(true)
-      call<{ text: string }>({ method: 'POST', body: JSON.stringify({ t, b, action: 'draft', rating, likes: liked.includes(EVERYTHING) ? likes ?? [] : liked }) })
+      call<{ text: string; style?: string }>({ method: 'POST', body: JSON.stringify({ t, b, action: 'draft', rating, likes: liked.includes(EVERYTHING) ? likes ?? [] : liked, ...(again && style ? { exclude: style } : {}) }) })
         .then((x) => {
           if (id !== draftId.current) return
           setText(x.text)
+          setStyle(x.style ?? '')
           setEditing(false)
         })
         .catch((e) => id === draftId.current && setError(e instanceof Error ? e.message : 'Could not write a draft'))
@@ -144,7 +148,7 @@ export default function ReviewPage() {
     }, 450)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liked, rating])
+  }, [liked, rating, again])
 
   // Grow the review box to fit the draft
   useEffect(() => {
@@ -282,6 +286,11 @@ export default function ReviewPage() {
                         )}
                         {!drafting && <Pencil className="absolute bottom-3 right-3 size-4 text-brand-700" />}
                       </div>
+                      {!drafting && text && (
+                        <button type="button" onClick={() => setAgain((n) => n + 1)} className="mt-2 inline-flex items-center gap-1.5 text-sm font-medium text-brand-800 hover:underline">
+                          <RefreshCw className="size-3.5" /> Write it differently
+                        </button>
+                      )}
                     </div>
                   )}
 

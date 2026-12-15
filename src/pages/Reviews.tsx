@@ -10,13 +10,32 @@ import { useToast } from '../components/ui/Toast'
 import { brand } from '../config/brand'
 import { cn, timeAgo } from '../lib/utils'
 import type { Review } from '../types'
+import { activeStyles, DEFAULT_LOGIC, useLogic } from '../lib/logic'
 
 type ReplyFilter = 'all' | 'needs' | 'replied'
 type Sort = 'newest' | 'oldest' | 'highest' | 'lowest'
 const PAGE_SIZE = 10
 
+/** The 10 review & reply styles (Rules), with "Any style" = take turns. */
+function StylePicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { activeBusinessId } = useStore()
+  const { logic } = useLogic(activeBusinessId)
+  const list = activeStyles(logic?.merged ?? DEFAULT_LOGIC)
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Reply style" className="h-8 rounded-lg border border-line bg-white px-2 text-sm text-ink">
+      <option value="">Any style (takes turns)</option>
+      {list.map((s) => (
+        <option key={s.id} value={s.id}>
+          {s.name}
+        </option>
+      ))}
+    </select>
+  )
+}
+
 function ReviewCard({ review }: { review: Review }) {
   const { setReviewReply, draftReply, postReviewReply, deleteReviewReply } = useStore()
+  const [style, setStyle] = useState('')
   const [sending, setSending] = useState(false)
   const toast = useToast()
   const [editing, setEditing] = useState(false)
@@ -41,7 +60,7 @@ function ReviewCard({ review }: { review: Review }) {
   const startDraft = async () => {
     setDrafting(true)
     try {
-      const t = await draftReply(review)
+      const t = await draftReply(review, style || undefined)
       setReviewReply(review.id, { text: t, source: 'draft', at: new Date().toISOString() })
       setText(t)
     } catch (e) {
@@ -79,6 +98,7 @@ function ReviewCard({ review }: { review: Review }) {
       {/* Reply states */}
       {!reply && !editing && (
         <div className="mt-4 flex flex-wrap gap-2">
+          <StylePicker value={style} onChange={setStyle} />
           <Button variant="soft" size="sm" icon={Sparkles} onClick={startDraft} disabled={drafting}>{drafting ? 'Drafting…' : 'Draft with AI'}</Button>
           <Button variant="outline" size="sm" icon={MessageSquare} onClick={() => { setText(''); setEditing(true) }}>Write reply</Button>
         </div>
@@ -97,7 +117,10 @@ function ReviewCard({ review }: { review: Review }) {
               {reply?.source === 'draft' ? 'Approve & Post' : 'Post Reply'}
             </Button>
             {reply?.source === 'draft' && (
-              <Button variant="outline" size="sm" icon={RefreshCw} onClick={startDraft} disabled={drafting}>{drafting ? 'Drafting…' : 'Regenerate'}</Button>
+              <>
+                <StylePicker value={style} onChange={setStyle} />
+                <Button variant="outline" size="sm" icon={RefreshCw} onClick={startDraft} disabled={drafting}>{drafting ? 'Drafting…' : 'Regenerate'}</Button>
+              </>
             )}
             <Button
               variant="ghost"

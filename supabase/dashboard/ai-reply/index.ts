@@ -53,6 +53,19 @@ function preflight(req) {
 }
 
 // supabase/functions/_shared/logicSchema.ts
+var STYLES = [
+  { id: "short", name: "Short & simple", text: "1 or 2 short sentences. Plain, everyday words." },
+  { id: "warm", name: "Warm & friendly", text: "Friendly and warm, 2 or 3 sentences, like talking to a friend." },
+  { id: "detailed", name: "Detailed", text: "3 or 4 sentences that go through each thing mentioned, one by one." },
+  { id: "direct", name: "Straight to the point", text: "What was good, in 2 sentences. No fluff, no filler words." },
+  { id: "enthusiastic", name: "Enthusiastic", text: "Upbeat and excited, 2 or 3 sentences, at most one exclamation mark." },
+  { id: "formal", name: "Calm & formal", text: "Calm and polite, slightly formal, 2 or 3 sentences." },
+  { id: "grateful", name: "Grateful", text: "Mostly about thanks and appreciation, 2 or 3 sentences." },
+  { id: "practical", name: "Practical", text: "Matter-of-fact: what worked well and why that mattered, 2 or 3 sentences." },
+  { id: "relaxed", name: "Relaxed everyday", text: "Casual and relaxed, short sentences, simple Indian English." },
+  { id: "leadin", name: "Leads with the best part", text: "Opens with the thing liked most, then one line about the whole experience. 2 or 3 sentences." }
+];
+var styleDefaults = Object.fromEntries(STYLES.flatMap((x) => [[x.id, "on"], [`${x.id}Text`, x.text]]));
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
   photos: { perWeek: 3, hour: 12, instructions: "" },
@@ -63,6 +76,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
+  styles: styleDefaults,
   keywords: {
     minPick: 3,
     maxPick: 8,
@@ -83,6 +97,16 @@ var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ 
 var day = (key, label) => ({ key, label, type: "number", min: 1, max: 28, unit: "of the month" });
 var notes = (help) => ({ key: "instructions", label: "Extra rules for the AI", help, type: "text" });
 var GROUPS = [
+  {
+    id: "styles",
+    page: "rules",
+    title: "Review & reply styles",
+    about: "Review drafts on the review page and replies to reviews take turns through these styles, so they don\u2019t read alike. Tone and length only \u2014 never invented people or experiences.",
+    fields: STYLES.flatMap((x) => [
+      { key: x.id, label: x.name, type: "select", options: [["on", "On"], ["off", "Off"]] },
+      { key: `${x.id}Text`, label: `${x.name} \u2014 how it sounds`, type: "text" }
+    ])
+  },
   {
     id: "posts",
     page: "rules",
@@ -213,6 +237,20 @@ function mergeLogic(global, business) {
   }
   return out;
 }
+function activeStyles(L) {
+  const st = L.styles;
+  const all = STYLES.map((x) => ({ id: x.id, name: x.name, text: String(st[`${x.id}Text`] || x.text) }));
+  const on = all.filter((x) => st[x.id] !== "off");
+  return on.length ? on : all;
+}
+function pickStyle(L, avoid = [], id) {
+  const list = activeStyles(L);
+  const asked = id ? list.find((x) => x.id === id) : void 0;
+  if (asked) return asked;
+  const fresh = list.filter((x) => !avoid.includes(x.id));
+  const from = fresh.length ? fresh : list;
+  return from[Math.floor(Math.random() * from.length)];
+}
 function extraRules(...texts) {
   const t = texts.map((x) => String(x ?? "").trim()).filter(Boolean);
   return t.length ? `
@@ -339,12 +377,12 @@ function rotate(keywords, start, n = 1) {
 var randomStart = () => Math.floor(Math.random() * 1e3);
 
 // supabase/functions/_shared/replyAi.ts
-function prompt(business, author, rating, text, keywords, extra = "", mapLine = "") {
+function prompt(business, author, rating, text, keywords, extra = "", mapLine = "", style) {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
     `Write a reply to this ${rating}-star review by ${author}.`,
     text ? `Review text: """${text.slice(0, 2e3)}"""` : "The review has a rating but no text.",
-    "Rules: 2-3 sentences, warm and professional, use the reviewer's first name once, mention the business name once.",
+    style ? `Rules: use the reviewer's first name once, mention the business name once. STYLE \u2014 ${style.name}: ${style.text} (Stay professional, as the business.)` : "Rules: 2-3 sentences, warm and professional, use the reviewer's first name once, mention the business name once.",
     rating <= 3 ? "Apologise sincerely, do not argue or admit legal fault, and invite them to contact the business directly to make it right." : "Thank them specifically for what they mentioned.",
     keywords.length ? rating <= 3 ? `Work in this search phrase once, word for word, naturally and without sounding like an advert: "${keywords[0]}".` : `Work in ${keywords.length > 1 ? "1 or 2 of these search phrases" : "this search phrase"} word for word, naturally: ${keywords.map((k) => `"${k}"`).join(", ")}.` : "",
     mapLine,
@@ -400,8 +438,8 @@ async function openai(p) {
   if (!res.ok) throw new Error(body?.error?.message ?? `OpenAI HTTP ${res.status}`);
   return String(body?.choices?.[0]?.message?.content ?? "").trim();
 }
-async function draftReply(admin, review) {
-  const { data: b } = await admin.from("businesses").select("name, ai").eq("id", review.business_id).maybeSingle();
+async function draftReplyStyled(admin, review, styleId) {
+  const { data: b } = await admin.from("businesses").select("name, ai, last_reply_style").eq("id", review.business_id).maybeSingle();
   const businessName = b?.ai?.nickname || b?.name || "our business";
   const [profile, { data: audit }, logic] = await Promise.all([
     loadProfile(admin, review.business_id),
@@ -420,13 +458,15 @@ async function draftReply(admin, review) {
     } else mapLine = "Keep it a simple, genuine thank-you (or apology) about what they said.";
   }
   const rules = extraRules(logic.replies.instructions, row ? logic.contentMap.instructions : "");
-  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]) + rules, mapLine);
+  const style = pickStyle(logic, [b?.last_reply_style], styleId);
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]) + rules, mapLine, style);
   const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
   const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
   if (!text) throw new Error("Empty reply from AI");
+  await admin.from("businesses").update({ last_reply_style: style.id }).eq("id", review.business_id).then(() => null, () => null);
   if (row)
     await recordUses(admin, review.business_id, "reply", [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: "", angle: "review reply", fact: null, proof: null, question: null, cta: null, photoIds: [], rules: "", overlap: 0.6 }], [review.id ?? null]).catch(() => null);
-  return text;
+  return { text, style: style.id };
 }
 
 // supabase/functions/ai-reply/index.ts
@@ -437,14 +477,13 @@ Deno.serve(async (req) => {
   const admin = adminClient();
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
-  const { reviewId } = await req.json().catch(() => ({}));
+  const { reviewId, style } = await req.json().catch(() => ({}));
   if (!reviewId) return json({ error: "reviewId is required" }, 400);
   const { data: review } = await admin.from("reviews").select("business_id, author, rating, text").eq("id", reviewId).maybeSingle();
   if (!review) return json({ error: "Review not found" }, 404);
   if (!await isMember(admin, user.id, review.business_id)) return json({ error: "Not allowed" }, 403);
   try {
-    const text = await draftReply(admin, review);
-    return json({ text });
+    return json(await draftReplyStyled(admin, review, style ? String(style).slice(0, 30) : null));
   } catch (e) {
     const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
     return json({ error: timedOut ? "AI took too long to answer (25 s). Please try again." : e instanceof Error ? e.message : "AI request failed" }, 502);

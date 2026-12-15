@@ -7,9 +7,9 @@
 import { useEffect, useState } from 'react'
 import { Pencil, X } from 'lucide-react'
 import { GroupEditor, ScopeBar, type Scope } from '../components/logic/LogicEditor'
-import { GROUPS, useLogic, type GroupId, type Logic, type LogicState } from '../lib/logic'
+import { activeStyles, GROUPS, STYLES, useLogic, type GroupId, type Logic, type LogicState } from '../lib/logic'
 import { Link } from 'react-router'
-import { CalendarClock, FileText, Film, Image as ImageIcon, Loader2, Mail, Map as MapIcon, MessageSquareReply, Newspaper, Share2, ShieldCheck } from 'lucide-react'
+import { CalendarClock, FileText, Sparkles, Film, Image as ImageIcon, Loader2, Mail, Map as MapIcon, MessageSquareReply, Newspaper, Share2, ShieldCheck } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { db } from '../lib/supabase'
@@ -314,6 +314,22 @@ export default function ContentRules() {
         ]}
         edit={edit}
         groups={['replies']}
+      />
+
+      <Rule
+        icon={Sparkles}
+        title="Review & reply styles"
+        status={<Status on>{`${activeStyles(L).length} of ${STYLES.length} on`}</Status>}
+        when="Every review draft on the review page and every reply to a review."
+        uses={<>{activeStyles(L).map((x) => x.name).join(' · ')}</>}
+        rules={[
+          'Each new draft uses a different style from the last one for that business, so they take turns.',
+          'The customer can tap “Write it differently” for another style; on Reviews you can pick a style for a reply.',
+          'Review drafts talk only about what the customer ticked — never which service they used, results, numbers or names.',
+          'Styles change tone and length only; they never invent a person, background or experience.',
+        ]}
+        edit={edit}
+        groups={['styles']}
       />
 
       <Rule

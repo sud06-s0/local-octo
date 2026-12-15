@@ -96,7 +96,8 @@ interface AppStore {
   markNotificationRead: (id: string) => void
   markAllNotificationsRead: () => void
   sendTest: (to: string, channel?: 'whatsapp' | 'sms' | 'email') => Promise<string>
-  draftReply: (review: Review) => Promise<string>
+  /** style: one of the 10 review & reply styles (Rules); none → a different one from the last reply */
+  draftReply: (review: Review, style?: string) => Promise<string>
   uploadMessageImage: (file: File) => Promise<void>
   uploadBusinessAsset: (file: File, prefix: string) => Promise<string>
   refresh: () => Promise<void>
@@ -516,10 +517,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [activeId],
   )
 
-  const draftReply = useCallback(async (review: Review) => {
+  const draftReply = useCallback(async (review: Review, style?: string) => {
     const s = stateRef.current.settings
     if (!isLive) return templateDraft(review, s.ai.nickname || s.business.name)
-    const res = await invokeFn<{ text: string }>('ai-reply', { reviewId: review.id })
+    const res = await invokeFn<{ text: string }>('ai-reply', { reviewId: review.id, ...(style ? { style } : {}) })
     return res.text
   }, [])
 

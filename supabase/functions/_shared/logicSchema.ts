@@ -5,6 +5,22 @@
 // Stored as logic_settings (id 'global', agency-wide) + businesses.logic (per-business override); only changed
 // keys are stored, everything else falls back to DEFAULT_LOGIC. Agency only.
 
+/** The 10 writing styles for review drafts (review page) and review replies. Tone, length and structure only —
+ *  never an invented person, background or experience. Each can be switched off or reworded in Rules. */
+export const STYLES = [
+  { id: 'short', name: 'Short & simple', text: '1 or 2 short sentences. Plain, everyday words.' },
+  { id: 'warm', name: 'Warm & friendly', text: 'Friendly and warm, 2 or 3 sentences, like talking to a friend.' },
+  { id: 'detailed', name: 'Detailed', text: '3 or 4 sentences that go through each thing mentioned, one by one.' },
+  { id: 'direct', name: 'Straight to the point', text: 'What was good, in 2 sentences. No fluff, no filler words.' },
+  { id: 'enthusiastic', name: 'Enthusiastic', text: 'Upbeat and excited, 2 or 3 sentences, at most one exclamation mark.' },
+  { id: 'formal', name: 'Calm & formal', text: 'Calm and polite, slightly formal, 2 or 3 sentences.' },
+  { id: 'grateful', name: 'Grateful', text: 'Mostly about thanks and appreciation, 2 or 3 sentences.' },
+  { id: 'practical', name: 'Practical', text: 'Matter-of-fact: what worked well and why that mattered, 2 or 3 sentences.' },
+  { id: 'relaxed', name: 'Relaxed everyday', text: 'Casual and relaxed, short sentences, simple Indian English.' },
+  { id: 'leadin', name: 'Leads with the best part', text: 'Opens with the thing liked most, then one line about the whole experience. 2 or 3 sentences.' },
+] as const
+const styleDefaults = Object.fromEntries(STYLES.flatMap((x) => [[x.id, 'on'], [`${x.id}Text`, x.text]])) as Record<string, string>
+
 export const DEFAULT_LOGIC = {
   posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: '' },
   photos: { perWeek: 3, hour: 12, instructions: '' },
@@ -15,6 +31,7 @@ export const DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: '' },
   audit: { circleGrid: 9, squareGrid: 7, shape: 'circle', areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
+  styles: styleDefaults,
   keywords: {
     minPick: 3,
     maxPick: 8,
@@ -60,6 +77,16 @@ const day = (key: string, label: string): Field => ({ key, label, type: 'number'
 const notes = (help: string): Field => ({ key: 'instructions', label: 'Extra rules for the AI', help, type: 'text' })
 
 export const GROUPS: Group[] = [
+  {
+    id: 'styles',
+    page: 'rules',
+    title: 'Review & reply styles',
+    about: 'Review drafts on the review page and replies to reviews take turns through these styles, so they don’t read alike. Tone and length only — never invented people or experiences.',
+    fields: STYLES.flatMap((x): Field[] => [
+      { key: x.id, label: x.name, type: 'select', options: [['on', 'On'], ['off', 'Off']] },
+      { key: `${x.id}Text`, label: `${x.name} — how it sounds`, type: 'text' },
+    ]),
+  },
   {
     id: 'posts',
     page: 'rules',
@@ -191,6 +218,28 @@ export function mergeLogic(global?: LogicPatch | null, business?: LogicPatch | n
     }
   }
   return out
+}
+
+export interface Style {
+  id: string
+  name: string
+  text: string
+}
+/** The styles that are switched on (all of them if every one is off). */
+export function activeStyles(L: Logic): Style[] {
+  const st = L.styles as Record<string, string>
+  const all = STYLES.map((x) => ({ id: x.id, name: x.name, text: String(st[`${x.id}Text`] || x.text) }))
+  const on = all.filter((x) => st[x.id] !== 'off')
+  return on.length ? on : all
+}
+/** A style other than `avoid` (random), e.g. different from the last one used. */
+export function pickStyle(L: Logic, avoid: (string | null | undefined)[] = [], id?: string | null): Style {
+  const list = activeStyles(L)
+  const asked = id ? list.find((x) => x.id === id) : undefined
+  if (asked) return asked
+  const fresh = list.filter((x) => !avoid.includes(x.id))
+  const from = fresh.length ? fresh : list
+  return from[Math.floor(Math.random() * from.length)]
 }
 
 /** A text block for AI prompts: the agency's extra rules for this kind of content ('' when none). */

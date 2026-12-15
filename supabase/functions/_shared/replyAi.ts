@@ -5,15 +5,17 @@
 import { loadMap, matchRow, recordUses } from './contentMap.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, randomStart, rotate, trainingLines } from './profile.ts'
-import { extraRules, loadLogic } from './logic.ts'
+import { extraRules, loadLogic, pickStyle, type Style } from './logic.ts'
 
 /** keywords: this reply's 1–2 search phrases from the business's keywords */
-function prompt(business: string, author: string, rating: number, text: string, keywords: string[], extra = '', mapLine = ''): string {
+function prompt(business: string, author: string, rating: number, text: string, keywords: string[], extra = '', mapLine = '', style?: Style): string {
   return [
     `You write replies to Google reviews for a local business called "${business}".`,
     `Write a reply to this ${rating}-star review by ${author}.`,
     text ? `Review text: """${text.slice(0, 2000)}"""` : 'The review has a rating but no text.',
-    'Rules: 2-3 sentences, warm and professional, use the reviewer\'s first name once, mention the business name once.',
+    style
+      ? `Rules: use the reviewer's first name once, mention the business name once. STYLE — ${style.name}: ${style.text} (Stay professional, as the business.)`
+      : 'Rules: 2-3 sentences, warm and professional, use the reviewer\'s first name once, mention the business name once.',
     rating <= 3
       ? 'Apologise sincerely, do not argue or admit legal fault, and invite them to contact the business directly to make it right.'
       : 'Thank them specifically for what they mentioned.',
@@ -85,7 +87,13 @@ async function openai(p: string): Promise<string> {
 
 /** Reply text for one review row (id, business_id, author, rating, text). Uses 1–2 of the business's keywords. */
 export async function draftReply(admin: SupabaseClient, review: { id?: string; business_id: string; author: string; rating: number; text: string }): Promise<string> {
-  const { data: b } = await admin.from('businesses').select('name, ai').eq('id', review.business_id).maybeSingle()
+  return (await draftReplyStyled(admin, review)).text
+}
+
+/** Same, in one of the 10 styles (Rules → Review & reply styles): the one asked for, else a different one from
+ *  the last reply for this business. Returns the text and the style used. */
+export async function draftReplyStyled(admin: SupabaseClient, review: { id?: string; business_id: string; author: string; rating: number; text: string }, styleId?: string | null): Promise<{ text: string; style: string }> {
+  const { data: b } = await admin.from('businesses').select('name, ai, last_reply_style').eq('id', review.business_id).maybeSingle()
   const businessName = (b?.ai as { nickname?: string } | null)?.nickname || b?.name || 'our business'
   // Business page keywords first, then the latest audit's; a different pair for each reply
   const [profile, { data: audit }, logic] = await Promise.all([
@@ -108,11 +116,13 @@ export async function draftReply(admin: SupabaseClient, review: { id?: string; b
   }
   // Rules & Logic → Review replies (agency's extra rules) and Content Map rules when the reply is tied to a row
   const rules = extraRules(logic.replies.instructions, row ? logic.contentMap.instructions : '')
-  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ['review_replies']) + rules, mapLine)
+  const style = pickStyle(logic, [(b as { last_reply_style?: string } | null)?.last_reply_style], styleId)
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ['review_replies']) + rules, mapLine, style)
   const provider = (Deno.env.get('AI_PROVIDER') ?? 'gemini').toLowerCase()
   const text = provider === 'groq' ? await groq(p) : provider === 'openai' ? await openai(p) : await gemini(p)
   if (!text) throw new Error('Empty reply from AI')
+  await admin.from('businesses').update({ last_reply_style: style.id }).eq('id', review.business_id).then(() => null, () => null)
   if (row)
     await recordUses(admin, review.business_id, 'reply', [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: '', angle: 'review reply', fact: null, proof: null, question: null, cta: null, photoIds: [], rules: '', overlap: 0.6 }], [review.id ?? null]).catch(() => null)
-  return text
+  return { text, style: style.id }
 }

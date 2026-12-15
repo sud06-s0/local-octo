@@ -11,7 +11,8 @@
 import { adminClient } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { putFile } from '../_shared/storage.ts'
-import { loadProfile, pickKeywords, randomStart, rotate, trainingLines } from '../_shared/profile.ts'
+import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
+import { loadLogic, pickStyle } from '../_shared/logic.ts'
 
 const LABEL: Record<number, string> = { 5: 'Happy', 4: 'Good', 2: 'Bad', 1: 'Worse' }
 const MAX_PHOTO = 5 * 1024 * 1024
@@ -66,10 +67,9 @@ async function businessContext(admin: ReturnType<typeof adminClient>, businessId
     samples.length ? `What real customers said:\n${samples.map((x) => `- ${x}`).join('\n')}` : '',
     trainingLines(profile, ['suggested_reviews']),
   ].filter(Boolean)
-  return { name: String(biz?.name ?? ''), address: String(biz?.address ?? ''), lines, keywords, cities: profile.cities, known: lines.length > 0 }
+  return { name: String(biz?.name ?? ''), address: String(biz?.address ?? ''), lines, keywords, cities: profile.cities, known: lines.length > 0, category: categories[0] ?? '', profile }
 }
 
-const UNKNOWN_TYPE = "We don't know exactly what this business does, so stay general: don't assume it is a restaurant, shop or any other type, and don't mention food, products or specific services."
 
 /** Five short things customers usually like about this business. Made once, then read from businesses.review_likes. */
 async function likesFor(admin: ReturnType<typeof adminClient>, businessId: string): Promise<string[]> {
@@ -99,28 +99,38 @@ async function likesFor(admin: ReturnType<typeof adminClient>, businessId: strin
   return likes
 }
 
-/** A short review draft in the customer's voice from the chips they picked. The customer can edit it before posting. */
-async function draftReview(admin: ReturnType<typeof adminClient>, businessId: string, name: string, rating: number, liked: string[]): Promise<string> {
-  const ctx = await businessContext(admin, businessId)
+/** A short review draft in the customer's voice, only about what they ticked, in one of the 10 styles
+ *  (Rules → Review & reply styles) — a different style from the last draft for this business, and from `exclude`
+ *  ("Write it differently"). The customer can edit it before posting. */
+async function draftReview(admin: ReturnType<typeof adminClient>, businessId: string, name: string, rating: number, liked: string[], exclude?: string): Promise<{ text: string; style: string }> {
+  const [ctx, logic, { data: b }] = await Promise.all([
+    businessContext(admin, businessId),
+    loadLogic(admin, businessId),
+    admin.from('businesses').select('last_review_style').eq('id', businessId).maybeSingle(),
+  ])
+  const style = pickStyle(logic, [(b as { last_review_style?: string } | null)?.last_review_style, exclude])
+  // A search phrase only when it is about something the customer ticked (e.g. "communication" in the phrase)
+  const words = (x: string) => x.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4)
+  const likedWords = new Set(liked.flatMap(words))
+  const phrase = ctx.keywords.find((k) => words(k).some((w) => likedWords.has(w))) ?? ''
   const text = await groq(
     [
-      `Write a short Google review, as the customer, for "${name}"${ctx.address ? ` (${ctx.address})` : ''}.`,
-      ...ctx.lines,
-      ctx.known ? 'Only describe the business in ways that match the details above.' : UNKNOWN_TYPE,
-      `They rated it ${rating === 5 ? 'Excellent' : 'Good'}${liked.length ? ` and liked most: ${liked.join(', ')}` : ''}.`,
-      ctx.keywords.length
-        ? `Include ${ctx.keywords.length > 1 ? '1 or 2 of these search phrases' : 'this search phrase'} word for word, worked naturally into a sentence: ${rotate(ctx.keywords, randomStart(), 2).map((k) => `"${k}"`).join(', ')}.`
-        : '',
+      `Write a short Google review, as the customer, for "${name}"${ctx.category ? ` (a ${ctx.category.toLowerCase()})` : ''}.`,
+      `They rated it ${rating === 5 ? 'Excellent' : 'Good'}${liked.length ? ` and what they liked most was: ${liked.join(', ')}` : ''}.`,
+      'Write ONLY about those things. Do not say which service or product they used, what results they got, numbers, rankings, calls, sales, names, prices or dates — they did not tell us any of that.',
+      phrase ? `You may use this phrase once, word for word, if it fits naturally: "${phrase}".` : '',
       ctx.cities.length ? `The area can be mentioned once if natural: ${ctx.cities[0]}.` : '',
-      rating === 5 ? 'Warm and genuine, not over the top.' : 'Positive but calm, like a satisfied customer.',
-      "2 or 3 sentences, first person, simple everyday English. Mention the business name once. Don't copy the customer quotes above.",
-      'Do not invent details (names, prices, dates, services not given). No emojis, hashtags, star ratings or quotation marks. Reply with the review text only.',
+      `STYLE — ${style.name}: ${style.text}`,
+      'First person, simple everyday English. Mention the business name once. Sound like a real customer, not an advert.',
+      trainingLines(ctx.profile, ['suggested_reviews']),
+      'No emojis, hashtags, star ratings or quotation marks. Reply with the review text only.',
     ]
       .filter(Boolean)
       .join('\n'),
     600,
   )
-  return text.replace(/^["']|["']$/g, '').trim()
+  await admin.from('businesses').update({ last_review_style: style.id }).eq('id', businessId).then(() => null, () => null)
+  return { text: text.replace(/^["']|["']$/g, '').trim(), style: style.id }
 }
 
 async function findTarget(admin: ReturnType<typeof adminClient>, t: string, b: string) {
@@ -163,6 +173,7 @@ Deno.serve(async (req) => {
     action?: string
     likes?: string[]
     rating?: number
+    exclude?: string
     text?: string
     photo?: string
     name?: string
@@ -175,9 +186,9 @@ Deno.serve(async (req) => {
   if (input.action === 'likes') return json({ likes: await likesFor(admin, target.businessId) })
   if (input.action === 'draft') {
     const liked = (Array.isArray(input.likes) ? input.likes : []).map((x) => String(x).trim().slice(0, 30)).filter(Boolean).slice(0, 6)
-    const text = await draftReview(admin, target.businessId, target.name, Number(input.rating) === 4 ? 4 : 5, liked)
-    if (!text) return json({ error: 'Could not write a draft right now. You can type your own.' }, 502)
-    return json({ text })
+    const d = await draftReview(admin, target.businessId, target.name, Number(input.rating) === 4 ? 4 : 5, liked, input.exclude ? String(input.exclude).slice(0, 30) : undefined)
+    if (!d.text) return json({ error: 'Could not write a draft right now. You can type your own.' }, 502)
+    return json(d)
   }
 
   const rating = Number(input.rating)

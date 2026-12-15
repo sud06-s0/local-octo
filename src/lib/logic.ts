@@ -5,10 +5,10 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { db } from './supabase'
-import { DEFAULT_LOGIC, GROUPS, mergeLogic, type Field, type Group, type GroupId, type Logic, type LogicPatch } from '../../supabase/functions/_shared/logicSchema'
+import { activeStyles, DEFAULT_LOGIC, GROUPS, mergeLogic, STYLES, type Field, type Group, type GroupId, type Logic, type LogicPatch, type Style } from '../../supabase/functions/_shared/logicSchema'
 
-export { DEFAULT_LOGIC, GROUPS, mergeLogic }
-export type { Field, Group, GroupId, Logic, LogicPatch }
+export { activeStyles, DEFAULT_LOGIC, GROUPS, mergeLogic, STYLES }
+export type { Field, Group, GroupId, Logic, LogicPatch, Style }
 
 export interface LogicState {
   global: LogicPatch

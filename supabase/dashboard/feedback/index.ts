@@ -110,11 +110,11 @@ function trainingLines(profile, areas = []) {
     const strong = v <= 2 || v >= 8;
     return `${x.label}: ${strong ? "very " : "somewhat "}${v < 5 ? x.low : x.high}`;
   }).filter(Boolean);
-  const notes = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
+  const notes2 = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
   return [
     t.website ? `About the business (summary of its website and profile \u2014 use these facts, never invent others): ${t.website.slice(0, 1800)}` : "",
     tone.length ? `Tone of voice: ${tone.join("; ")}.` : "",
-    ...notes.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
+    ...notes2.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
   ].filter(Boolean).join("\n");
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
@@ -122,12 +122,222 @@ function pickKeywords(profile, auditKeywords, max = 5) {
   for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
   return out.slice(0, max);
 }
-function rotate(keywords, start, n = 1) {
-  if (!keywords.length) return [];
-  const at = (Math.floor(start) % keywords.length + keywords.length) % keywords.length;
-  return Array.from({ length: Math.min(n, keywords.length) }, (_, i) => keywords[(at + i) % keywords.length]);
+
+// supabase/functions/_shared/logicSchema.ts
+var STYLES = [
+  { id: "short", name: "Short & simple", text: "1 or 2 short sentences. Plain, everyday words." },
+  { id: "warm", name: "Warm & friendly", text: "Friendly and warm, 2 or 3 sentences, like talking to a friend." },
+  { id: "detailed", name: "Detailed", text: "3 or 4 sentences that go through each thing mentioned, one by one." },
+  { id: "direct", name: "Straight to the point", text: "What was good, in 2 sentences. No fluff, no filler words." },
+  { id: "enthusiastic", name: "Enthusiastic", text: "Upbeat and excited, 2 or 3 sentences, at most one exclamation mark." },
+  { id: "formal", name: "Calm & formal", text: "Calm and polite, slightly formal, 2 or 3 sentences." },
+  { id: "grateful", name: "Grateful", text: "Mostly about thanks and appreciation, 2 or 3 sentences." },
+  { id: "practical", name: "Practical", text: "Matter-of-fact: what worked well and why that mattered, 2 or 3 sentences." },
+  { id: "relaxed", name: "Relaxed everyday", text: "Casual and relaxed, short sentences, simple Indian English." },
+  { id: "leadin", name: "Leads with the best part", text: "Opens with the thing liked most, then one line about the whole experience. 2 or 3 sentences." }
+];
+var styleDefaults = Object.fromEntries(STYLES.flatMap((x) => [[x.id, "on"], [`${x.id}Text`, x.text]]));
+var DEFAULT_LOGIC = {
+  posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
+  photos: { perWeek: 3, hour: 12, instructions: "" },
+  videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: "" },
+  faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
+  blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1e3, instructions: "" },
+  replies: { lookbackDays: 30, instructions: "" },
+  contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
+  audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
+  competition: { top: 10 },
+  styles: styleDefaults,
+  keywords: {
+    minPick: 3,
+    maxPick: 8,
+    recommendHard: 3,
+    recommendEasy: 5,
+    easyRank: 10,
+    easyReviewPct: 50,
+    easyMaxNearby: 10,
+    hardReviewMultiple: 3,
+    denseNearby: 10,
+    hardVolume: 1e3,
+    nearbyKm: 3,
+    quickWinFrom: 4,
+    quickWinTo: 10
+  }
+};
+var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ length: 16 }, (_, i) => [i + 6, `${(i + 6) % 12 || 12} ${i + 6 < 12 ? "AM" : "PM"}`]) });
+var day = (key, label) => ({ key, label, type: "number", min: 1, max: 28, unit: "of the month" });
+var notes = (help) => ({ key: "instructions", label: "Extra rules for the AI", help, type: "text" });
+var GROUPS = [
+  {
+    id: "styles",
+    page: "rules",
+    title: "Review & reply styles",
+    about: "Review drafts on the review page and replies to reviews take turns through these styles, so they don\u2019t read alike. Tone and length only \u2014 never invented people or experiences.",
+    fields: STYLES.flatMap((x) => [
+      { key: x.id, label: x.name, type: "select", options: [["on", "On"], ["off", "Off"]] },
+      { key: `${x.id}Text`, label: `${x.name} \u2014 how it sounds`, type: "text" }
+    ])
+  },
+  {
+    id: "posts",
+    page: "rules",
+    title: "Google posts",
+    about: "How often posts go out and how they are written.",
+    fields: [
+      { key: "perWeek", label: "Posts a week", help: "For businesses on the recommended plan (a business can still pick its own number in Automate Posting).", type: "number", min: 1, max: 7 },
+      hour("hour", "Posting time"),
+      { key: "minWords", label: "Shortest post", type: "number", min: 40, max: 300, unit: "words" },
+      { key: "maxWords", label: "Longest post", type: "number", min: 60, max: 300, unit: "words" },
+      { key: "aheadWeeks", label: "Write ahead", type: "number", min: 1, max: 4, unit: "weeks" },
+      { key: "reviewEvery", label: "One review post in every", help: "When review posts are on.", type: "number", min: 2, max: 10, unit: "posts" },
+      notes("Added to every post\u2019s instructions, e.g. \u201CAlways mention free parking\u201D.")
+    ]
+  },
+  {
+    id: "photos",
+    page: "rules",
+    title: "Photos (Image SEO & upload)",
+    about: "Photo uploads to Google and how photo descriptions are written.",
+    fields: [
+      { key: "perWeek", label: "Uploads a week", help: "Default when a business hasn\u2019t picked its own.", type: "number", min: 1, max: 7 },
+      hour("hour", "Upload from"),
+      notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
+    ]
+  },
+  {
+    id: "videos",
+    page: "rules",
+    title: "Videos",
+    about: "When automatic videos are made and how the voiceover is written.",
+    fields: [day("day1", "First video day"), day("day2", "Second video day"), hour("hour", "From"), { key: "minGapDays", label: "At least", type: "number", min: 1, max: 30, unit: "days apart" }, notes("Added to the voiceover script instructions.")]
+  },
+  {
+    id: "faq",
+    page: "rules",
+    title: "Website FAQ",
+    about: "The weekly FAQ added to the website.",
+    fields: [{ key: "weekday", label: "Day", type: "weekday" }, hour("hour", "From"), { key: "minGapDays", label: "Skip if one was added in the last", type: "number", min: 1, max: 30, unit: "days" }, notes("Added when a new FAQ is written.")]
+  },
+  {
+    id: "blog",
+    page: "rules",
+    title: "Website blog",
+    about: "The two blog articles a month.",
+    fields: [day("day1", "First article day"), day("day2", "Second article day"), hour("hour", "From"), { key: "minWords", label: "Shortest article", type: "number", min: 300, max: 2500, unit: "words" }, { key: "maxWords", label: "Longest article", type: "number", min: 400, max: 3e3, unit: "words" }, notes("Added to every article\u2019s instructions.")]
+  },
+  {
+    id: "replies",
+    page: "rules",
+    title: "Review replies",
+    about: "Automatic replies to Google reviews.",
+    fields: [{ key: "lookbackDays", label: "Reply to reviews from the last", type: "number", min: 1, max: 365, unit: "days" }, notes("Added to every reply\u2019s instructions, e.g. \u201CInvite them back for the monsoon offer\u201D.")]
+  },
+  {
+    id: "contentMap",
+    page: "logic",
+    title: "Content Map",
+    about: "How keywords, areas, angles and facts take turns, and when a draft is rewritten.",
+    fields: [
+      { key: "windowDays", label: "Count pieces over the last", help: "The keyword with the fewest pieces in this window goes next.", type: "number", min: 7, max: 90, unit: "days" },
+      { key: "highWeight", label: "High-priority keywords get", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7 the content" },
+      { key: "angleMemory", label: "Don\u2019t repeat an angle within the last", type: "number", min: 1, max: 7, unit: "pieces" },
+      { key: "overlapPct", label: "Rewrite a draft more than", help: "the same as recent content.", type: "number", min: 30, max: 95, unit: "% the same" },
+      notes("Added to every piece written from the Content Map (posts, FAQs, videos, blog, pages, replies).")
+    ]
+  },
+  {
+    id: "audit",
+    page: "logic",
+    title: "Ranking audit",
+    about: "The rank map grid. More points = a finer map, but more Google searches per keyword.",
+    fields: [
+      { key: "circleGrid", label: "Circle grid", type: "select", options: [[7, "7 \xD7 7 (29 points)"], [9, "9 \xD7 9 (49 points)"], [11, "11 \xD7 11 (81 points)"], [13, "13 \xD7 13 (113 points)"]] },
+      { key: "squareGrid", label: "Square grid", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"], [11, "11 \xD7 11 (121 points)"], [13, "13 \xD7 13 (169 points)"]] },
+      { key: "shape", label: "Default shape", type: "select", options: [["circle", "Circle"], ["square", "Square"]] },
+      { key: "areaKm", label: "Default area", type: "number", min: 1, max: 100, step: 0.5, unit: "km across" },
+      { key: "maxKeywords", label: "Keywords per audit (most)", type: "number", min: 3, max: 15 }
+    ]
+  },
+  {
+    id: "competition",
+    page: "logic",
+    title: "Competition",
+    about: "Competitors are ranked by their average position across all keywords and map points of the latest audit.",
+    fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
+  },
+  {
+    id: "keywords",
+    page: "logic",
+    title: "Keyword research",
+    about: "How keywords are rated Easy / Average / Hard and how many can be picked in onboarding.",
+    fields: [
+      { key: "minPick", label: "Pick at least", type: "number", min: 1, max: 10, unit: "keywords" },
+      { key: "maxPick", label: "Pick at most", type: "number", min: 3, max: 20, unit: "keywords" },
+      { key: "recommendEasy", label: "Recommend Easy / Average", type: "number", min: 0, max: 10 },
+      { key: "recommendHard", label: "Recommend Hard", type: "number", min: 0, max: 10 },
+      { key: "easyRank", label: "Easy if already in the top", type: "number", min: 1, max: 20 },
+      { key: "easyReviewPct", label: "Easy if reviews are at least", help: "of the top 3\u2019s average (and few competitors nearby).", type: "number", min: 10, max: 200, unit: "%" },
+      { key: "easyMaxNearby", label: "\u201CFew competitors\u201D means fewer than", type: "number", min: 1, max: 50 },
+      { key: "nearbyKm", label: "Nearby means within", type: "number", min: 1, max: 20, unit: "km" },
+      { key: "hardReviewMultiple", label: "Hard if the top 3 have more than", type: "number", min: 1, max: 20, unit: "\xD7 the reviews" },
+      { key: "denseNearby", label: "Hard if competitors nearby are", type: "number", min: 1, max: 50, unit: "or more" },
+      { key: "hardVolume", label: "Hard if searches a month are", type: "number", min: 100, max: 1e5, step: 100, unit: "or more" },
+      { key: "quickWinFrom", label: "Quick win from rank", type: "number", min: 1, max: 20 },
+      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 }
+    ]
+  }
+];
+function mergeLogic(global, business) {
+  const out = JSON.parse(JSON.stringify(DEFAULT_LOGIC));
+  for (const g of GROUPS) {
+    const target = out[g.id];
+    for (const src of [global?.[g.id], business?.[g.id]]) {
+      if (!src) continue;
+      for (const f of g.fields) {
+        if (!(f.key in src)) continue;
+        const v = src[f.key];
+        if (f.type === "text") target[f.key] = String(v ?? "").slice(0, 1500);
+        else if (f.type === "select" && f.options && !f.options.some(([o]) => o === v)) continue;
+        else if (typeof DEFAULT_LOGIC[g.id][f.key] === "number") {
+          const n = Number(v);
+          if (!Number.isFinite(n)) continue;
+          target[f.key] = Math.min(f.max ?? n, Math.max(f.min ?? n, n));
+        } else target[f.key] = v;
+      }
+    }
+  }
+  return out;
 }
-var randomStart = () => Math.floor(Math.random() * 1e3);
+function activeStyles(L) {
+  const st = L.styles;
+  const all = STYLES.map((x) => ({ id: x.id, name: x.name, text: String(st[`${x.id}Text`] || x.text) }));
+  const on = all.filter((x) => st[x.id] !== "off");
+  return on.length ? on : all;
+}
+function pickStyle(L, avoid = [], id) {
+  const list = activeStyles(L);
+  const asked = id ? list.find((x) => x.id === id) : void 0;
+  if (asked) return asked;
+  const fresh = list.filter((x) => !avoid.includes(x.id));
+  const from = fresh.length ? fresh : list;
+  return from[Math.floor(Math.random() * from.length)];
+}
+
+// supabase/functions/_shared/logic.ts
+var cached = null;
+async function globalLogic(admin) {
+  if (cached && Date.now() - cached.at < 6e4) return cached.value;
+  const { data, error } = await admin.from("logic_settings").select("value").eq("id", "global").maybeSingle();
+  const value = error ? {} : data?.value ?? {};
+  cached = { at: Date.now(), value };
+  return value;
+}
+async function loadLogic(admin, businessId) {
+  const g = await globalLogic(admin);
+  if (!businessId) return mergeLogic(g, null);
+  const { data, error } = await admin.from("businesses").select("logic").eq("id", businessId).maybeSingle();
+  return mergeLogic(g, error ? null : data?.logic ?? null);
+}
 
 // supabase/functions/feedback/index.ts
 var LABEL = { 5: "Happy", 4: "Good", 2: "Bad", 1: "Worse" };
@@ -179,9 +389,8 @@ async function businessContext(admin, businessId) {
 ${samples.map((x) => `- ${x}`).join("\n")}` : "",
     trainingLines(profile, ["suggested_reviews"])
   ].filter(Boolean);
-  return { name: String(biz?.name ?? ""), address: String(biz?.address ?? ""), lines, keywords, cities: profile.cities, known: lines.length > 0 };
+  return { name: String(biz?.name ?? ""), address: String(biz?.address ?? ""), lines, keywords, cities: profile.cities, known: lines.length > 0, category: categories[0] ?? "", profile };
 }
-var UNKNOWN_TYPE = "We don't know exactly what this business does, so stay general: don't assume it is a restaurant, shop or any other type, and don't mention food, products or specific services.";
 async function likesFor(admin, businessId) {
   const { data } = await admin.from("businesses").select("review_likes").eq("id", businessId).maybeSingle();
   const saved = data?.review_likes ?? [];
@@ -207,23 +416,32 @@ async function likesFor(admin, businessId) {
   await admin.from("businesses").update({ review_likes: likes }).eq("id", businessId);
   return likes;
 }
-async function draftReview(admin, businessId, name, rating, liked) {
-  const ctx = await businessContext(admin, businessId);
+async function draftReview(admin, businessId, name, rating, liked, exclude) {
+  const [ctx, logic, { data: b }] = await Promise.all([
+    businessContext(admin, businessId),
+    loadLogic(admin, businessId),
+    admin.from("businesses").select("last_review_style").eq("id", businessId).maybeSingle()
+  ]);
+  const style = pickStyle(logic, [b?.last_review_style, exclude]);
+  const words = (x) => x.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+  const likedWords = new Set(liked.flatMap(words));
+  const phrase = ctx.keywords.find((k) => words(k).some((w) => likedWords.has(w))) ?? "";
   const text = await groq(
     [
-      `Write a short Google review, as the customer, for "${name}"${ctx.address ? ` (${ctx.address})` : ""}.`,
-      ...ctx.lines,
-      ctx.known ? "Only describe the business in ways that match the details above." : UNKNOWN_TYPE,
-      `They rated it ${rating === 5 ? "Excellent" : "Good"}${liked.length ? ` and liked most: ${liked.join(", ")}` : ""}.`,
-      ctx.keywords.length ? `Include ${ctx.keywords.length > 1 ? "1 or 2 of these search phrases" : "this search phrase"} word for word, worked naturally into a sentence: ${rotate(ctx.keywords, randomStart(), 2).map((k) => `"${k}"`).join(", ")}.` : "",
+      `Write a short Google review, as the customer, for "${name}"${ctx.category ? ` (a ${ctx.category.toLowerCase()})` : ""}.`,
+      `They rated it ${rating === 5 ? "Excellent" : "Good"}${liked.length ? ` and what they liked most was: ${liked.join(", ")}` : ""}.`,
+      "Write ONLY about those things. Do not say which service or product they used, what results they got, numbers, rankings, calls, sales, names, prices or dates \u2014 they did not tell us any of that.",
+      phrase ? `You may use this phrase once, word for word, if it fits naturally: "${phrase}".` : "",
       ctx.cities.length ? `The area can be mentioned once if natural: ${ctx.cities[0]}.` : "",
-      rating === 5 ? "Warm and genuine, not over the top." : "Positive but calm, like a satisfied customer.",
-      "2 or 3 sentences, first person, simple everyday English. Mention the business name once. Don't copy the customer quotes above.",
-      "Do not invent details (names, prices, dates, services not given). No emojis, hashtags, star ratings or quotation marks. Reply with the review text only."
+      `STYLE \u2014 ${style.name}: ${style.text}`,
+      "First person, simple everyday English. Mention the business name once. Sound like a real customer, not an advert.",
+      trainingLines(ctx.profile, ["suggested_reviews"]),
+      "No emojis, hashtags, star ratings or quotation marks. Reply with the review text only."
     ].filter(Boolean).join("\n"),
     600
   );
-  return text.replace(/^["']|["']$/g, "").trim();
+  await admin.from("businesses").update({ last_review_style: style.id }).eq("id", businessId).then(() => null, () => null);
+  return { text: text.replace(/^["']|["']$/g, "").trim(), style: style.id };
 }
 async function findTarget(admin, t, b) {
   if (/^[a-f0-9]{8,64}$/.test(t)) {
@@ -257,9 +475,9 @@ Deno.serve(async (req) => {
   if (input.action === "likes") return json({ likes: await likesFor(admin, target.businessId) });
   if (input.action === "draft") {
     const liked = (Array.isArray(input.likes) ? input.likes : []).map((x) => String(x).trim().slice(0, 30)).filter(Boolean).slice(0, 6);
-    const text2 = await draftReview(admin, target.businessId, target.name, Number(input.rating) === 4 ? 4 : 5, liked);
-    if (!text2) return json({ error: "Could not write a draft right now. You can type your own." }, 502);
-    return json({ text: text2 });
+    const d = await draftReview(admin, target.businessId, target.name, Number(input.rating) === 4 ? 4 : 5, liked, input.exclude ? String(input.exclude).slice(0, 30) : void 0);
+    if (!d.text) return json({ error: "Could not write a draft right now. You can type your own." }, 502);
+    return json(d);
   }
   const rating = Number(input.rating);
   if (!LABEL[rating]) return json({ error: "Pick one of the faces" }, 400);
