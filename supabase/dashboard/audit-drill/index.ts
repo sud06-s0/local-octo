@@ -1,7 +1,5 @@
 // supabase/dashboard/audit-drill/index.ts
-// Self-contained copy of supabase/functions/audit-drill for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: audit-drill   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -79,7 +77,7 @@ Deno.serve(async (req) => {
   const pt = gridPoint(lat, lng, size, kw.stepKm ?? 1.5, i);
   const res = await fetch("https://places.googleapis.com/v1/places:searchText", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Goog-Api-Key": key, "X-Goog-FieldMask": "places.id,places.displayName,places.rating,places.userRatingCount" },
+    headers: { "Content-Type": "application/json", "X-Goog-Api-Key": key, "X-Goog-FieldMask": "places.id,places.displayName" },
     body: JSON.stringify({
       textQuery: kw.keyword,
       languageCode: "en",
@@ -98,7 +96,7 @@ Deno.serve(async (req) => {
   await Promise.all(
     missing.map(async (id) => {
       const r = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(id)}?languageCode=en`, {
-        headers: { "X-Goog-Api-Key": key, "X-Goog-FieldMask": "id,displayName,rating,userRatingCount" }
+        headers: { "X-Goog-Api-Key": key, "X-Goog-FieldMask": "id,displayName" }
       });
       if (r.ok) known.set(id, info(await r.json()));
     })

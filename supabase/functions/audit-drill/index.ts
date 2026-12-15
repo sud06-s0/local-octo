@@ -1,10 +1,10 @@
 // supabase/functions/audit-drill/index.ts
-// Competition Drilldown for one heatmap dot: the top 20 businesses (name, rating, reviews) at that point for that keyword,
+// Competition Drilldown for one heatmap dot: the top 20 businesses (names only, to keep it on the cheaper Pro price) at that point for that keyword,
 // plus the business's own rank there (yourRank, 21 = not in the top 20).
 // GET ?t=<share_token>&k=<keyword index>&i=<point index>. No login (the report's share token is the key).
 //
 // The list is shown in the SAME order the audit saw (the place IDs saved with the report), so the dot and the list
-// always agree. Names/ratings come from one Google Text Search (Enterprise) at that point; any business from the saved
+// always agree. Names come from one Google Text Search (Pro) at that point; any business from the saved
 // list that this search doesn't return is looked up by ID (Place Details). Done once per dot, then served from audit_drilldowns.
 // Reports saved before IDs were stored fall back to the live search order.
 // Secret: GOOGLE_PLACES_API_KEY.
@@ -64,11 +64,11 @@ Deno.serve(async (req) => {
   const { data: biz } = await admin.from('businesses').select('place_id').eq('id', audit.business_id).maybeSingle()
   const yourId: string = biz?.place_id ?? ''
 
-  // Live search at the dot: names and ratings in one call
+  // Live search at the dot: names only (Text Search Pro — asking for ratings would make it Enterprise, which costs more)
   const pt = gridPoint(lat, lng, size, kw.stepKm ?? 1.5, i)
   const res = await fetch('https://places.googleapis.com/v1/places:searchText', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'places.id,places.displayName,places.rating,places.userRatingCount' },
+    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'places.id,places.displayName' },
     body: JSON.stringify({
       textQuery: kw.keyword,
       languageCode: 'en',
@@ -91,7 +91,7 @@ Deno.serve(async (req) => {
   await Promise.all(
     missing.map(async (id) => {
       const r = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(id)}?languageCode=en`, {
-        headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'id,displayName,rating,userRatingCount' },
+        headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'id,displayName' },
       })
       if (r.ok) known.set(id, info(await r.json()))
     }),
