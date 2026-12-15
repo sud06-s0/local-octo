@@ -7,7 +7,7 @@
 // content_map_rows / content_map_items, members' RLS). Confirm map = the sign-off (confirmed_at on every row).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ArrowLeft, Check, CheckCircle2, ChevronDown, ImageIcon, Loader2, Map as MapIcon, Pencil, Plus, Save, Search, Sparkles, Trash2, Upload, X } from 'lucide-react'
+import { ArrowLeft, Check, CheckCircle2, ChevronDown, ImageIcon, ListChecks, Loader2, Map as MapIcon, MessageCircleQuestion, Pencil, Plus, Quote, Save, Search, Sparkles, Trash2, Upload, X } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
 import { useToast } from '../components/ui/Toast'
 import { Modal } from '../components/ui/Modal'
@@ -93,19 +93,15 @@ function FieldLabel({ label, hint, missing, htmlFor }: { label: string; hint?: s
 function ItemPanel({
   kind,
   items,
-  hint,
   onAdd,
   onSave,
   onDelete,
-  action,
 }: {
   kind: Kind
   items: Item[]
-  hint: string
   onAdd: (text: string, source: Source, answer: string) => Promise<boolean>
   onSave: (id: string, patch: Partial<Item>) => Promise<void>
   onDelete: (id: string) => Promise<void>
-  action?: React.ReactNode
 }) {
   const [adding, setAdding] = useState(false)
   const [text, setText] = useState('')
@@ -127,20 +123,77 @@ function ItemPanel({
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl text-sm text-ink/70">{hint}</p>
-        <div className="flex gap-2">
-          {action}
-          {!adding && (
-            <Button size="sm" variant="outline" icon={Plus} onClick={() => setAdding(true)}>
-              Add {noun}
-            </Button>
+      {!items.length ? (
+        <p className="rounded-lg bg-canvas px-4 py-4 text-center text-[15px] text-ink/60">Nothing added yet</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {items.map((i) =>
+            edit?.id === i.id ? (
+              <li key={i.id} className="space-y-3 py-3">
+                <div>
+                  {kind === 'question' && <FieldLabel label="Question" />}
+                  <textarea value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} rows={2} maxLength={1000} className={field} />
+                </div>
+                {kind === 'question' && (
+                  <div>
+                    <FieldLabel label="Answer" />
+                    <textarea autoFocus={!i.answer} value={edit.answer} onChange={(e) => setEdit({ ...edit, answer: e.target.value })} rows={3} maxLength={2000} placeholder="The business’s answer (used for FAQs)" className={field} />
+                  </div>
+                )}
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setEdit(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    icon={Check}
+                    disabled={!edit.text.trim()}
+                    onClick={async () => {
+                      await onSave(i.id, { text: edit.text.trim(), answer: edit.answer.trim() })
+                      setEdit(null)
+                    }}
+                  >
+                    Save
+                  </Button>
+                </div>
+              </li>
+            ) : (
+              <li key={i.id} className="flex items-start gap-3 py-3 first:pt-0">
+                <div className="min-w-0 flex-1">
+                  {kind === 'question' ? (
+                    <>
+                      <p className="text-[15px] font-semibold leading-snug text-ink">{i.text}</p>
+                      {i.answer ? (
+                        <p className="mt-1.5 text-[15px] leading-relaxed text-ink/80">{i.answer}</p>
+                      ) : (
+                        <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: '' })} className="mt-1.5 inline-flex items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-sm font-medium text-amber-900 ring-1 ring-amber-200 hover:bg-amber-100">
+                          <Plus className="size-3.5" /> Add the answer
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <p className={cn('text-[15px] leading-relaxed text-ink', kind === 'proof' && 'italic text-ink/85')}>{i.text}</p>
+                  )}
+                  {kind === 'fact' && /\?\s*$/.test(i.text) && <p className="mt-1 text-sm font-medium text-red-800">This is a question — delete it here and add it under Customer questions.</p>}
+                  <div className="mt-1.5">
+                    <SourceTag s={i.source} />
+                  </div>
+                </div>
+                <div className="flex shrink-0 gap-0.5">
+                  <button onClick={() => setEdit({ id: i.id, text: i.text, answer: i.answer })} aria-label="Edit" className="rounded-md p-1.5 text-muted hover:bg-canvas hover:text-ink">
+                    <Pencil className="size-4" />
+                  </button>
+                  <button onClick={() => onDelete(i.id)} aria-label="Delete" className="rounded-md p-1.5 text-muted hover:bg-red-50 hover:text-red-700">
+                    <Trash2 className="size-4" />
+                  </button>
+                </div>
+              </li>
+            ),
           )}
-        </div>
-      </div>
-
+        </ul>
+      )}
       {adding && (
-        <div className="mb-4 space-y-3 rounded-xl border border-brand-200 bg-brand-50/40 p-4">
+        <div className="mt-3 space-y-3 rounded-xl border border-brand-200 bg-brand-50/40 p-4">
           <div>
             <FieldLabel label={kind === 'question' ? 'Question' : kind === 'fact' ? 'Fact' : 'Proof'} />
             <textarea
@@ -180,72 +233,10 @@ function ItemPanel({
         </div>
       )}
 
-      {!items.length ? (
-        <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[15px] text-ink/60">No {kind === 'proof' ? 'written proof' : `${noun}s`} yet.</p>
-      ) : (
-        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-white">
-          {items.map((i) =>
-            edit?.id === i.id ? (
-              <li key={i.id} className="space-y-3 bg-canvas/50 p-4">
-                <div>
-                  {kind === 'question' && <FieldLabel label="Question" />}
-                  <textarea value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} rows={2} maxLength={1000} className={field} />
-                </div>
-                {kind === 'question' && (
-                  <div>
-                    <FieldLabel label="Answer" />
-                    <textarea autoFocus={!i.answer} value={edit.answer} onChange={(e) => setEdit({ ...edit, answer: e.target.value })} rows={3} maxLength={2000} placeholder="The business’s answer (used for FAQs)" className={field} />
-                  </div>
-                )}
-                <div className="flex justify-end gap-2">
-                  <Button size="sm" variant="ghost" onClick={() => setEdit(null)}>
-                    Cancel
-                  </Button>
-                  <Button
-                    size="sm"
-                    icon={Check}
-                    disabled={!edit.text.trim()}
-                    onClick={async () => {
-                      await onSave(i.id, { text: edit.text.trim(), answer: edit.answer.trim() })
-                      setEdit(null)
-                    }}
-                  >
-                    Save
-                  </Button>
-                </div>
-              </li>
-            ) : (
-              <li key={i.id} className="group flex items-start gap-4 px-4 py-3.5">
-                <div className="min-w-0 flex-1">
-                  {kind === 'question' ? (
-                    <>
-                      <p className="text-[15px] font-semibold leading-snug text-ink">{i.text}</p>
-                      {i.answer ? (
-                        <p className="mt-1.5 text-[15px] leading-relaxed text-ink/80">{i.answer}</p>
-                      ) : (
-                        <button type="button" onClick={() => setEdit({ id: i.id, text: i.text, answer: '' })} className="mt-1.5 inline-flex items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-sm font-medium text-amber-900 ring-1 ring-amber-200 hover:bg-amber-100">
-                          <Plus className="size-3.5" /> Add the answer
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <p className={cn('text-[15px] leading-relaxed text-ink', kind === 'proof' && 'italic text-ink/85')}>{i.text}</p>
-                  )}
-                  {kind === 'fact' && /\?\s*$/.test(i.text) && <p className="mt-1 text-sm font-medium text-red-800">This is a question — delete it here and add it under Customer questions.</p>}
-                </div>
-                <SourceTag s={i.source} />
-                <div className="flex shrink-0 gap-0.5">
-                  <button onClick={() => setEdit({ id: i.id, text: i.text, answer: i.answer })} aria-label="Edit" className="rounded-md p-1.5 text-muted hover:bg-canvas hover:text-ink">
-                    <Pencil className="size-4" />
-                  </button>
-                  <button onClick={() => onDelete(i.id)} aria-label="Delete" className="rounded-md p-1.5 text-muted hover:bg-red-50 hover:text-red-700">
-                    <Trash2 className="size-4" />
-                  </button>
-                </div>
-              </li>
-            ),
-          )}
-        </ul>
+      {!adding && (
+        <button type="button" onClick={() => setAdding(true)} className="mt-3 inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-semibold text-brand-800 hover:bg-brand-50">
+          <Plus className="size-4" /> Add {noun}
+        </button>
       )}
     </div>
   )
@@ -313,22 +304,10 @@ function PhotoProof({
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-2xl text-sm text-ink/70">Photos that show this service. They’re used first for this keyword’s posts, videos, blog and service page.</p>
-        <div className="flex gap-2">
-          <Button size="sm" variant="outline" icon={ImageIcon} onClick={() => setPicking(true)} disabled={!library.length}>
-            Pick from library
-          </Button>
-          <label className={cn('inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium text-ink hover:bg-canvas', uploading > 0 && 'pointer-events-none opacity-60')}>
-            {uploading > 0 ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />} {uploading > 0 ? `Uploading ${uploading}…` : 'Upload'}
-            <input type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
-          </label>
-        </div>
-      </div>
       {!linked.length ? (
-        <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-[15px] text-ink/60">No photos linked yet.</p>
+        <p className="rounded-lg bg-canvas px-4 py-4 text-center text-[15px] text-ink/60">No photos linked yet</p>
       ) : (
-        <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-6">
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
           {linked.map((i) => {
             const p = i.photo_id ? byId.get(i.photo_id) : undefined
             return (
@@ -342,6 +321,18 @@ function PhotoProof({
           })}
         </div>
       )}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-ink/60">Used first for this keyword’s posts, videos, blog and page.</p>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" icon={ImageIcon} onClick={() => setPicking(true)} disabled={!library.length}>
+            Pick from library
+          </Button>
+          <label className={cn('inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium text-ink hover:bg-canvas', uploading > 0 && 'pointer-events-none opacity-60')}>
+            {uploading > 0 ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />} {uploading > 0 ? `Uploading ${uploading}…` : 'Upload'}
+            <input type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => upload(e.target.files)} />
+          </label>
+        </div>
+      </div>
       <Modal open={picking} onClose={() => setPicking(false)} title="Photos that show this service" size="xl" footer={<Button onClick={() => setPicking(false)}>Done</Button>}>
         <p className="mb-3 text-[15px] text-ink/80">Tap a photo to link it to this keyword; tap again to remove it.</p>
         <div className="grid max-h-[60vh] grid-cols-3 gap-2 overflow-y-auto sm:grid-cols-5">
@@ -370,7 +361,40 @@ function PhotoProof({
   )
 }
 
-type Tab = 'fact' | 'question' | 'proof' | 'photos'
+const BOX_TONE = {
+  sky: { head: 'bg-sky-50 border-sky-200', icon: 'bg-sky-600', ring: 'border-sky-200' },
+  violet: { head: 'bg-violet-50 border-violet-200', icon: 'bg-violet-600', ring: 'border-violet-200' },
+  emerald: { head: 'bg-emerald-50 border-emerald-200', icon: 'bg-emerald-600', ring: 'border-emerald-200' },
+  amber: { head: 'bg-amber-50 border-amber-200', icon: 'bg-amber-500', ring: 'border-amber-200' },
+} as const
+
+/** A labelled box: coloured header (icon, title, count, what it's for), then its list. */
+function Box({ tone, icon: Icon, title, count, what, warn, action, children }: { tone: keyof typeof BOX_TONE; icon: typeof Quote; title: string; count: number; what: string; warn?: string; action?: React.ReactNode; children: React.ReactNode }) {
+  const t = BOX_TONE[tone]
+  return (
+    <div className={cn('flex min-w-0 flex-col overflow-hidden rounded-xl border bg-white', t.ring)}>
+      <div className={cn('flex items-start gap-3 border-b px-4 py-3', t.head)}>
+        <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg text-white', t.icon)}>
+          <Icon className="size-5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="flex flex-wrap items-center gap-2 text-[16px] font-semibold text-ink">
+            {title}
+            {count ? (
+              <span className="rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-ink ring-1 ring-line">{count}</span>
+            ) : (
+              <span className="rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-300">None yet</span>
+            )}
+            {warn && <span className="text-xs font-semibold text-amber-800">· {warn}</span>}
+          </p>
+          <p className="text-sm text-ink/70">{what}</p>
+        </div>
+        {action && <div className="shrink-0 pt-1.5">{action}</div>}
+      </div>
+      <div className="flex-1 p-4">{children}</div>
+    </div>
+  )
+}
 
 export function RowCard({
   businessId,
@@ -397,7 +421,6 @@ export function RowCard({
 }) {
   const toast = useToast()
   const [open, setOpen] = useState(defaultOpen)
-  const [tab, setTab] = useState<Tab>('fact')
   const [v, setV] = useState<Row>(row)
   const [area, setArea] = useState('')
   const [saving, setSaving] = useState(false)
@@ -492,12 +515,6 @@ export function RowCard({
     /* not a full URL */
   }
 
-  const TABS: [Tab, string, number, string?][] = [
-    ['fact', 'Facts', of('fact').length],
-    ['question', 'Customer questions', questions.length, unanswered ? `${unanswered} unanswered` : undefined],
-    ['proof', 'Reviews & proof', of('proof').length],
-    ['photos', 'Photos', photoItems.length],
-  ]
 
   return (
     <Card className="overflow-hidden p-0">
@@ -658,49 +675,31 @@ export function RowCard({
             </section>
           )}
 
-          {/* Facts · Questions · Proof · Photos */}
-          <section className="border-t border-line">
-            <div className="flex gap-1 overflow-x-auto border-b border-line px-3 sm:px-4" role="tablist">
-              {TABS.map(([t, label, n, note]) => (
-                <button
-                  key={t}
-                  role="tab"
-                  aria-selected={tab === t}
-                  onClick={() => setTab(t)}
-                  className={cn('-mb-px flex shrink-0 items-center gap-2 border-b-2 px-3 py-3.5 text-[15px] font-medium', tab === t ? 'border-brand-700 text-brand-800' : 'border-transparent text-ink/65 hover:text-ink')}
-                >
-                  {label}
-                  <span className={cn('rounded-full px-2 py-0.5 text-xs font-semibold', n ? 'bg-canvas text-ink/80' : 'bg-amber-100 text-amber-900')}>{n}</span>
-                  {note && <span className="text-xs font-semibold text-amber-800">{note}</span>}
+          {/* Facts · Questions · Proof · Photos — four labelled boxes, all visible */}
+          <section className="grid gap-4 border-t border-line p-5 sm:p-6 lg:grid-cols-2">
+            <Box tone="sky" icon={ListChecks} title="Facts" count={of('fact').length} what="Details only the business knows">
+              <ItemPanel kind="fact" items={of('fact')} onAdd={addItem('fact')} onSave={saveItem} onDelete={deleteItem} />
+            </Box>
+            <Box tone="violet" icon={MessageCircleQuestion} title="Customer questions" count={questions.length} what="Questions customers ask, with the answers" warn={unanswered ? `${unanswered} without an answer` : undefined}>
+              <ItemPanel kind="question" items={questions} onAdd={addItem('question')} onSave={saveItem} onDelete={deleteItem} />
+            </Box>
+            <Box
+              tone="emerald"
+              icon={Quote}
+              title="Reviews & proof"
+              count={of('proof').length}
+              what="Reviews and results that mention this service"
+              action={
+                <button onClick={findProof} disabled={finding} className="inline-flex items-center gap-1 text-sm font-medium text-emerald-800 hover:underline disabled:opacity-50">
+                  {finding ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />} Find in reviews
                 </button>
-              ))}
-            </div>
-            <div className="px-5 py-5 sm:px-6">
-              {tab === 'fact' && (
-                <ItemPanel kind="fact" items={of('fact')} hint="True details only the business knows: prices, timings, people, equipment, certifications, results." onAdd={addItem('fact')} onSave={saveItem} onDelete={deleteItem} />
-              )}
-              {tab === 'question' && (
-                <ItemPanel kind="question" items={questions} hint="Real questions customers ask about this service. Add the business’s answer to use it in FAQs." onAdd={addItem('question')} onSave={saveItem} onDelete={deleteItem} />
-              )}
-              {tab === 'proof' && (
-                <ItemPanel
-                  kind="proof"
-                  items={of('proof')}
-                  hint="Reviews and results that mention this service."
-                  onAdd={addItem('proof')}
-                  onSave={saveItem}
-                  onDelete={deleteItem}
-                  action={
-                    <Button size="sm" variant="outline" icon={finding ? Loader2 : Search} disabled={finding} onClick={findProof}>
-                      Find in reviews
-                    </Button>
-                  }
-                />
-              )}
-              {tab === 'photos' && (
-                <PhotoProof businessId={businessId} rowId={row.id} linked={photoItems} library={library} onLibrary={onLibrary} onLinked={(added) => onChanged(row, [...items, ...added])} onUnlinked={(id) => onChanged(row, items.filter((i) => i.id !== id))} />
-              )}
-            </div>
+              }
+            >
+              <ItemPanel kind="proof" items={of('proof')} onAdd={addItem('proof')} onSave={saveItem} onDelete={deleteItem} />
+            </Box>
+            <Box tone="amber" icon={ImageIcon} title="Photos" count={photoItems.length} what="Photos that show this service">
+              <PhotoProof businessId={businessId} rowId={row.id} linked={photoItems} library={library} onLibrary={onLibrary} onLinked={(added) => onChanged(row, [...items, ...added])} onUnlinked={(id) => onChanged(row, items.filter((i) => i.id !== id))} />
+            </Box>
           </section>
         </div>
       )}
