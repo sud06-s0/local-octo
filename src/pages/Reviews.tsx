@@ -1,12 +1,13 @@
 // src/pages/Reviews.tsx
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { GoogleG } from '../components/ui/BrandIcons'
-import { ChevronLeft, ChevronRight, Globe, Link2, MessageSquare, MessageSquareText, Pencil, RefreshCw, Search, Send, Sparkles, Star, Trash2 } from 'lucide-react'
+import { CheckCheck, ChevronLeft, ChevronRight, Globe, Link2, Loader2, MessageSquare, MessageSquareText, Pencil, RefreshCw, Search, Send, Sparkles, Star, Trash2 } from 'lucide-react'
 import { Avatar, Badge, Button, Card, EmptyState, Input, Label, Segmented, Stars, Textarea, Toggle } from '../components/ui/primitives'
 import { FeedbackList } from '../components/FeedbackList'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
+import { Modal } from '../components/ui/Modal'
 import { brand } from '../config/brand'
 import { cn, timeAgo } from '../lib/utils'
 import type { Review } from '../types'
@@ -33,7 +34,7 @@ function StylePicker({ value, onChange }: { value: string; onChange: (v: string)
   )
 }
 
-function ReviewCard({ review }: { review: Review }) {
+function ReviewCard({ review, selected, onSelect, onEdit }: { review: Review; selected?: boolean; onSelect?: (on: boolean) => void; onEdit?: (text: string) => void }) {
   const { setReviewReply, draftReply, postReviewReply, deleteReviewReply } = useStore()
   const [style, setStyle] = useState('')
   const [sending, setSending] = useState(false)
@@ -107,11 +108,27 @@ function ReviewCard({ review }: { review: Review }) {
       {(editing || reply?.source === 'draft') && (
         <div className={cn('mt-4 rounded-xl border p-4', reply?.source === 'draft' && !editing ? 'border-brand-200 bg-brand-50/50' : 'border-line')}>
           {reply?.source === 'draft' && !editing && (
-            <p className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-brand-800">
-              <Sparkles className="size-3.5" /> AI draft · waiting for your approval
-            </p>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-brand-800">
+                <Sparkles className="size-3.5" /> AI draft · waiting for your approval
+              </p>
+              {onSelect && (
+                <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
+                  <input type="checkbox" checked={!!selected} onChange={(e) => onSelect(e.target.checked)} className="size-4 accent-brand-700" />
+                  Select
+                </label>
+              )}
+            </div>
           )}
-          <Textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a reply…" />
+          <Textarea
+            rows={3}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value)
+              onEdit?.(e.target.value)
+            }}
+            placeholder="Write a reply…"
+          />
           <div className="mt-3 flex flex-wrap gap-2">
             <Button size="sm" icon={Send} disabled={!text.trim() || sending} onClick={() => post(text)}>
               {reply?.source === 'draft' ? 'Approve & Post' : 'Post Reply'}
@@ -196,6 +213,38 @@ export default function Reviews() {
     }
   }
   const [params, setParams] = useSearchParams()
+  // Bulk approve: drafts ticked on the cards; text edited on a card (not posted yet) is used instead of the saved draft
+  const { postReviewReply } = useStore()
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const edits = useRef(new Map<string, string>())
+  const [confirmAll, setConfirmAll] = useState<null | 'selected' | 'all'>(null)
+  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null)
+  const drafts = state.reviews.filter((r) => r.reply?.source === 'draft' && r.reply.text.trim())
+  const pickedDrafts = drafts.filter((r) => picked.has(r.id))
+  const approve = async (list: Review[]) => {
+    setConfirmAll(null)
+    setBulk({ done: 0, total: list.length })
+    let ok = 0
+    let saved = 0
+    const failed: string[] = []
+    // One at a time, so Google isn't flooded and a failure doesn't stop the rest
+    for (const r of list) {
+      try {
+        const where = await postReviewReply(r, (edits.current.get(r.id) ?? r.reply!.text).trim())
+        if (where === 'google') ok++
+        else saved++
+        edits.current.delete(r.id)
+      } catch (e) {
+        failed.push(`${r.author}: ${e instanceof Error ? e.message : 'failed'}`)
+      }
+      setBulk((b) => (b ? { ...b, done: b.done + 1 } : b))
+    }
+    setBulk(null)
+    setPicked(new Set())
+    if (failed.length) toast(`${ok + saved} posted, ${failed.length} failed. ${failed[0]}`, 'error')
+    else if (saved && !ok) toast(`${saved} replies saved. Connect Google Business Profile in Integrations to post them on Google`)
+    else toast(`${ok + saved} repl${ok + saved === 1 ? 'y' : 'ies'} posted to Google`)
+  }
   const [query, setQuery] = useState('')
   const [replyFilter, setReplyFilter] = useState<ReplyFilter>('all')
   const [rating, setRating] = useState<number | null>(null)
@@ -389,13 +438,89 @@ export default function Reviews() {
         </p>
       </div>
 
+      {drafts.length > 0 && (
+        <Card className="mt-6 flex flex-wrap items-center gap-3 border-brand-200 bg-brand-50/60 p-4">
+          <p className="text-[15px] font-semibold text-ink">
+            {drafts.length} AI draft{drafts.length === 1 ? '' : 's'} waiting for approval
+            {pickedDrafts.length > 0 && <span className="font-normal text-ink/70"> · {pickedDrafts.length} selected</span>}
+          </p>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {bulk ? (
+              <p className="flex items-center gap-2 text-sm font-medium text-brand-800">
+                <Loader2 className="size-4 animate-spin" /> Posting {bulk.done} of {bulk.total}…
+              </p>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const onPage = visible.filter((r) => r.reply?.source === 'draft' && r.reply.text.trim()).map((r) => r.id)
+                    const allOn = onPage.length > 0 && onPage.every((id) => picked.has(id))
+                    const next = new Set(picked)
+                    onPage.forEach((id) => (allOn ? next.delete(id) : next.add(id)))
+                    setPicked(next)
+                  }}
+                >
+                  Select all on this page
+                </Button>
+                <Button size="sm" variant="outline" icon={Send} disabled={!pickedDrafts.length} onClick={() => setConfirmAll('selected')}>
+                  Approve & post selected{pickedDrafts.length ? ` (${pickedDrafts.length})` : ''}
+                </Button>
+                <Button size="sm" icon={CheckCheck} onClick={() => setConfirmAll('all')}>
+                  Approve & post all ({drafts.length})
+                </Button>
+              </>
+            )}
+          </div>
+        </Card>
+      )}
+
+      <Modal
+        open={!!confirmAll}
+        onClose={() => setConfirmAll(null)}
+        title={confirmAll === 'all' ? `Post all ${drafts.length} replies?` : `Post ${pickedDrafts.length} selected replies?`}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setConfirmAll(null)}>
+              Cancel
+            </Button>
+            <Button icon={Send} onClick={() => approve(confirmAll === 'all' ? drafts : pickedDrafts)}>
+              Approve & post
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[15px] text-ink/80">
+          {confirmAll === 'all' ? 'Every AI draft' : 'The selected drafts'} will be posted to Google as your replies, as they are now (including any edits you made on a card). They show publicly on your Google profile. You can still edit or delete each reply afterwards.
+        </p>
+      </Modal>
+
       <div className="mt-6 space-y-4">
         {visible.length === 0 ? (
           <Card>
             <EmptyState icon={Star} title="No reviews found" body="Try a different rating, filter or search." />
           </Card>
         ) : (
-          visible.map((r) => <ReviewCard key={r.id + (r.reply?.at ?? '')} review={r} />)
+          visible.map((r) => (
+            <ReviewCard
+              key={r.id + (r.reply?.at ?? '')}
+              review={r}
+              selected={picked.has(r.id)}
+              onSelect={
+                bulk
+                  ? undefined
+                  : (on) =>
+                      setPicked((cur) => {
+                        const next = new Set(cur)
+                        if (on) next.add(r.id)
+                        else next.delete(r.id)
+                        return next
+                      })
+              }
+              onEdit={(t) => edits.current.set(r.id, t)}
+            />
+          ))
         )}
       </div>
 
