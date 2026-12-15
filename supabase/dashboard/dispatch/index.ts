@@ -90,7 +90,7 @@ async function sendGmail(cfg, msg) {
   });
   try {
     const name = msg.fromName.replace(/["\r\n]/g, "").trim() || "Reviews";
-    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html });
+    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html, ...msg.replyTo ? { replyTo: msg.replyTo } : {} });
     return { ok: true, id: "" };
   } catch (e) {
     return { ok: false, error: `Gmail: ${e instanceof Error ? e.message : String(e)}` };
@@ -326,7 +326,7 @@ async function deliver(input) {
     attempts.push({
       channel: "sms",
       recipient: input.phone,
-      run: async () => input.messaging.smsTiming !== "now" && !smsWindowOpen() ? { ok: false, error: "SMS not sent: promotional SMS only go out 10 AM\u20139 PM" } : await sendSms(sms, input.phone, isFollow ? sms.followUp : sms.initial, smsVars(input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender), input.businessName, input.link))
+      run: async () => input.messaging.smsTiming !== "now" && !smsWindowOpen() ? { ok: false, error: "SMS not sent: promotional SMS only go out 10 AM\u20139 PM" } : await sendSms(sms, input.phone, isFollow ? sms.followUp : sms.initial, smsVars(input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender), input.businessName, input.smsLink ?? input.link))
     });
   }
   if (input.email && on.email && ch.email) {
@@ -436,6 +436,12 @@ Deno.serve(async (req) => {
   if (error) return json({ error: error.message }, 500);
   const rows = data ?? [];
   const linkBase = Deno.env.get("LINK_BASE_URL") || `${functionsUrl()}/r`;
+  const nameBase = Deno.env.get("LINK_BASE_URL") ? linkBase.replace(/\/r\/?$/, "") : "";
+  const slugs = /* @__PURE__ */ new Map();
+  if (nameBase && rows.length) {
+    const { data: bs } = await admin.from("businesses").select("id, review_slug").in("id", [...new Set(rows.map((r) => r.business_id))]);
+    for (const b of bs ?? []) if (b.review_slug) slugs.set(b.id, b.review_slug);
+  }
   const stats = { claimed: rows.length, sent: 0, failed: 0, finished: 0 };
   const handle = async (row) => {
     const maxFollowUps = row.messaging?.followUpsEnabled === false ? 0 : Number(row.scheduling?.followUps ?? 2);
@@ -459,7 +465,9 @@ Deno.serve(async (req) => {
       businessName: row.business_name,
       messaging: row.messaging ?? {},
       // Short link when the business has set its short code (r?t=sirmv-ab12), else the long token link
-      link: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
+      link: slugs.get(row.business_id) && row.code ? `${nameBase}/${slugs.get(row.business_id)}/${row.code}` : row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
+      // SMS: the DLT template's fixed link format
+      smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // Photo with the customer's name (business photo, or the demo photo if none uploaded) on the WhatsApp SECOND
       // message: the first send after the first message. First message and later follow-ups are text only.
       imageUrl: second || kind === "follow_up" && row.requests_sent === 1 && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : void 0

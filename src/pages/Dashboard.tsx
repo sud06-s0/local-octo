@@ -16,6 +16,7 @@ import { useToast } from '../components/ui/Toast'
 import { cn, copyText } from '../lib/utils'
 import { brand } from '../config/brand'
 import { LINK_ORIGIN } from '../lib/links'
+import { ReviewSlugField, useReviewSlug } from '../components/ReviewSlugField'
 
 type Range = '7d' | '30d' | 'all'
 const DAY = 86_400_000
@@ -39,8 +40,12 @@ function StatTile({ label, value, icon: Icon }: { label: string; value: number; 
 export default function Dashboard() {
   const { state, updateSettings, publicKey, requestsThisMonth } = useStore()
   const { user } = useAuth()
-  // Link to share / put in the QR code: the short review link once its code is set, else the long public link
-  const shareLink = state.settings.business.shortCode
+  // Link to share / put in the QR code: the business-name link (give-review.com/<name>), else the short review link
+  // once its code is set, else the long public link
+  const [slug] = useReviewSlug()
+  const shareLink = slug
+    ? `${LINK_ORIGIN}/${slug}`
+    : state.settings.business.shortCode
     ? `${LINK_ORIGIN}/r?t=${state.settings.business.shortCode}`
     : publicKey
       ? `${LINK_ORIGIN}/review?b=${publicKey}`
@@ -286,6 +291,7 @@ export default function Dashboard() {
       >
         <BusinessDetailsForm value={details} onChange={setDetails} top={<GoogleLinkBox />} />
         <ShortLinkField />
+        <ReviewSlugField />
       </Modal>
 
       {/* Google reviews summary */}

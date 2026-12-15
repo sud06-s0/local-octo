@@ -253,6 +253,8 @@ export interface DeliverInput {
   businessName: string
   messaging: Messaging
   link: string
+  /** SMS keeps the DLT-approved link format (…/r?t=…); defaults to link */
+  smsLink?: string
   /** Photo with the customer's name (when Personalized Image is on) — first message and follow-ups */
   imageUrl?: string
   /** Test messages: send on this one channel only (the Messaging tab it was sent from), ignoring the on/off switches */
@@ -362,7 +364,7 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
       run: async () =>
         input.messaging.smsTiming !== 'now' && !smsWindowOpen()
           ? { ok: false, error: 'SMS not sent: promotional SMS only go out 10 AM–9 PM' }
-          : await sendSms(sms, input.phone, isFollow ? sms.followUp : sms.initial, smsVars(input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender), input.businessName, input.link)),
+          : await sendSms(sms, input.phone, isFollow ? sms.followUp : sms.initial, smsVars(input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender), input.businessName, input.smsLink ?? input.link)),
     })
   }
   if (input.email && on.email && ch.email) {

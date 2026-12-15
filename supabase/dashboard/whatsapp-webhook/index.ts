@@ -98,7 +98,7 @@ async function sendGmail(cfg, msg) {
   });
   try {
     const name = msg.fromName.replace(/["\r\n]/g, "").trim() || "Reviews";
-    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html });
+    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html, ...msg.replyTo ? { replyTo: msg.replyTo } : {} });
     return { ok: true, id: "" };
   } catch (e) {
     return { ok: false, error: `Gmail: ${e instanceof Error ? e.message : String(e)}` };
@@ -334,7 +334,7 @@ async function deliver(input) {
     attempts.push({
       channel: "sms",
       recipient: input.phone,
-      run: async () => input.messaging.smsTiming !== "now" && !smsWindowOpen() ? { ok: false, error: "SMS not sent: promotional SMS only go out 10 AM\u20139 PM" } : await sendSms(sms, input.phone, isFollow ? sms.followUp : sms.initial, smsVars(input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender), input.businessName, input.link))
+      run: async () => input.messaging.smsTiming !== "now" && !smsWindowOpen() ? { ok: false, error: "SMS not sent: promotional SMS only go out 10 AM\u20139 PM" } : await sendSms(sms, input.phone, isFollow ? sms.followUp : sms.initial, smsVars(input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender), input.businessName, input.smsLink ?? input.link))
     });
   }
   if (input.email && on.email && ch.email) {
@@ -444,7 +444,7 @@ async function validSignature(raw, header) {
 async function handleButton(admin, from, payload, label, profileName = "") {
   const [, businessId, contactId, rawAction] = payload.split("|");
   if (!/^[0-9a-f-]{36}$/i.test(businessId ?? "")) return;
-  const { data: biz } = await admin.from("businesses").select("id, name, short_code, public_key, messaging, scheduling").eq("id", businessId).maybeSingle();
+  const { data: biz } = await admin.from("businesses").select("id, name, short_code, review_slug, public_key, messaging, scheduling").eq("id", businessId).maybeSingle();
   if (!biz) return;
   const messaging = biz.messaging ?? {};
   const name = messaging.businessName || biz.name;
@@ -456,7 +456,9 @@ async function handleButton(admin, from, payload, label, profileName = "") {
     const { data } = await admin.from("contacts").select("id, first_name, gender, email, phone, token, code, requests_sent, status").eq("id", contactId).eq("business_id", businessId).maybeSingle();
     if (data && data.phone === from) c = data;
   }
-  const link = c ? biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}` : biz.public_key ? `${(Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "")}/review?b=${biz.public_key}` : "";
+  const nameBase = Deno.env.get("LINK_BASE_URL") ? linkBase.replace(/\/r\/?$/, "") : "";
+  const smsLink = c ? biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}` : void 0;
+  const link = c ? nameBase && biz.review_slug && c.code ? `${nameBase}/${biz.review_slug}/${c.code}` : biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}` : biz.public_key ? `${(Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "")}/review?b=${biz.public_key}` : "";
   if (c) {
     const patch = { reply_text: label.slice(0, 60), replied_at: (/* @__PURE__ */ new Date()).toISOString() };
     if (action === "feedback") patch.next_send_at = null;
@@ -476,6 +478,7 @@ async function handleButton(admin, from, payload, label, profileName = "") {
       businessName: name,
       messaging,
       link,
+      smsLink,
       imageUrl: await testImageUrl(businessId, firstName, messaging.imageDataUrl),
       only: "whatsapp"
     });
@@ -499,6 +502,7 @@ async function handleButton(admin, from, payload, label, profileName = "") {
       businessName: name,
       messaging,
       link,
+      smsLink,
       imageUrl,
       only: "whatsapp",
       templateId: action === "template" ? templateId : void 0

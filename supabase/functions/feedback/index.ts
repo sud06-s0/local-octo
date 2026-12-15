@@ -133,7 +133,18 @@ async function draftReview(admin: ReturnType<typeof adminClient>, businessId: st
   return { text: text.replace(/^["']|["']$/g, '').trim(), style: style.id }
 }
 
-async function findTarget(admin: ReturnType<typeof adminClient>, t: string, b: string) {
+/** t = contact token, b = business public key, s = review slug (give-review.com/<s>), c = contact code (…/<s>/<c>). */
+async function findTarget(admin: ReturnType<typeof adminClient>, t: string, b: string, s = '', c = '') {
+  if (/^[a-z0-9-]{3,40}$/.test(s)) {
+    const { data: biz } = await admin.from('businesses').select('id, name, review_link').eq('review_slug', s).maybeSingle()
+    if (biz) {
+      if (/^[a-z0-9]{4}$/.test(c)) {
+        const { data: ct } = await admin.from('contacts').select('id, first_name').eq('business_id', biz.id).eq('code', c).maybeSingle()
+        if (ct) return { businessId: biz.id as string, contactId: ct.id as string, firstName: ct.first_name as string, name: biz.name as string, reviewLink: biz.review_link as string }
+      }
+      return { businessId: biz.id as string, contactId: null, firstName: '', name: biz.name as string, reviewLink: biz.review_link as string }
+    }
+  }
   if (/^[a-f0-9]{8,64}$/.test(t)) {
     const { data } = await admin
       .from('contacts')
@@ -150,6 +161,22 @@ async function findTarget(admin: ReturnType<typeof adminClient>, t: string, b: s
   return null
 }
 
+/** First open of a customer's review link: stops follow-ups and notifies the business (same as the r function). */
+async function recordClick(admin: ReturnType<typeof adminClient>, contactId: string) {
+  const { data: ct } = await admin.from('contacts').select('id, business_id, first_name, last_name, status, clicked_at').eq('id', contactId).maybeSingle()
+  if (!ct || ct.clicked_at) return
+  await admin
+    .from('contacts')
+    .update({ clicked_at: new Date().toISOString(), next_send_at: null, status: ct.status === 'reviewed' ? 'reviewed' : 'clicked' })
+    .eq('id', ct.id)
+  await admin.from('notifications').insert({
+    business_id: ct.business_id,
+    type: 'link_clicked',
+    title: 'Review link clicked',
+    body: `${`${ct.first_name} ${ct.last_name ?? ''}`.trim()} opened your review link.`,
+  })
+}
+
 Deno.serve(async (req) => {
   const pre = preflight(req)
   if (pre) return pre
@@ -157,8 +184,10 @@ Deno.serve(async (req) => {
 
   if (req.method === 'GET') {
     const q = new URL(req.url).searchParams
-    const target = await findTarget(admin, q.get('t') ?? '', q.get('b') ?? '')
+    const target = await findTarget(admin, q.get('t') ?? '', q.get('b') ?? '', (q.get('s') ?? '').toLowerCase(), (q.get('c') ?? '').toLowerCase())
     if (!target) return json({ error: 'This review link is not valid' }, 404)
+    // Name links for one customer (…/<slug>/<code>) don't go through the r function, so the click is recorded here
+    if (q.get('s') && target.contactId) await recordClick(admin, target.contactId)
     // Logo uploaded for posts (or videos), shown at the top of the review page
     const { data: biz } = await admin.from('businesses').select('post_settings, video_settings').eq('id', target.businessId).maybeSingle()
     const logo = (s: unknown) => String((s as { logoUrl?: string } | null)?.logoUrl ?? '')
@@ -170,6 +199,8 @@ Deno.serve(async (req) => {
   const input = (await req.json().catch(() => ({}))) as {
     t?: string
     b?: string
+    s?: string
+    c?: string
     action?: string
     likes?: string[]
     rating?: number
@@ -180,7 +211,7 @@ Deno.serve(async (req) => {
     email?: string
     phone?: string
   }
-  const target = await findTarget(admin, input.t ?? '', input.b ?? '')
+  const target = await findTarget(admin, input.t ?? '', input.b ?? '', String(input.s ?? '').toLowerCase(), String(input.c ?? '').toLowerCase())
   if (!target) return json({ error: 'This review link is not valid' }, 404)
 
   if (input.action === 'likes') return json({ likes: await likesFor(admin, target.businessId) })

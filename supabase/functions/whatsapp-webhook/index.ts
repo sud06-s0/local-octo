@@ -45,7 +45,7 @@ interface WaValue {
 async function handleButton(admin: ReturnType<typeof adminClient>, from: string, payload: string, label: string, profileName = '') {
   const [, businessId, contactId, rawAction] = payload.split('|')
   if (!/^[0-9a-f-]{36}$/i.test(businessId ?? '')) return
-  const { data: biz } = await admin.from('businesses').select('id, name, short_code, public_key, messaging, scheduling').eq('id', businessId).maybeSingle()
+  const { data: biz } = await admin.from('businesses').select('id, name, short_code, review_slug, public_key, messaging, scheduling').eq('id', businessId).maybeSingle()
   if (!biz) return
   const messaging = (biz.messaging ?? {}) as Messaging
   const name = messaging.businessName || (biz.name as string)
@@ -64,8 +64,13 @@ async function handleButton(admin: ReturnType<typeof adminClient>, from: string,
       .maybeSingle()
     if (data && data.phone === from) c = data as C
   }
+  // Name link (give-review.com/<review_slug>/<code>) when LINK_BASE_URL is our review domain; SMS keeps its DLT format
+  const nameBase = Deno.env.get('LINK_BASE_URL') ? linkBase.replace(/\/r\/?$/, '') : ''
+  const smsLink = c ? (biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}`) : undefined
   const link = c
-    ? biz.short_code && c.code
+    ? nameBase && biz.review_slug && c.code
+      ? `${nameBase}/${biz.review_slug}/${c.code}`
+      : biz.short_code && c.code
       ? `${linkBase}?t=${biz.short_code}-${c.code}`
       : `${linkBase}?t=${c.token}`
     : biz.public_key
@@ -94,6 +99,7 @@ async function handleButton(admin: ReturnType<typeof adminClient>, from: string,
       businessName: name,
       messaging,
       link,
+      smsLink,
       imageUrl: await testImageUrl(businessId, firstName, messaging.imageDataUrl),
       only: 'whatsapp',
     })
@@ -120,6 +126,7 @@ async function handleButton(admin: ReturnType<typeof adminClient>, from: string,
       businessName: name,
       messaging,
       link,
+      smsLink,
       imageUrl,
       only: 'whatsapp',
       templateId: action === 'template' ? templateId : undefined,

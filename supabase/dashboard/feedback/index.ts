@@ -443,7 +443,17 @@ async function draftReview(admin, businessId, name, rating, liked, exclude) {
   await admin.from("businesses").update({ last_review_style: style.id }).eq("id", businessId).then(() => null, () => null);
   return { text: text.replace(/^["']|["']$/g, "").trim(), style: style.id };
 }
-async function findTarget(admin, t, b) {
+async function findTarget(admin, t, b, s = "", c = "") {
+  if (/^[a-z0-9-]{3,40}$/.test(s)) {
+    const { data: biz } = await admin.from("businesses").select("id, name, review_link").eq("review_slug", s).maybeSingle();
+    if (biz) {
+      if (/^[a-z0-9]{4}$/.test(c)) {
+        const { data: ct } = await admin.from("contacts").select("id, first_name").eq("business_id", biz.id).eq("code", c).maybeSingle();
+        if (ct) return { businessId: biz.id, contactId: ct.id, firstName: ct.first_name, name: biz.name, reviewLink: biz.review_link };
+      }
+      return { businessId: biz.id, contactId: null, firstName: "", name: biz.name, reviewLink: biz.review_link };
+    }
+  }
   if (/^[a-f0-9]{8,64}$/.test(t)) {
     const { data } = await admin.from("contacts").select("id, business_id, first_name, businesses(name, review_link)").eq("token", t).maybeSingle();
     const biz = data?.businesses;
@@ -455,14 +465,26 @@ async function findTarget(admin, t, b) {
   }
   return null;
 }
+async function recordClick(admin, contactId) {
+  const { data: ct } = await admin.from("contacts").select("id, business_id, first_name, last_name, status, clicked_at").eq("id", contactId).maybeSingle();
+  if (!ct || ct.clicked_at) return;
+  await admin.from("contacts").update({ clicked_at: (/* @__PURE__ */ new Date()).toISOString(), next_send_at: null, status: ct.status === "reviewed" ? "reviewed" : "clicked" }).eq("id", ct.id);
+  await admin.from("notifications").insert({
+    business_id: ct.business_id,
+    type: "link_clicked",
+    title: "Review link clicked",
+    body: `${`${ct.first_name} ${ct.last_name ?? ""}`.trim()} opened your review link.`
+  });
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
   const admin = adminClient();
   if (req.method === "GET") {
     const q = new URL(req.url).searchParams;
-    const target2 = await findTarget(admin, q.get("t") ?? "", q.get("b") ?? "");
+    const target2 = await findTarget(admin, q.get("t") ?? "", q.get("b") ?? "", (q.get("s") ?? "").toLowerCase(), (q.get("c") ?? "").toLowerCase());
     if (!target2) return json({ error: "This review link is not valid" }, 404);
+    if (q.get("s") && target2.contactId) await recordClick(admin, target2.contactId);
     const { data: biz } = await admin.from("businesses").select("post_settings, video_settings").eq("id", target2.businessId).maybeSingle();
     const logo = (s) => String(s?.logoUrl ?? "");
     const logoUrl = logo(biz?.post_settings) || logo(biz?.video_settings);
@@ -470,7 +492,7 @@ Deno.serve(async (req) => {
   }
   if (req.method !== "POST") return json({ error: "Use GET or POST" }, 405);
   const input = await req.json().catch(() => ({}));
-  const target = await findTarget(admin, input.t ?? "", input.b ?? "");
+  const target = await findTarget(admin, input.t ?? "", input.b ?? "", String(input.s ?? "").toLowerCase(), String(input.c ?? "").toLowerCase());
   if (!target) return json({ error: "This review link is not valid" }, 404);
   if (input.action === "likes") return json({ likes: await likesFor(admin, target.businessId) });
   if (input.action === "draft") {

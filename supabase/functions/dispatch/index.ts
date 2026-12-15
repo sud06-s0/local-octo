@@ -44,6 +44,13 @@ Deno.serve(async (req) => {
 
   const rows = (data ?? []) as DueRow[]
   const linkBase = Deno.env.get('LINK_BASE_URL') || `${functionsUrl()}/r`
+  // Name links (give-review.com/<review_slug>/<contact code>) when LINK_BASE_URL is on our own review domain
+  const nameBase = Deno.env.get('LINK_BASE_URL') ? linkBase.replace(/\/r\/?$/, '') : ''
+  const slugs = new Map<string, string>()
+  if (nameBase && rows.length) {
+    const { data: bs } = await admin.from('businesses').select('id, review_slug').in('id', [...new Set(rows.map((r) => r.business_id))])
+    for (const b of bs ?? []) if (b.review_slug) slugs.set(b.id, b.review_slug)
+  }
   const stats = { claimed: rows.length, sent: 0, failed: 0, finished: 0 }
 
   const handle = async (row: DueRow) => {
@@ -73,7 +80,9 @@ Deno.serve(async (req) => {
       businessName: row.business_name,
       messaging: row.messaging ?? {},
       // Short link when the business has set its short code (r?t=sirmv-ab12), else the long token link
-      link: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
+      link: slugs.get(row.business_id) && row.code ? `${nameBase}/${slugs.get(row.business_id)}/${row.code}` : row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
+      // SMS: the DLT template's fixed link format
+      smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // Photo with the customer's name (business photo, or the demo photo if none uploaded) on the WhatsApp SECOND
       // message: the first send after the first message. First message and later follow-ups are text only.
       imageUrl: second || (kind === 'follow_up' && row.requests_sent === 1 && row.messaging?.personalizedImage) ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? '' : row.gender) : undefined,

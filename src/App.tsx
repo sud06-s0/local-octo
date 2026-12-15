@@ -11,6 +11,7 @@ import { AppLayout } from './components/layout/AppLayout'
 import ReviewPage from './pages/ReviewPage'
 import { SCREENS, type ScreenId } from './lib/screens'
 import { Eye } from 'lucide-react'
+import { LINK_HOST } from './lib/links'
 const Dashboard = lazyPage(() => import('./pages/Dashboard'))
 const Contacts = lazyPage(() => import('./pages/Contacts'))
 const Messaging = lazyPage(() => import('./pages/Messaging'))
@@ -155,6 +156,10 @@ function Gate() {
 export default function App() {
   // Public review page: no login, no app shell
   if (window.location.pathname.replace(/\/+$/, '').endsWith('/review')) {
+    return <ReviewPage />
+  }
+  // Review link with the business name on the review domain: give-review.com/<name> or /<name>/<contact code>
+  if (window.location.hostname === LINK_HOST && /^\/[a-z0-9][a-z0-9-]{1,38}[a-z0-9](\/[a-z0-9]{4})?\/?$/i.test(window.location.pathname) && !/^\/(upload|connect|invite|audit-report|login|assets)(\/|$)/i.test(window.location.pathname)) {
     return <ReviewPage />
   }
   // Public audit report: /audit-report/<token>

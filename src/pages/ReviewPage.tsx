@@ -51,6 +51,9 @@ export default function ReviewPage() {
   const params = new URLSearchParams(window.location.search)
   const t = params.get('t') ?? ''
   const b = params.get('b') ?? ''
+  // Name link: give-review.com/<s> or /<s>/<c> (business name, then the customer's code)
+  const [, s = '', c = ''] = window.location.pathname.endsWith('/review') || window.location.pathname.includes('/review/') ? [] : (window.location.pathname.replace(/\/+$/, '').match(/^\/([a-z0-9-]{3,40})(?:\/([a-z0-9]{4}))?$/i) ?? [])
+  const ident = { t, b, s: s.toLowerCase(), c: c.toLowerCase() }
 
   const [info, setInfo] = useState<{ businessName: string; firstName: string; knownContact?: boolean; logoUrl?: string | null } | null>(null)
   const [name, setName] = useState('')
@@ -77,7 +80,7 @@ export default function ReviewPage() {
       setInfo({ businessName: 'Your Business', firstName: '', knownContact: false }) // demo build without Supabase
       return
     }
-    call<{ businessName: string; firstName: string; knownContact: boolean; logoUrl: string | null }>(undefined, `?${t ? `t=${t}` : `b=${b}`}`)
+    call<{ businessName: string; firstName: string; knownContact: boolean; logoUrl: string | null }>(undefined, `?${t ? `t=${t}` : b ? `b=${b}` : `s=${ident.s}${ident.c ? `&c=${ident.c}` : ''}`}`)
       .then((i) => {
         setInfo(i)
         if (i.firstName) setName(i.firstName) // WhatsApp link: name box comes prefilled
@@ -96,7 +99,7 @@ export default function ReviewPage() {
       const res = API.startsWith('http')
         ? await call<{ reviewLink: string | null }>({
             method: 'POST',
-            body: JSON.stringify({ t, b, rating: r, text, ...(positive ? {} : { name }) }),
+            body: JSON.stringify({ ...ident, rating: r, text, ...(positive ? {} : { name }) }),
           })
         : { reviewLink: null }
       if (positive && res.reviewLink) {
@@ -124,7 +127,7 @@ export default function ReviewPage() {
     if (r < 4 && wasPositive) setText('') // don't carry the happy draft into a complaint
     if (r >= 4 && likes === null) {
       if (!API.startsWith('http')) return setLikes(['service', 'staff', 'experience', 'value', 'communication'])
-      call<{ likes: string[] }>({ method: 'POST', body: JSON.stringify({ t, b, action: 'likes' }) })
+      call<{ likes: string[] }>({ method: 'POST', body: JSON.stringify({ ...ident, action: 'likes' }) })
         .then((x) => setLikes(x.likes))
         .catch(() => setLikes(['service', 'staff', 'experience', 'value', 'communication']))
     }
@@ -136,7 +139,7 @@ export default function ReviewPage() {
     const id = ++draftId.current
     const timer = setTimeout(() => {
       setDrafting(true)
-      call<{ text: string; style?: string }>({ method: 'POST', body: JSON.stringify({ t, b, action: 'draft', rating, likes: liked.includes(EVERYTHING) ? likes ?? [] : liked, ...(again && style ? { exclude: style } : {}) }) })
+      call<{ text: string; style?: string }>({ method: 'POST', body: JSON.stringify({ ...ident, action: 'draft', rating, likes: liked.includes(EVERYTHING) ? likes ?? [] : liked, ...(again && style ? { exclude: style } : {}) }) })
         .then((x) => {
           if (id !== draftId.current) return
           setText(x.text)
