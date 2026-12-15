@@ -44,6 +44,7 @@ export function AppLayout() {
       ['/contacts', 'Contacts'],
       ['/messaging', 'Messaging'],
       ['/reviews', 'Reviews'],
+      ['/review-dashboard', 'Reviews · Dashboard'],
       ['/reports', 'Reports'],
       ['/competition', 'Competition'],
       ['/audit', 'Audit'],

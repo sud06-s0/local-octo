@@ -41,10 +41,11 @@ export const navItems: NavItem[] = [
   { to: '/logic', label: 'Logic', icon: Workflow, agencyOnly: true },
   // Reviews, Contacts and Messaging: one item, with their own menu on the page (pages/ReviewHub.tsx)
   {
-    to: '/reviews',
+    to: '/review-dashboard',
     label: 'Reviews',
     icon: Star,
     group: [
+      { to: '/review-dashboard', screen: 'reviews' },
       { to: '/reviews', screen: 'reviews' },
       { to: '/contacts', screen: 'contacts' },
       { to: '/messaging', screen: 'messaging' },

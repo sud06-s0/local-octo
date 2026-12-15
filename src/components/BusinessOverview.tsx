@@ -83,7 +83,8 @@ export function BusinessDetailsModal({ open, onClose }: { open: boolean; onClose
 }
 
 /** Business header + last 30 days performance + review requests this month, and the Review History chart. */
-export function BusinessOverview() {
+/** header: business name (with the details pencil) and address on top. */
+export function BusinessOverview({ header = true }: { header?: boolean } = {}) {
   const { state, requestsThisMonth } = useStore()
   const { reviews, contacts, settings } = state
   const [range, setRange] = useState<Range>('30d')
@@ -134,6 +135,8 @@ export function BusinessOverview() {
     <div className="space-y-6">
         {/* Business + performance */}
         <Card className="@container p-5 sm:p-7">
+          {header && (
+          <>
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-[28px] font-semibold tracking-tight sm:text-[30px]">
               <UnderlineHeading>{settings.business.name}</UnderlineHeading>
@@ -150,6 +153,8 @@ export function BusinessOverview() {
             <MapPin className="mt-0.5 size-5 shrink-0" strokeWidth={1.75} />
             {settings.business.address || <span className="text-muted">Add your address</span>}
           </p>
+          </>
+          )}
           {!settings.business.reviewLink && (
             <div className="mt-4 space-y-2">
               {/* New business (e.g. made for a client): connect it with the Google login that manages it */}
@@ -160,7 +165,7 @@ export function BusinessOverview() {
             </div>
           )}
 
-          <div className="mt-7">
+          <div className={header || !settings.business.reviewLink ? 'mt-7' : ''}>
             <LabeledDivider label="Last 30 Days Performance" />
           </div>
           <div className="mt-5 grid grid-cols-2 gap-3 @lg:grid-cols-3 @3xl:grid-cols-5">

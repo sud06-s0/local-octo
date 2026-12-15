@@ -17,6 +17,7 @@ const Contacts = lazyPage(() => import('./pages/Contacts'))
 const Messaging = lazyPage(() => import('./pages/Messaging'))
 const Reviews = lazyPage(() => import('./pages/Reviews'))
 const ReviewHub = lazyPage(() => import('./pages/ReviewHub'))
+const ReviewDashboard = lazyPage(() => import('./pages/ReviewDashboard'))
 const Integrations = lazyPage(() => import('./pages/Integrations'))
 const Audit = lazyPage(() => import('./pages/Audit'))
 const Website = lazyPage(() => import('./pages/Website'))
@@ -113,6 +114,7 @@ function Gate() {
         <Route path="dashboard" element={<Screen id="dashboard"><Dashboard /></Screen>} />
         {/* Reviews hub: Reviews, Contacts, Messaging with their own menu (pages keep their addresses) */}
         <Route element={<ReviewHub />}>
+          <Route path="review-dashboard" element={<Screen id="reviews"><ReviewDashboard /></Screen>} />
           <Route path="reviews" element={<Screen id="reviews"><Reviews /></Screen>} />
           <Route path="contacts" element={<Screen id="contacts"><Contacts /></Screen>} />
           <Route path="messaging" element={<Screen id="messaging"><Messaging /></Screen>} />

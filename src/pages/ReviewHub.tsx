@@ -1,5 +1,6 @@
 // src/pages/ReviewHub.tsx
-// Reviews hub (sidebar → Reviews): a menu on the left like Automation — Reviews, Contacts, Messaging — with the chosen
+// Reviews hub (sidebar → Reviews): a menu on the left like Automation — Dashboard (performance + Review History), Reviews, Contacts,
+// Messaging — with the chosen
 // page on the right. The pages keep their own addresses (/reviews, /contacts, /messaging), so existing links still
 // work; items the login can't see (Settings → Users permissions) are left out.
 import { NavLink, Outlet } from 'react-router'
@@ -8,6 +9,7 @@ import { cn } from '../lib/utils'
 import type { ScreenId } from '../lib/screens'
 
 export const REVIEW_HUB: [string, string, ScreenId][] = [
+  ['/review-dashboard', 'Dashboard', 'reviews'],
   ['/reviews', 'Reviews', 'reviews'],
   ['/contacts', 'Contacts', 'contacts'],
   ['/messaging', 'Messaging', 'messaging'],
