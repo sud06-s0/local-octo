@@ -1,0 +1,164 @@
+// src/components/MyTasks.tsx
+// Dashboard → My Tasks: what is waiting on you, across every business you can open.
+//   Approve Video        business_videos ready (waiting for approval) — due the next video day (Rules → Videos)
+//   Approve Post         business_posts draft (waiting for approval)  — due its scheduled time
+//   Approve Review Replies  AI reply drafts on Reviews                 — due today
+//   Fix Website          failed rows in the last Website & AI SEO check — due today
+// Review switches to that business and opens the page where it's done.
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router'
+import { Loader2 } from 'lucide-react'
+import { Card } from './ui/primitives'
+import { useStore } from '../store/AppStore'
+import { db, isLive } from '../lib/supabase'
+import { mergeLogic, type LogicPatch } from '../lib/logic'
+
+type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+interface Task {
+  id: string
+  due: Date
+  businessId: string
+  task: string
+  to: string
+}
+const DAY = 86_400_000
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate())
+
+/** "Today", "in 4 days", "2 days ago" */
+function dueText(d: Date) {
+  const n = Math.round((startOfDay(d).getTime() - startOfDay(new Date()).getTime()) / DAY)
+  if (n === 0) return 'Today'
+  if (n === 1) return 'Tomorrow'
+  if (n === -1) return 'Yesterday'
+  return n > 0 ? `in ${n} days` : `${-n} days ago`
+}
+
+/** The next video day (day1 / day2 of the month) from today. */
+function nextVideoDay(day1: number, day2: number) {
+  const now = startOfDay(new Date())
+  for (let m = 0; m < 3; m++) {
+    const days = [day1, day2].sort((a, b) => a - b)
+    for (const d of days) {
+      const t = new Date(now.getFullYear(), now.getMonth() + m, d)
+      if (t >= now) return t
+    }
+  }
+  return now
+}
+
+function Logo({ url, name }: { url: string; name: string }) {
+  const [bad, setBad] = useState(false)
+  if (url && !bad) return <img src={url} alt="" onError={() => setBad(true)} className="size-9 shrink-0 rounded-md bg-white object-contain ring-1 ring-line" />
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join('')
+  return <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-brand-50 text-xs font-bold text-brand-800">{initials || '?'}</span>
+}
+
+export function MyTasks() {
+  const { businesses, switchBusiness } = useStore()
+  const navigate = useNavigate()
+  const [tasks, setTasks] = useState<Task[] | null>(null)
+  const [logos, setLogos] = useState<Map<string, string>>(new Map())
+  const ids = businesses.map((b) => b.id)
+  const key = ids.join(',')
+
+  useEffect(() => {
+    if (!isLive || !ids.length) return setTasks([])
+    let off = false
+    ;(async () => {
+      const [videos, posts, drafts, biz, global] = await Promise.all([
+        db().from('business_videos').select('id, business_id, created_at').in('business_id', ids).eq('status', 'ready').limit(200),
+        db().from('business_posts').select('id, business_id, scheduled_for, created_at').in('business_id', ids).eq('status', 'draft').limit(200),
+        db().from('reviews').select('business_id').in('business_id', ids).eq('reply_source', 'draft').limit(2000),
+        db().from('businesses').select('id, post_settings, video_settings, site_check, logic').in('id', ids),
+        db().from('logic_settings').select('value').eq('id', 'global').maybeSingle(),
+      ])
+      const out: Task[] = []
+      const bizRows = (biz.data ?? []) as Any[]
+      const byId = new Map(bizRows.map((b) => [String(b.id), b]))
+
+      for (const v of (videos.data ?? []) as Any[]) {
+        const L = mergeLogic((global.data?.value ?? null) as LogicPatch | null, (byId.get(v.business_id)?.logic ?? null) as LogicPatch | null)
+        out.push({ id: `v${v.id}`, due: nextVideoDay(L.videos.day1, L.videos.day2), businessId: v.business_id, task: 'Approve Video', to: '/automation/videos' })
+      }
+      for (const p of (posts.data ?? []) as Any[]) out.push({ id: `p${p.id}`, due: new Date(p.scheduled_for ?? p.created_at), businessId: p.business_id, task: 'Approve Post', to: '/automation/posting' })
+      const draftCount = new Map<string, number>()
+      for (const r of (drafts.data ?? []) as Any[]) draftCount.set(r.business_id, (draftCount.get(r.business_id) ?? 0) + 1)
+      for (const [bid, n] of draftCount) out.push({ id: `r${bid}`, due: new Date(), businessId: bid, task: `Approve Review Replies (${n})`, to: '/reviews' })
+      for (const b of bizRows) {
+        const rows = ((b.site_check?.report?.rows ?? []) as Any[]).filter((r) => r.status === 'fail')
+        if (rows.length) out.push({ id: `w${b.id}`, due: new Date(), businessId: b.id, task: `Fix Website (${rows.length} issue${rows.length === 1 ? '' : 's'})`, to: '/automation/website' })
+      }
+      out.sort((a, z) => a.due.getTime() - z.due.getTime())
+      if (off) return
+      setLogos(new Map(bizRows.map((b) => [String(b.id), String(b.post_settings?.logoUrl || b.video_settings?.logoUrl || '')])))
+      setTasks(out)
+    })().catch(() => !off && setTasks([]))
+    return () => {
+      off = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+
+  if (!isLive) return null
+  const name = (id: string) => businesses.find((b) => b.id === id)?.name ?? 'Business'
+
+  return (
+    <Card className="p-5 sm:p-6">
+      <h2 className="text-lg font-medium">My Tasks</h2>
+      {!tasks ? (
+        <p className="mt-4 flex items-center gap-2 text-sm text-muted">
+          <Loader2 className="size-4 animate-spin text-brand-700" /> Loading…
+        </p>
+      ) : !tasks.length ? (
+        <p className="mt-3 text-[15px] text-muted">Nothing waiting on you. Videos and posts to approve, AI review replies and website fixes show here.</p>
+      ) : (
+        <div className="mt-4 overflow-x-auto rounded-lg">
+          <table className="w-full min-w-[640px] text-[15px]">
+            <thead className="bg-[#f1f1f5] text-left text-ink/75">
+              <tr>
+                <th className="px-4 py-3 font-medium">Due Date</th>
+                <th className="px-4 py-3 font-medium">Businesses</th>
+                <th className="px-4 py-3 font-medium">Task</th>
+                <th className="px-4 py-3 text-right font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tasks.map((t, i) => {
+                const late = startOfDay(t.due) < startOfDay(new Date())
+                return (
+                  <tr key={t.id} className={i % 2 ? 'bg-canvas' : 'bg-white'}>
+                    <td className={late ? 'px-4 py-3 font-medium text-red-700' : 'px-4 py-3 text-ink/80'}>{dueText(t.due)}</td>
+                    <td className="px-4 py-3">
+                      <span className="flex items-center gap-3 font-medium text-ink">
+                        <Logo url={logos.get(t.businessId) ?? ''} name={name(t.businessId)} />
+                        {name(t.businessId)}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-ink/80">{t.task}</td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          switchBusiness(t.businessId)
+                          navigate(t.to)
+                        }}
+                        className="rounded-lg border border-brand-300 px-5 py-1.5 text-sm font-medium text-brand-800 hover:bg-brand-50"
+                      >
+                        Review
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  )
+}

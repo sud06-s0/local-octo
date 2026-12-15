@@ -7,6 +7,7 @@ import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
 import { ReviewQrButton } from '../components/ReviewQr'
 import { RecentAutomations } from '../components/RecentAutomations'
+import { MyTasks } from '../components/MyTasks'
 import { useToast } from '../components/ui/Toast'
 import { copyText } from '../lib/utils'
 import { LINK_ORIGIN } from '../lib/links'
@@ -56,6 +57,8 @@ export default function Dashboard() {
       <div className="min-w-0 space-y-6">
         {/* Recent work (the business header, performance and Review History are on the Reviews page) */}
         <RecentAutomations title="Recent work" />
+        {/* What is waiting on you, across all businesses */}
+        <MyTasks />
       </div>
 
       <BusinessDetailsModal open={detailsOpen} onClose={() => setDetailsOpen(false)} />
