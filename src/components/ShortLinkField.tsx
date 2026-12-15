@@ -1,11 +1,12 @@
 // src/components/ShortLinkField.tsx
-// Short review link code (5–6 letters/digits). Review links become review.localocto.com/r?t=<code>-<contact code>.
+// Short review link code (5–6 letters/digits). Review links become give-review.com/r?t=<code>-<contact code>.
 // Client logins can set it once; agency logins can change it any time (the database enforces this too).
 import { useState } from 'react'
 import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
 import { useToast } from './ui/Toast'
 import { Button, Input, Label } from './ui/primitives'
+import { LINK_HOST } from '../lib/links'
 
 export function ShortLinkField() {
   const { state, setShortCode } = useStore()
@@ -22,7 +23,7 @@ export function ShortLinkField() {
     <div className="mt-5 border-t border-line pt-5">
       <Label htmlFor="bd-short">Short review link</Label>
       <div className="flex items-center gap-2">
-        <span className="shrink-0 text-sm text-muted">review.localocto.com/r?t=</span>
+        <span className="shrink-0 text-sm text-muted">{LINK_HOST}/r?t=</span>
         <Input
           id="bd-short"
           value={code}

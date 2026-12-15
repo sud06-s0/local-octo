@@ -374,20 +374,10 @@ export default function Business() {
               <Card className="flex flex-col p-5">
                 <p className="text-lg font-semibold text-ink">Content Map</p>
                 <p className="mt-1 text-muted">Each keyword tied to a service, a page, areas, facts and customer questions</p>
-                {cmap === null ? (
-                  <div className="my-5 flex flex-1 items-center justify-center">
-                    <Loader2 className="size-5 animate-spin text-brand-700" />
-                  </div>
-                ) : cmap.rows === 0 ? (
-                  <p className="my-5 flex flex-1 items-center justify-center rounded-lg border border-dashed border-line px-3 text-center text-[15px] text-ink/75">Not set up yet. Draft it from the keywords and Google profile.</p>
-                ) : (
-                  <ul className="my-5 space-y-2 text-[15px] text-ink">
-                    <li className="flex justify-between"><span>Keywords mapped</span><b>{cmap.rows}</b></li>
-                    <li className="flex justify-between"><span>Complete rows</span><b className={cmap.complete < cmap.rows ? 'text-amber-800' : 'text-emerald-800'}>{cmap.complete} / {cmap.rows}</b></li>
-                    <li className="flex justify-between"><span>Facts · Questions · Proof</span><b>{cmap.facts} · {cmap.questions} · {cmap.proof}</b></li>
-                    <li className="flex justify-between"><span>Status</span><b className={cmap.confirmed ? 'text-emerald-800' : 'text-amber-800'}>{cmap.confirmed ? 'Confirmed' : 'Not confirmed'}</b></li>
-                  </ul>
-                )}
+                {/* How complete the map is: share of keyword rows with every field filled (0% when not set up) */}
+                <div className="my-5">
+                  <Gauge value={cmap === null ? null : cmap.rows ? Math.round((cmap.complete / cmap.rows) * 100) : 0} color="#7c3aed" />
+                </div>
                 <Link to="/business/content-map" className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50">
                   {cmap?.rows ? 'Open Content Map' : 'Set up Content Map'}
                 </Link>

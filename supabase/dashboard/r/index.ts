@@ -1,7 +1,5 @@
 // supabase/dashboard/r/index.ts
-// Self-contained copy of supabase/functions/r for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: r   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -27,7 +25,7 @@ function adminClient() {
 // supabase/functions/r/index.ts
 var BOT = /bot|crawler|spider|preview|facebookexternalhit|whatsapp|slack|telegram|discord|skype|linkedin/i;
 function toReviewPage(token) {
-  const appUrl = (Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
+  const appUrl = (Deno.env.get("REVIEW_PAGE_URL") || Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
   return new Response(null, { status: 302, headers: { Location: `${appUrl}/review?t=${encodeURIComponent(token)}`, "Cache-Control": "no-store" } });
 }
 Deno.serve(async (req) => {
@@ -36,7 +34,7 @@ Deno.serve(async (req) => {
   if (/^[a-z0-9]{5,6}$/.test(raw)) {
     const { data: biz } = await admin.from("businesses").select("public_key").eq("short_code", raw).maybeSingle();
     if (biz?.public_key) {
-      const appUrl = (Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
+      const appUrl = (Deno.env.get("REVIEW_PAGE_URL") || Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
       return new Response(null, { status: 302, headers: { Location: `${appUrl}/review?b=${encodeURIComponent(biz.public_key)}`, "Cache-Control": "no-store" } });
     }
   }
@@ -52,7 +50,7 @@ Deno.serve(async (req) => {
   if (!contact) {
     const { data: biz } = await admin.from("businesses").select("public_key").eq("public_key", token).maybeSingle();
     if (biz) {
-      const appUrl = (Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
+      const appUrl = (Deno.env.get("REVIEW_PAGE_URL") || Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
       return new Response(null, { status: 302, headers: { Location: `${appUrl}/review?b=${encodeURIComponent(token)}`, "Cache-Control": "no-store" } });
     }
   }

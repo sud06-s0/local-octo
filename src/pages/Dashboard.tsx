@@ -15,6 +15,7 @@ import { RecentAutomations } from '../components/RecentAutomations'
 import { useToast } from '../components/ui/Toast'
 import { cn, copyText } from '../lib/utils'
 import { brand } from '../config/brand'
+import { LINK_ORIGIN } from '../lib/links'
 
 type Range = '7d' | '30d' | 'all'
 const DAY = 86_400_000
@@ -40,9 +41,9 @@ export default function Dashboard() {
   const { user } = useAuth()
   // Link to share / put in the QR code: the short review link once its code is set, else the long public link
   const shareLink = state.settings.business.shortCode
-    ? `${window.location.origin}/r?t=${state.settings.business.shortCode}`
+    ? `${LINK_ORIGIN}/r?t=${state.settings.business.shortCode}`
     : publicKey
-      ? `${window.location.origin}/review?b=${publicKey}`
+      ? `${LINK_ORIGIN}/review?b=${publicKey}`
       : state.settings.business.reviewLink
   const toast = useToast()
   const { reviews, contacts, settings } = state

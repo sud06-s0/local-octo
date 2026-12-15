@@ -5,7 +5,7 @@
 // Older SMS links carry a short business name first ("sirmvpu-<token>"); only the part after the last "-" counts.
 // Test SMS carry the business public key instead of a contact token -> the business's review page.
 // Records the click (stops follow-ups) and opens the review page (4 faces) in the app.
-// APP_URL secret = the app's address (default https://review.localocto.com).
+// REVIEW_PAGE_URL secret = where the review page opens (https://give-review.com), else APP_URL (default https://review.localocto.com).
 
 import { adminClient } from '../_shared/supabase.ts'
 
@@ -15,7 +15,7 @@ const BOT = /bot|crawler|spider|preview|facebookexternalhit|whatsapp|slack|teleg
 // Supabase serves function responses as plain text, so an HTML error page would show as raw code.
 // Every outcome goes to the app's review page instead; it shows the faces, or "link not valid" if the token is unknown.
 function toReviewPage(token: string) {
-  const appUrl = (Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')
+  const appUrl = (Deno.env.get('REVIEW_PAGE_URL') || Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')
   return new Response(null, { status: 302, headers: { Location: `${appUrl}/review?t=${encodeURIComponent(token)}`, 'Cache-Control': 'no-store' } })
 }
 
@@ -27,7 +27,7 @@ Deno.serve(async (req) => {
   if (/^[a-z0-9]{5,6}$/.test(raw)) {
     const { data: biz } = await admin.from('businesses').select('public_key').eq('short_code', raw).maybeSingle()
     if (biz?.public_key) {
-      const appUrl = (Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')
+      const appUrl = (Deno.env.get('REVIEW_PAGE_URL') || Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')
       return new Response(null, { status: 302, headers: { Location: `${appUrl}/review?b=${encodeURIComponent(biz.public_key)}`, 'Cache-Control': 'no-store' } })
     }
   }
@@ -53,7 +53,7 @@ Deno.serve(async (req) => {
   if (!contact) {
     const { data: biz } = await admin.from('businesses').select('public_key').eq('public_key', token).maybeSingle()
     if (biz) {
-      const appUrl = (Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')
+      const appUrl = (Deno.env.get('REVIEW_PAGE_URL') || Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')
       return new Response(null, { status: 302, headers: { Location: `${appUrl}/review?b=${encodeURIComponent(token)}`, 'Cache-Control': 'no-store' } })
     }
   }

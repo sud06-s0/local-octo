@@ -16,6 +16,7 @@ import { GbpImport } from '../components/photos/GbpImport'
 import { removeFiles, uploadFile } from '../lib/storage'
 import { MoveToR2 } from '../components/photos/MoveToR2'
 import { OptionCards } from '../components/ui/OptionCards'
+import { LINK_ORIGIN } from '../lib/links'
 
 interface Photo {
   id: string
@@ -50,7 +51,7 @@ export default function Photos() {
   const [over, setOver] = useState(false)
   const input = useRef<HTMLInputElement>(null)
 
-  const link = `${window.location.origin}/upload/${publicKey}`
+  const link = `${LINK_ORIGIN}/upload/${publicKey}`
 
   useEffect(() => {
     if (mode !== 'live' || !activeBusinessId) return setLoading(false)

@@ -1,6 +1,6 @@
 // src/components/ReviewQr.tsx
 // QR code for the business's review link: view, share, and download as a PDF (any number of times).
-// It uses the short review link (review.localocto.com/r?t=<code>) once the short code is set in Business details.
+// It uses the short review link (give-review.com/r?t=<code>) once the short code is set in Business details.
 // Clients set that code once, so their QR code is made once; agency logins can change the code (new QR).
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
