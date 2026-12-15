@@ -104,7 +104,7 @@ async function sendGmail(cfg, msg) {
   });
   try {
     const name = msg.fromName.replace(/["\r\n]/g, "").trim() || "Reviews";
-    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html });
+    await client.send({ from: `"${name}" <${cfg.from || cfg.user}>`, to: msg.to, subject: msg.subject, content: msg.text, html: msg.html, ...msg.replyTo ? { replyTo: msg.replyTo } : {} });
     return { ok: true, id: "" };
   } catch (e) {
     return { ok: false, error: `Gmail: ${e instanceof Error ? e.message : String(e)}` };
@@ -340,7 +340,7 @@ async function deliver(input) {
     attempts.push({
       channel: "sms",
       recipient: input.phone,
-      run: async () => input.messaging.smsTiming !== "now" && !smsWindowOpen() ? { ok: false, error: "SMS not sent: promotional SMS only go out 10 AM\u20139 PM" } : await sendSms(sms, input.phone, isFollow ? sms.followUp : sms.initial, smsVars(input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender), input.businessName, input.link))
+      run: async () => input.messaging.smsTiming !== "now" && !smsWindowOpen() ? { ok: false, error: "SMS not sent: promotional SMS only go out 10 AM\u20139 PM" } : await sendSms(sms, input.phone, isFollow ? sms.followUp : sms.initial, smsVars(input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender), input.businessName, input.smsLink ?? input.link))
     });
   }
   if (input.email && on.email && ch.email) {
@@ -463,7 +463,10 @@ Deno.serve(async (req) => {
   if (!b) return json({ error: "Business not found" }, 404);
   if (!b.review_link) return json({ error: "Add your Google review link first" }, 400);
   const appUrl = (Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
-  const reviewPageLink = b.public_key ? `${appUrl}/review?b=${b.public_key}` : b.review_link;
+  const reviewBase = (Deno.env.get("REVIEW_PAGE_URL") || "").replace(/\/+$/, "");
+  const { data: sl, error: slErr } = reviewBase ? await admin.from("businesses").select("review_slug").eq("id", businessId).maybeSingle() : { data: null, error: null };
+  const slug = slErr ? "" : String(sl?.review_slug ?? "");
+  const reviewPageLink = slug ? `${reviewBase}/${slug}` : b.public_key ? `${appUrl}/review?b=${b.public_key}` : b.review_link;
   const isEmail = to.includes("@");
   let phone = "";
   if (!isEmail) {
@@ -484,6 +487,8 @@ Deno.serve(async (req) => {
     businessName: messaging.businessName || b.name,
     messaging,
     link: reviewPageLink,
+    // SMS keeps the DLT-approved format (public key link)
+    smsLink: b.public_key ? `${appUrl}/review?b=${b.public_key}` : b.review_link,
     only
   };
   let result = await deliver(common);

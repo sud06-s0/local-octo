@@ -1,6 +1,7 @@
 // src/lib/setup.ts
 // Setup score: each area of the app compared with the settings we recommend. Used by the Suggested Settings page
 // (Business → Review Setup) and the Setup score gauge on the Business page.
+import { LINK_HOST } from './links'
 import { db, invokeFn } from './supabase'
 import type { Settings } from '../types'
 
@@ -33,7 +34,7 @@ const VOICE_NAMES: Record<string, string> = {
 }
 
 export async function loadSetup(businessId: string, settings: Settings, google: { connected?: boolean; needsLocation?: boolean } | null) {
-  const [b, photos, faqs, audits, posts, logins] = await Promise.all([
+  const [b, photos, faqs, audits, posts, logins, slugRow] = await Promise.all([
     db().from('businesses').select('profile_settings, post_settings, video_settings, image_seo, upload_password, widget_seen').eq('id', businessId).maybeSingle(),
     db().from('business_photos').select('id', { count: 'exact', head: true }).eq('business_id', businessId),
     db().from('faqs').select('id', { count: 'exact', head: true }).eq('business_id', businessId),
@@ -43,7 +44,10 @@ export async function loadSetup(businessId: string, settings: Settings, google: 
     invokeFn<{ users: { email: string; businessIds: string[] }[] }>('client-login', { action: 'users' })
       .then((r) => r.users.filter((u) => u.businessIds.includes(businessId)).map((u) => u.email))
       .catch(() => null),
+    // Separate, so a missing review_slug column (SQL not run) doesn't break the rest
+    db().from('businesses').select('review_slug').eq('id', businessId).maybeSingle(),
   ])
+  const slug = slugRow.error ? '' : String((slugRow.data as { review_slug?: string } | null)?.review_slug ?? '')
   const d = (b.data ?? {}) as Any
   const p = (d.profile_settings ?? {}) as Any
   const ps = (d.post_settings ?? {}) as Any
@@ -69,7 +73,7 @@ export async function loadSetup(businessId: string, settings: Settings, google: 
       items: [
         { label: 'Google Business Profile', value: google?.connected && !google.needsLocation ? 'Connected' : 'Not connected', ok: !!google?.connected && !google.needsLocation, recommended: 'Connected' },
         { label: 'Google review link', value: biz.reviewLink ? 'Added' : 'Missing', ok: !!biz.reviewLink, recommended: 'Added' },
-        { label: 'Short review link', value: biz.shortCode ? `/r?t=${biz.shortCode}` : 'Not set', ok: !!biz.shortCode, recommended: 'Set' },
+        { label: 'Review link (business name)', value: slug ? `${LINK_HOST}/${slug}` : 'Not set', ok: !!slug, recommended: 'Set' },
       ],
     },
     {

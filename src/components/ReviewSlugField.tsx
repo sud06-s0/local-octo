@@ -12,21 +12,39 @@ import { LINK_HOST } from '../lib/links'
 const RESERVED = ['r', 'review', 'upload', 'connect', 'invite', 'login', 'assets', 'audit-report', 'social', 'google', 'api', 'app', 'admin', 'dashboard', 'settings']
 export const cleanSlug = (v: string) => v.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-{2,}/g, '-').slice(0, 60)
 
+// One copy per business for the whole app, so the Dashboard's Copy Review Link / QR code switch to the name link the
+// moment it's saved (no reload)
+const slugs = new Map<string, string>()
+const subs = new Set<() => void>()
+const setShared = (businessId: string, v: string) => {
+  slugs.set(businessId, v)
+  subs.forEach((f) => f())
+}
+
 /** The business's review link name ('' until the SQL is run or while loading). */
 export function useReviewSlug() {
   const { activeBusinessId } = useStore()
-  const [slug, setSlug] = useState('')
+  const [, tick] = useState(0)
   useEffect(() => {
-    setSlug('')
-    if (!activeBusinessId) return
+    const f = () => tick((n) => n + 1)
+    subs.add(f)
+    return () => void subs.delete(f)
+  }, [])
+  useEffect(() => {
+    if (!activeBusinessId || slugs.has(activeBusinessId)) return
     db()
       .from('businesses')
       .select('review_slug')
       .eq('id', activeBusinessId)
       .maybeSingle()
-      .then(({ data }) => setSlug(String((data as { review_slug?: string } | null)?.review_slug ?? '')))
+      .then(({ data, error }) => {
+        if (error) console.warn('review_slug', error.message)
+        setShared(activeBusinessId, String((data as { review_slug?: string } | null)?.review_slug ?? ''))
+      })
   }, [activeBusinessId])
-  return [slug, setSlug] as const
+  const slug = activeBusinessId ? (slugs.get(activeBusinessId) ?? '') : ''
+  const set = (v: string) => activeBusinessId && setShared(activeBusinessId, v)
+  return [slug, set] as const
 }
 
 export function ReviewSlugField() {

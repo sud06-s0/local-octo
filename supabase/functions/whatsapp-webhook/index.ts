@@ -73,7 +73,9 @@ async function handleButton(admin: ReturnType<typeof adminClient>, from: string,
       : biz.short_code && c.code
       ? `${linkBase}?t=${biz.short_code}-${c.code}`
       : `${linkBase}?t=${c.token}`
-    : biz.public_key
+    : nameBase && biz.review_slug
+      ? `${nameBase}/${biz.review_slug}`
+      : biz.public_key
       ? `${(Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')}/review?b=${biz.public_key}`
       : ''
 

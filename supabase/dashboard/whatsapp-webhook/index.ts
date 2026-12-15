@@ -458,7 +458,7 @@ async function handleButton(admin, from, payload, label, profileName = "") {
   }
   const nameBase = Deno.env.get("LINK_BASE_URL") ? linkBase.replace(/\/r\/?$/, "") : "";
   const smsLink = c ? biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}` : void 0;
-  const link = c ? nameBase && biz.review_slug && c.code ? `${nameBase}/${biz.review_slug}/${c.code}` : biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}` : biz.public_key ? `${(Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "")}/review?b=${biz.public_key}` : "";
+  const link = c ? nameBase && biz.review_slug && c.code ? `${nameBase}/${biz.review_slug}/${c.code}` : biz.short_code && c.code ? `${linkBase}?t=${biz.short_code}-${c.code}` : `${linkBase}?t=${c.token}` : nameBase && biz.review_slug ? `${nameBase}/${biz.review_slug}` : biz.public_key ? `${(Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "")}/review?b=${biz.public_key}` : "";
   if (c) {
     const patch = { reply_text: label.slice(0, 60), replied_at: (/* @__PURE__ */ new Date()).toISOString() };
     if (action === "feedback") patch.next_send_at = null;

@@ -1,7 +1,7 @@
 // src/components/ReviewQr.tsx
 // QR code for the business's review link: view, share, and download as a PDF (any number of times).
-// It uses the short review link (give-review.com/r?t=<code>) once the short code is set in Business details.
-// Clients set that code once, so their QR code is made once; agency logins can change the code (new QR).
+// It uses the review link with the business name (give-review.com/<name>, Business details), or the older short link
+// (give-review.com/r?t=<code>) for businesses that still have one and no name link.
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
 import { Copy, Download, QrCode, Share2 } from 'lucide-react'
@@ -11,12 +11,14 @@ import { useToast } from './ui/Toast'
 import { Modal } from './ui/Modal'
 import { Button } from './ui/primitives'
 import { brand } from '../config/brand'
+import { useReviewSlug } from './ReviewSlugField'
 
 export function ReviewQrButton({ link, onNeedShortLink }: { link: string; onNeedShortLink?: () => void }) {
   const [open, setOpen] = useState(false)
   const { state } = useStore()
   const toast = useToast()
-  const hasShort = !!state.settings.business.shortCode
+  const [slug] = useReviewSlug()
+  const hasShort = !!slug || !!state.settings.business.shortCode
   return (
     <>
       <Button
@@ -26,7 +28,7 @@ export function ReviewQrButton({ link, onNeedShortLink }: { link: string; onNeed
         disabled={!link}
         onClick={() => {
           if (!hasShort) {
-            toast('Set your short review link first (Business details), then make the QR code.', 'error')
+            toast('Set the review link name first (Business details), then make the QR code.', 'error')
             onNeedShortLink?.()
             return
           }

@@ -28,7 +28,11 @@ Deno.serve(async (req) => {
 
   // Same emoji review page customers get (not the Google link directly)
   const appUrl = (Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')
-  const reviewPageLink = b.public_key ? `${appUrl}/review?b=${b.public_key}` : b.review_link
+  // Name link (give-review.com/<review_slug>) when it's set and REVIEW_PAGE_URL is the review domain
+  const reviewBase = (Deno.env.get('REVIEW_PAGE_URL') || '').replace(/\/+$/, '')
+  const { data: sl, error: slErr } = reviewBase ? await admin.from('businesses').select('review_slug').eq('id', businessId).maybeSingle() : { data: null, error: null }
+  const slug = slErr ? '' : String(sl?.review_slug ?? '')
+  const reviewPageLink = slug ? `${reviewBase}/${slug}` : b.public_key ? `${appUrl}/review?b=${b.public_key}` : b.review_link
 
   const isEmail = to.includes('@')
   let phone = ''
@@ -56,6 +60,8 @@ Deno.serve(async (req) => {
     businessName: messaging.businessName || b.name,
     messaging,
     link: reviewPageLink,
+    // SMS keeps the DLT-approved format (public key link)
+    smsLink: b.public_key ? `${appUrl}/review?b=${b.public_key}` : b.review_link,
     only,
   }
   // WhatsApp: first message (text), then the second message with the photo when Personalized Image is on.

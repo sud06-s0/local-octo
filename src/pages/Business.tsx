@@ -18,7 +18,7 @@ import { db, invokeFn } from '../lib/supabase'
 import { loadSetup } from '../lib/setup'
 import { TrainModal } from '../components/TrainModal'
 import { areaLabel, type Training } from '../lib/training'
-import { ReviewSlugField } from '../components/ReviewSlugField'
+import { ReviewSlugField, useReviewSlug } from '../components/ReviewSlugField'
 
 export interface ProfileSettings {
   keywords: string[]
@@ -223,12 +223,13 @@ export default function Business() {
   }
   const areaChanged = !!center && (!p.area || p.area.lat !== center.lat || p.area.lng !== center.lng || p.area.areaKm !== areaKm || p.area.unit !== unit)
 
+  const [reviewSlug] = useReviewSlug()
   // Setup score: our own settings that matter for results
   const checks = useMemo(
     () => [
       { label: 'Google Business Profile connected', done: !!google?.connected && !google.needsLocation, to: '/integrations' },
       { label: 'Google review link added', done: !!business.reviewLink, action: 'details' as const },
-      { label: 'Short review link set', done: !!business.shortCode, action: 'details' as const },
+      { label: 'Review link (business name) set', done: !!reviewSlug, action: 'details' as const },
       { label: 'At least 5 target keywords', done: p.keywords.length >= 5, action: 'keywords' as const },
       { label: 'Important city added', done: p.cities.length > 0, action: 'cities' as const },
       { label: 'Tracking area saved', done: !!p.area, action: 'area' as const },
@@ -237,7 +238,7 @@ export default function Business() {
       { label: 'At least 10 photos uploaded', done: photoCount >= 10, to: '/automation/images' },
       { label: 'Ranking audit run', done: !!audit, to: '/audit' },
     ],
-    [google, business.reviewLink, business.shortCode, p, logo, photoCount, audit],
+    [google, business.reviewLink, reviewSlug, p, logo, photoCount, audit],
   )
   // Same score as the Suggested Settings page (lib/setup.ts)
   const [setupScore, setSetupScore] = useState<number | null>(null)

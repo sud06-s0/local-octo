@@ -28,12 +28,21 @@ function toReviewPage(token) {
   const appUrl = (Deno.env.get("REVIEW_PAGE_URL") || Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
   return new Response(null, { status: 302, headers: { Location: `${appUrl}/review?t=${encodeURIComponent(token)}`, "Cache-Control": "no-store" } });
 }
+var reviewBase = () => (Deno.env.get("REVIEW_PAGE_URL") || "").replace(/\/+$/, "");
+async function slugOf(admin, by, value) {
+  if (!reviewBase()) return "";
+  const { data, error } = await admin.from("businesses").select("review_slug").eq(by, value).maybeSingle();
+  return error ? "" : String(data?.review_slug ?? "");
+}
+var go = (url) => new Response(null, { status: 302, headers: { Location: url, "Cache-Control": "no-store" } });
 Deno.serve(async (req) => {
   const raw = (new URL(req.url).searchParams.get("t") ?? "").trim().toLowerCase();
   const admin = adminClient();
   if (/^[a-z0-9]{5,6}$/.test(raw)) {
     const { data: biz } = await admin.from("businesses").select("public_key").eq("short_code", raw).maybeSingle();
     if (biz?.public_key) {
+      const slug2 = await slugOf(admin, "public_key", biz.public_key);
+      if (slug2) return go(`${reviewBase()}/${slug2}`);
       const appUrl = (Deno.env.get("REVIEW_PAGE_URL") || Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
       return new Response(null, { status: 302, headers: { Location: `${appUrl}/review?b=${encodeURIComponent(biz.public_key)}`, "Cache-Control": "no-store" } });
     }
@@ -46,10 +55,12 @@ Deno.serve(async (req) => {
     token = c?.token ?? "";
   }
   if (!/^[a-f0-9]{8,64}$/.test(token)) return toReviewPage(token || raw);
-  const { data: contact } = await admin.from("contacts").select("id, business_id, first_name, last_name, status, clicked_at, businesses(review_link)").eq("token", token).maybeSingle();
+  const { data: contact } = await admin.from("contacts").select("id, business_id, code, first_name, last_name, status, clicked_at, businesses(review_link)").eq("token", token).maybeSingle();
   if (!contact) {
     const { data: biz } = await admin.from("businesses").select("public_key").eq("public_key", token).maybeSingle();
     if (biz) {
+      const slug2 = await slugOf(admin, "public_key", token);
+      if (slug2) return go(`${reviewBase()}/${slug2}`);
       const appUrl = (Deno.env.get("REVIEW_PAGE_URL") || Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
       return new Response(null, { status: 302, headers: { Location: `${appUrl}/review?b=${encodeURIComponent(token)}`, "Cache-Control": "no-store" } });
     }
@@ -70,5 +81,7 @@ Deno.serve(async (req) => {
       body: `${`${contact.first_name} ${contact.last_name}`.trim()} opened your review link.`
     });
   }
+  const slug = contact.code ? await slugOf(admin, "id", contact.business_id) : "";
+  if (slug) return go(`${reviewBase()}/${slug}/${contact.code}`);
   return toReviewPage(token);
 });
