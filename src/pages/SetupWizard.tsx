@@ -71,8 +71,6 @@ type Step = (typeof STEPS)[number]
 const STAGE = (s: Step) => (['logo', 'keywords', 'cities', 'area'].includes(s) ? 0 : s === 'done' ? 2 : 1)
 const MIN_KW = 3
 const MAX_KW = 8
-const MAX_HARD = 3
-const MAX_EASY = 5
 const MAX_CITIES = 3
 const levelTone: Record<Level, string> = { Hard: 'text-red-700', Average: 'text-amber-700', Easy: 'text-emerald-700', Unknown: 'text-muted' }
 
@@ -253,17 +251,11 @@ export default function SetupWizard() {
   }
 
   // Keyword rules
-  const levelOf = (k: string): Level => ideas?.find((i) => i.keyword === k)?.level ?? 'Unknown'
-  const hard = picked.filter((k) => levelOf(k) === 'Hard').length
-  const easy = picked.length - hard
-  const canPick = (k: string) => {
-    if (picked.includes(k)) return true
-    if (picked.length >= MAX_KW) return false
-    return levelOf(k) === 'Hard' ? hard < MAX_HARD : easy < MAX_EASY
-  }
+  // Any mix of Easy, Average and Hard, up to MAX_KW in total
+  const canPick = (k: string) => picked.includes(k) || picked.length < MAX_KW
   const togglePick = (k: string) => {
     if (picked.includes(k)) return setPicked(picked.filter((x) => x !== k))
-    if (!canPick(k)) return toast(picked.length >= MAX_KW ? `Up to ${MAX_KW} keywords` : levelOf(k) === 'Hard' ? `Up to ${MAX_HARD} Hard keywords` : `Up to ${MAX_EASY} Easy or Average keywords`, 'error')
+    if (!canPick(k)) return toast(`Up to ${MAX_KW} keywords`, 'error')
     setPicked([...picked, k])
   }
   // Review list: tick / untick, add custom, then send the chosen list for volume
@@ -592,11 +584,11 @@ export default function SetupWizard() {
               </Button>
             </div>
             <p className="mt-1 text-sm text-muted">
-              Pick 3 to 8 keywords to rank for: at most {MAX_HARD} Hard and {MAX_EASY} Easy or Average. Keywords marked Recommended are the best mix of main category, services and quick wins.
+              Pick {MIN_KW} to {MAX_KW} keywords to rank for, any mix of Easy, Average and Hard. Keywords marked Recommended are the best mix of main category, services and quick wins.
             </p>
             <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
               <p className="font-semibold text-ink">
-                {ideas ? `${ideas.length} checked · ` : ""}{picked.length} selected · {hard}/{MAX_HARD} Hard · {easy}/{MAX_EASY} Easy or Average
+                {ideas ? `${ideas.length} checked · ` : ""}{picked.length}/{MAX_KW} selected
               </p>
               {kw && (
                 <div className="flex flex-wrap items-center gap-2">
