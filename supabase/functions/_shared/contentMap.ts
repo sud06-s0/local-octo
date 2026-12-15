@@ -12,6 +12,7 @@
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+import { loadLogic } from './logic.ts'
 const DAY = 86_400_000
 
 export type ContentKind = 'post' | 'faq' | 'blog' | 'video' | 'reply' | 'photo'
@@ -50,6 +51,8 @@ export interface Brief {
   question: MapItem | null // with an answer
   cta: { label: string; url: string } | null
   photoIds: string[] // photos linked to this row (proof), used first
+  rules: string // the agency's extra Content Map rules (Rules & Logic), '' when none
+  overlap: number // rewrite a draft more than this share (0–1) the same as recent content
 }
 
 export const ANGLES = ['customer question', 'customer result', 'how it works', 'behind the scenes', 'who it is for', 'local', 'offer or season'] as const
@@ -69,15 +72,16 @@ const leastUsed = (xs: MapItem[]) => [...xs].sort((a, b) => String(a.last_used_a
 export async function pickBriefs(admin: SupabaseClient, businessId: string, kind: ContentKind, n: number, map?: ContentMap | null): Promise<Brief[]> {
   const m = map === undefined ? await loadMap(admin, businessId) : map
   if (!m || n <= 0) return []
+  const L = (await loadLogic(admin, businessId)).contentMap
   const { data: usesRaw } = await admin.from('content_map_uses').select('row_id, area, angle, created_at').eq('business_id', businessId).neq('kind', 'reply').gte('created_at', new Date(Date.now() - 90 * DAY).toISOString()).order('created_at', { ascending: false }).limit(1000)
   const uses = (usesRaw ?? []) as { row_id: string; area: string; angle: string; created_at: string }[]
   const out: Brief[] = []
   const factTaken = new Set<string>()
   const proofTaken = new Set<string>()
   for (let k = 0; k < n; k++) {
-    // Row: fewest pieces in the last 30 days (high priority counts half), then the one used longest ago
-    const since = Date.now() - 30 * DAY
-    const score = (r: MapRow) => uses.filter((u) => u.row_id === r.id && new Date(u.created_at).getTime() >= since).length * (r.priority === 'high' ? 0.5 : 1)
+    // Row: fewest pieces in the last windowDays (high priority counts 1/highWeight), then the one used longest ago
+    const since = Date.now() - L.windowDays * DAY
+    const score = (r: MapRow) => uses.filter((u) => u.row_id === r.id && new Date(u.created_at).getTime() >= since).length * (r.priority === 'high' ? 1 / L.highWeight : 1)
     const lastAt = (r: MapRow) => uses.find((u) => u.row_id === r.id)?.created_at ?? ''
     const row = [...m.rows].sort((a, b) => score(a) - score(b) || lastAt(a).localeCompare(lastAt(b)))[0]
     const its = m.items.filter((i) => i.row_id === row.id)
@@ -92,7 +96,7 @@ export async function pickBriefs(admin: SupabaseClient, businessId: string, kind
     const answered = its.filter((i) => i.kind === 'question' && i.answer?.trim())
     const can = (a: string) =>
       a === 'customer question' ? answered.length > 0 : a === 'customer result' ? proofs.length > 0 : a === 'local' ? !!area : a === 'offer or season' ? facts.some((f) => /offer|discount|free|festival|season|%/i.test(f.text)) : true
-    const recent = rowUses.slice(0, 5).map((u) => u.angle)
+    const recent = rowUses.slice(0, L.angleMemory).map((u) => u.angle)
     const angle = ANGLES.find((a) => can(a) && !recent.includes(a)) ?? ANGLES.find(can) ?? 'how it works'
     const fact = leastUsed(facts)
     const proof = angle === 'customer result' || kind !== 'reply' ? leastUsed(proofs) : null
@@ -110,6 +114,8 @@ export async function pickBriefs(admin: SupabaseClient, businessId: string, kind
       question,
       cta: row.cta_url ? { label: row.cta_label || 'Learn more', url: row.cta_url } : row.page_url ? { label: row.cta_label || 'Learn more', url: row.page_url } : null,
       photoIds,
+      rules: L.instructions.trim(),
+      overlap: L.overlapPct / 100,
     })
     // Count this pick so the next brief in the same batch moves on
     uses.unshift({ row_id: row.id, area, angle, created_at: new Date().toISOString() })
@@ -126,6 +132,7 @@ export function briefLines(b: Brief): string {
     b.fact ? `FACT (true, use it): ${b.fact.text}` : '',
     b.proof ? `PROOF (real, use it in your own words): ${b.proof.text}` : '',
     b.question ? `CUSTOMER QUESTION: ${b.question.text}\nANSWER (from the business): ${b.question.answer}` : '',
+    b.rules ? `EXTRA RULES (from the agency): ${b.rules}` : '',
   ]
     .filter(Boolean)
     .join('\n')
@@ -182,9 +189,9 @@ function overlap(a: string, b: string) {
 }
 const numbers = (s: string) => [...s.matchAll(/(?:₹|rs\.?\s?)?\d[\d,.]*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, '').toLowerCase())
 
-/** 'ok', 'similar' (over 60% the same words as a recent piece) or 'invented' (a number that isn't in what it was given). */
-export function checkDraft(text: string, allowed: string, recent: string[]): 'ok' | 'similar' | 'invented' {
-  if (recent.some((r) => overlap(text, r) > 0.6)) return 'similar'
+/** 'ok', 'similar' (over `limit` — default 60% — the same words as a recent piece) or 'invented' (a number that isn't in what it was given). */
+export function checkDraft(text: string, allowed: string, recent: string[], limit = 0.6): 'ok' | 'similar' | 'invented' {
+  if (recent.some((r) => overlap(text, r) > limit)) return 'similar'
   const y = new Date().getFullYear()
   const ok = new Set([...numbers(allowed), String(y), String(y + 1)])
   const bare = (n: string) => n.replace(/[^\d.]/g, '')

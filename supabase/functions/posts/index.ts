@@ -17,13 +17,13 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
 import { gbpImport } from '../_shared/gbpPhotos.ts'
 import { BRIEF_RULES, briefLines, checkDraft, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
-import { DEFAULT_POSTS_PER_WEEK, postSlots } from '../_shared/plan.ts'
+import { postSlots } from '../_shared/plan.ts'
+import { extraRules, loadLogic, type Logic } from '../_shared/logic.ts'
 import { copyGooglePost, publishDueSocial } from '../_shared/social.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
 
-const TRUST_PER_WEEK = DEFAULT_POSTS_PER_WEEK // the plan: 3 a week (Mon, Wed, Sat)
 const CTA_TYPES = ['LEARN_MORE', 'BOOK', 'ORDER', 'SHOP', 'SIGN_UP', 'CALL']
 
 /* ---------------- helpers ---------------- */
@@ -69,14 +69,17 @@ function parseJson(text: string): Any {
 }
 
 /** Next posting slots after `after`: the plan's weekdays (3 a week → Mon, Wed, Sat), 11 AM IST. See _shared/plan.ts. */
-export const slots = (after: Date, perWeek: number, count: number): Date[] => postSlots(after, perWeek, count)
+export const slots = (after: Date, perWeek: number, count: number, hour?: number): Date[] => postSlots(after, perWeek, count, hour)
+/** Posts a week: the business's own number, else the plan's (Rules & Logic → Google posts). */
+const perWeekOf = (s: Any, L: Logic) => (s.frequency === 'custom' ? Math.min(7, Math.max(1, Number(s.perWeek) || L.posts.perWeek)) : L.posts.perWeek)
 
 async function context(admin: SupabaseClient, businessId: string) {
-  const [{ data: b }, { data: audit }, { data: reviews }, profile] = await Promise.all([
+  const [{ data: b }, { data: audit }, { data: reviews }, profile, logic] = await Promise.all([
     admin.from('businesses').select('id, name, address, website, post_settings').eq('id', businessId).maybeSingle(),
     admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
     admin.from('reviews').select('id, author, text, rating').eq('business_id', businessId).gte('rating', 5).neq('text', '').order('review_created_at', { ascending: false }).limit(20),
     loadProfile(admin, businessId),
+    loadLogic(admin, businessId),
   ])
   if (!b) throw new Error('Business not found')
   const rb = (audit?.report as Any)?.business ?? {}
@@ -89,6 +92,7 @@ async function context(admin: SupabaseClient, businessId: string) {
     extra: profileLines(profile, 'posts'),
     reviews: (reviews ?? []).filter((r: Any) => String(r.text).length > 40),
     settings: (b.post_settings ?? {}) as Record<string, Any>,
+    logic,
   }
 }
 
@@ -97,7 +101,8 @@ async function context(admin: SupabaseClient, businessId: string) {
 async function generate(admin: SupabaseClient, businessId: string, userId: string | null, countIn?: number) {
   const ctx = await context(admin, businessId)
   const s = ctx.settings
-  const perWeek = s.frequency === 'custom' ? Math.min(7, Math.max(1, Number(s.perWeek) || TRUST_PER_WEEK)) : TRUST_PER_WEEK
+  const L = ctx.logic
+  const perWeek = perWeekOf(s, L)
   const count = Math.min(10, Math.max(1, Number(countIn) || perWeek))
 
   // Photos: least used first; Google profile photos only when the setting allows them
@@ -132,8 +137,8 @@ async function generate(admin: SupabaseClient, businessId: string, userId: strin
   usable.sort((a: Any, z: Any) => Number(a.source === 'gbp') - Number(z.source === 'gbp'))
   if (!usable.length) throw new Error(s.imageSource === 'uploads' ? 'Upload some photos first.' : 'Upload or import some photos first (Google had none to pull).')
 
-  // Review posts: about 1 in 4, when allowed and there are good reviews
-  const reviewSlots = s.reviewPosts !== false && ctx.reviews.length ? new Set([...Array(count).keys()].filter((i) => i % 4 === 3)) : new Set<number>()
+  // Review posts: 1 in every L.posts.reviewEvery (default 4), when allowed and there are good reviews
+  const reviewSlots = s.reviewPosts !== false && ctx.reviews.length ? new Set([...Array(count).keys()].filter((i) => i % L.posts.reviewEvery === L.posts.reviewEvery - 1)) : new Set<number>()
   const picked = [...Array(count).keys()].map((i) => usable[i % usable.length])
 
   // Each post gets its own focus keyword (the business's keywords in turn)
@@ -182,12 +187,12 @@ Posts to write, in order:
 ${listText}
 
 Rules:
-- Each post 90 to 160 words, 2 or 3 short paragraphs, warm and specific, simple Indian English.
+- Each post ${L.posts.minWords} to ${L.posts.maxWords} words, 2 or 3 short paragraphs, warm and specific, simple Indian English.
 - Start with a short hook line. Mention the business name and the city once.
 - Each post with a KEYWORD MUST include it word for word, once, in a natural sentence (not as a tag). Other keywords only if they fit.
 - PHOTO POST: about what the photo shows and why it matters to customers. REVIEW POST: thank the customer and share what they liked, quoting at most one short phrase.
 - No hashtags, no emojis, no phone numbers, no prices or facts that are not given above. End with one short call-to-action sentence.
-- Every post must be different.${mapRules}
+- Every post must be different.${mapRules}${extraRules(L.posts.instructions)}
 Reply with JSON only: {"posts": ["...", "..."]}`
   const prompt = makePrompt(list, count)
   const out = parseJson(await groq(prompt, 3500)) ?? {}
@@ -196,19 +201,19 @@ Reply with JSON only: {"posts": ["...", "..."]}`
   // Map posts: too similar to the last 90 days, or a number that isn't in what it was given → write once more;
   // a number still invented → the safe fallback text
   const allowedFor = (it: (typeof items)[number]) => [it.brief ? briefLines(it.brief) : '', ctx.extra, it.photo.notes?.caption ?? '', ctx.address].join(' ')
-  const bad = items.filter((it) => it.brief && texts[it.i] && checkDraft(texts[it.i], allowedFor(it), recent) !== 'ok')
+  const bad = items.filter((it) => it.brief && texts[it.i] && checkDraft(texts[it.i], allowedFor(it), recent, it.brief!.overlap) !== 'ok')
   if (bad.length) {
     try {
-      const notes = bad.map((it) => (checkDraft(texts[it.i], allowedFor(it), recent) === 'similar' ? 'the last draft was too similar to an earlier post: take a new angle and new wording' : 'the last draft used a number that was not given: use only the numbers above'))
+      const notes = bad.map((it) => (checkDraft(texts[it.i], allowedFor(it), recent, it.brief!.overlap) === 'similar' ? 'the last draft was too similar to an earlier post: take a new angle and new wording' : 'the last draft used a number that was not given: use only the numbers above'))
       const again = parseJson(await groq(makePrompt(bad.map((it, k) => describe(it, notes[k])).join('\n'), bad.length), 2500)) ?? {}
       const redo: string[] = Array.isArray(again.posts) ? again.posts.map((t: Any) => String(t).trim()) : []
       bad.forEach((it, k) => {
         const t = redo[k]
-        texts[it.i] = t && checkDraft(t, allowedFor(it), recent) !== 'invented' ? t : ''
+        texts[it.i] = t && checkDraft(t, allowedFor(it), recent, it.brief!.overlap) !== 'invented' ? t : ''
       })
     } catch (e) {
       console.error('posts rewrite', String(e))
-      for (const it of bad) if (checkDraft(texts[it.i], allowedFor(it), recent) === 'invented') texts[it.i] = ''
+      for (const it of bad) if (checkDraft(texts[it.i], allowedFor(it), recent, it.brief!.overlap) === 'invented') texts[it.i] = ''
     }
   }
 
@@ -222,7 +227,7 @@ Reply with JSON only: {"posts": ["...", "..."]}`
     .limit(1)
     .maybeSingle()
   const after = last?.scheduled_for && new Date(last.scheduled_for) > new Date() ? new Date(last.scheduled_for) : new Date()
-  const when = slots(after, perWeek, count)
+  const when = slots(after, perWeek, count, L.posts.hour)
 
   const style = s.imageStyle ?? 'some'
   const ctas: string[] = Array.isArray(s.ctas) && s.ctas.length ? s.ctas : ['Call Us Today!']
@@ -322,16 +327,17 @@ Deno.serve(async (req) => {
     // Scheduled social posts written in Social Posts
     const social = await publishDueSocial(admin).catch((e) => ({ error: String(e) }))
 
-    // Keep about two weeks of posts written ahead (at most every 6 hours per business, 2 businesses per run)
+    // Keep L.posts.aheadWeeks (default 2) weeks of posts written ahead (at most every 6 hours per business, 2 businesses per run)
     let written = 0
     let tried = 0
     for (const b of autoBiz ?? []) {
       if (tried >= 2) break
       const ps = ((b.post_settings as Any) ?? {}) as Any
       if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 3600_000) continue
-      const perWeek = ps.frequency === 'custom' ? Math.min(7, Math.max(1, Number(ps.perWeek) || TRUST_PER_WEEK)) : TRUST_PER_WEEK
+      const L = await loadLogic(admin, b.id)
+      const perWeek = perWeekOf(ps, L)
       const { count } = await admin.from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).in('status', ['draft', 'scheduled']).gte('scheduled_for', new Date().toISOString())
-      const need = perWeek * 2 - (count ?? 0)
+      const need = perWeek * L.posts.aheadWeeks - (count ?? 0)
       if (need < 1) continue
       const { data: conn } = await admin.from('google_connections').select('location_name').eq('business_id', b.id).maybeSingle()
       if (!conn?.location_name) continue

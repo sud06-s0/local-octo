@@ -9,6 +9,7 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp } from './gbp.ts'
 import { loadProfile, pickKeywords, profileLines } from './profile.ts'
 import { loadMap, pickBriefs, recordUses } from './contentMap.ts'
+import { extraRules, loadLogic } from './logic.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const INFO = 'https://mybusinessbusinessinformation.googleapis.com/v1'
@@ -146,6 +147,7 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     : ''
 
   const facts = await gbpFacts(admin, businessId, audit)
+  const L = (await loadLogic(admin, businessId)).blog // Rules & Logic → Website blog
   const prompt = [
     `Write ONE blog article for the website of "${biz.name}"${biz.address ? `, ${biz.address}` : ''}.`,
     'Facts from its Google Business Profile (use only these facts about the business — never invent prices, years, awards, staff names or guarantees):',
@@ -158,7 +160,8 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     related.length ? `Also work in 1–3 of these where they fit: ${related.join(', ')}.` : '',
     existing.length ? `Earlier articles (pick a clearly different angle, do not repeat these titles): ${existing.slice(0, 30).map((p) => p.title).join(' | ')}` : '',
     'The article must help a local customer: e.g. a guide, how to choose, what to expect, common problems and fixes, costs factors (no actual prices unless given), seasonal advice, or a checklist — tied to the business\'s services and area.',
-    'Length 700–1000 words. Structure: an intro paragraph, 4–6 sections each with a "## " subheading, short paragraphs (2–4 sentences), one bullet list with "- " lines somewhere, and a closing section "## Get in touch" that invites readers to call or visit using the phone/address above.',
+    `Length ${L.minWords}–${L.maxWords} words. Structure: an intro paragraph, 4–6 sections each with a "## " subheading, short paragraphs (2–4 sentences), one bullet list with "- " lines somewhere, and a closing section "## Get in touch" that invites readers to call or visit using the phone/address above.`,
+    extraRules(L.instructions).trim(),
     'Plain text only inside "body": paragraphs separated by a blank line, "## " for subheadings, "- " for bullets. No other markdown, no bold, no links, no emojis, no H1 (the title is separate).',
     'Reply with JSON only: {"title": "max 65 characters, contains the main phrase", "meta_description": "max 155 characters, contains the main phrase, ends with a call to action", "excerpt": "1–2 sentences for the blog list, max 220 characters", "body": "..."}',
   ]

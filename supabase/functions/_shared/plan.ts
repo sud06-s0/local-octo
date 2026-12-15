@@ -7,7 +7,8 @@
 //   Blog article     2 a month                         — the 10th and the 25th (website Blog widget)
 //   Report email     every 30 days                     — from the last one sent
 //   Review reply     within 24 hours of each review (when automatic replies are on)
-// Days are India time (IST, UTC+5:30).
+// Days are India time (IST, UTC+5:30). These are the defaults; the live values come from Rules & Logic
+// (_shared/logicSchema.ts), which the functions pass in.
 
 export const IST_MS = 5.5 * 3600_000
 export const POST_HOUR_IST = 11
@@ -36,13 +37,13 @@ export function istAt(y: number, m: number, d: number, hour: number) {
   return new Date(Date.UTC(y, m, d, hour) - IST_MS)
 }
 
-/** The next `count` post times after `after`: on the plan's weekdays, 11 AM India time, starting the next day. */
-export function postSlots(after: Date, perWeek: number, count: number): Date[] {
+/** The next `count` post times after `after`: on the plan's weekdays, at `hour` (default 11 AM) India time, starting the next day. */
+export function postSlots(after: Date, perWeek: number, count: number, hour = POST_HOUR_IST): Date[] {
   const days = new Set(weekdays(perWeek))
   const out: Date[] = []
   const s = istDate(after)
   for (let i = 1; out.length < count && i < 400; i++) {
-    const t = istAt(s.y, s.m, s.d + i, POST_HOUR_IST)
+    const t = istAt(s.y, s.m, s.d + i, hour)
     if (days.has(istDate(t).dow)) out.push(t)
   }
   return out

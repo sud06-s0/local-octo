@@ -56,6 +56,8 @@ const GROUPS: { id: string; label: string; match: (p: PoolItem) => boolean }[] =
   { id: 'website', label: 'From your website', match: (p) => p.kind === 'website' },
 ]
 interface KwView {
+  /** how many may be picked (Rules & Logic → Keyword research) */
+  pick?: { min: number; max: number }
   city: string
   cityLabel: string
   cityOptions: string[]
@@ -69,8 +71,9 @@ interface KwView {
 const STEPS = ['logo', 'keywords', 'cities', 'area', 'description', 'categories', 'social', 'done'] as const
 type Step = (typeof STEPS)[number]
 const STAGE = (s: Step) => (['logo', 'keywords', 'cities', 'area'].includes(s) ? 0 : s === 'done' ? 2 : 1)
-const MIN_KW = 3
-const MAX_KW = 8
+// Defaults; the keyword check returns the live limits (Rules & Logic → Keyword research)
+const MIN_KW_DEFAULT = 3
+const MAX_KW_DEFAULT = 8
 const MAX_CITIES = 3
 const levelTone: Record<Level, string> = { Hard: 'text-red-700', Average: 'text-amber-700', Easy: 'text-emerald-700', Unknown: 'text-muted' }
 
@@ -102,6 +105,8 @@ export default function SetupWizard() {
   const [ideas, setIdeas] = useState<Idea[] | null>(null)
   const [ideasError, setIdeasError] = useState('')
   const [kw, setKw] = useState<Omit<KwView, 'keywords'> | null>(null)
+  const MIN_KW = kw?.pick?.min ?? MIN_KW_DEFAULT
+  const MAX_KW = kw?.pick?.max ?? MAX_KW_DEFAULT
   const [kwBusy, setKwBusy] = useState<'' | 'more' | 'city'>('')
   const [newCity, setNewCity] = useState('')
   // Keyword step: 'review' (choose what goes to DataForSEO) → 'results' (volume / difficulty table)

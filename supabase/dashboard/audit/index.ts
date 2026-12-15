@@ -142,11 +142,11 @@ function trainingLines(profile, areas = []) {
     const strong = v <= 2 || v >= 8;
     return `${x.label}: ${strong ? "very " : "somewhat "}${v < 5 ? x.low : x.high}`;
   }).filter(Boolean);
-  const notes = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
+  const notes2 = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
   return [
     t.website ? `About the business (summary of its website and profile \u2014 use these facts, never invent others): ${t.website.slice(0, 1800)}` : "",
     tone.length ? `Tone of voice: ${tone.join("; ")}.` : "",
-    ...notes.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
+    ...notes2.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
   ].filter(Boolean).join("\n");
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
@@ -336,10 +336,10 @@ function schemaTypeFor(category) {
 }
 function schemaCode(s, finalUrl) {
   const byDay = /* @__PURE__ */ new Map();
-  for (const [day, opens, closes] of s.hours) {
+  for (const [day2, opens, closes] of s.hours) {
     const k = `${opens}-${closes}`;
     const cur = byDay.get(k) ?? { opens, closes, days: [] };
-    cur.days.push(day);
+    cur.days.push(day2);
     byDay.set(k, cur);
   }
   const data = {
@@ -577,6 +577,184 @@ Rules: title 50\u201360 characters with the main keyword and city; meta descript
   return { url, finalUrl, reachable: true, error: "", score, pagesChecked: 1 + extraPages.length, rows, pagespeed: speed };
 }
 
+// supabase/functions/_shared/logicSchema.ts
+var DEFAULT_LOGIC = {
+  posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
+  photos: { perWeek: 3, hour: 12, instructions: "" },
+  videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: "" },
+  faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
+  blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1e3, instructions: "" },
+  replies: { lookbackDays: 30, instructions: "" },
+  contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
+  audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
+  competition: { top: 10 },
+  keywords: {
+    minPick: 3,
+    maxPick: 8,
+    recommendHard: 3,
+    recommendEasy: 5,
+    easyRank: 10,
+    easyReviewPct: 50,
+    easyMaxNearby: 10,
+    hardReviewMultiple: 3,
+    denseNearby: 10,
+    hardVolume: 1e3,
+    nearbyKm: 3,
+    quickWinFrom: 4,
+    quickWinTo: 10
+  }
+};
+var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ length: 16 }, (_, i) => [i + 6, `${(i + 6) % 12 || 12} ${i + 6 < 12 ? "AM" : "PM"}`]) });
+var day = (key, label) => ({ key, label, type: "number", min: 1, max: 28, unit: "of the month" });
+var notes = (help) => ({ key: "instructions", label: "Extra rules for the AI", help, type: "text" });
+var GROUPS = [
+  {
+    id: "posts",
+    page: "rules",
+    title: "Google posts",
+    about: "How often posts go out and how they are written.",
+    fields: [
+      { key: "perWeek", label: "Posts a week", help: "For businesses on the recommended plan (a business can still pick its own number in Automate Posting).", type: "number", min: 1, max: 7 },
+      hour("hour", "Posting time"),
+      { key: "minWords", label: "Shortest post", type: "number", min: 40, max: 300, unit: "words" },
+      { key: "maxWords", label: "Longest post", type: "number", min: 60, max: 300, unit: "words" },
+      { key: "aheadWeeks", label: "Write ahead", type: "number", min: 1, max: 4, unit: "weeks" },
+      { key: "reviewEvery", label: "One review post in every", help: "When review posts are on.", type: "number", min: 2, max: 10, unit: "posts" },
+      notes("Added to every post\u2019s instructions, e.g. \u201CAlways mention free parking\u201D.")
+    ]
+  },
+  {
+    id: "photos",
+    page: "rules",
+    title: "Photos (Image SEO & upload)",
+    about: "Photo uploads to Google and how photo descriptions are written.",
+    fields: [
+      { key: "perWeek", label: "Uploads a week", help: "Default when a business hasn\u2019t picked its own.", type: "number", min: 1, max: 7 },
+      hour("hour", "Upload from"),
+      notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
+    ]
+  },
+  {
+    id: "videos",
+    page: "rules",
+    title: "Videos",
+    about: "When automatic videos are made and how the voiceover is written.",
+    fields: [day("day1", "First video day"), day("day2", "Second video day"), hour("hour", "From"), { key: "minGapDays", label: "At least", type: "number", min: 1, max: 30, unit: "days apart" }, notes("Added to the voiceover script instructions.")]
+  },
+  {
+    id: "faq",
+    page: "rules",
+    title: "Website FAQ",
+    about: "The weekly FAQ added to the website.",
+    fields: [{ key: "weekday", label: "Day", type: "weekday" }, hour("hour", "From"), { key: "minGapDays", label: "Skip if one was added in the last", type: "number", min: 1, max: 30, unit: "days" }, notes("Added when a new FAQ is written.")]
+  },
+  {
+    id: "blog",
+    page: "rules",
+    title: "Website blog",
+    about: "The two blog articles a month.",
+    fields: [day("day1", "First article day"), day("day2", "Second article day"), hour("hour", "From"), { key: "minWords", label: "Shortest article", type: "number", min: 300, max: 2500, unit: "words" }, { key: "maxWords", label: "Longest article", type: "number", min: 400, max: 3e3, unit: "words" }, notes("Added to every article\u2019s instructions.")]
+  },
+  {
+    id: "replies",
+    page: "rules",
+    title: "Review replies",
+    about: "Automatic replies to Google reviews.",
+    fields: [{ key: "lookbackDays", label: "Reply to reviews from the last", type: "number", min: 1, max: 365, unit: "days" }, notes("Added to every reply\u2019s instructions, e.g. \u201CInvite them back for the monsoon offer\u201D.")]
+  },
+  {
+    id: "contentMap",
+    page: "logic",
+    title: "Content Map",
+    about: "How keywords, areas, angles and facts take turns, and when a draft is rewritten.",
+    fields: [
+      { key: "windowDays", label: "Count pieces over the last", help: "The keyword with the fewest pieces in this window goes next.", type: "number", min: 7, max: 90, unit: "days" },
+      { key: "highWeight", label: "High-priority keywords get", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7 the content" },
+      { key: "angleMemory", label: "Don\u2019t repeat an angle within the last", type: "number", min: 1, max: 7, unit: "pieces" },
+      { key: "overlapPct", label: "Rewrite a draft more than", help: "the same as recent content.", type: "number", min: 30, max: 95, unit: "% the same" },
+      notes("Added to every piece written from the Content Map (posts, FAQs, videos, blog, pages, replies).")
+    ]
+  },
+  {
+    id: "audit",
+    page: "logic",
+    title: "Ranking audit",
+    about: "The rank map grid. More points = a finer map, but more Google searches per keyword.",
+    fields: [
+      { key: "circleGrid", label: "Circle grid", type: "select", options: [[7, "7 \xD7 7 (29 points)"], [9, "9 \xD7 9 (49 points)"], [11, "11 \xD7 11 (81 points)"], [13, "13 \xD7 13 (113 points)"]] },
+      { key: "squareGrid", label: "Square grid", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"], [11, "11 \xD7 11 (121 points)"], [13, "13 \xD7 13 (169 points)"]] },
+      { key: "shape", label: "Default shape", type: "select", options: [["circle", "Circle"], ["square", "Square"]] },
+      { key: "areaKm", label: "Default area", type: "number", min: 1, max: 100, step: 0.5, unit: "km across" },
+      { key: "maxKeywords", label: "Keywords per audit (most)", type: "number", min: 3, max: 15 }
+    ]
+  },
+  {
+    id: "competition",
+    page: "logic",
+    title: "Competition",
+    about: "Competitors are ranked by their average position across all keywords and map points of the latest audit.",
+    fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
+  },
+  {
+    id: "keywords",
+    page: "logic",
+    title: "Keyword research",
+    about: "How keywords are rated Easy / Average / Hard and how many can be picked in onboarding.",
+    fields: [
+      { key: "minPick", label: "Pick at least", type: "number", min: 1, max: 10, unit: "keywords" },
+      { key: "maxPick", label: "Pick at most", type: "number", min: 3, max: 20, unit: "keywords" },
+      { key: "recommendEasy", label: "Recommend Easy / Average", type: "number", min: 0, max: 10 },
+      { key: "recommendHard", label: "Recommend Hard", type: "number", min: 0, max: 10 },
+      { key: "easyRank", label: "Easy if already in the top", type: "number", min: 1, max: 20 },
+      { key: "easyReviewPct", label: "Easy if reviews are at least", help: "of the top 3\u2019s average (and few competitors nearby).", type: "number", min: 10, max: 200, unit: "%" },
+      { key: "easyMaxNearby", label: "\u201CFew competitors\u201D means fewer than", type: "number", min: 1, max: 50 },
+      { key: "nearbyKm", label: "Nearby means within", type: "number", min: 1, max: 20, unit: "km" },
+      { key: "hardReviewMultiple", label: "Hard if the top 3 have more than", type: "number", min: 1, max: 20, unit: "\xD7 the reviews" },
+      { key: "denseNearby", label: "Hard if competitors nearby are", type: "number", min: 1, max: 50, unit: "or more" },
+      { key: "hardVolume", label: "Hard if searches a month are", type: "number", min: 100, max: 1e5, step: 100, unit: "or more" },
+      { key: "quickWinFrom", label: "Quick win from rank", type: "number", min: 1, max: 20 },
+      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 }
+    ]
+  }
+];
+function mergeLogic(global, business) {
+  const out = JSON.parse(JSON.stringify(DEFAULT_LOGIC));
+  for (const g of GROUPS) {
+    const target = out[g.id];
+    for (const src of [global?.[g.id], business?.[g.id]]) {
+      if (!src) continue;
+      for (const f of g.fields) {
+        if (!(f.key in src)) continue;
+        const v = src[f.key];
+        if (f.type === "text") target[f.key] = String(v ?? "").slice(0, 1500);
+        else if (f.type === "select" && f.options && !f.options.some(([o]) => o === v)) continue;
+        else if (typeof DEFAULT_LOGIC[g.id][f.key] === "number") {
+          const n = Number(v);
+          if (!Number.isFinite(n)) continue;
+          target[f.key] = Math.min(f.max ?? n, Math.max(f.min ?? n, n));
+        } else target[f.key] = v;
+      }
+    }
+  }
+  return out;
+}
+
+// supabase/functions/_shared/logic.ts
+var cached = null;
+async function globalLogic(admin) {
+  if (cached && Date.now() - cached.at < 6e4) return cached.value;
+  const { data, error } = await admin.from("logic_settings").select("value").eq("id", "global").maybeSingle();
+  const value = error ? {} : data?.value ?? {};
+  cached = { at: Date.now(), value };
+  return value;
+}
+async function loadLogic(admin, businessId) {
+  const g = await globalLogic(admin);
+  if (!businessId) return mergeLogic(g, null);
+  const { data, error } = await admin.from("businesses").select("logic").eq("id", businessId).maybeSingle();
+  return mergeLogic(g, error ? null : data?.logic ?? null);
+}
+
 // supabase/functions/audit/index.ts
 var PLACES = "https://places.googleapis.com/v1";
 var MIN_KEYWORDS = 3;
@@ -584,7 +762,6 @@ var MAX_KEYWORDS = 8;
 var MAX_SUGGESTIONS = 10;
 var GRID = 9;
 var GRID_SQUARE = 7;
-var DEFAULT_AREA_KM = 6;
 var MAX_AREA_KM = 100;
 var NOT_FOUND = 21;
 async function places(path, fields, init = {}) {
@@ -765,8 +942,8 @@ var searchBody = (keyword, p, radiusM) => JSON.stringify({
   locationBias: { circle: { center: { latitude: p.lat, longitude: p.lng }, radius: radiusM } }
 });
 var biasRadius = (stepKm) => Math.round(Math.min(5e4, Math.max(500, stepKm * 750)));
-async function rankKeyword(keyword, placeId, lat, lng, stepKm, shape = "circle") {
-  const g = { size: shape === "square" ? GRID_SQUARE : GRID, stepKm };
+async function rankKeyword(keyword, placeId, lat, lng, stepKm, shape = "circle", size = shape === "square" ? GRID_SQUARE : GRID) {
+  const g = { size, stepKm };
   const radiusM = biasRadius(stepKm);
   const pts = gridPoints(lat, lng, g.size, g.stepKm);
   const mid = (pts.length - 1) / 2;
@@ -1225,7 +1402,8 @@ Deno.serve(async (req) => {
         if (b?.last_client_audit_at && month(new Date(b.last_client_audit_at)) === month(/* @__PURE__ */ new Date()))
           return json({ error: "You have used this month\u2019s audit. The next one is available on the 1st of next month." }, 429);
       }
-      const keywords = [...new Set((input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].slice(0, MAX_KEYWORDS);
+      const A = (await loadLogic(admin, businessId)).audit;
+      const keywords = [...new Set((input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].slice(0, A.maxKeywords);
       if (keywords.length < MIN_KEYWORDS) return json({ error: `Add at least ${MIN_KEYWORDS} keywords` }, 400);
       const { profile, placeId, gbp: g, gbpError } = await loadProfile2(admin, businessId);
       if (!placeId) return json({ error: "This business has no Google place yet. Connect Google or find the business on Google first." }, 400);
@@ -1239,9 +1417,10 @@ Deno.serve(async (req) => {
       }
       const c = input.center;
       const center = c && Number.isFinite(c.lat) && Number.isFinite(c.lng) && Math.abs(c.lat) <= 90 && Math.abs(c.lng) <= 180 ? { lat: c.lat, lng: c.lng } : { lat: profile.lat, lng: profile.lng };
-      const areaKm = Math.min(MAX_AREA_KM, Math.max(1, Number(input.areaKm) || DEFAULT_AREA_KM));
-      const shape = input.shape === "square" ? "square" : "circle";
-      const stepKm = areaKm / ((shape === "square" ? GRID_SQUARE : GRID) - 1);
+      const areaKm = Math.min(MAX_AREA_KM, Math.max(1, Number(input.areaKm) || A.areaKm));
+      const shape = input.shape === "square" || input.shape === "circle" ? input.shape : A.shape === "square" ? "square" : "circle";
+      const size = Number(shape === "square" ? A.squareGrid : A.circleGrid);
+      const stepKm = areaKm / (size - 1);
       const siteP = checkSite(
         {
           url: profile.websiteUrl,
@@ -1261,7 +1440,7 @@ Deno.serve(async (req) => {
         (prompt) => groq(prompt, 1500, 0.5)
       ).catch((e) => ({ url: profile.websiteUrl, finalUrl: "", reachable: false, error: e instanceof Error ? e.message : "Website check failed", score: 0, pagesChecked: 0, rows: [], pagespeed: null }));
       const rows = [];
-      for (let i = 0; i < keywords.length; i++) rows.push(await rankKeyword(keywords[i], placeId, center.lat, center.lng, stepKm, shape));
+      for (let i = 0; i < keywords.length; i++) rows.push(await rankKeyword(keywords[i], placeId, center.lat, center.lng, stepKm, shape, size));
       const website = await siteP;
       const comp = /* @__PURE__ */ new Map();
       for (const r of rows)

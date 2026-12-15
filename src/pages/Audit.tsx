@@ -3,7 +3,7 @@
 // Before running: pick 3 to 8 keywords and the audit area (centre + square size in km or miles, up to 100 km).
 // "Download PDF" prints the report; "Copy public link" gives a page anyone can open (/audit-report/<token>).
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Download, Link2, Loader2, Play, Plus, Sparkles, X } from 'lucide-react'
 import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
@@ -13,10 +13,10 @@ import { db, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
 import { AuditReport, type Report } from '../components/audit/AuditReport'
 import { AreaPicker, type AreaShape, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
+import { DEFAULT_LOGIC, useLogic } from '../lib/logic'
 
 const MIN_KEYWORDS = 3
-const MAX_KEYWORDS = 8
-const DEFAULT_AREA_KM = 6
+const MAX_KEYWORDS_DEFAULT = 8
 
 interface Saved {
   id: string
@@ -57,6 +57,10 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
 
 export default function Audit() {
   const { mode, activeBusinessId, state } = useStore()
+  // Rules & Logic → Ranking audit: keywords per audit, default area and shape
+  const A = useLogic(activeBusinessId).logic?.merged.audit ?? DEFAULT_LOGIC.audit
+  const MAX_KEYWORDS = A.maxKeywords || MAX_KEYWORDS_DEFAULT
+  const areaFromSaved = useRef(false)
   const { isAgency } = useAuth()
   const toast = useToast()
   const [current, setCurrent] = useState<Saved | null>(null)
@@ -73,8 +77,17 @@ export default function Audit() {
   // Audit area
   const [business, setBusiness] = useState<LatLng | null>(null)
   const [center, setCenter] = useState<LatLng | null>(null)
-  const [areaKm, setAreaKm] = useState(DEFAULT_AREA_KM)
+  const [areaKm, setAreaKm] = useState<number>(DEFAULT_LOGIC.audit.areaKm)
   const [shape, setShape] = useState<AreaShape>('circle')
+  // Points per keyword for the chosen shape (circle = grid points inside the circle)
+  const gridN = Number(shape === 'square' ? A.squareGrid : A.circleGrid)
+  const points = shape === 'square' ? gridN * gridN : Array.from({ length: gridN * gridN }).filter((_, i) => Math.hypot(Math.floor(i / gridN) - (gridN - 1) / 2, (i % gridN) - (gridN - 1) / 2) <= (gridN - 1) / 2 + 0.01).length
+  // No saved area yet → the logic's default area and shape
+  useEffect(() => {
+    if (areaFromSaved.current) return
+    setAreaKm(A.areaKm)
+    setShape(A.shape === 'square' ? 'square' : 'circle')
+  }, [A.areaKm, A.shape])
   const [unit, setUnitState] = useState<AreaUnit>(savedUnit)
   const setUnit = (u: AreaUnit) => {
     setUnitState(u)
@@ -136,13 +149,17 @@ export default function Audit() {
             if (off) return
             const ps = (b?.profile_settings ?? {}) as { keywords?: string[]; area?: { lat: number; lng: number; areaKm: number; unit?: AreaUnit; shape?: AreaShape } }
             if (ps.area) {
+              areaFromSaved.current = true
               setCenter({ lat: ps.area.lat, lng: ps.area.lng })
               setAreaKm(ps.area.areaKm)
               if (ps.area.unit === 'km' || ps.area.unit === 'mi') setUnitState(ps.area.unit) // same unit as the Business page
               setShape(ps.area.shape === 'square' ? 'square' : 'circle')
             } else {
               if (row?.report.center) setCenter(row.report.center)
-              if (row?.report.areaKm) setAreaKm(row.report.areaKm)
+              if (row?.report.areaKm) {
+                areaFromSaved.current = true
+                setAreaKm(row.report.areaKm)
+              }
               if ((row?.report as { shape?: string } | undefined)?.shape === 'square') setShape('square')
             }
             if (!row && ps.keywords?.length) setKeywords(ps.keywords.slice(0, MAX_KEYWORDS).map((k) => k.toLowerCase()))
@@ -373,7 +390,7 @@ export default function Audit() {
               ? usedThisMonth
                 ? `You've used this month's audit. The next one is available on ${nextMonthStart()}.`
                 : 'You can run 1 audit per month.'
-              : `Each audit checks 49 points in a ${shape} per keyword. It takes about a minute.`}
+              : `Each audit checks ${points} points in a ${shape} per keyword. It takes about a minute or more.`}
           </p>
           <Button icon={running ? Loader2 : Play} onClick={run} disabled={running || keywords.length < MIN_KEYWORDS || usedThisMonth}>
             {running ? 'Running…' : 'Run audit'}

@@ -1,12 +1,15 @@
 // src/components/audit/AreaPicker.tsx
 // "Location & Radius" for the audit: centre point (drag/click the map or search an address) and the audit area —
-// a circle (default: the 49 points of a 9 × 9 grid that fall inside it) or a square (a full 7 × 7 grid, also 49
-// points) — shown in km or miles (1–100 km). The preview draws the shape and the points the audit will check.
+// a circle (the points of an n × n grid that fall inside it; default 9 × 9 = 49) or a square (a full n × n grid;
+// default 7 × 7 = 49) — grid sizes from Rules & Logic → Ranking audit — shown in km or miles (1–100 km).
+// The preview draws the shape and the points the audit will check.
 
 import { useRef, useState, type PointerEvent } from 'react'
 import { Crosshair, Loader2, MapPin, Search } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { MapCredit, tileSrc, useTileSession, world } from './RankMap'
+import { useStore } from '../../store/AppStore'
+import { DEFAULT_LOGIC, useLogic } from '../../lib/logic'
 
 const W = 800 // logical map size (width x height); positions are in % of these
 const H = 500
@@ -57,6 +60,10 @@ export function AreaPicker({
   shape?: AreaShape
   onShape?: (s: AreaShape) => void
 }) {
+  // Grid sizes: Rules & Logic → Ranking audit (defaults for logins that can't read it)
+  const { activeBusinessId } = useStore()
+  const A = useLogic(activeBusinessId).logic?.merged.audit ?? DEFAULT_LOGIC.audit
+  const grids = { circle: Number(A.circleGrid), square: Number(A.squareGrid) }
   const gSession = useTileSession()
   const box = useRef<HTMLDivElement>(null)
   const drag = useRef<{ x: number; y: number; cx: number; cy: number; moved: boolean } | null>(null)
@@ -87,8 +94,8 @@ export function AreaPicker({
   const se = px({ lat: center.lat - halfLat, lng: center.lng + halfLng })
   const dots: { x: number; y: number }[] = []
   // Circle: only the dots of the 9 × 9 grid inside the circle are checked. Square: the full 7 × 7 grid.
-  // (Same rules as the audit function; both are 49 points.)
-  const n = shape === 'square' ? 7 : 9
+  // (Same rules as the audit function.)
+  const n = shape === 'square' ? grids.square : grids.circle
   const h = (n - 1) / 2
   for (let r = 0; r < n; r++)
     for (let col = 0; col < n; col++) if (shape === 'square' || Math.hypot(r - h, col - h) <= h + 0.01) dots.push({ x: nw.x + ((se.x - nw.x) * col) / (n - 1), y: nw.y + ((se.y - nw.y) * r) / (n - 1) })
@@ -246,7 +253,7 @@ export function AreaPicker({
             </div>
           )}
           <p className="mt-2 text-sm text-muted">
-            Checks a {shape} {fmt(shown)} {unit} across with 49 points, {fmt(shown / (shape === 'square' ? 6 : 8))} {unit} apart.
+            Checks a {shape} {fmt(shown)} {unit} across with {dots.length} points, {fmt(shown / (n - 1))} {unit} apart.
           </p>
         </div>
       </div>

@@ -30,6 +30,7 @@ export function AppLayout() {
       ['/automation/posting', 'Automate Posting'],
       ['/automation/social', 'Social Posts'],
       ['/automation/rules', 'Content Rules'],
+      ['/automation/logic', 'Logic'],
       ['/automation/videos', 'Automate Videos'],
       ['/automation/website', 'Website & AI SEO'],
       ['/automation/account-manager', 'Account Manager'],

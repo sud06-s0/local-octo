@@ -27,6 +27,7 @@ export type Level = 'Easy' | 'Average' | 'Hard' | 'Unknown'
 type Relevance = 'primary' | 'secondary'
 type Kind = 'category' | 'service' | 'search' | 'website' | 'competitor' | 'custom'
 
+import { DEFAULT_LOGIC, loadLogic, type Logic } from './logic.ts'
 const FIRST_BATCH = 50
 const MORE_BATCH = 10
 const MAX_CANDIDATES = 100
@@ -48,13 +49,38 @@ const DEFAULT_RULES = {
   quickWinTo: 10,
   searchRadiusM: 5000,
 }
-function rules() {
+type Rules = typeof DEFAULT_RULES & { recommend: number; maxHard: number; maxEasy: number; minPick: number; maxPick: number }
+/** Defaults ← KEYWORD_RULES secret ← Rules & Logic → Keyword research (only values changed there from its defaults). */
+function rules(L?: Logic['keywords']): Rules {
+  let base = { ...DEFAULT_RULES }
   try {
-    return { ...DEFAULT_RULES, ...JSON.parse(Deno.env.get('KEYWORD_RULES') || '{}') } as typeof DEFAULT_RULES
+    base = { ...base, ...JSON.parse(Deno.env.get('KEYWORD_RULES') || '{}') }
   } catch {
-    return DEFAULT_RULES
+    /* bad secret: defaults */
   }
+  const out: Rules = { ...base, recommend: RECOMMEND, maxHard: MAX_HARD, maxEasy: MAX_EASY, minPick: DEFAULT_LOGIC.keywords.minPick, maxPick: DEFAULT_LOGIC.keywords.maxPick }
+  if (!L) return out
+  const D = DEFAULT_LOGIC.keywords
+  const set = <K extends keyof Rules>(k: K, v: Rules[K], d: unknown, raw: unknown) => {
+    if (raw !== d) out[k] = v
+  }
+  set('easyRank', L.easyRank, D.easyRank, L.easyRank)
+  set('easyReviewShare', L.easyReviewPct / 100, D.easyReviewPct, L.easyReviewPct)
+  set('easyMaxNearby', L.easyMaxNearby, D.easyMaxNearby, L.easyMaxNearby)
+  set('hardReviewMultiple', L.hardReviewMultiple, D.hardReviewMultiple, L.hardReviewMultiple)
+  set('denseNearby', L.denseNearby, D.denseNearby, L.denseNearby)
+  set('hardVolume', L.hardVolume, D.hardVolume, L.hardVolume)
+  set('nearbyKm', L.nearbyKm, D.nearbyKm, L.nearbyKm)
+  set('quickWinFrom', L.quickWinFrom, D.quickWinFrom, L.quickWinFrom)
+  set('quickWinTo', L.quickWinTo, D.quickWinTo, L.quickWinTo)
+  out.maxHard = L.recommendHard
+  out.maxEasy = L.recommendEasy
+  out.recommend = L.recommendHard + L.recommendEasy
+  out.minPick = L.minPick
+  out.maxPick = Math.max(L.minPick, L.maxPick)
+  return out
 }
+const rulesFor = async (admin: SupabaseClient, businessId: string) => rules((await loadLogic(admin, businessId)).keywords)
 
 interface Candidate {
   keyword: string
@@ -470,7 +496,7 @@ async function cityVolume(keywords: string[], city: string, state: string): Prom
 /* ---------------- step 4: local difficulty ---------------- */
 
 async function localDifficulty(admin: SupabaseClient, businessId: string, bz: Basics, keywords: string[]) {
-  const R = rules()
+  const R = await rulesFor(admin, businessId)
   const { data: audit } = await admin.from('business_audits').select('report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle()
   const gridRank = new Map<string, number>()
   for (const k of (((audit?.report as Any)?.keywords ?? []) as Any[])) if (k?.keyword && k.center) gridRank.set(clean(String(k.keyword)), Number(k.center))
@@ -545,9 +571,8 @@ export interface KwRow {
 /** Easy: already top 10, or ≥50% of the top 3's reviews with fewer than 10 similar businesses within 3 km.
  *  Hard: top 3 have more than 3× the reviews and (same category, or 10+ similar nearby, or 1,000+ city searches).
  *  Average: in between. */
-function levelFor(l: Local | undefined, volume: number | null, reviews: number): Level {
+function levelFor(l: Local | undefined, volume: number | null, reviews: number, R: Rules): Level {
   if (!l || l.level === 'Unknown' || l.top3Reviews == null) return 'Unknown'
-  const R = rules()
   if (l.rank != null && l.rank <= R.easyRank) return 'Easy'
   const top = l.top3Reviews
   const nearby = l.nearby ?? 0
@@ -556,8 +581,7 @@ function levelFor(l: Local | undefined, volume: number | null, reviews: number):
   return 'Average'
 }
 
-function view(s: KwState, city: string, reviews: number) {
-  const R = rules()
+function view(s: KwState, city: string, reviews: number, R: Rules) {
   const vol = s.volumes[city]
   const sent = s.candidates.slice(0, s.sent)
   const ease: Record<Level, number> = { Easy: 1, Average: 0.6, Hard: 0.3, Unknown: 0.5 }
@@ -568,7 +592,7 @@ function view(s: KwState, city: string, reviews: number) {
     // as "Under 10", sorted to the bottom and never recommended — it can still be ticked.
     const low = !!vol && !volume
     const l = s.local[c.keyword]
-    const level = levelFor(l, volume, reviews)
+    const level = levelFor(l, volume, reviews, R)
     const quick = l?.rank != null && l.rank >= R.quickWinFrom && l.rank <= R.quickWinTo
     const base = quick ? `Quick win: you're #${l!.rank} now` : l?.rank != null && l.rank <= 3 ? `${c.why}; you're already top 3` : c.why
     const why = low ? `${base} · very few searches in ${vol?.label ?? city}` : base
@@ -582,8 +606,8 @@ function view(s: KwState, city: string, reviews: number) {
   let hard = 0
   let easy = 0
   const take = (r: KwRow) => {
-    if (r.low || picked.has(r.keyword) || picked.size >= RECOMMEND) return false
-    if (r.level === 'Hard' ? hard >= MAX_HARD : easy >= MAX_EASY) return false
+    if (r.low || picked.has(r.keyword) || picked.size >= R.recommend) return false
+    if (r.level === 'Hard' ? hard >= R.maxHard : easy >= R.maxEasy) return false
     picked.add(r.keyword)
     if (r.level === 'Hard') hard++
     else easy++
@@ -596,11 +620,13 @@ function view(s: KwState, city: string, reviews: number) {
   fill(rows.filter((r) => r.relevance === 'primary' && r.kind === 'category'), 2)
   fill(rows.filter((r) => r.kind === 'service' || (r.relevance === 'secondary' && r.kind === 'category')), 4)
   fill(rows.filter((r) => r.rank != null && r.rank >= R.quickWinFrom && r.rank <= R.quickWinTo), 2)
-  fill(rows, RECOMMEND)
+  fill(rows, R.recommend)
   for (const r of rows) r.recommended = picked.has(r.keyword)
 
   return {
     city,
+    // How many the client may pick in onboarding (Rules & Logic → Keyword research)
+    pick: { min: R.minPick, max: R.maxPick },
     cityLabel: vol?.label ?? city,
     cityOptions: s.cityOptions,
     keywords: rows,
@@ -721,7 +747,7 @@ export async function keywordSubmit(admin: SupabaseClient, businessId: string, k
   // Keywords checked before keep their numbers (only new ones are paid for)
   await check(admin, businessId, s, c, 0, s.sent)
   await saveState(admin, businessId, s)
-  return view(s, c, await reviewCount(admin, businessId))
+  return view(s, c, await reviewCount(admin, businessId), await rulesFor(admin, businessId))
 }
 
 /** The checked list (after submit) for a city; a city not checked yet gets its volume now. */
@@ -733,7 +759,7 @@ export async function keywordIdeas(admin: SupabaseClient, businessId: string, ci
     await check(admin, businessId, s, c, 0, s.sent)
     await saveState(admin, businessId, s)
   }
-  return view(s, c, await reviewCount(admin, businessId))
+  return view(s, c, await reviewCount(admin, businessId), await rulesFor(admin, businessId))
 }
 
 /** 10 more keywords (volume + difficulty) for the chosen city. */
@@ -747,7 +773,7 @@ export async function keywordMore(admin: SupabaseClient, businessId: string, cit
   // The default city's volume too, so the main list stays complete
   if (c !== s.city) await check(admin, businessId, s, s.city, from, s.sent)
   await saveState(admin, businessId, s)
-  return view(s, c, await reviewCount(admin, businessId))
+  return view(s, c, await reviewCount(admin, businessId), await rulesFor(admin, businessId))
 }
 
 /** Add a city to the selector (its volume is fetched for the keywords already checked). */
@@ -759,5 +785,5 @@ export async function keywordCity(admin: SupabaseClient, businessId: string, cit
   if (!s.cityOptions.includes(name)) s.cityOptions.push(name)
   await check(admin, businessId, s, name, 0, s.sent)
   await saveState(admin, businessId, s)
-  return view(s, name, await reviewCount(admin, businessId))
+  return view(s, name, await reviewCount(admin, businessId), await rulesFor(admin, businessId))
 }

@@ -23,7 +23,8 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { getFile, putFile, removeFiles } from '../_shared/storage.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
 import { loadMap } from '../_shared/contentMap.ts'
-import { DEFAULT_PHOTOS_PER_WEEK, isPhotoDay, istDate } from '../_shared/plan.ts'
+import { isPhotoDay, istDate } from '../_shared/plan.ts'
+import { extraRules, loadLogic } from '../_shared/logic.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -49,11 +50,12 @@ function cityFrom(address: string): string {
 }
 
 async function context(admin: SupabaseClient, businessId: string) {
-  const [{ data: b }, { data: audit }, profile, map] = await Promise.all([
+  const [{ data: b }, { data: audit }, profile, map, logic] = await Promise.all([
     admin.from('businesses').select('id, name, address, image_seo').eq('id', businessId).maybeSingle(),
     admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
     loadProfile(admin, businessId),
     loadMap(admin, businessId).catch(() => null),
+    loadLogic(admin, businessId),
   ])
   if (!b) throw new Error('Business not found')
   const rb = (audit?.report as Any)?.business ?? {}
@@ -72,6 +74,8 @@ async function context(admin: SupabaseClient, businessId: string) {
     extra: trainingLines(profile, ['images']),
     // Content Map rows: a photo that shows one of these services is described with that service + one of its areas
     mapRows: map?.rows ?? [],
+    // Rules & Logic → Photos: the agency's extra rules for photo descriptions
+    rules: extraRules(logic.photos.instructions),
   }
 }
 type Ctx = Awaited<ReturnType<typeof context>>
@@ -87,7 +91,7 @@ ${ctx.mapRows.length ? `Services of this business: ${ctx.mapRows.map((r) => `"${
 {"caption": "one plain sentence saying exactly what is visible",${ctx.mapRows.length ? '\n "service": "",' : ''}
  "description": "1 or 2 natural sentences (max 220 characters) describing the photo for Google, mentioning the business name and city once${focus ? ` and including the keyword "${focus}" word for word` : ''}",
  "keywords": "3 to 6 words naming what the photo shows, for the file name, e.g. computer lab students practical"}
-Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? `\n${ctx.extra}` : ''}`
+Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? `\n${ctx.extra}` : ''}${ctx.rules}`
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
@@ -327,7 +331,8 @@ async function dripUpload(admin: SupabaseClient, businessId: string, perWeek?: n
     .limit(1)
     .maybeSingle()
   const now = new Date()
-  if (!isPhotoDay(now, Number(perWeek) || DEFAULT_PHOTOS_PER_WEEK) || istDate(now).hour < 12) return false
+  const L = (await loadLogic(admin, businessId)).photos
+  if (!isPhotoDay(now, Number(perWeek) || L.perWeek) || istDate(now).hour < L.hour) return false
   if (last?.gbp_uploaded_at) {
     const a = istDate(new Date(last.gbp_uploaded_at))
     const b = istDate(now)

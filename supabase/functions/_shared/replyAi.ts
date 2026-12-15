@@ -5,6 +5,7 @@
 import { loadMap, matchRow, recordUses } from './contentMap.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, randomStart, rotate, trainingLines } from './profile.ts'
+import { extraRules, loadLogic } from './logic.ts'
 
 /** keywords: this reply's 1–2 search phrases from the business's keywords */
 function prompt(business: string, author: string, rating: number, text: string, keywords: string[], extra = '', mapLine = ''): string {
@@ -87,9 +88,10 @@ export async function draftReply(admin: SupabaseClient, review: { id?: string; b
   const { data: b } = await admin.from('businesses').select('name, ai').eq('id', review.business_id).maybeSingle()
   const businessName = (b?.ai as { nickname?: string } | null)?.nickname || b?.name || 'our business'
   // Business page keywords first, then the latest audit's; a different pair for each reply
-  const [profile, { data: audit }] = await Promise.all([
+  const [profile, { data: audit }, logic] = await Promise.all([
     loadProfile(admin, review.business_id),
     admin.from('business_audits').select('keywords').eq('business_id', review.business_id).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    loadLogic(admin, review.business_id),
   ])
   let keywords = rotate(pickKeywords(profile, audit?.keywords as string[] | null, 10), randomStart(), 2)
   // Content Map: the row whose service the review talks about → echo that service (area only if natural), no
@@ -104,11 +106,13 @@ export async function draftReply(admin: SupabaseClient, review: { id?: string; b
       mapLine = `The review is about the business's ${row.gbp_service || row.keyword}. Echo in your own words what they said about it${area ? `; mention ${area} only if it reads naturally` : ''}. Invite them back.`
     } else mapLine = 'Keep it a simple, genuine thank-you (or apology) about what they said.'
   }
-  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ['review_replies']), mapLine)
+  // Rules & Logic → Review replies (agency's extra rules) and Content Map rules when the reply is tied to a row
+  const rules = extraRules(logic.replies.instructions, row ? logic.contentMap.instructions : '')
+  const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ['review_replies']) + rules, mapLine)
   const provider = (Deno.env.get('AI_PROVIDER') ?? 'gemini').toLowerCase()
   const text = provider === 'groq' ? await groq(p) : provider === 'openai' ? await openai(p) : await gemini(p)
   if (!text) throw new Error('Empty reply from AI')
   if (row)
-    await recordUses(admin, review.business_id, 'reply', [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: '', angle: 'review reply', fact: null, proof: null, question: null, cta: null, photoIds: [] }], [review.id ?? null]).catch(() => null)
+    await recordUses(admin, review.business_id, 'reply', [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: '', angle: 'review reply', fact: null, proof: null, question: null, cta: null, photoIds: [], rules: '', overlap: 0.6 }], [review.id ?? null]).catch(() => null)
   return text
 }

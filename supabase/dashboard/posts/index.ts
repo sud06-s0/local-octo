@@ -148,11 +148,11 @@ function trainingLines(profile, areas = []) {
     const strong = v <= 2 || v >= 8;
     return `${x.label}: ${strong ? "very " : "somewhat "}${v < 5 ? x.low : x.high}`;
   }).filter(Boolean);
-  const notes = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
+  const notes2 = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
   return [
     t.website ? `About the business (summary of its website and profile \u2014 use these facts, never invent others): ${t.website.slice(0, 1800)}` : "",
     tone.length ? `Tone of voice: ${tone.join("; ")}.` : "",
-    ...notes.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
+    ...notes2.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
   ].filter(Boolean).join("\n");
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
@@ -287,6 +287,190 @@ async function gbpImport(admin, businessId, opts) {
   return { imported, failed, available: photos.length, alreadyImported: photos.length - fresh.length, remaining: Math.max(0, fresh.length - imported - failed) };
 }
 
+// supabase/functions/_shared/logicSchema.ts
+var DEFAULT_LOGIC = {
+  posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
+  photos: { perWeek: 3, hour: 12, instructions: "" },
+  videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: "" },
+  faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
+  blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1e3, instructions: "" },
+  replies: { lookbackDays: 30, instructions: "" },
+  contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
+  audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
+  competition: { top: 10 },
+  keywords: {
+    minPick: 3,
+    maxPick: 8,
+    recommendHard: 3,
+    recommendEasy: 5,
+    easyRank: 10,
+    easyReviewPct: 50,
+    easyMaxNearby: 10,
+    hardReviewMultiple: 3,
+    denseNearby: 10,
+    hardVolume: 1e3,
+    nearbyKm: 3,
+    quickWinFrom: 4,
+    quickWinTo: 10
+  }
+};
+var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ length: 16 }, (_, i) => [i + 6, `${(i + 6) % 12 || 12} ${i + 6 < 12 ? "AM" : "PM"}`]) });
+var day = (key, label) => ({ key, label, type: "number", min: 1, max: 28, unit: "of the month" });
+var notes = (help) => ({ key: "instructions", label: "Extra rules for the AI", help, type: "text" });
+var GROUPS = [
+  {
+    id: "posts",
+    page: "rules",
+    title: "Google posts",
+    about: "How often posts go out and how they are written.",
+    fields: [
+      { key: "perWeek", label: "Posts a week", help: "For businesses on the recommended plan (a business can still pick its own number in Automate Posting).", type: "number", min: 1, max: 7 },
+      hour("hour", "Posting time"),
+      { key: "minWords", label: "Shortest post", type: "number", min: 40, max: 300, unit: "words" },
+      { key: "maxWords", label: "Longest post", type: "number", min: 60, max: 300, unit: "words" },
+      { key: "aheadWeeks", label: "Write ahead", type: "number", min: 1, max: 4, unit: "weeks" },
+      { key: "reviewEvery", label: "One review post in every", help: "When review posts are on.", type: "number", min: 2, max: 10, unit: "posts" },
+      notes("Added to every post\u2019s instructions, e.g. \u201CAlways mention free parking\u201D.")
+    ]
+  },
+  {
+    id: "photos",
+    page: "rules",
+    title: "Photos (Image SEO & upload)",
+    about: "Photo uploads to Google and how photo descriptions are written.",
+    fields: [
+      { key: "perWeek", label: "Uploads a week", help: "Default when a business hasn\u2019t picked its own.", type: "number", min: 1, max: 7 },
+      hour("hour", "Upload from"),
+      notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
+    ]
+  },
+  {
+    id: "videos",
+    page: "rules",
+    title: "Videos",
+    about: "When automatic videos are made and how the voiceover is written.",
+    fields: [day("day1", "First video day"), day("day2", "Second video day"), hour("hour", "From"), { key: "minGapDays", label: "At least", type: "number", min: 1, max: 30, unit: "days apart" }, notes("Added to the voiceover script instructions.")]
+  },
+  {
+    id: "faq",
+    page: "rules",
+    title: "Website FAQ",
+    about: "The weekly FAQ added to the website.",
+    fields: [{ key: "weekday", label: "Day", type: "weekday" }, hour("hour", "From"), { key: "minGapDays", label: "Skip if one was added in the last", type: "number", min: 1, max: 30, unit: "days" }, notes("Added when a new FAQ is written.")]
+  },
+  {
+    id: "blog",
+    page: "rules",
+    title: "Website blog",
+    about: "The two blog articles a month.",
+    fields: [day("day1", "First article day"), day("day2", "Second article day"), hour("hour", "From"), { key: "minWords", label: "Shortest article", type: "number", min: 300, max: 2500, unit: "words" }, { key: "maxWords", label: "Longest article", type: "number", min: 400, max: 3e3, unit: "words" }, notes("Added to every article\u2019s instructions.")]
+  },
+  {
+    id: "replies",
+    page: "rules",
+    title: "Review replies",
+    about: "Automatic replies to Google reviews.",
+    fields: [{ key: "lookbackDays", label: "Reply to reviews from the last", type: "number", min: 1, max: 365, unit: "days" }, notes("Added to every reply\u2019s instructions, e.g. \u201CInvite them back for the monsoon offer\u201D.")]
+  },
+  {
+    id: "contentMap",
+    page: "logic",
+    title: "Content Map",
+    about: "How keywords, areas, angles and facts take turns, and when a draft is rewritten.",
+    fields: [
+      { key: "windowDays", label: "Count pieces over the last", help: "The keyword with the fewest pieces in this window goes next.", type: "number", min: 7, max: 90, unit: "days" },
+      { key: "highWeight", label: "High-priority keywords get", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7 the content" },
+      { key: "angleMemory", label: "Don\u2019t repeat an angle within the last", type: "number", min: 1, max: 7, unit: "pieces" },
+      { key: "overlapPct", label: "Rewrite a draft more than", help: "the same as recent content.", type: "number", min: 30, max: 95, unit: "% the same" },
+      notes("Added to every piece written from the Content Map (posts, FAQs, videos, blog, pages, replies).")
+    ]
+  },
+  {
+    id: "audit",
+    page: "logic",
+    title: "Ranking audit",
+    about: "The rank map grid. More points = a finer map, but more Google searches per keyword.",
+    fields: [
+      { key: "circleGrid", label: "Circle grid", type: "select", options: [[7, "7 \xD7 7 (29 points)"], [9, "9 \xD7 9 (49 points)"], [11, "11 \xD7 11 (81 points)"], [13, "13 \xD7 13 (113 points)"]] },
+      { key: "squareGrid", label: "Square grid", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"], [11, "11 \xD7 11 (121 points)"], [13, "13 \xD7 13 (169 points)"]] },
+      { key: "shape", label: "Default shape", type: "select", options: [["circle", "Circle"], ["square", "Square"]] },
+      { key: "areaKm", label: "Default area", type: "number", min: 1, max: 100, step: 0.5, unit: "km across" },
+      { key: "maxKeywords", label: "Keywords per audit (most)", type: "number", min: 3, max: 15 }
+    ]
+  },
+  {
+    id: "competition",
+    page: "logic",
+    title: "Competition",
+    about: "Competitors are ranked by their average position across all keywords and map points of the latest audit.",
+    fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
+  },
+  {
+    id: "keywords",
+    page: "logic",
+    title: "Keyword research",
+    about: "How keywords are rated Easy / Average / Hard and how many can be picked in onboarding.",
+    fields: [
+      { key: "minPick", label: "Pick at least", type: "number", min: 1, max: 10, unit: "keywords" },
+      { key: "maxPick", label: "Pick at most", type: "number", min: 3, max: 20, unit: "keywords" },
+      { key: "recommendEasy", label: "Recommend Easy / Average", type: "number", min: 0, max: 10 },
+      { key: "recommendHard", label: "Recommend Hard", type: "number", min: 0, max: 10 },
+      { key: "easyRank", label: "Easy if already in the top", type: "number", min: 1, max: 20 },
+      { key: "easyReviewPct", label: "Easy if reviews are at least", help: "of the top 3\u2019s average (and few competitors nearby).", type: "number", min: 10, max: 200, unit: "%" },
+      { key: "easyMaxNearby", label: "\u201CFew competitors\u201D means fewer than", type: "number", min: 1, max: 50 },
+      { key: "nearbyKm", label: "Nearby means within", type: "number", min: 1, max: 20, unit: "km" },
+      { key: "hardReviewMultiple", label: "Hard if the top 3 have more than", type: "number", min: 1, max: 20, unit: "\xD7 the reviews" },
+      { key: "denseNearby", label: "Hard if competitors nearby are", type: "number", min: 1, max: 50, unit: "or more" },
+      { key: "hardVolume", label: "Hard if searches a month are", type: "number", min: 100, max: 1e5, step: 100, unit: "or more" },
+      { key: "quickWinFrom", label: "Quick win from rank", type: "number", min: 1, max: 20 },
+      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 }
+    ]
+  }
+];
+function mergeLogic(global, business) {
+  const out = JSON.parse(JSON.stringify(DEFAULT_LOGIC));
+  for (const g of GROUPS) {
+    const target = out[g.id];
+    for (const src of [global?.[g.id], business?.[g.id]]) {
+      if (!src) continue;
+      for (const f of g.fields) {
+        if (!(f.key in src)) continue;
+        const v = src[f.key];
+        if (f.type === "text") target[f.key] = String(v ?? "").slice(0, 1500);
+        else if (f.type === "select" && f.options && !f.options.some(([o]) => o === v)) continue;
+        else if (typeof DEFAULT_LOGIC[g.id][f.key] === "number") {
+          const n = Number(v);
+          if (!Number.isFinite(n)) continue;
+          target[f.key] = Math.min(f.max ?? n, Math.max(f.min ?? n, n));
+        } else target[f.key] = v;
+      }
+    }
+  }
+  return out;
+}
+function extraRules(...texts) {
+  const t = texts.map((x) => String(x ?? "").trim()).filter(Boolean);
+  return t.length ? `
+Also follow these rules from the agency:
+- ${t.join("\n- ")}` : "";
+}
+
+// supabase/functions/_shared/logic.ts
+var cached = null;
+async function globalLogic(admin) {
+  if (cached && Date.now() - cached.at < 6e4) return cached.value;
+  const { data, error } = await admin.from("logic_settings").select("value").eq("id", "global").maybeSingle();
+  const value = error ? {} : data?.value ?? {};
+  cached = { at: Date.now(), value };
+  return value;
+}
+async function loadLogic(admin, businessId) {
+  const g = await globalLogic(admin);
+  if (!businessId) return mergeLogic(g, null);
+  const { data, error } = await admin.from("businesses").select("logic").eq("id", businessId).maybeSingle();
+  return mergeLogic(g, error ? null : data?.logic ?? null);
+}
+
 // supabase/functions/_shared/contentMap.ts
 var DAY = 864e5;
 var ANGLES = ["customer question", "customer result", "how it works", "behind the scenes", "who it is for", "local", "offer or season"];
@@ -302,14 +486,15 @@ var leastUsed = (xs) => [...xs].sort((a, b) => String(a.last_used_at ?? "").loca
 async function pickBriefs(admin, businessId, kind, n, map) {
   const m = map === void 0 ? await loadMap(admin, businessId) : map;
   if (!m || n <= 0) return [];
+  const L = (await loadLogic(admin, businessId)).contentMap;
   const { data: usesRaw } = await admin.from("content_map_uses").select("row_id, area, angle, created_at").eq("business_id", businessId).neq("kind", "reply").gte("created_at", new Date(Date.now() - 90 * DAY).toISOString()).order("created_at", { ascending: false }).limit(1e3);
   const uses = usesRaw ?? [];
   const out = [];
   const factTaken = /* @__PURE__ */ new Set();
   const proofTaken = /* @__PURE__ */ new Set();
   for (let k = 0; k < n; k++) {
-    const since = Date.now() - 30 * DAY;
-    const score = (r) => uses.filter((u) => u.row_id === r.id && new Date(u.created_at).getTime() >= since).length * (r.priority === "high" ? 0.5 : 1);
+    const since = Date.now() - L.windowDays * DAY;
+    const score = (r) => uses.filter((u) => u.row_id === r.id && new Date(u.created_at).getTime() >= since).length * (r.priority === "high" ? 1 / L.highWeight : 1);
     const lastAt = (r) => uses.find((u) => u.row_id === r.id)?.created_at ?? "";
     const row = [...m.rows].sort((a, b) => score(a) - score(b) || lastAt(a).localeCompare(lastAt(b)))[0];
     const its = m.items.filter((i) => i.row_id === row.id);
@@ -321,7 +506,7 @@ async function pickBriefs(admin, businessId, kind, n, map) {
     const photoIds = its.filter((i) => i.kind === "proof" && i.photo_id).map((i) => String(i.photo_id));
     const answered = its.filter((i) => i.kind === "question" && i.answer?.trim());
     const can = (a) => a === "customer question" ? answered.length > 0 : a === "customer result" ? proofs.length > 0 : a === "local" ? !!area : a === "offer or season" ? facts.some((f) => /offer|discount|free|festival|season|%/i.test(f.text)) : true;
-    const recent = rowUses.slice(0, 5).map((u) => u.angle);
+    const recent = rowUses.slice(0, L.angleMemory).map((u) => u.angle);
     const angle = ANGLES.find((a) => can(a) && !recent.includes(a)) ?? ANGLES.find(can) ?? "how it works";
     const fact = leastUsed(facts);
     const proof = angle === "customer result" || kind !== "reply" ? leastUsed(proofs) : null;
@@ -338,7 +523,9 @@ async function pickBriefs(admin, businessId, kind, n, map) {
       proof,
       question,
       cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null,
-      photoIds
+      photoIds,
+      rules: L.instructions.trim(),
+      overlap: L.overlapPct / 100
     });
     uses.unshift({ row_id: row.id, area, angle, created_at: (/* @__PURE__ */ new Date()).toISOString() });
   }
@@ -352,7 +539,8 @@ function briefLines(b) {
     b.fact ? `FACT (true, use it): ${b.fact.text}` : "",
     b.proof ? `PROOF (real, use it in your own words): ${b.proof.text}` : "",
     b.question ? `CUSTOMER QUESTION: ${b.question.text}
-ANSWER (from the business): ${b.question.answer}` : ""
+ANSWER (from the business): ${b.question.answer}` : "",
+    b.rules ? `EXTRA RULES (from the agency): ${b.rules}` : ""
   ].filter(Boolean).join("\n");
 }
 var BRIEF_RULES = [
@@ -377,8 +565,8 @@ function overlap(a, b) {
   return same / A.size;
 }
 var numbers = (s) => [...s.matchAll(/(?:₹|rs\.?\s?)?\d[\d,.]*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, "").toLowerCase());
-function checkDraft(text, allowed, recent) {
-  if (recent.some((r) => overlap(text, r) > 0.6)) return "similar";
+function checkDraft(text, allowed, recent, limit = 0.6) {
+  if (recent.some((r) => overlap(text, r) > limit)) return "similar";
   const y = (/* @__PURE__ */ new Date()).getFullYear();
   const ok = /* @__PURE__ */ new Set([...numbers(allowed), String(y), String(y + 1)]);
   const bare = (n) => n.replace(/[^\d.]/g, "");
@@ -390,7 +578,6 @@ function checkDraft(text, allowed, recent) {
 // supabase/functions/_shared/plan.ts
 var IST_MS = 5.5 * 36e5;
 var POST_HOUR_IST = 11;
-var DEFAULT_POSTS_PER_WEEK = 3;
 function weekdays(perWeek, shift = 0) {
   const n = Math.min(7, Math.max(1, Math.round(perWeek) || 1));
   const fromMonday = [...new Set(Array.from({ length: n }, (_, i) => (Math.round(i * 7 / n) + shift) % 7))];
@@ -400,15 +587,15 @@ function istDate(t) {
   const x = new Date(t.getTime() + IST_MS);
   return { y: x.getUTCFullYear(), m: x.getUTCMonth(), d: x.getUTCDate(), dow: x.getUTCDay(), hour: x.getUTCHours() };
 }
-function istAt(y, m, d, hour) {
-  return new Date(Date.UTC(y, m, d, hour) - IST_MS);
+function istAt(y, m, d, hour2) {
+  return new Date(Date.UTC(y, m, d, hour2) - IST_MS);
 }
-function postSlots(after, perWeek, count) {
+function postSlots(after, perWeek, count, hour2 = POST_HOUR_IST) {
   const days = new Set(weekdays(perWeek));
   const out = [];
   const s = istDate(after);
   for (let i = 1; out.length < count && i < 400; i++) {
-    const t = istAt(s.y, s.m, s.d + i, POST_HOUR_IST);
+    const t = istAt(s.y, s.m, s.d + i, hour2);
     if (days.has(istDate(t).dow)) out.push(t);
   }
   return out;
@@ -581,7 +768,6 @@ async function publishDueSocial(admin) {
 }
 
 // supabase/functions/posts/index.ts
-var TRUST_PER_WEEK = DEFAULT_POSTS_PER_WEEK;
 var CTA_TYPES = ["LEARN_MORE", "BOOK", "ORDER", "SHOP", "SIGN_UP", "CALL"];
 async function groq(prompt, maxTokens) {
   const key = Deno.env.get("GROQ_API_KEY");
@@ -621,13 +807,15 @@ function parseJson(text) {
     return null;
   }
 }
-var slots = (after, perWeek, count) => postSlots(after, perWeek, count);
+var slots = (after, perWeek, count, hour2) => postSlots(after, perWeek, count, hour2);
+var perWeekOf = (s, L) => s.frequency === "custom" ? Math.min(7, Math.max(1, Number(s.perWeek) || L.posts.perWeek)) : L.posts.perWeek;
 async function context(admin, businessId) {
-  const [{ data: b }, { data: audit }, { data: reviews }, profile] = await Promise.all([
+  const [{ data: b }, { data: audit }, { data: reviews }, profile, logic] = await Promise.all([
     admin.from("businesses").select("id, name, address, website, post_settings").eq("id", businessId).maybeSingle(),
     admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
     admin.from("reviews").select("id, author, text, rating").eq("business_id", businessId).gte("rating", 5).neq("text", "").order("review_created_at", { ascending: false }).limit(20),
-    loadProfile(admin, businessId)
+    loadProfile(admin, businessId),
+    loadLogic(admin, businessId)
   ]);
   if (!b) throw new Error("Business not found");
   const rb = audit?.report?.business ?? {};
@@ -639,13 +827,15 @@ async function context(admin, businessId) {
     keywords: pickKeywords(profile, audit?.keywords, 10),
     extra: profileLines(profile, "posts"),
     reviews: (reviews ?? []).filter((r) => String(r.text).length > 40),
-    settings: b.post_settings ?? {}
+    settings: b.post_settings ?? {},
+    logic
   };
 }
 async function generate(admin, businessId, userId, countIn) {
   const ctx = await context(admin, businessId);
   const s = ctx.settings;
-  const perWeek = s.frequency === "custom" ? Math.min(7, Math.max(1, Number(s.perWeek) || TRUST_PER_WEEK)) : TRUST_PER_WEEK;
+  const L = ctx.logic;
+  const perWeek = perWeekOf(s, L);
   const count = Math.min(10, Math.max(1, Number(countIn) || perWeek));
   const sources = s.imageSource === "uploads" ? ["app", "link"] : ["app", "link", "gbp"];
   const { data: photos } = await admin.from("business_photos").select("id, url, notes, source, last_used_at, created_at").eq("business_id", businessId).in("source", sources).order("last_used_at", { ascending: true, nullsFirst: true }).order("created_at", { ascending: false }).limit(200);
@@ -662,7 +852,7 @@ async function generate(admin, businessId, userId, countIn) {
   }
   usable.sort((a, z) => Number(a.source === "gbp") - Number(z.source === "gbp"));
   if (!usable.length) throw new Error(s.imageSource === "uploads" ? "Upload some photos first." : "Upload or import some photos first (Google had none to pull).");
-  const reviewSlots = s.reviewPosts !== false && ctx.reviews.length ? new Set([...Array(count).keys()].filter((i) => i % 4 === 3)) : /* @__PURE__ */ new Set();
+  const reviewSlots = s.reviewPosts !== false && ctx.reviews.length ? new Set([...Array(count).keys()].filter((i) => i % L.posts.reviewEvery === L.posts.reviewEvery - 1)) : /* @__PURE__ */ new Set();
   const picked = [...Array(count).keys()].map((i) => usable[i % usable.length]);
   const kwStart = randomStart();
   const photoSlots = [...Array(count).keys()].filter((i) => !reviewSlots.has(i));
@@ -703,35 +893,35 @@ Posts to write, in order:
 ${listText}
 
 Rules:
-- Each post 90 to 160 words, 2 or 3 short paragraphs, warm and specific, simple Indian English.
+- Each post ${L.posts.minWords} to ${L.posts.maxWords} words, 2 or 3 short paragraphs, warm and specific, simple Indian English.
 - Start with a short hook line. Mention the business name and the city once.
 - Each post with a KEYWORD MUST include it word for word, once, in a natural sentence (not as a tag). Other keywords only if they fit.
 - PHOTO POST: about what the photo shows and why it matters to customers. REVIEW POST: thank the customer and share what they liked, quoting at most one short phrase.
 - No hashtags, no emojis, no phone numbers, no prices or facts that are not given above. End with one short call-to-action sentence.
-- Every post must be different.${mapRules}
+- Every post must be different.${mapRules}${extraRules(L.posts.instructions)}
 Reply with JSON only: {"posts": ["...", "..."]}`;
   const prompt = makePrompt(list, count);
   const out = parseJson(await groq(prompt, 3500)) ?? {};
   const texts = Array.isArray(out.posts) ? out.posts.map((t) => String(t).trim()) : [];
   const allowedFor = (it) => [it.brief ? briefLines(it.brief) : "", ctx.extra, it.photo.notes?.caption ?? "", ctx.address].join(" ");
-  const bad = items.filter((it) => it.brief && texts[it.i] && checkDraft(texts[it.i], allowedFor(it), recent) !== "ok");
+  const bad = items.filter((it) => it.brief && texts[it.i] && checkDraft(texts[it.i], allowedFor(it), recent, it.brief.overlap) !== "ok");
   if (bad.length) {
     try {
-      const notes = bad.map((it) => checkDraft(texts[it.i], allowedFor(it), recent) === "similar" ? "the last draft was too similar to an earlier post: take a new angle and new wording" : "the last draft used a number that was not given: use only the numbers above");
-      const again = parseJson(await groq(makePrompt(bad.map((it, k) => describe(it, notes[k])).join("\n"), bad.length), 2500)) ?? {};
+      const notes2 = bad.map((it) => checkDraft(texts[it.i], allowedFor(it), recent, it.brief.overlap) === "similar" ? "the last draft was too similar to an earlier post: take a new angle and new wording" : "the last draft used a number that was not given: use only the numbers above");
+      const again = parseJson(await groq(makePrompt(bad.map((it, k) => describe(it, notes2[k])).join("\n"), bad.length), 2500)) ?? {};
       const redo = Array.isArray(again.posts) ? again.posts.map((t) => String(t).trim()) : [];
       bad.forEach((it, k) => {
         const t = redo[k];
-        texts[it.i] = t && checkDraft(t, allowedFor(it), recent) !== "invented" ? t : "";
+        texts[it.i] = t && checkDraft(t, allowedFor(it), recent, it.brief.overlap) !== "invented" ? t : "";
       });
     } catch (e) {
       console.error("posts rewrite", String(e));
-      for (const it of bad) if (checkDraft(texts[it.i], allowedFor(it), recent) === "invented") texts[it.i] = "";
+      for (const it of bad) if (checkDraft(texts[it.i], allowedFor(it), recent, it.brief.overlap) === "invented") texts[it.i] = "";
     }
   }
   const { data: last } = await admin.from("business_posts").select("scheduled_for").eq("business_id", businessId).in("status", ["draft", "scheduled"]).order("scheduled_for", { ascending: false }).limit(1).maybeSingle();
   const after = last?.scheduled_for && new Date(last.scheduled_for) > /* @__PURE__ */ new Date() ? new Date(last.scheduled_for) : /* @__PURE__ */ new Date();
-  const when = slots(after, perWeek, count);
+  const when = slots(after, perWeek, count, L.posts.hour);
   const style = s.imageStyle ?? "some";
   const ctas = Array.isArray(s.ctas) && s.ctas.length ? s.ctas : ["Call Us Today!"];
   const approval = s.approval ?? "no";
@@ -811,9 +1001,10 @@ Deno.serve(async (req) => {
       if (tried >= 2) break;
       const ps = b.post_settings ?? {};
       if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 36e5) continue;
-      const perWeek = ps.frequency === "custom" ? Math.min(7, Math.max(1, Number(ps.perWeek) || TRUST_PER_WEEK)) : TRUST_PER_WEEK;
+      const L = await loadLogic(admin, b.id);
+      const perWeek = perWeekOf(ps, L);
       const { count } = await admin.from("business_posts").select("id", { count: "exact", head: true }).eq("business_id", b.id).in("status", ["draft", "scheduled"]).gte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString());
-      const need = perWeek * 2 - (count ?? 0);
+      const need = perWeek * L.posts.aheadWeeks - (count ?? 0);
       if (need < 1) continue;
       const { data: conn } = await admin.from("google_connections").select("location_name").eq("business_id", b.id).maybeSingle();
       if (!conn?.location_name) continue;

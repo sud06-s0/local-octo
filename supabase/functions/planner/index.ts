@@ -19,7 +19,8 @@ import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { postReply, syncReviews } from '../_shared/gbp.ts'
 import { draftReply } from '../_shared/replyAi.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
-import { BLOG_DAYS, FAQ_WEEKDAY, istAt, istDate } from '../_shared/plan.ts'
+import { istAt, istDate } from '../_shared/plan.ts'
+import { extraRules, loadLogic } from '../_shared/logic.ts'
 import { writeBlogPost } from '../_shared/blog.ts'
 import { publishDueSocial } from '../_shared/social.ts'
 import { briefLines, checkDraft, loadMap, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
@@ -64,12 +65,13 @@ async function autoReplies(admin: SupabaseClient) {
       continue // not connected to Google: nothing to reply to
     }
     const ignored = new Set<string>(((b.optimize as Any)?.ignoredReplies ?? []) as string[])
+    const lookback = (await loadLogic(admin, b.id)).replies.lookbackDays // Rules & Logic → Review replies (default 30)
     const { data: rows } = await admin
       .from('reviews')
       .select('id, business_id, author, rating, text, reply_text, reply_source, google_review_id')
       .eq('business_id', b.id)
       .or('reply_text.is.null,reply_source.eq.draft')
-      .gte('review_created_at', new Date(Date.now() - 30 * DAY).toISOString())
+      .gte('review_created_at', new Date(Date.now() - lookback * DAY).toISOString())
       .order('review_created_at', { ascending: true })
       .limit(MAX_REPLIES_PER_RUN)
     for (const r of rows ?? []) {
@@ -90,14 +92,16 @@ async function autoReplies(admin: SupabaseClient) {
 
 async function weeklyFaqs(admin: SupabaseClient) {
   const now = istDate(new Date())
-  if (now.dow !== FAQ_WEEKDAY || now.hour < 10) return 0
   const { data: biz } = await admin.from('businesses').select('id, name, address').eq('widget_settings->>autoFaq', 'true').limit(300)
   let added = 0
   for (const b of biz ?? []) {
     if (added >= 10) break
+    // Day, hour and gap from Rules & Logic → Website FAQ (default Thursday from 10 AM, 6 days apart)
+    const F = (await loadLogic(admin, b.id)).faq
+    if (now.dow !== F.weekday || now.hour < F.hour) continue
     const { data: faqs } = await admin.from('faqs').select('question, position, created_at').eq('business_id', b.id).order('position', { ascending: true }).limit(200)
     const list = faqs ?? []
-    if (list.some((f) => Date.now() - new Date(f.created_at).getTime() < 6 * DAY)) continue
+    if (list.some((f) => Date.now() - new Date(f.created_at).getTime() < F.minGapDays * DAY)) continue
     try {
       const [profile, { data: audit }] = await Promise.all([
         loadProfile(admin, b.id),
@@ -126,6 +130,7 @@ async function weeklyFaqs(admin: SupabaseClient) {
               `Answer from the business: ${q.answer}`,
               facts.length ? `Other true facts you may use: ${facts.join(' | ')}` : '',
               brief.area ? `Mention ${brief.area} only if it fits naturally.` : '',
+              extraRules(F.instructions).trim(),
               'No markdown. Reply with JSON only: {"answer": "..."}',
             ]
               .filter(Boolean)
@@ -149,6 +154,7 @@ async function weeklyFaqs(admin: SupabaseClient) {
               briefLines(brief),
               facts.length ? `True facts about this service (use only these): ${facts.join(' | ')}` : 'No facts are given: do not state prices, timings or numbers — say "contact us for details" instead.',
               `A question real customers ask before choosing this business for ${brief.service}; a direct answer in 2–4 sentences. Mention the service once and ${brief.area || 'the area'} once where natural.`,
+              extraRules(F.instructions).trim(),
               'No markdown. Reply with JSON only: {"question": "...", "answer": "..."}',
             ]
               .filter(Boolean)
@@ -178,6 +184,7 @@ async function weeklyFaqs(admin: SupabaseClient) {
           `Already on the site (do not repeat or rephrase): ${list.map((f) => f.question).join(' | ') || '(none)'}`,
           focus ? `The FAQ must contain this search phrase word for word, in the question or the answer: "${focus}".` : '',
           'A question real customers ask before choosing this kind of business here; a helpful, factual answer in 2–3 sentences. No prices or promises that are not given above (say "contact us for details" instead). No markdown.',
+          extraRules(F.instructions).trim(),
           'Reply with JSON only: {"question": "...", "answer": "..."}',
         ]
           .filter(Boolean)
@@ -226,18 +233,19 @@ async function dailySync(admin: SupabaseClient) {
 
 async function blogPosts(admin: SupabaseClient) {
   const now = new Date()
-  const t = istDate(now)
-  // The latest plan day (10th / 25th, 10 AM India time) that has passed, within the last 3 days
-  const slot = [0, 1, 2, 3]
-    .map((back) => istDate(new Date(now.getTime() - back * DAY)))
-    .filter((x) => BLOG_DAYS.includes(x.d))
-    .map((x) => istAt(x.y, x.m, x.d, 10))
-    .find((at) => at <= now)
-  if (!slot || (t.hour < 10 && istDate(slot).d === t.d)) return 0
   const { data: biz } = await admin.from('businesses').select('id').eq('widget_settings->>autoBlog', 'true').limit(300)
   let written = 0
   for (const b of biz ?? []) {
     if (written >= 3) break // ~30 s each; the next hourly run continues
+    // The latest plan day (Rules & Logic → Website blog; default the 10th / 25th from 10 AM India time) that has
+    // passed, within the last 3 days
+    const B = (await loadLogic(admin, b.id)).blog
+    const slot = [0, 1, 2, 3]
+      .map((back) => istDate(new Date(now.getTime() - back * DAY)))
+      .filter((x) => x.d === B.day1 || x.d === B.day2)
+      .map((x) => istAt(x.y, x.m, x.d, B.hour))
+      .find((at) => at <= now)
+    if (!slot) continue
     const { count } = await admin.from('blog_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', istAt(istDate(slot).y, istDate(slot).m, istDate(slot).d, 0).toISOString())
     if (count) continue
     try {

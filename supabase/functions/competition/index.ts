@@ -12,9 +12,9 @@ import { json, preflight } from '../_shared/http.ts'
 // deno-lint-ignore no-explicit-any
 type Any = any
 
+import { loadLogic } from '../_shared/logic.ts'
 const PLACES = 'https://places.googleapis.com/v1'
 const NOT_FOUND = 21
-const TOP = 10
 const VERSION = 3
 const FIELDS = 'id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,regularOpeningHours,websiteUri,googleMapsUri,businessStatus,photos,types'
 
@@ -125,13 +125,14 @@ Deno.serve(async (req) => {
     ])
     if (!b) return json({ error: 'Business not found' }, 404)
     if (!audit) return json({ noAudit: true })
-    if (audit.competition?.version === VERSION && !input.refresh) return json(audit.competition)
+    const top = (await loadLogic(admin, businessId)).competition.top // Rules & Logic → Competition (default 10)
+    if (audit.competition?.version === VERSION && (audit.competition?.top ?? 10) === top && !input.refresh) return json(audit.competition)
 
     const report = (audit.report ?? {}) as Any
     const ranks = averageRanks(report.keywords ?? [])
     if (!ranks.length) return json({ error: 'This audit has no map data. Run a new audit.' }, 400)
     const mine = b.place_id ? ranks.find((r) => r.placeId === b.place_id) : undefined
-    const others = ranks.filter((r) => r.placeId !== b.place_id).slice(0, TOP)
+    const others = ranks.filter((r) => r.placeId !== b.place_id).slice(0, top)
     const wanted = [...others, ...(b.place_id ? [mine ?? { placeId: b.place_id, avg: NOT_FOUND, found: 0, top3: 0 }] : [])]
 
     const got = await Promise.all(wanted.map((w) => details(w.placeId)))
@@ -193,6 +194,7 @@ Deno.serve(async (req) => {
 
     const result = {
       version: VERSION,
+      top,
       auditId: audit.id,
       auditAt: audit.created_at,
       keywords: (report.keywords ?? []).map((k: Any) => k.keyword),

@@ -16,7 +16,8 @@ import { BarChart3, Bell, Check, ChevronLeft, ChevronRight, CircleHelp, Code2, F
 import { useStore } from '../store/AppStore'
 import { db } from '../lib/supabase'
 import { cn } from '../lib/utils'
-import { DEFAULT_PHOTOS_PER_WEEK, DEFAULT_POSTS_PER_WEEK, FAQ_WEEKDAY, REPORT_EVERY_DAYS, VIDEO_DAYS, BLOG_DAYS, weekdays } from '../lib/plan'
+import { REPORT_EVERY_DAYS, weekdays } from '../lib/plan'
+import { DEFAULT_LOGIC, useLogic } from '../lib/logic'
 
 type Kind = 'post' | 'image' | 'faq' | 'video' | 'reply' | 'report' | 'page' | 'widgets'
 type State = 'done' | 'scheduled' | 'planned' | 'reminder'
@@ -67,6 +68,7 @@ interface Setup {
 
 export default function Calendar() {
   const { activeBusinessId } = useStore()
+  const { logic } = useLogic(activeBusinessId)
   const [view, setView] = useState<'month' | 'week'>('month')
   const [anchor, setAnchor] = useState(() => startOfDay(new Date()))
   const [items, setItems] = useState<Item[] | null>(null)
@@ -107,8 +109,8 @@ export default function Calendar() {
       const am = (d.account_manager ?? {}) as { report?: { on?: boolean }; sent?: Record<string, string> }
       const seen = (d.widget_seen ?? {}) as Record<string, string>
       setSetup({
-        posts: { on: ps.auto === true, perWeek: ps.frequency === 'custom' ? Math.min(7, Math.max(1, Number(ps.perWeek) || DEFAULT_POSTS_PER_WEEK)) : DEFAULT_POSTS_PER_WEEK },
-        images: { on: im.auto === true && im.uploadToGoogle === true, perWeek: Math.min(7, Math.max(1, Number(im.perWeek) || DEFAULT_PHOTOS_PER_WEEK)) },
+        posts: { on: ps.auto === true, perWeek: ps.frequency === 'custom' ? Math.min(7, Math.max(1, Number(ps.perWeek) || 0)) : 0 }, // 0 = the plan's (Rules & Logic)
+        images: { on: im.auto === true && im.uploadToGoogle === true, perWeek: Math.min(7, Math.max(0, Number(im.perWeek) || 0)) },
         faq: (d.widget_settings as { autoFaq?: boolean } | null)?.autoFaq === true,
         blog: (d.widget_settings as { autoBlog?: boolean } | null)?.autoBlog === true,
         lastBlog: lb.data?.created_at ? new Date(lb.data.created_at) : null,
@@ -179,30 +181,33 @@ export default function Calendar() {
     const endToday = addDays(today, 1)
     // Posts written for later only show while automatic posting is on (off → only up to today)
     const list: Item[] = setup.posts.on ? [...items] : items.filter((it) => !(it.kind === 'post' && it.state === 'scheduled' && it.at >= endToday))
-    const add = (kind: Kind, d: Date, state: State, title: string, link: string, hour = 11) => {
+    // Days and times from Rules & Logic (this business's values; defaults until loaded)
+    const L = logic?.merged ?? DEFAULT_LOGIC
+    const at = (h: number) => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`
+    const add = (kind: Kind, d: Date, state: State, title: string, link: string, hour = L.posts.hour) => {
       if (d >= from && d < to) list.push({ id: `${kind}-${state}-${dayKey(d)}`, kind, at: new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour), state, title, to: link })
     }
     const horizon = to
 
     // Posts: plan weekdays from the day after the last post already written (or tomorrow)
     if (setup.posts.on) {
-      const days = weekdays(setup.posts.perWeek)
+      const days = weekdays(setup.posts.perWeek || L.posts.perWeek)
       const start = setup.lastQueued && setup.lastQueued > new Date() ? addDays(startOfDay(setup.lastQueued), 1) : addDays(today, 1)
-      for (let d = start; d < horizon; d = addDays(d, 1)) if (days.includes(d.getDay())) add('post', d, 'planned', 'Planned Google post — written ahead, published at 11 AM', '/automation/posting')
+      for (let d = start; d < horizon; d = addDays(d, 1)) if (days.includes(d.getDay())) add('post', d, 'planned', `Planned Google post — written ahead, published at ${at(L.posts.hour)}`, '/automation/posting')
     }
     // Photo uploads: photo weekdays from today, one per day while photos are waiting; then a reminder to add photos
     if (setup.images.on) {
-      const days = weekdays(setup.images.perWeek, 1)
+      const days = weekdays(setup.images.perWeek || L.photos.perWeek, 1)
       let left = setup.photoWaiting
       let start = today
       if (setup.lastPhotoUpload && sameDay(setup.lastPhotoUpload, today)) start = addDays(today, 1)
       for (let d = start; d < horizon; d = addDays(d, 1)) {
         if (!days.includes(d.getDay())) continue
         if (left > 0) {
-          add('image', d, 'planned', 'Planned photo upload to Google (next waiting photo)', '/automation/image-seo', 12)
+          add('image', d, 'planned', 'Planned photo upload to Google (next waiting photo)', '/automation/image-seo', L.photos.hour)
           left--
         } else {
-          add('image', d, 'reminder', 'No photo waiting — add photos so uploads can continue', '/automation/images', 12)
+          add('image', d, 'reminder', 'No photo waiting — add photos so uploads can continue', '/automation/images', L.photos.hour)
           break
         }
       }
@@ -210,17 +215,17 @@ export default function Calendar() {
     // FAQ: Thursdays (this week's is skipped if one was added in the last 6 days)
     if (setup.faq) {
       for (let d = today; d < horizon; d = addDays(d, 1)) {
-        if (d.getDay() !== FAQ_WEEKDAY) continue
-        if (setup.lastFaq && d.getTime() - startOfDay(setup.lastFaq).getTime() < 6 * DAY) continue
-        add('faq', d, 'planned', 'Planned FAQ — written and added to the website FAQ widget', '/automation/website', 10)
+        if (d.getDay() !== L.faq.weekday) continue
+        if (setup.lastFaq && d.getTime() - startOfDay(setup.lastFaq).getTime() < L.faq.minGapDays * DAY) continue
+        add('faq', d, 'planned', 'Planned FAQ — written and added to the website FAQ widget', '/automation/website', L.faq.hour)
       }
     }
     // Videos: the 5th and 20th (skipped if a video was made in the last 7 days)
     if (setup.videos) {
       for (let d = today; d < horizon; d = addDays(d, 1)) {
-        if (!VIDEO_DAYS.includes(d.getDate())) continue
-        if (setup.lastVideo && d.getTime() - startOfDay(setup.lastVideo).getTime() < 7 * DAY) continue
-        add('video', d, 'planned', 'Planned video — made and rendered automatically', '/automation/videos', 10)
+        if (d.getDate() !== L.videos.day1 && d.getDate() !== L.videos.day2) continue
+        if (setup.lastVideo && d.getTime() - startOfDay(setup.lastVideo).getTime() < L.videos.minGapDays * DAY) continue
+        add('video', d, 'planned', 'Planned video — made and rendered automatically', '/automation/videos', L.videos.hour)
       }
     }
     // Report: every 30 days from the last one sent (the next run sends the first one)
@@ -232,9 +237,9 @@ export default function Calendar() {
     if (setup.report.last) add('report', startOfDay(setup.report.last), 'done', 'Monthly report emailed', '/automation/account-manager', 10)
     // Blog articles: the 10th and 25th (skipped if one was already added since that day); off → a reminder on those days
     for (let d = today; d < horizon; d = addDays(d, 1)) {
-      if (!BLOG_DAYS.includes(d.getDate())) continue
-      if (!setup.blog) add('page', d, 'reminder', 'Blog article — turn on 2 blog articles a month', '/automation/website?tab=blog', 10)
-      else if (!(setup.lastBlog && startOfDay(setup.lastBlog) >= d)) add('page', d, 'planned', 'Planned blog article — written from your keywords and Google profile, live on the website blog', '/automation/website?tab=blog', 10)
+      if (d.getDate() !== L.blog.day1 && d.getDate() !== L.blog.day2) continue
+      if (!setup.blog) add('page', d, 'reminder', 'Blog article — turn on 2 blog articles a month', '/automation/website?tab=blog', L.blog.hour)
+      else if (!(setup.lastBlog && startOfDay(setup.lastBlog) >= d)) add('page', d, 'planned', 'Planned blog article — written from your keywords and Google profile, live on the website blog', '/automation/website?tab=blog', L.blog.hour)
     }
     // Website widgets: once, in the first 14 days
     if (setup.widgetsMissing) {
@@ -242,7 +247,7 @@ export default function Calendar() {
       add('widgets', due < today ? today : due, 'reminder', due < today ? 'Install the FAQ and Reviews widgets — overdue (first 14 days)' : 'Install the FAQ and Reviews widgets (first 14 days)', '/automation/website')
     }
     return list.sort((x, y) => x.at.getTime() - y.at.getTime())
-  }, [items, setup, from, to])
+  }, [items, setup, from, to, logic])
 
   const byDay = useMemo(() => {
     const m = new Map<string, Item[]>()

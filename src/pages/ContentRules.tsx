@@ -5,16 +5,21 @@
 // (posts, image-seo, video, planner, _shared/contentMap.ts, _shared/social.ts) and src/lib/plan.ts.
 
 import { useEffect, useState } from 'react'
+import { Pencil, X } from 'lucide-react'
+import { GroupEditor, ScopeBar, type Scope } from '../components/logic/LogicEditor'
+import { GROUPS, useLogic, type GroupId, type Logic, type LogicState } from '../lib/logic'
 import { Link } from 'react-router'
 import { CalendarClock, FileText, Film, Image as ImageIcon, Loader2, Mail, Map as MapIcon, MessageSquareReply, Newspaper, Share2, ShieldCheck } from 'lucide-react'
-import { Card } from '../components/ui/primitives'
+import { Button, Card } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { db } from '../lib/supabase'
-import { BLOG_DAYS, DEFAULT_PHOTOS_PER_WEEK, DEFAULT_POSTS_PER_WEEK, REPORT_EVERY_DAYS, VIDEO_DAYS, weekdays } from '../lib/plan'
+import { REPORT_EVERY_DAYS, weekdays } from '../lib/plan'
 import { cn } from '../lib/utils'
 
 type J = Record<string, unknown>
 const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const at = (h: number) => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`
 const days = (ds: number[]) => ds.map((d) => DAY[d]).join(', ')
 const nth = (n: number) => `${n}${n === 1 || n === 21 ? 'st' : n === 2 || n === 22 ? 'nd' : n === 3 || n === 23 ? 'rd' : 'th'}`
 
@@ -39,7 +44,15 @@ function Status({ on, children }: { on: boolean; children?: React.ReactNode }) {
 }
 
 /** One automation: header (icon, name, status, link), then When / What it uses / Rules. */
-function Rule({ icon: Icon, title, status, to, when, uses, rules }: { icon: typeof FileText; title: string; status: React.ReactNode; to?: string; when: React.ReactNode; uses: React.ReactNode; rules: React.ReactNode[] }) {
+interface EditCtx {
+  state: LogicState
+  scope: Scope
+  businessId: string
+  onSaved: () => void
+}
+
+function Rule({ icon: Icon, title, status, to, when, uses, rules, edit, groups = [] }: { icon: typeof FileText; title: string; status: React.ReactNode; to?: string; when: React.ReactNode; uses: React.ReactNode; rules: React.ReactNode[]; edit?: EditCtx; groups?: GroupId[] }) {
+  const [open, setOpen] = useState(false)
   return (
     <Card className="overflow-hidden p-0">
       <div className="flex flex-wrap items-center gap-3 border-b border-line bg-canvas/60 px-5 py-4 sm:px-6">
@@ -53,7 +66,25 @@ function Rule({ icon: Icon, title, status, to, when, uses, rules }: { icon: type
             Settings →
           </Link>
         )}
+        {edit && groups.length > 0 && (
+          <Button size="sm" variant={open ? 'ghost' : 'outline'} icon={open ? X : Pencil} onClick={() => setOpen(!open)}>
+            {open ? 'Close' : 'Edit rules'}
+          </Button>
+        )}
       </div>
+      {open && edit && (
+        <div className="space-y-6 border-b border-line bg-brand-50/30 px-5 py-5 sm:px-6">
+          {groups.map((gid) => {
+            const g = GROUPS.find((x) => x.id === gid)!
+            return (
+              <div key={gid}>
+                {groups.length > 1 && <p className="mb-3 font-semibold text-ink">{g.title}</p>}
+                <GroupEditor group={g} state={edit.state} scope={edit.scope} businessId={edit.businessId} onSaved={edit.onSaved} onClose={() => setOpen(false)} />
+              </div>
+            )
+          })}
+        </div>
+      )}
       <div className="grid gap-5 px-5 py-5 sm:px-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.6fr)]">
         <div>
           <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-ink/55">When</p>
@@ -80,8 +111,10 @@ function Rule({ icon: Icon, title, status, to, when, uses, rules }: { icon: type
 }
 
 export default function ContentRules() {
-  const { activeBusinessId } = useStore()
+  const { activeBusinessId, businesses } = useStore()
   const [live, setLive] = useState<Live | null>(null)
+  const { logic, error: logicError, reload } = useLogic(activeBusinessId)
+  const [scope, setScope] = useState<Scope>('all')
 
   useEffect(() => {
     if (!activeBusinessId) return
@@ -100,14 +133,14 @@ export default function ContentRules() {
       setLive({
         posts: {
           on: ps.auto === true,
-          perWeek: ps.frequency === 'custom' ? Math.min(7, Math.max(1, Number(ps.perWeek) || DEFAULT_POSTS_PER_WEEK)) : DEFAULT_POSTS_PER_WEEK,
+          perWeek: ps.frequency === 'custom' ? Math.min(7, Math.max(1, Number(ps.perWeek) || 0)) : 0, // 0 = the plan's (Rules & Logic)
           approval: String(ps.approval ?? 'no'),
           reviewPosts: ps.reviewPosts !== false,
           branded: ps.imageStyle !== 'raw',
           source: String(ps.imageSource ?? 'uploads_profile'),
           social: (['facebook', 'instagram', 'linkedin'] as const).filter((c) => to[c] === true).map((c) => c[0].toUpperCase() + c.slice(1)),
         },
-        photos: { seo: im.auto === true, upload: im.uploadToGoogle === true, perWeek: Math.min(7, Math.max(1, Number(im.perWeek) || DEFAULT_PHOTOS_PER_WEEK)) },
+        photos: { seo: im.auto === true, upload: im.uploadToGoogle === true, perWeek: Math.min(7, Math.max(0, Number(im.perWeek) || 0)) }, // 0 = the plan's
         videos: { on: vs.auto === true, approval: vs.approval !== false && vs.approval !== 'no' },
         faq: ws.autoFaq === true,
         blog: ws.autoBlog === true,
@@ -118,28 +151,34 @@ export default function ContentRules() {
     })
   }, [activeBusinessId])
 
-  if (!live)
+  if (!live || !logic)
     return (
       <div className="flex h-64 items-center justify-center">
         <Loader2 className="size-6 animate-spin text-brand-700" />
       </div>
     )
 
-  const p = live.posts
+  const L: Logic = logic.merged
+  const p = { ...live.posts, perWeek: live.posts.perWeek || L.posts.perWeek }
+  const photoWeek = live.photos.perWeek || L.photos.perWeek
+  const edit: EditCtx = { state: logic, scope, businessId: activeBusinessId!, onSaved: reload }
+  const bizName = businesses.find((b) => b.id === activeBusinessId)?.name ?? ''
   const approvalText = p.approval === 'yes' ? 'Every post waits for your approval before it goes out.' : p.approval === 'branded' ? 'Posts with a branded image wait for approval; the rest go out by themselves.' : 'Posts go out by themselves (no approval).'
 
   return (
     <div className="space-y-5">
       <div>
         <h2 className="text-[20px] font-semibold text-ink">Content Rules</h2>
-        <p className="mt-1 max-w-3xl text-[15px] text-ink/75">How Local Octo creates and posts everything for this business: when it runs, what it writes from and the rules it follows. Times are India time. Change any of it from the settings link on each card.</p>
+        <p className="mt-1 max-w-3xl text-[15px] text-ink/75">How Local Octo creates and posts everything for this business: when it runs, what it writes from and the rules it follows. Times are India time. Use <b>Edit rules</b> on a card to change it.</p>
       </div>
+      {logicError && <p className="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900 ring-1 ring-amber-200">{logicError}</p>}
+      <ScopeBar scope={scope} onScope={setScope} businessName={bizName} />
 
       <Rule
         icon={MapIcon}
         title="Rules for all written content"
         status={<Status on={live.map > 0}>{live.map ? `Content Map: ${live.map} keyword${live.map === 1 ? '' : 's'}` : 'No Content Map yet'}</Status>}
-        to="/business/content-map"
+        to="/automation/logic"
         when="Every post, photo description, video script, FAQ, blog article, service page and review reply."
         uses={
           live.map
@@ -147,11 +186,12 @@ export default function ContentRules() {
             : 'The chosen keywords, Google profile and reviews (the Content Map is used once it is set up).'
         }
         rules={[
-          'Keywords take turns: the one with the fewest pieces in the last 30 days goes next. High-priority keywords get about twice as much.',
-          'Areas, angles (customer question, result, how it works, behind the scenes, who it is for, local, offer) and facts also take turns, so pieces don’t repeat.',
+          `Keywords take turns: the one with the fewest pieces in the last ${L.contentMap.windowDays} days goes next. High-priority keywords get about ${L.contentMap.highWeight}× as much.`,
+          `Areas, angles (customer question, result, how it works, behind the scenes, who it is for, local, offer) and facts also take turns; an angle isn’t repeated within ${L.contentMap.angleMemory} pieces.`,
           'Only facts and reviews that were given are used — never invented prices, results, names or numbers.',
           'The service and the area are mentioned once each, where they read naturally — no keyword stuffing.',
-          'A draft is written again if it is more than 60% the same as recent content, or has a number it wasn’t given.',
+          `A draft is written again if it is more than ${L.contentMap.overlapPct}% the same as recent content, or has a number it wasn’t given.`,
+          ...(L.contentMap.instructions ? [<b key="x">Extra: {L.contentMap.instructions}</b>] : []),
         ]}
       />
 
@@ -162,24 +202,27 @@ export default function ContentRules() {
         to="/automation/posting"
         when={
           <>
-            {p.perWeek} a week — {days(weekdays(p.perWeek))}, 11 AM.
+            {p.perWeek} a week — {days(weekdays(p.perWeek))}, {at(L.posts.hour)}.
             <br />
-            About 2 weeks of posts are kept written ahead.
+            About {L.posts.aheadWeeks} week{L.posts.aheadWeeks === 1 ? '' : 's'} of posts are kept written ahead.
           </>
         }
         uses={
           <>
-            Photos from {p.source === 'uploads' ? 'your uploads' : 'your uploads and Google profile'}, least used first{p.reviewPosts ? ', plus good reviews as review posts' : ''}.
+            Photos from {p.source === 'uploads' ? 'your uploads' : 'your uploads and Google profile'}, least used first{p.reviewPosts ? `, plus good reviews as review posts (1 in every ${L.posts.reviewEvery})` : ''}.
             {p.branded ? ' Images get the logo and a call to action.' : ' Photos are posted as they are.'}
           </>
         }
         rules={[
-          '90–160 words, 2–3 short paragraphs, simple Indian English, starting with a short hook.',
+          `${L.posts.minWords}–${L.posts.maxWords} words, 2–3 short paragraphs, simple Indian English, starting with a short hook.`,
           'Business name and city once; the post’s keyword word for word, once.',
           'No hashtags, emojis, phone numbers, or prices and facts that weren’t given. Ends with one short call to action.',
           'Each post has the button you chose, linked to the keyword’s page.',
           approvalText,
+          ...(L.posts.instructions ? [<b key="x">Extra: {L.posts.instructions}</b>] : []),
         ]}
+        edit={edit}
+        groups={['posts']}
       />
 
       <Rule
@@ -195,7 +238,7 @@ export default function ContentRules() {
           <>
             New photos are optimized within about 15 minutes.
             <br />
-            Uploads: {live.photos.perWeek} a week — {days(weekdays(live.photos.perWeek, 1))}, one a day from noon.
+            Uploads: {photoWeek} a week — {days(weekdays(photoWeek, 1))}, one a day from {at(L.photos.hour)}.
           </>
         }
         uses="Your photo library (uploads, the upload link, Google photos) and the business location."
@@ -204,7 +247,10 @@ export default function ContentRules() {
           'File name: business – city – what’s in the photo.',
           'The business location is written into the photo as a geotag.',
           'Uploads go oldest optimized photo first, with the description.',
+          ...(L.photos.instructions ? [<b key="x">Extra: {L.photos.instructions}</b>] : []),
         ]}
+        edit={edit}
+        groups={['photos']}
       />
 
       <Rule
@@ -212,9 +258,16 @@ export default function ContentRules() {
         title="Videos"
         status={<Status on={live.videos.on} />}
         to="/automation/videos"
-        when={`2 a month — the ${VIDEO_DAYS.map(nth).join(' and ')}, from 10 AM, if no video was made in the last 7 days.`}
+        when={`2 a month — the ${[L.videos.day1, L.videos.day2].map(nth).join(' and ')}, from ${at(L.videos.hour)}, if no video was made in the last ${L.videos.minGapDays} days.`}
         uses="Photos on one theme, least used first, with notes on what each shows."
-        rules={['AI writes a voiceover line per photo, a title and a description.', 'The video is made with voiceover and background music.', live.videos.approval ? 'Each video waits for your approval before it is used.' : 'Videos are used without approval.']}
+        rules={[
+          'AI writes a voiceover line per photo, a title and a description.',
+          'The video is made with voiceover and background music.',
+          live.videos.approval ? 'Each video waits for your approval before it is used.' : 'Videos are used without approval.',
+          ...(L.videos.instructions ? [<b key="x">Extra: {L.videos.instructions}</b>] : []),
+        ]}
+        edit={edit}
+        groups={['videos']}
       />
 
       <Rule
@@ -228,17 +281,22 @@ export default function ContentRules() {
         to="/automation/website"
         when={
           <>
-            FAQ: 1 a week, Thursdays from 10 AM (skipped if one was added in the last 6 days).
+            FAQ: 1 a week, {WEEKDAY[L.faq.weekday]}s from {at(L.faq.hour)} (skipped if one was added in the last {L.faq.minGapDays} days).
             <br />
-            Blog: 2 a month, the {BLOG_DAYS.map(nth).join(' and ')} from 10 AM (retried up to 3 days).
+            Blog: 2 a month, the {[L.blog.day1, L.blog.day2].map(nth).join(' and ')} from {at(L.blog.hour)} (retried up to 3 days).
           </>
         }
         uses="Answered customer questions and facts from the Content Map; keywords, Google profile, Train Local Octo notes and good reviews."
         rules={[
           'FAQ answers use only answers and facts the business gave.',
           'Each blog article targets a keyword no earlier article used, then the least-used one.',
+          `Blog articles are ${L.blog.minWords}–${L.blog.maxWords} words with subheadings and a “Get in touch” ending.`,
           'Articles appear in the website Blog widget and on the hosted site; service pages are written when you click Write in Hosting.',
+          ...(L.faq.instructions ? [<b key="f">FAQ extra: {L.faq.instructions}</b>] : []),
+          ...(L.blog.instructions ? [<b key="b">Blog extra: {L.blog.instructions}</b>] : []),
         ]}
+        edit={edit}
+        groups={['faq', 'blog']}
       />
 
       <Rule
@@ -248,7 +306,14 @@ export default function ContentRules() {
         to="/reviews"
         when="Checked every hour — each new review is answered within about an hour (the plan says 24 hours)."
         uses="The review, the matching Content Map keyword and your reply settings."
-        rules={['Every review without a reply from the last 30 days gets an AI reply, whatever the rating.', 'Reviews you marked as ignored are skipped.', 'Reviews are also synced from Google once a day even when this is off.']}
+        rules={[
+          `Every review without a reply from the last ${L.replies.lookbackDays} days gets an AI reply, whatever the rating.`,
+          'Reviews you marked as ignored are skipped.',
+          'Reviews are also synced from Google once a day even when this is off.',
+          ...(L.replies.instructions ? [<b key="x">Extra: {L.replies.instructions}</b>] : []),
+        ]}
+        edit={edit}
+        groups={['replies']}
       />
 
       <Rule

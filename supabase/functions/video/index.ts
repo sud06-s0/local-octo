@@ -12,7 +12,8 @@
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
-import { istDate, VIDEO_DAYS } from '../_shared/plan.ts'
+import { istDate } from '../_shared/plan.ts'
+import { extraRules, loadLogic } from '../_shared/logic.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
 import { BRIEF_RULES, briefLines, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
@@ -85,16 +86,18 @@ function parseJson(text: string): Any {
 /* ---------------- business context ---------------- */
 
 async function context(admin: SupabaseClient, businessId: string) {
-  const [{ data: b }, { data: audit }, { data: reviews }, profile] = await Promise.all([
+  const [{ data: b }, { data: audit }, { data: reviews }, profile, logic] = await Promise.all([
     admin.from('businesses').select('id, name, address, video_settings').eq('id', businessId).maybeSingle(),
     admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
     admin.from('reviews').select('text, rating').eq('business_id', businessId).gte('rating', 5).neq('text', '').order('review_created_at', { ascending: false }).limit(6),
     loadProfile(admin, businessId),
+    loadLogic(admin, businessId),
   ])
   if (!b) throw new Error('Business not found')
   const rb = (audit?.report as Any)?.business ?? {}
   return {
     business: b,
+    rules: extraRules(logic.videos.instructions),
     name: String(rb.name || b.name || ''),
     address: String(rb.address || b.address || ''),
     category: String(rb.category || ''),
@@ -202,7 +205,7 @@ Rules:
 ${focus.length ? `- Focus keyword: "${focus[0]}". The title MUST contain it word for word, and one voiceover line should say it naturally.\n` : ''}- Title: under 70 characters, like "${ctx.name}: ${focus[0] || ctx.category || 'Highlights'}".
 - Description: 90 to 160 words for the Google video${focus.length ? `, MUST include ${focus.map((k) => `"${k}"`).join(' and ')} word for word in natural sentences` : ''}, ending with a short "Why choose ${ctx.name}?" list of 3 to 5 lines starting with "• ".
 
-Reply with JSON only: {"title": "...", "description": "...", "lines": ["...", "..."]}`
+${ctx.rules ? ctx.rules + '\n\n' : ''}Reply with JSON only: {"title": "...", "description": "...", "lines": ["...", "..."]}`
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
   const j = parseJson(await groqChat(model, prompt, 1800, 0.6)) ?? {}
   const lines: string[] = Array.isArray(j.lines) ? j.lines.map((l: Any) => String(l).trim()) : []
@@ -320,13 +323,15 @@ Deno.serve(async (req) => {
     const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
     const secret = Deno.env.get('CRON_SECRET') ?? ''
     if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
+    // Video days, hour and gap come from Rules & Logic (default the 5th and 20th from 10 AM, 7 days apart)
     const today = istDate(new Date())
-    if (!VIDEO_DAYS.includes(today.d) || today.hour < 10) return json({ made: 0, reason: 'not a video day' })
     const { data: biz } = await admin.from('businesses').select('id').eq('video_settings->>auto', 'true').limit(200)
     let made = 0
     for (const b of biz ?? []) {
       if (made >= 2) break // a couple per run; the next hourly run picks up the rest
-      const { count } = await admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString())
+      const V = (await loadLogic(admin, b.id)).videos
+      if (![V.day1, V.day2].includes(today.d) || today.hour < V.hour) continue
+      const { count } = await admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', new Date(Date.now() - V.minGapDays * 86_400_000).toISOString())
       if (count) continue
       try {
         const v = await planVideo(admin, b.id, null)

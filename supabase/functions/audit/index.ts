@@ -19,13 +19,13 @@ import { loadProfile as loadBizProfile, pickKeywords, trainingLines } from '../_
 import { checkSite, pagespeed, withSpeed, type SiteReport, type SpeedReport } from '../_shared/siteCheck.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
+import { loadLogic } from '../_shared/logic.ts'
 const PLACES = 'https://places.googleapis.com/v1'
 const MIN_KEYWORDS = 3
 const MAX_KEYWORDS = 8 // per audit (each gets a 49-point circle heatmap)
 const MAX_SUGGESTIONS = 10 // Suggest offers up to 10 to pick from
 const GRID = 9 // circle: 9 x 9 grid over the chosen area; only the 49 points inside the circle are checked
 const GRID_SQUARE = 7 // square: the full 7 x 7 grid (also 49 points)
-const DEFAULT_AREA_KM = 6 // area side when none is chosen
 const MAX_AREA_KM = 100
 const NOT_FOUND = 21 // shown as "20+"
 
@@ -292,8 +292,8 @@ interface Nearby {
   category: string
 }
 
-async function rankKeyword(keyword: string, placeId: string, lat: number, lng: number, stepKm: number, shape: 'circle' | 'square' = 'circle') {
-  const g = { size: shape === 'square' ? GRID_SQUARE : GRID, stepKm }
+async function rankKeyword(keyword: string, placeId: string, lat: number, lng: number, stepKm: number, shape: 'circle' | 'square' = 'circle', size = shape === 'square' ? GRID_SQUARE : GRID) {
+  const g = { size, stepKm }
   const radiusM = biasRadius(stepKm)
   const pts = gridPoints(lat, lng, g.size, g.stepKm)
   const mid = (pts.length - 1) / 2
@@ -838,7 +838,9 @@ Deno.serve(async (req) => {
         if (b?.last_client_audit_at && month(new Date(b.last_client_audit_at)) === month(new Date()))
           return json({ error: 'You have used this month’s audit. The next one is available on the 1st of next month.' }, 429)
       }
-      const keywords = [...new Set((input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].slice(0, MAX_KEYWORDS)
+      // Grid sizes, default shape / area and keywords per audit: Rules & Logic → Ranking audit
+      const A = (await loadLogic(admin, businessId)).audit
+      const keywords = [...new Set((input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].slice(0, A.maxKeywords)
       if (keywords.length < MIN_KEYWORDS) return json({ error: `Add at least ${MIN_KEYWORDS} keywords` }, 400)
 
       const { profile, placeId, gbp: g, gbpError } = await loadProfile(admin, businessId)
@@ -857,9 +859,10 @@ Deno.serve(async (req) => {
       // Audit area: chosen centre (default = business) and square side in km (1–100)
       const c = input.center
       const center = c && Number.isFinite(c.lat) && Number.isFinite(c.lng) && Math.abs(c.lat!) <= 90 && Math.abs(c.lng!) <= 180 ? { lat: c.lat!, lng: c.lng! } : { lat: profile.lat, lng: profile.lng }
-      const areaKm = Math.min(MAX_AREA_KM, Math.max(1, Number(input.areaKm) || DEFAULT_AREA_KM))
-      const shape = input.shape === 'square' ? 'square' : 'circle'
-      const stepKm = areaKm / ((shape === 'square' ? GRID_SQUARE : GRID) - 1)
+      const areaKm = Math.min(MAX_AREA_KM, Math.max(1, Number(input.areaKm) || A.areaKm))
+      const shape = input.shape === 'square' || input.shape === 'circle' ? input.shape : A.shape === 'square' ? 'square' : 'circle'
+      const size = Number(shape === 'square' ? A.squareGrid : A.circleGrid)
+      const stepKm = areaKm / (size - 1)
 
       // Website & AI SEO check runs alongside the rank checks
       const siteP = checkSite(
@@ -883,7 +886,7 @@ Deno.serve(async (req) => {
 
       // Keywords one after another; the grid points of each run in parallel
       const rows: Awaited<ReturnType<typeof rankKeyword>>[] = []
-      for (let i = 0; i < keywords.length; i++) rows.push(await rankKeyword(keywords[i], placeId, center.lat, center.lng, stepKm, shape))
+      for (let i = 0; i < keywords.length; i++) rows.push(await rankKeyword(keywords[i], placeId, center.lat, center.lng, stepKm, shape, size))
       const website = await siteP
 
       // Top competitors: businesses that show up most often and highest at the business location, across all keywords
