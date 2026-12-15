@@ -1,13 +1,17 @@
 // src/pages/Businesses.tsx
 // All businesses this login can open, as cards: logo (from post/video settings), Google rating, name, address and
 // View details (switches to that business and opens its Business page). Search by name or address.
+// Businesses added by clients through an invite link appear here: the list re-checks on open, when the tab is focused
+// again and with Sync. One whose onboarding isn't done (profile_settings.setupPending) is marked New, listed first,
+// and its button starts the onboarding (/setup).
 // Add a business opens the same dialog as the top bar (TopBar listens for the 'lo:add-business' event).
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { MapPin, Plus, Search, X } from 'lucide-react'
+import { Loader2, MapPin, Plus, RefreshCw, Search, Sparkles, X } from 'lucide-react'
 import { Button, Card, Stars } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
+import { useToast } from '../components/ui/Toast'
 import { db } from '../lib/supabase'
 import { cn } from '../lib/utils'
 
@@ -19,10 +23,14 @@ interface Row {
   google_review_count: number | null
   post_settings: { logoUrl?: string } | null
   video_settings: { logoUrl?: string } | null
+  profile_settings: { setupPending?: boolean } | null
+  created_at: string
 }
 
 export default function Businesses() {
-  const { businesses, switchBusiness } = useStore()
+  const { businesses, switchBusiness, refreshBusinesses } = useStore()
+  const toast = useToast()
+  const [syncing, setSyncing] = useState(false)
   const { isAgency } = useAuth()
   const navigate = useNavigate()
   const [rows, setRows] = useState<Row[] | null>(null)
@@ -34,20 +42,45 @@ export default function Businesses() {
     if (!ids.length) return setRows([])
     db()
       .from('businesses')
-      .select('id, name, address, google_rating, google_review_count, post_settings, video_settings')
+      .select('id, name, address, google_rating, google_review_count, post_settings, video_settings, profile_settings, created_at')
       .in('id', ids)
       .order('name')
       .then(({ data }) => setRows((data ?? []) as Row[]))
   }, [businesses])
 
+  // Businesses added since this page was loaded (e.g. a client finished an invite link): re-check on open and when
+  // the tab comes back into focus
+  const sync = async (manual = false) => {
+    if (manual) setSyncing(true)
+    try {
+      const before = businesses.length
+      const list = await refreshBusinesses()
+      if (manual) toast(list.length > before ? `${list.length - before} new business${list.length - before === 1 ? '' : 'es'} added` : 'Up to date — no new businesses')
+    } catch (e) {
+      if (manual) toast(e instanceof Error ? e.message : 'Could not sync', 'error')
+    } finally {
+      if (manual) setSyncing(false)
+    }
+  }
+  useEffect(() => {
+    void sync()
+    const onFocus = () => document.visibilityState === 'visible' && void sync()
+    document.addEventListener('visibilitychange', onFocus)
+    return () => document.removeEventListener('visibilitychange', onFocus)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const pending = (r: Row) => r.profile_settings?.setupPending === true
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase()
-    return (rows ?? []).filter((r) => !t || r.name.toLowerCase().includes(t) || (r.address ?? '').toLowerCase().includes(t))
+    return (rows ?? [])
+      .filter((r) => !t || r.name.toLowerCase().includes(t) || (r.address ?? '').toLowerCase().includes(t))
+      .sort((a, b) => Number(pending(b)) - Number(pending(a)) || (pending(a) ? b.created_at.localeCompare(a.created_at) : 0))
   }, [rows, q])
 
-  const open = async (id: string) => {
-    await switchBusiness(id)
-    navigate('/business')
+  const open = async (r: Row) => {
+    await switchBusiness(r.id)
+    navigate(pending(r) ? '/setup' : '/business') // a new business starts its onboarding
   }
 
   return (
@@ -64,6 +97,9 @@ export default function Businesses() {
               </button>
             )}
           </div>
+          <Button variant="outline" icon={syncing ? Loader2 : RefreshCw} disabled={syncing} onClick={() => sync(true)} title="Show businesses clients added through an invite link">
+            Sync
+          </Button>
           {isAgency && (
             <Button icon={Plus} onClick={() => window.dispatchEvent(new Event('lo:add-business'))}>
               Add a business
@@ -86,7 +122,12 @@ export default function Businesses() {
             const logo = broken.has(r.id) ? '' : r.post_settings?.logoUrl || r.video_settings?.logoUrl
             const rating = r.google_rating != null ? Number(r.google_rating) : null
             return (
-              <Card key={r.id} className="flex flex-col p-4">
+              <Card key={r.id} className={cn('flex flex-col p-4', pending(r) && 'ring-2 ring-brand-300')}>
+                {pending(r) && (
+                  <span className="mb-3 inline-flex w-fit items-center gap-1 rounded-full bg-brand-100 px-2.5 py-1 text-sm font-semibold text-brand-900">
+                    <Sparkles className="size-3.5" /> New — onboarding not done
+                  </span>
+                )}
                 {/* Logos are often wide: a wide box so they stay readable; the first letter when there's none or it fails to load */}
                 <div className={cn('flex h-14 items-center justify-center overflow-hidden border border-line bg-white', logo ? 'w-32 rounded-lg' : 'w-14 rounded-full')}>
                   {logo ? (
@@ -115,9 +156,15 @@ export default function Businesses() {
                   </p>
                 )}
                 <div className="mt-auto border-t border-line pt-3 text-right">
-                  <button type="button" onClick={() => open(r.id)} className="mt-1 text-sm font-medium text-brand-800 hover:underline">
-                    View details
-                  </button>
+                  {pending(r) ? (
+                    <button type="button" onClick={() => open(r)} className="mt-1 inline-flex items-center gap-1 rounded-lg bg-brand-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-800">
+                      <Sparkles className="size-4" /> Start onboarding
+                    </button>
+                  ) : (
+                    <button type="button" onClick={() => open(r)} className="mt-1 text-sm font-medium text-brand-800 hover:underline">
+                      View details
+                    </button>
+                  )}
                 </div>
               </Card>
             )
