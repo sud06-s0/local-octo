@@ -85,6 +85,8 @@ export function RankMap({
   grid,
   drill,
   marker,
+  pins = true,
+  flush = false,
 }: {
   lat: number
   lng: number
@@ -94,6 +96,10 @@ export function RankMap({
   drill?: { token: string; keywordIndex: number }
   /** Business location, when the grid centre is somewhere else */
   marker?: { lat: number; lng: number }
+  /** false = map only (e.g. behind "Your next heatmap audit will show up here") */
+  pins?: boolean
+  /** edge to edge inside a card: no border, no rounded corners, no hint line */
+  flush?: boolean
 }) {
   const gSession = useTileSession()
 
@@ -169,7 +175,7 @@ export function RankMap({
 
   return (
     <div className="@container w-full">
-      <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-line bg-[#eef0f3]">
+      <div className={cn('relative aspect-square w-full overflow-hidden bg-[#eef0f3]', !flush && 'rounded-xl border border-line')}>
         {gSession !== undefined &&
           tiles.map((t) => (
             <img
@@ -190,6 +196,7 @@ export function RankMap({
         )}
 
         {pinPos.map((p, i) => {
+          if (!pins) return null
           if (grid[i] === 0) return null // outside the circle audit area
           const r = live[i] ?? grid[i] ?? 21
           const cls = cn(
@@ -279,7 +286,7 @@ export function RankMap({
           })()}
         <MapCredit gSession={gSession} />
       </div>
-      {drill && <p className="mt-2 text-xs text-muted print:hidden">Click any dot to see who ranks there.</p>}
+      {drill && !flush && <p className="mt-2 text-xs text-muted print:hidden">Click any dot to see who ranks there.</p>}
     </div>
   )
 }

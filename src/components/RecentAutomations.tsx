@@ -30,7 +30,8 @@ function ago(iso: string) {
   return `${d} day${d === 1 ? '' : 's'} ago`
 }
 
-export function RecentAutomations() {
+/** `report` = the Reports page "Completed Actions" look: no card, two columns, every other row on white. */
+export function RecentAutomations({ title = 'Recent Automations', report = false }: { title?: string; report?: boolean } = {}) {
   const { businesses, switchBusiness, activeBusinessId } = useStore()
   const navigate = useNavigate()
   const [items, setItems] = useState<Item[] | null>(null)
@@ -76,9 +77,10 @@ export function RecentAutomations() {
   if (!isLive) return null
   const list = (items ?? []).slice(0, more ? 40 : SHOW)
 
+  const Wrap = report ? 'section' : Card
   return (
-    <Card className="p-5 sm:p-6">
-      <h2 className="text-lg font-medium">Recent Automations</h2>
+    <Wrap className={report ? 'px-1' : 'p-5 sm:p-6'}>
+      <h2 className={report ? 'text-xl font-semibold text-ink' : 'text-lg font-medium'}>{title}</h2>
       {!items ? (
         <p className="mt-4 flex items-center gap-2 text-sm text-muted">
           <Loader2 className="size-4 animate-spin text-brand-700" /> Loading…
@@ -87,9 +89,16 @@ export function RecentAutomations() {
         <p className="mt-3 text-sm text-muted">Nothing yet — posts, images, videos, replies and FAQs the app publishes will show here.</p>
       ) : (
         <>
-          <div className="mt-4 grid gap-3 lg:grid-cols-2">
-            {list.map((i) => (
-              <div key={i.id} className="flex items-start gap-3 rounded-lg bg-canvas p-3">
+          <div className={report ? 'mt-4 grid lg:grid-cols-2' : 'mt-4 grid gap-3 lg:grid-cols-2'}>
+            {list.map((i, idx) => (
+              <div
+                key={i.id}
+                className={
+                  report
+                    ? `flex items-start gap-3 px-3 py-3.5 ${Math.floor(idx / 2) % 2 ? 'lg:bg-white' : ''} ${idx % 2 ? 'max-lg:bg-white' : ''}`
+                    : 'flex items-start gap-3 rounded-lg bg-canvas p-3'
+                }
+              >
                 <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100">
                   <CheckCircle2 className="size-5 fill-emerald-500 text-white" />
                 </span>
@@ -123,6 +132,6 @@ export function RecentAutomations() {
           )}
         </>
       )}
-    </Card>
+    </Wrap>
   )
 }
