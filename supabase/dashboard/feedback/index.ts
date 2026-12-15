@@ -1,5 +1,89 @@
 // supabase/dashboard/feedback/index.ts
 // @ts-nocheck
+// supabase/functions/_shared/slips.ts
+var pick = (xs, r) => xs[Math.floor(r() * xs.length)];
+function addSlips(text, opts, r = Math.random) {
+  const max = Math.max(0, Math.floor(opts.max));
+  const min = Math.min(max, Math.max(0, Math.floor(opts.min)));
+  if (!max || !text.trim()) return text;
+  let want = min + Math.floor(r() * (max - min + 1));
+  if (!want) return text;
+  const guarded = new Set(
+    (opts.protect ?? []).join(" ").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  );
+  const parts = text.split(/(\b[A-Za-z']+\b)/);
+  const used = /* @__PURE__ */ new Set();
+  const isWord = (i) => i % 2 === 1;
+  const word = (i) => parts[i];
+  const free = (i) => isWord(i) && !used.has(i) && !guarded.has(word(i).toLowerCase().replace(/'/g, ""));
+  const slips = [
+    // Missed comma
+    () => {
+      const at = parts.map((p, i2) => !isWord(i2) && /,\s/.test(p) ? i2 : -1).filter((i2) => i2 >= 0 && !used.has(i2));
+      if (!at.length) return false;
+      const i = pick(at, r);
+      parts[i] = parts[i].replace(/,(\s)/, "$1");
+      used.add(i);
+      return true;
+    },
+    // Missing apostrophe
+    () => {
+      const at = parts.map((_, i2) => free(i2) && /^[A-Za-z]+'[a-z]{1,2}$/.test(word(i2)) ? i2 : -1).filter((i2) => i2 >= 0);
+      if (!at.length) return false;
+      const i = pick(at, r);
+      parts[i] = parts[i].replace("'", "");
+      used.add(i);
+      return true;
+    },
+    // Two letters swapped inside a word
+    () => {
+      const at = parts.map((_, i2) => free(i2) && /^[a-z]{5,}$/.test(word(i2)) ? i2 : -1).filter((i2) => i2 >= 0);
+      if (!at.length) return false;
+      const i = pick(at, r);
+      const w = parts[i];
+      const k = 1 + Math.floor(r() * (w.length - 3));
+      if (w[k] === w[k + 1]) return false;
+      parts[i] = w.slice(0, k) + w[k + 1] + w[k] + w.slice(k + 2);
+      used.add(i);
+      return true;
+    },
+    // Doubled letter
+    () => {
+      const at = parts.map((_, i2) => free(i2) && /^[a-z]{5,}$/.test(word(i2)) ? i2 : -1).filter((i2) => i2 >= 0);
+      if (!at.length) return false;
+      const i = pick(at, r);
+      const w = parts[i];
+      const k = 1 + Math.floor(r() * (w.length - 2));
+      parts[i] = w.slice(0, k) + w[k] + w.slice(k);
+      used.add(i);
+      return true;
+    },
+    // Lower-case start of a sentence (not the first one)
+    () => {
+      const at = parts.map((_, i2) => free(i2) && i2 > 1 && /[.!?]\s+$/.test(parts[i2 - 1]) && /^[A-Z][a-z]+$/.test(word(i2)) && word(i2) !== "I" ? i2 : -1).filter((i2) => i2 >= 0);
+      if (!at.length) return false;
+      const i = pick(at, r);
+      parts[i] = parts[i][0].toLowerCase() + parts[i].slice(1);
+      used.add(i);
+      return true;
+    },
+    // No full stop at the end
+    () => {
+      const last = parts.length - 1;
+      if (used.has(last) || !/\.\s*$/.test(parts[last])) return false;
+      parts[last] = parts[last].replace(/\.(\s*)$/, "$1");
+      used.add(last);
+      return true;
+    }
+  ];
+  const order = [...slips].sort(() => r() - 0.5);
+  for (const s of order) {
+    if (!want) break;
+    if (s()) want--;
+  }
+  return parts.join("");
+}
+
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -136,7 +220,12 @@ var STYLES = [
   { id: "relaxed", name: "Relaxed everyday", text: "Casual and relaxed, short sentences, simple Indian English." },
   { id: "leadin", name: "Leads with the best part", text: "Opens with the thing liked most, then one line about the whole experience. 2 or 3 sentences." }
 ];
-var styleDefaults = Object.fromEntries(STYLES.flatMap((x) => [[x.id, "on"], [`${x.id}Text`, x.text]]));
+var styleDefaults = {
+  ...Object.fromEntries(STYLES.flatMap((x) => [[x.id, "on"], [`${x.id}Text`, x.text]])),
+  // Typing slips in review drafts on the review page (see _shared/slips.ts)
+  slipsMin: 1,
+  slipsMax: 3
+};
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
   photos: { perWeek: 3, hour: 12, instructions: "" },
@@ -153,15 +242,42 @@ var DEFAULT_LOGIC = {
     maxPick: 8,
     recommendHard: 3,
     recommendEasy: 5,
-    easyRank: 10,
-    easyReviewPct: 50,
-    easyMaxNearby: 10,
-    hardReviewMultiple: 3,
-    denseNearby: 10,
-    hardVolume: 1e3,
-    nearbyKm: 3,
     quickWinFrom: 4,
-    quickWinTo: 10
+    quickWinTo: 10,
+    // Local Maps difficulty (see _shared/difficultyScore.ts): a 3×3 Maps scan per keyword, 4 factors added up
+    scanRadiusKm: 5,
+    shortlist: 15,
+    cacheDays: 7,
+    reviewCut1: 1,
+    reviewCut2: 2,
+    reviewCut3: 4,
+    reviewPts0: 0,
+    reviewPts1: 15,
+    reviewPts2: 30,
+    reviewPts3: 40,
+    ratingCut1: 0,
+    ratingCut2: 0.3,
+    ratingPts0: 0,
+    ratingPts1: 10,
+    ratingPts2: 20,
+    bestMultiplier: 2,
+    bestWords: "best, top, top rated, good",
+    compCut1: 5,
+    compCut2: 15,
+    compPts0: 0,
+    compPts1: 10,
+    compPts2: 20,
+    rankCut1: 3,
+    rankCut2: 10,
+    rankCut3: 20,
+    rankPts0: -20,
+    rankPts1: -10,
+    rankPts2: 0,
+    rankPts3: 20,
+    averageFrom: 30,
+    hardFrom: 60,
+    winningPoints: 7,
+    minBusinesses: 3
   }
 };
 var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ length: 16 }, (_, i) => [i + 6, `${(i + 6) % 12 || 12} ${i + 6 < 12 ? "AM" : "PM"}`]) });
@@ -173,10 +289,14 @@ var GROUPS = [
     page: "rules",
     title: "Review & reply styles",
     about: "Review drafts on the review page and replies to reviews take turns through these styles, so they don\u2019t read alike. Tone and length only \u2014 never invented people or experiences.",
-    fields: STYLES.flatMap((x) => [
-      { key: x.id, label: x.name, type: "select", options: [["on", "On"], ["off", "Off"]] },
-      { key: `${x.id}Text`, label: `${x.name} \u2014 how it sounds`, type: "text" }
-    ])
+    fields: [
+      { key: "slipsMin", label: "Review drafts: typing slips, at least", help: "Small spelling or punctuation slips so drafts read like a person typed them. Never in the business name or the ticked words. 0 = none.", type: "number", min: 0, max: 5 },
+      { key: "slipsMax", label: "Review drafts: typing slips, at most", type: "number", min: 0, max: 5 },
+      ...STYLES.flatMap((x) => [
+        { key: x.id, label: x.name, type: "select", options: [["on", "On"], ["off", "Off"]] },
+        { key: `${x.id}Text`, label: `${x.name} \u2014 how it sounds`, type: "text" }
+      ])
+    ]
   },
   {
     id: "posts",
@@ -269,21 +389,47 @@ var GROUPS = [
     id: "keywords",
     page: "logic",
     title: "Keyword research",
-    about: "How keywords are rated Easy / Average / Hard and how many can be picked in onboarding.",
+    about: "Local Maps difficulty: a 3\xD73 Google Maps scan per keyword compares the business with the 3 businesses that hold the top 3 most often. Review gap + rating gap + competition + where it ranks now = points; the points decide Easy / Average / Hard.",
     fields: [
       { key: "minPick", label: "Pick at least", type: "number", min: 1, max: 10, unit: "keywords" },
       { key: "maxPick", label: "Pick at most", type: "number", min: 3, max: 20, unit: "keywords" },
       { key: "recommendEasy", label: "Recommend Easy / Average", type: "number", min: 0, max: 10 },
       { key: "recommendHard", label: "Recommend Hard", type: "number", min: 0, max: 10 },
-      { key: "easyRank", label: "Easy if already in the top", type: "number", min: 1, max: 20 },
-      { key: "easyReviewPct", label: "Easy if reviews are at least", help: "of the top 3\u2019s average (and few competitors nearby).", type: "number", min: 10, max: 200, unit: "%" },
-      { key: "easyMaxNearby", label: "\u201CFew competitors\u201D means fewer than", type: "number", min: 1, max: 50 },
-      { key: "nearbyKm", label: "Nearby means within", type: "number", min: 1, max: 20, unit: "km" },
-      { key: "hardReviewMultiple", label: "Hard if the top 3 have more than", type: "number", min: 1, max: 20, unit: "\xD7 the reviews" },
-      { key: "denseNearby", label: "Hard if competitors nearby are", type: "number", min: 1, max: 50, unit: "or more" },
-      { key: "hardVolume", label: "Hard if searches a month are", type: "number", min: 100, max: 1e5, step: 100, unit: "or more" },
       { key: "quickWinFrom", label: "Quick win from rank", type: "number", min: 1, max: 20 },
-      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 }
+      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 },
+      { key: "scanRadiusKm", label: "Scan radius", help: "3\xD73 grid of Maps searches over this distance from the business.", type: "number", min: 1, max: 30, unit: "km" },
+      { key: "shortlist", label: "Score at most", help: "Highest search volume first; the rest wait for \u201CShow more\u201D. Each costs 9 Maps searches.", type: "number", min: 1, max: 50, unit: "keywords" },
+      { key: "cacheDays", label: "Reuse a scan for", help: "Same keyword, city and area (any business).", type: "number", min: 0, max: 30, unit: "days" },
+      { key: "reviewCut1", label: "Review gap: no points under", help: "Top 3\u2019s average reviews \xF7 this business\u2019s reviews.", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut2", label: "Review gap: 2nd step up to", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut3", label: "Review gap: 3rd step up to", type: "number", min: 0, max: 100, step: 0.1, unit: "\xD7" },
+      { key: "reviewPts0", label: "Review gap points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "reviewPts1", label: "Review gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts2", label: "Review gap points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts3", label: "Review gap points: above the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "ratingCut1", label: "Rating gap: no points at or under", help: "Top 3\u2019s average rating \u2212 this business\u2019s rating.", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingCut2", label: "Rating gap: 2nd step up to", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingPts0", label: "Rating gap points: at or under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "ratingPts1", label: "Rating gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "ratingPts2", label: "Rating gap points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "bestMultiplier", label: "Rating gap points for \u201Cbest\u201D searches", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7" },
+      { key: "bestWords", label: "\u201CBest\u201D searches contain", help: "Comma-separated words or phrases.", type: "text" },
+      { key: "compCut1", label: "Competition: no points under", help: "Businesses in the top 3\u2019s category found anywhere in the scan.", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compCut2", label: "Competition: 2nd step up to", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compPts0", label: "Competition points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "compPts1", label: "Competition points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "compPts2", label: "Competition points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "rankCut1", label: "Rank now: best step at or better than", help: "Average rank over the 9 points (not in the top 20 = 21).", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut2", label: "Rank now: 2nd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut3", label: "Rank now: 3rd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankPts0", label: "Rank points: best step", type: "number", min: -100, max: 100 },
+      { key: "rankPts1", label: "Rank points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts2", label: "Rank points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts3", label: "Rank points: worse than the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "averageFrom", label: "Average from", help: "Points are kept between 0 and 100. Below this = Easy.", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "hardFrom", label: "Hard from", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "winningPoints", label: "\u201CAlready winning\u201D when top 3 at", type: "number", min: 1, max: 9, unit: "of 9 points" },
+      { key: "minBusinesses", label: "\u201CNothing to beat\u201D when fewer than", type: "number", min: 1, max: 20, unit: "businesses found" }
     ]
   }
 ];
@@ -441,7 +587,9 @@ async function draftReview(admin, businessId, name, rating, liked, exclude) {
     600
   );
   await admin.from("businesses").update({ last_review_style: style.id }).eq("id", businessId).then(() => null, () => null);
-  return { text: text.replace(/^["']|["']$/g, "").trim(), style: style.id };
+  const st = logic.styles;
+  const clean = text.replace(/^["']|["']$/g, "").trim();
+  return { text: addSlips(clean, { min: Number(st.slipsMin ?? 1), max: Number(st.slipsMax ?? 3), protect: [name, ...liked, phrase] }), style: style.id };
 }
 async function findTarget(admin, t, b, s = "", c = "") {
   if (/^[a-z0-9_-]{1,60}$/.test(s)) {

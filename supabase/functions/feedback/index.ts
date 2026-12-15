@@ -8,6 +8,7 @@
 //  POST { t | b, action: 'likes' }                      → { likes } — "What did you like the most?" chips (AI once per business, then cached)
 //  POST { t | b, action: 'draft', rating, likes: [] }  → { text } — a short review draft from the chips the customer picked
 
+import { addSlips } from '../_shared/slips.ts'
 import { adminClient } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { putFile } from '../_shared/storage.ts'
@@ -130,7 +131,10 @@ async function draftReview(admin: ReturnType<typeof adminClient>, businessId: st
     600,
   )
   await admin.from('businesses').update({ last_review_style: style.id }).eq('id', businessId).then(() => null, () => null)
-  return { text: text.replace(/^["']|["']$/g, '').trim(), style: style.id }
+  // A few typing slips (Rules → Review & reply styles), never in the business name or the ticked words
+  const st = logic.styles as Record<string, string | number>
+  const clean = text.replace(/^["']|["']$/g, '').trim()
+  return { text: addSlips(clean, { min: Number(st.slipsMin ?? 1), max: Number(st.slipsMax ?? 3), protect: [name, ...liked, phrase] }), style: style.id }
 }
 
 /** t = contact token, b = business public key, s = review slug (give-review.com/<s>), c = contact code (…/<s>/<c>). */

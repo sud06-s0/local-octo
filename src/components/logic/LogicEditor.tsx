@@ -65,6 +65,7 @@ export function GroupEditor({ group, state, scope, businessId, onSaved, onClose 
     const n = (k: string) => Number(v[k])
     if ('minWords' in v && n('minWords') > n('maxWords')) return toast('The shortest can’t be longer than the longest', 'error')
     if ('quickWinFrom' in v && n('quickWinFrom') > n('quickWinTo')) return toast('Quick win “from” must be lower than “to”', 'error')
+    if ('slipsMin' in v && n('slipsMin') > n('slipsMax')) return toast('Typing slips: “at least” can’t be more than “at most”', 'error')
     if ('minPick' in v && n('minPick') > n('maxPick')) return toast('“Pick at least” can’t be more than “Pick at most”', 'error')
     if ('averageFrom' in v && n('averageFrom') >= n('hardFrom')) return toast('“Average from” must be lower than “Hard from”', 'error')
     if ('reviewCut1' in v && !(n('reviewCut1') <= n('reviewCut2') && n('reviewCut2') <= n('reviewCut3'))) return toast('Review gap steps must go up', 'error')

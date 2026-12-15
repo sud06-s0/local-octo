@@ -19,7 +19,12 @@ export const STYLES = [
   { id: 'relaxed', name: 'Relaxed everyday', text: 'Casual and relaxed, short sentences, simple Indian English.' },
   { id: 'leadin', name: 'Leads with the best part', text: 'Opens with the thing liked most, then one line about the whole experience. 2 or 3 sentences.' },
 ] as const
-const styleDefaults = Object.fromEntries(STYLES.flatMap((x) => [[x.id, 'on'], [`${x.id}Text`, x.text]])) as Record<string, string>
+const styleDefaults = {
+  ...(Object.fromEntries(STYLES.flatMap((x) => [[x.id, 'on'], [`${x.id}Text`, x.text]])) as Record<string, string | number>),
+  // Typing slips in review drafts on the review page (see _shared/slips.ts)
+  slipsMin: 1,
+  slipsMax: 3,
+} as Record<string, string | number>
 
 export const DEFAULT_LOGIC = {
   posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: '' },
@@ -109,10 +114,14 @@ export const GROUPS: Group[] = [
     page: 'rules',
     title: 'Review & reply styles',
     about: 'Review drafts on the review page and replies to reviews take turns through these styles, so they don’t read alike. Tone and length only — never invented people or experiences.',
-    fields: STYLES.flatMap((x): Field[] => [
-      { key: x.id, label: x.name, type: 'select', options: [['on', 'On'], ['off', 'Off']] },
-      { key: `${x.id}Text`, label: `${x.name} — how it sounds`, type: 'text' },
-    ]),
+    fields: [
+      { key: 'slipsMin', label: 'Review drafts: typing slips, at least', help: 'Small spelling or punctuation slips so drafts read like a person typed them. Never in the business name or the ticked words. 0 = none.', type: 'number', min: 0, max: 5 },
+      { key: 'slipsMax', label: 'Review drafts: typing slips, at most', type: 'number', min: 0, max: 5 },
+      ...STYLES.flatMap((x): Field[] => [
+        { key: x.id, label: x.name, type: 'select', options: [['on', 'On'], ['off', 'Off']] },
+        { key: `${x.id}Text`, label: `${x.name} — how it sounds`, type: 'text' },
+      ]),
+    ],
   },
   {
     id: 'posts',
