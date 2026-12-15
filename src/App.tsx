@@ -159,7 +159,7 @@ export default function App() {
     return <ReviewPage />
   }
   // Review link with the business name on the review domain: give-review.com/<name> or /<name>/<contact code>
-  if (window.location.hostname === LINK_HOST && /^\/[a-z0-9][a-z0-9-]{1,38}[a-z0-9](\/[a-z0-9]{4})?\/?$/i.test(window.location.pathname) && !/^\/(upload|connect|invite|audit-report|login|assets)(\/|$)/i.test(window.location.pathname)) {
+  if (window.location.hostname === LINK_HOST && /^\/[a-z0-9_-]{1,60}(\/[a-z0-9]{4})?\/?$/i.test(window.location.pathname) && !/^\/(r|review|upload|connect|invite|audit-report|login|assets)(\/|$)/i.test(window.location.pathname)) {
     return <ReviewPage />
   }
   // Public audit report: /audit-report/<token>

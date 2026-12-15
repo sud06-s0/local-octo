@@ -11,7 +11,6 @@ import { Button, Card, Stars } from '../components/ui/primitives'
 import { Modal } from '../components/ui/Modal'
 import { Dropdown, MenuItem } from '../components/layout/Dropdown'
 import { BusinessDetailsForm, businessDetailsValid, type BusinessDetails } from '../components/BusinessDetailsForm'
-import { ShortLinkField } from '../components/ShortLinkField'
 import { AreaPicker, type AreaShape, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
@@ -593,7 +592,6 @@ export default function Business() {
         }
       >
         <BusinessDetailsForm value={details} onChange={setDetails} />
-        <ShortLinkField />
         <ReviewSlugField />
       </Modal>
     </div>

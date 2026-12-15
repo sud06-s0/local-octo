@@ -52,7 +52,7 @@ export default function ReviewPage() {
   const t = params.get('t') ?? ''
   const b = params.get('b') ?? ''
   // Name link: give-review.com/<s> or /<s>/<c> (business name, then the customer's code)
-  const [, s = '', c = ''] = window.location.pathname.endsWith('/review') || window.location.pathname.includes('/review/') ? [] : (window.location.pathname.replace(/\/+$/, '').match(/^\/([a-z0-9-]{3,40})(?:\/([a-z0-9]{4}))?$/i) ?? [])
+  const [, s = '', c = ''] = window.location.pathname.endsWith('/review') || window.location.pathname.includes('/review/') ? [] : (window.location.pathname.replace(/\/+$/, '').match(/^\/([a-z0-9_-]{1,60})(?:\/([a-z0-9]{4}))?$/i) ?? [])
   const ident = { t, b, s: s.toLowerCase(), c: c.toLowerCase() }
 
   const [info, setInfo] = useState<{ businessName: string; firstName: string; knownContact?: boolean; logoUrl?: string | null } | null>(null)

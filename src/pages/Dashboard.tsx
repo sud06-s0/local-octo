@@ -9,7 +9,6 @@ import { useAuth } from '../store/AuthProvider'
 import { Modal } from '../components/ui/Modal'
 import { BusinessDetailsForm, businessDetailsValid, type BusinessDetails } from '../components/BusinessDetailsForm'
 import { GoogleLinkBox } from '../components/GoogleConnectCard'
-import { ShortLinkField } from '../components/ShortLinkField'
 import { ReviewQrButton } from '../components/ReviewQr'
 import { RecentAutomations } from '../components/RecentAutomations'
 import { useToast } from '../components/ui/Toast'
@@ -290,7 +289,6 @@ export default function Dashboard() {
         }
       >
         <BusinessDetailsForm value={details} onChange={setDetails} top={<GoogleLinkBox />} />
-        <ShortLinkField />
         <ReviewSlugField />
       </Modal>
 

@@ -444,7 +444,7 @@ async function draftReview(admin, businessId, name, rating, liked, exclude) {
   return { text: text.replace(/^["']|["']$/g, "").trim(), style: style.id };
 }
 async function findTarget(admin, t, b, s = "", c = "") {
-  if (/^[a-z0-9-]{3,40}$/.test(s)) {
+  if (/^[a-z0-9_-]{1,60}$/.test(s)) {
     const { data: biz } = await admin.from("businesses").select("id, name, review_link").eq("review_slug", s).maybeSingle();
     if (biz) {
       if (/^[a-z0-9]{4}$/.test(c)) {

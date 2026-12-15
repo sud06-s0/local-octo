@@ -135,7 +135,7 @@ async function draftReview(admin: ReturnType<typeof adminClient>, businessId: st
 
 /** t = contact token, b = business public key, s = review slug (give-review.com/<s>), c = contact code (…/<s>/<c>). */
 async function findTarget(admin: ReturnType<typeof adminClient>, t: string, b: string, s = '', c = '') {
-  if (/^[a-z0-9-]{3,40}$/.test(s)) {
+  if (/^[a-z0-9_-]{1,60}$/.test(s)) {
     const { data: biz } = await admin.from('businesses').select('id, name, review_link').eq('review_slug', s).maybeSingle()
     if (biz) {
       if (/^[a-z0-9]{4}$/.test(c)) {
