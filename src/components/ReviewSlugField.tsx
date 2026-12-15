@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { useStore } from '../store/AppStore'
 import { useToast } from './ui/Toast'
 import { Button, Input, Label } from './ui/primitives'
-import { db } from '../lib/supabase'
+import { db, isLive } from '../lib/supabase'
 import { LINK_HOST } from '../lib/links'
 
 const RESERVED = ['r', 'review', 'upload', 'connect', 'invite', 'login', 'assets', 'audit-report', 'social', 'google', 'api', 'app', 'admin', 'dashboard', 'settings']
@@ -34,7 +34,7 @@ export function useReviewSlug() {
     return () => void subs.delete(f)
   }, [])
   useEffect(() => {
-    if (!activeBusinessId || slugs.has(activeBusinessId)) return
+    if (!isLive || !activeBusinessId || slugs.has(activeBusinessId)) return // demo build: no database
     db()
       .from('businesses')
       .select('review_slug')
@@ -60,6 +60,10 @@ const friendly = (m: string) =>
 export async function saveReviewSlug(businessId: string, value: string): Promise<string | null> {
   const clean = cleanSlug(value).replace(/^-+|-+$/g, '')
   if (!/^[a-z0-9_-]{1,60}$/.test(clean) || RESERVED.includes(clean)) return 'Choose another review link name'
+  if (!isLive) {
+    setShared(businessId, clean)
+    return null
+  }
   const { data, error } = await db().from('businesses').update({ review_slug: clean }).eq('id', businessId).select('id')
   if (error) return friendly(error.message)
   if (!data?.length) return "This login can't change the review link. Ask the agency."

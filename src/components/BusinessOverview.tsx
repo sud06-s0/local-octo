@@ -1,14 +1,13 @@
 // src/components/BusinessOverview.tsx
 // The business header (name, address, last 30 days performance, review requests this month) and the Review History
-// chart — shown on the Reviews page. BusinessDetailsModal (edit name, address, review links, review link name) is
+// chart — shown on the Reviews page. BusinessDetailsModal (read-only details from Google; only the review link name can be changed) is
 // shared with the Dashboard (Copy Review Link / QR code).
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ChartColumn, Mail, MapPin, MousePointerClick, Pencil, SquarePen, Star, UserPlus, type LucideIcon } from 'lucide-react'
 import { Button, Card, EmptyState, LabeledDivider, UnderlineHeading } from './ui/primitives'
 import { useStore } from '../store/AppStore'
 import { Modal } from './ui/Modal'
-import { BusinessDetailsForm, businessDetailsValid, type BusinessDetails } from './BusinessDetailsForm'
 import { GoogleLinkBox } from './GoogleConnectCard'
 import { useToast } from './ui/Toast'
 import { cn } from '../lib/utils'
@@ -34,51 +33,52 @@ function StatTile({ label, value, icon: Icon }: { label: string; value: number; 
   )
 }
 
-/** Edit business details (Google link, name, address, review links, review link name). */
+/** Business details: everything read-only (it comes from Google); only the review link name can be changed. */
 export function BusinessDetailsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { state, updateSettings, activeBusinessId } = useStore()
+  const { state, activeBusinessId } = useStore()
   const toast = useToast()
   const b = state.settings.business
-  const [details, setDetails] = useState<BusinessDetails>(b)
-  // Fresh values each time it opens; linking a Google business while it's open fills its details too
-  useEffect(() => {
-    if (open) setDetails(b)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, b.placeId, b.reviewLink, b.mapsUrl, b.address, b.name])
-  const setDetailsOpen = (v: boolean) => !v && onClose()
-  const detailsOpen = open
+  const rows: [string, string][] = [
+    ['Business name', b.name],
+    ['Address', b.address],
+    ['Google review link', b.reviewLink],
+    ['Google Maps link', b.mapsUrl],
+  ]
   return (
-      <Modal
-        open={detailsOpen}
-        onClose={() => setDetailsOpen(false)}
-        title="Business details"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setDetailsOpen(false)}>Cancel</Button>
-            <Button
-              disabled={!businessDetailsValid(details)}
-              onClick={async () => {
-                await updateSettings('business', {
-                  name: details.name.trim(),
-                  address: details.address.trim(),
-                  reviewLink: details.reviewLink.trim(),
-                  mapsUrl: details.mapsUrl.trim(),
-                })
-                // The review link name typed in the dialog is saved too (not only with its own Set button)
-                const slugErr = await savePendingReviewSlug(activeBusinessId)
-                if (slugErr) return toast(slugErr, 'error')
-                setDetailsOpen(false)
-                toast('Business details saved')
-              }}
-            >
-              Save
-            </Button>
-          </>
-        }
-      >
-        <BusinessDetailsForm value={details} onChange={setDetails} top={<GoogleLinkBox />} />
-        <ReviewSlugField />
-      </Modal>
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Business details"
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            onClick={async () => {
+              // Only the review link name is saved here
+              const err = await savePendingReviewSlug(activeBusinessId)
+              if (err) return toast(err, 'error')
+              onClose()
+              toast('Saved')
+            }}
+          >
+            Save
+          </Button>
+        </>
+      }
+    >
+      <dl className="space-y-4">
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-sm font-medium text-ink/70">{label}</dt>
+            <dd className="mt-1 break-all rounded-lg bg-canvas px-3 py-2.5 text-[15px] text-ink">{value || <span className="text-muted">Not set</span>}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-3 text-xs text-muted">These come from the linked Google Business Profile and can't be changed here.</p>
+      <ReviewSlugField />
+    </Modal>
   )
 }
 
