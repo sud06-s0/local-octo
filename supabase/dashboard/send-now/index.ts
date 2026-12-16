@@ -308,7 +308,14 @@ function withTitle(firstName, gender) {
   return firstName;
 }
 var MONTHLY_LIMITS = { whatsapp: 500, sms: 100, email: 100 };
-async function deliver(input) {
+async function deliver(given) {
+  const typedBusiness = given.messaging.businessName?.trim();
+  const typedReception = given.messaging.receptionName?.trim();
+  const input = {
+    ...given,
+    businessName: typedBusiness || given.businessName,
+    messaging: { ...given.messaging, receptionName: typedReception || given.messaging.receptionName }
+  };
   const ch = await loadChannels(input.admin, input.businessId);
   const isFollow = input.kind === "follow_up";
   const text = buildText(input.kind, input.messaging, input.firstName, input.businessName, input.link);

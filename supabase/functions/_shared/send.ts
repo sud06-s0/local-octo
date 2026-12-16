@@ -307,7 +307,16 @@ export interface DeliverResult {
 /** Review requests (first messages + follow-ups) per channel per business per calendar month. */
 export const MONTHLY_LIMITS: Record<Channel, number> = { whatsapp: 500, sms: 100, email: 100 }
 
-export async function deliver(input: DeliverInput): Promise<DeliverResult> {
+export async function deliver(given: DeliverInput): Promise<DeliverResult> {
+  // Business Name and Reception / front desk name: exactly as typed in Messaging, for every send (automatic, instant,
+  // test, button taps). The business record's name / owner name only fill in when that Messaging box is empty.
+  const typedBusiness = given.messaging.businessName?.trim()
+  const typedReception = given.messaging.receptionName?.trim()
+  const input: DeliverInput = {
+    ...given,
+    businessName: typedBusiness || given.businessName,
+    messaging: { ...given.messaging, receptionName: typedReception || given.messaging.receptionName },
+  }
   const ch = await loadChannels(input.admin, input.businessId)
   const isFollow = input.kind === 'follow_up'
   const text = buildText(input.kind, input.messaging, input.firstName, input.businessName, input.link)
