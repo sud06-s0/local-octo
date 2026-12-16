@@ -9,6 +9,7 @@ import { GoogleConnectFlow } from '../GoogleConnectFlow'
 import { Modal } from '../ui/Modal'
 import { brand } from '../../config/brand'
 import { useStore } from '../../store/AppStore'
+import { useAuth } from '../../store/AuthProvider'
 import { db, isLive } from '../../lib/supabase'
 
 // While a business's onboarding isn't finished (profile_settings.setupPending), only Dashboard and /setup open.
@@ -55,6 +56,7 @@ export function AppLayout() {
     document.title = `${brand.appName} | ${hit ? hit[1] : 'Dashboard'}`
   }, [pathname])
 
+  const { isAgency } = useAuth()
   // Is onboarding pending for the business that's open?
   useEffect(() => {
     if (!isLive || !activeBusinessId) return setPending(null)
@@ -68,7 +70,7 @@ export function AppLayout() {
         if (off) return
         const on = (data?.profile_settings as { setupPending?: boolean } | null)?.setupPending === true
         setPending({ id: activeBusinessId, on })
-        if (on) navigate('/setup') // choosing a new business goes straight into its onboarding
+        if (on && isAgency) navigate('/setup') // choosing a new business goes straight into its onboarding
       })
     return () => {
       off = true
@@ -82,7 +84,8 @@ export function AppLayout() {
     return () => window.removeEventListener('lo:setup-done', done)
   }, [])
 
-  const locked = !!pending?.on && pending.id === activeBusinessId
+  // Onboarding is the agency's job: client logins (who can't open Setup) are never locked out of their screens
+  const locked = isAgency && !!pending?.on && pending.id === activeBusinessId
 
   useEffect(() => {
     setDrawer(false)
