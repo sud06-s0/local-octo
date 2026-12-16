@@ -3,12 +3,16 @@
 // Left: upload box (choose files / drag & drop / take photo on phones). Right: the business's photos —
 // "Waiting to go to your Google profile" and "On your Google profile" (photo-upload action=list), click one to see it
 // bigger with its description. Photos are shrunk on the phone (max 2400px JPEG) before upload so they go fast on mobile data.
+// Clients (anyone with the link + password): upload, and see what's waiting (optimized or not) and what's on Google.
+// Agency only (signed in to the app as agency in this browser, e.g. review.localocto.com/upload/…): Optimize, select,
+// Delete and Sync from Google; their requests carry the agency's sign-in so the functions can check it.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Camera, Check, ChevronDown, ChevronUp, ImagePlus, Loader2, Lock, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
 import { brand } from '../config/brand'
 import { toJpegWithSize } from '../lib/image'
 import { cn, formatDate } from '../lib/utils'
+import { supabase } from '../lib/supabase'
 
 const API = `${((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim()}/functions/v1/photo-upload`
 const KEY = ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? '').trim()
@@ -47,15 +51,19 @@ interface Lists {
   googleError?: string
 }
 
+// Agency sign-in for this browser (none for clients): sent with agency-only actions
+let agencyToken = ''
+const authHeaders = (): Record<string, string> => (agencyToken ? { Authorization: `Bearer ${agencyToken}` } : {})
+
 async function post(form: FormData) {
-  const res = await fetch(API, { method: 'POST', headers: { apikey: KEY }, body: form })
+  const res = await fetch(API, { method: 'POST', headers: { apikey: KEY, ...authHeaders() }, body: form })
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(body?.error ?? 'Upload failed')
   return body
 }
 
 async function seoCall<T>(body: Record<string, unknown>): Promise<T> {
-  const res = await fetch(SEO_API, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const res = await fetch(SEO_API, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body) })
   const out = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(out?.error ?? 'Something went wrong. Please try again.')
   return out as T
@@ -67,7 +75,7 @@ interface Picking {
   locked: boolean
 }
 
-function Section({ title, hint, photos, count, uploads, action, note, picking, onOpen }: { title: string; hint: string; photos: Photo[]; count: number; uploads?: Item[]; action?: ReactNode; note?: ReactNode; picking?: Picking; onOpen: (p: Photo) => void }) {
+function Section({ title, hint, photos, count, uploads, action, note, picking, status, onOpen }: { title: string; hint: string; photos: Photo[]; count: number; uploads?: Item[]; action?: ReactNode; note?: ReactNode; picking?: Picking; status?: boolean; onOpen: (p: Photo) => void }) {
   const [all, setAll] = useState(false)
   const extra = uploads?.filter((u) => u.state !== 'done') ?? []
   const shown = all ? photos : photos.slice(0, Math.max(0, FIRST - extra.length))
@@ -104,7 +112,7 @@ function Section({ title, hint, photos, count, uploads, action, note, picking, o
               <button type="button" onClick={() => onOpen(p)} className="block w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
                 <img src={p.thumb || p.url} alt={p.description || 'Business photo'} loading="lazy" referrerPolicy="no-referrer" onError={(e) => p.thumb && e.currentTarget.src !== p.url && (e.currentTarget.src = p.url)} className="aspect-square w-full object-cover" />
                 {p.googleAt && <span className="block px-1 py-1.5 text-center text-xs font-medium text-ink/70">{formatDate(p.googleAt)}</span>}
-                {picking && <span className={cn('block px-1 py-1.5 text-center text-xs font-semibold', p.optimized ? 'text-emerald-700' : 'text-amber-800')}>{p.optimized ? 'Optimized' : 'Not optimized'}</span>}
+                {status && <span className={cn('block px-1 py-1.5 text-center text-xs font-semibold', p.optimized ? 'text-emerald-700' : 'text-amber-800')}>{p.optimized ? 'Optimized' : 'Not optimized yet'}</span>}
               </button>
               {picking && (
                 <label className="absolute right-1.5 top-1.5 flex size-9 cursor-pointer items-center justify-center rounded-lg bg-white/95 shadow">
@@ -146,6 +154,24 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const [syncNote, setSyncNote] = useState<{ ok: boolean; text: string } | null>(null)
   const camera = useRef<HTMLInputElement>(null)
   const gallery = useRef<HTMLInputElement>(null)
+  // Agency signed in to the app in this browser → Optimize, select, Delete and Sync show; clients never see them
+  const [agency, setAgency] = useState(false)
+  useEffect(() => {
+    if (!supabase) return
+    let off = false
+    void (async () => {
+      const { data } = await supabase.auth.getSession()
+      const s = data.session
+      if (!s) return
+      const { data: prof } = await supabase.from('profiles').select('account_type, is_platform_admin').eq('id', s.user.id).maybeSingle()
+      if (off || !(prof?.account_type === 'agency' || prof?.is_platform_admin)) return
+      agencyToken = s.access_token
+      setAgency(true)
+    })().catch(() => null)
+    return () => {
+      off = true
+    }
+  }, [])
 
   useEffect(() => {
     fetch(`${API}?k=${publicKey}`, { headers: { apikey: KEY } })
@@ -447,7 +473,8 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                       count={lists.queuedCount}
                       uploads={items}
                       onOpen={setOpen}
-                      picking={{
+                      status
+                      picking={agency ? {
                         ids: picked,
                         locked,
                         toggle: (id) =>
@@ -456,9 +483,9 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                             if (!next.delete(id)) next.add(id)
                             return next
                           }),
-                      }}
+                      } : undefined}
                       action={
-                        queued.length > 0 && (
+                        agency && queued.length > 0 && (
                           <button type="button" onClick={() => void optimize(todo)} disabled={locked || !todo.length} className="inline-flex h-10 items-center gap-2 rounded-full bg-brand-700 px-4 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
                             {progress ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
                             {progress ? `Optimizing ${progress.done} of ${progress.total}…` : todo.length ? `Optimize all (${todo.length})` : 'All optimized'}
@@ -472,7 +499,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                               {seoNote.text}
                             </p>
                           )}
-                          {queued.length > 0 && (
+                          {agency && queued.length > 0 && (
                             <div className="mt-3 flex min-h-[54px] flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-white px-4 py-2">
                               <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
                                 <input type="checkbox" className="size-4 accent-brand-700" checked={selected.length === queued.length} disabled={locked} onChange={() => setPicked(selected.length === queued.length ? new Set() : new Set(queued.map((p) => p.id)))} />
@@ -502,7 +529,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                         )
                       }
                       action={
-                        <button type="button" onClick={() => void sync()} disabled={syncing} className="inline-flex h-10 items-center gap-2 rounded-full bg-brand-700 px-4 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
+                        agency && <button type="button" onClick={() => void sync()} disabled={syncing} className="inline-flex h-10 items-center gap-2 rounded-full bg-brand-700 px-4 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
                           <RefreshCw className={cn('size-4', syncing && 'animate-spin')} /> {syncing ? 'Syncing…' : 'Sync from Google'}
                         </button>
                       }
@@ -536,14 +563,16 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                     <span className="mr-auto inline-flex items-center gap-1.5 text-[15px] font-semibold text-emerald-700">
                       <Check className="size-4" /> Optimized
                     </span>
+                  ) : !agency ? (
+                    <span className="mr-auto text-[15px] font-semibold text-amber-800">Not optimized yet</span>
                   ) : (
                     <button type="button" onClick={() => void optimize([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl bg-brand-700 px-5 text-[15px] font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
                       {progress ? <Loader2 className="size-5 animate-spin" /> : <Sparkles className="size-5" />} {progress ? 'Optimizing…' : 'Optimize this photo'}
                     </button>
                   )}
-                  <button type="button" onClick={() => void remove([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-[15px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
+                  {agency && <button type="button" onClick={() => void remove([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-[15px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
                     <Trash2 className="size-5" /> Delete
-                  </button>
+                  </button>}
                 </div>
               )}
               <dl className="space-y-3 text-[15px] text-ink">
