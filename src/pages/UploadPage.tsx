@@ -173,6 +173,12 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const checkAccess = useCallback(async () => {
     const keyStore = `lo.agency.${publicKey}`
     try {
+      // The app couldn't make an agency key: say why (from Automation → Upload Images)
+      const failed = window.location.hash.match(/[#&]ae=([^&]*)/)
+      if (failed) {
+        setKeyNote(`The agency tools couldn't be turned on: ${decodeURIComponent(failed[1])}. Update the gbp-photo-delete function in Supabase (Verify JWT off), then open the link again from Local Octo.`)
+        history.replaceState(null, '', window.location.pathname + window.location.search)
+      }
       const m = window.location.hash.match(/[#&]a=([0-9]+\.[A-Za-z0-9_-]+)/)
       if (m) {
         sessionStorage.setItem(keyStore, m[1])

@@ -52,8 +52,10 @@ export default function Photos() {
       const r = await invokeFn<{ key: string }>('gbp-photo-delete', { action: 'mint', k: reviewSlug || publicKey })
       if (tab) tab.location.href = `${link}#a=${r.key}`
     } catch (e) {
-      if (tab) tab.location.href = link
-      toast(e instanceof Error ? `Opened without the agency tools: ${e.message}` : 'Opened without the agency tools', 'error')
+      // Shown at the top of the opened page, so the reason is visible there
+      const why = e instanceof Error ? e.message : 'unknown error'
+      if (tab) tab.location.href = `${link}#ae=${encodeURIComponent(why.slice(0, 200))}`
+      toast(`Opened without the agency tools: ${why}`, 'error')
     }
   }
 
