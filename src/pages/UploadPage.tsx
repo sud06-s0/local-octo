@@ -1,5 +1,5 @@
 // src/pages/UploadPage.tsx
-// Public photo upload page: /upload/<public_key>. No login — the link password unlocks it.
+// Public photo upload page: /upload/<review link name> (or <public_key>, older links). No login — the link password unlocks it.
 // Left: upload box (choose files / drag & drop / take photo on phones). Right: the business's photos —
 // "Waiting to go to your Google profile" and "On your Google profile" (photo-upload action=list), click one to see it
 // bigger with its description. Photos are shrunk on the phone (max 2400px JPEG) before upload so they go fast on mobile data.
