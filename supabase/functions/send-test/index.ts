@@ -6,7 +6,6 @@ import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { deliver, type Messaging } from '../_shared/send.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { testImageUrl } from '../_shared/reviewImage.ts'
-import { approvedTemplates, defaultFollowUp } from '../_shared/waTemplates.ts'
 
 Deno.serve(async (req) => {
   const pre = preflight(req)
@@ -64,20 +63,8 @@ Deno.serve(async (req) => {
     smsLink: b.public_key ? `${appUrl}/review?b=${b.public_key}` : b.review_link,
     only,
   }
-  // WhatsApp: first message (text), then the second message with the photo when Personalized Image is on.
-  // If the first message has a button that sends the second message, wait for the tap instead.
-  let result = await deliver(common)
-  const first =
-    only === 'whatsapp'
-      ? messaging.waMode === 'custom'
-        ? (await approvedTemplates(admin, businessId, { initial: messaging.waTemplateId, second: messaging.waSecondTemplateId, followup: messaging.waFollowUpTemplateId })).initial
-        : await defaultFollowUp(admin, 'initial')
-      : null
-  const waitForTap = !!first?.buttons.some((b) => b.action === 'second')
-  if (result.ok && imageUrl && only === 'whatsapp' && !waitForTap) {
-    const second = await deliver({ ...common, imageUrl })
-    if (!second.ok) result = { ...result, error: `Second message (photo): ${second.error ?? 'failed'}` }
-  }
+  // WhatsApp test = what customers get first: the photo message while Personalized Image is on, else the text message
+  const result = await deliver(imageUrl && only === 'whatsapp' ? { ...common, imageUrl } : common)
 
   return result.ok
     ? json({ ok: true, channel: (result.channels ?? [result.channel]).join(' + '), warning: result.error })

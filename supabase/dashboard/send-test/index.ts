@@ -501,12 +501,6 @@ Deno.serve(async (req) => {
     smsLink: b.public_key ? `${appUrl}/review?b=${b.public_key}` : b.review_link,
     only
   };
-  let result = await deliver(common);
-  const first = only === "whatsapp" ? messaging.waMode === "custom" ? (await approvedTemplates(admin, businessId, { initial: messaging.waTemplateId, second: messaging.waSecondTemplateId, followup: messaging.waFollowUpTemplateId })).initial : await defaultFollowUp(admin, "initial") : null;
-  const waitForTap = !!first?.buttons.some((b2) => b2.action === "second");
-  if (result.ok && imageUrl && only === "whatsapp" && !waitForTap) {
-    const second = await deliver({ ...common, imageUrl });
-    if (!second.ok) result = { ...result, error: `Second message (photo): ${second.error ?? "failed"}` };
-  }
+  const result = await deliver(imageUrl && only === "whatsapp" ? { ...common, imageUrl } : common);
   return result.ok ? json({ ok: true, channel: (result.channels ?? [result.channel]).join(" + "), warning: result.error }) : json({ ok: false, error: result.error }, 502);
 });
