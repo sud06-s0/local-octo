@@ -44,20 +44,27 @@ export default function Photos() {
   // Same name as the review link (Business details); the code is used only if no name is set
   const [reviewSlug] = useReviewSlug()
   const link = `${LINK_ORIGIN}/upload/${reviewSlug || publicKey}`
-  // Opened from here: the give-review.com link with an agency key (#a=…, valid 12 hours) so Optimize, Delete, Sync and
-  // Delete from Google show there without signing in. Copy gives the plain link for clients (upload and view only).
-  const openWithTools = async () => {
-    const tab = window.open('about:blank', '_blank')
-    try {
-      const r = await invokeFn<{ key: string }>('gbp-photo-delete', { action: 'mint', k: reviewSlug || publicKey })
-      if (tab) tab.location.href = `${link}#a=${r.key}`
-    } catch (e) {
-      // Shown at the top of the opened page, so the reason is visible there
-      const why = e instanceof Error ? e.message : 'unknown error'
-      if (tab) tab.location.href = `${link}#ae=${encodeURIComponent(why.slice(0, 200))}`
-      toast(`Opened without the agency tools: ${why}`, 'error')
+  // Agency link: the give-review.com link with an agency key (#a=…, valid 12 hours), made when this page opens, so
+  // Optimize, Delete, Sync and Delete from Google show there however the link is opened (click, new tab, middle-click).
+  // If the key can't be made, the link carries the reason (#ae=…), shown at the top of that page.
+  // Copy gives the plain link for clients (upload and view only, no tools).
+  const [toolsHref, setToolsHref] = useState('')
+  useEffect(() => {
+    setToolsHref('')
+    if (mode !== 'live' || !activeBusinessId || !(reviewSlug || publicKey)) return
+    let off = false
+    invokeFn<{ key: string }>('gbp-photo-delete', { action: 'mint', k: reviewSlug || publicKey })
+      .then((r) => !off && setToolsHref(`${link}#a=${r.key}`))
+      .catch((e) => {
+        if (off) return
+        const why = e instanceof Error ? e.message : 'unknown error'
+        // Client logins without "Optimize photos: Edit" just get the plain link (no tools, no note)
+        setToolsHref(why === 'Not allowed' ? link : `${link}#ae=${encodeURIComponent(why.slice(0, 200))}`)
+      })
+    return () => {
+      off = true
     }
-  }
+  }, [mode, activeBusinessId, reviewSlug, publicKey, link])
 
   useEffect(() => {
     if (mode !== 'live' || !activeBusinessId) return
@@ -190,14 +197,10 @@ export default function Photos() {
               <p className="mb-2 text-sm text-muted">Open it on any phone, enter the password, and upload photos straight from the camera or gallery.</p>
               <div className="flex flex-wrap items-center gap-2">
                 <a
-                  href={link}
+                  href={toolsHref || link}
                   target="_blank"
                   rel="noreferrer"
                   title="Opens with your agency tools (optimize, delete, sync)"
-                  onClick={(e) => {
-                    e.preventDefault()
-                    void openWithTools()
-                  }}
                   className="break-all text-sm font-medium text-brand-800 hover:underline"
                 >
                   {link}
