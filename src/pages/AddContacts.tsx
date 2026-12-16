@@ -14,7 +14,7 @@ type Tab = 'single' | 'csv'
 function SingleContactForm() {
   const { addContacts } = useStore()
   const toast = useToast()
-  const empty: NewContact = { firstName: '', lastName: '', gender: '', email: '', phone: '', doNotContact: false, noSend: false }
+  const empty: NewContact = { firstName: '', lastName: '', gender: '', email: '', phone: '', doNotContact: false, noSend: true }
   const [form, setForm] = useState<NewContact>(empty)
   const [touched, setTouched] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -49,10 +49,14 @@ function SingleContactForm() {
 
       <div className="mt-6 flex items-center justify-between gap-4 rounded-lg border border-line bg-canvas px-4 py-3">
         <div>
-          <p className="text-[15px] font-medium">Don't send a message now</p>
-          <p className="text-sm text-muted">Saves the contact without sending anything. You can send later from the Contacts menu.</p>
+          <p className="text-[15px] font-medium">Send message now</p>
+          <p className="text-sm text-muted">
+            {form.noSend
+              ? 'Off: the contact is saved, no message or follow-up. You can send later from the Contacts menu.'
+              : 'On: the first message goes out and the follow-ups are scheduled as per your settings.'}
+          </p>
         </div>
-        <Toggle checked={!!form.noSend} onChange={(v) => set('noSend', v)} label="Don't send a message now" />
+        <Toggle checked={!form.noSend} onChange={(v) => set('noSend', !v)} label="Send message now" />
       </div>
 
       <form
