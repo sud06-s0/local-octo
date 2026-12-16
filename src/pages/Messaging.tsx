@@ -776,6 +776,41 @@ function MessagingEditor() {
             </div>
           </Card>
           )}
+          {/* Photo message (sent first while it's on): the switch and the photo, beside the first message's preview */}
+          {channel === 'whatsapp' && (
+            <Card className="p-5">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-[15px] font-medium">Personalized Image</p>
+                <p className="text-sm text-muted">The photo with each customer's name on it</p>
+                <p className="mt-0.5 text-xs text-muted">WhatsApp only, not in SMS or email</p>
+              </div>
+              <Toggle checked={m.personalizedImage} onChange={(v) => updateSettings('messaging', { personalizedImage: v })} label="Personalized image" />
+            </div>
+            {m.personalizedImage && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button variant="outline" icon={ImagePlus} disabled={uploading} onClick={() => fileRef.current?.click()}>
+                  {uploading ? 'Uploading…' : m.imageDataUrl ? 'Replace Image' : 'Upload Image'}
+                </Button>
+                {m.imageDataUrl && (
+                  <Button variant="ghost" icon={Trash2} onClick={() => updateSettings('messaging', { imageDataUrl: null })}>
+                    Remove
+                  </Button>
+                )}
+                <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && onImage(e.target.files[0])} />
+              </div>
+            )}
+              <p className="mt-4 text-[15px] font-medium">{m.personalizedImage ? 'On: sent with the photo' : 'Off: Personalized Image is off'}</p>
+              <p className="mt-1 text-sm text-muted">
+                {m.personalizedImage
+                  ? 'Goes out first. Then the follow-ups (2nd and 3rd message), one gap apart, unless the customer already clicked the review link.'
+                  : 'Turn on Personalized Image to send this photo message first. While it is off, the text message goes first and then the follow-ups.'}
+              </p>
+              {isAgency && m.waMode === 'custom' && (
+                <p className="mt-3 text-sm text-muted">Edit its text under Custom Template → Template for → Photo (sent first).</p>
+              )}
+            </Card>
+          )}
           {channel === 'whatsapp' ? (
           <Card className="border-brand-200 bg-brand-50/60 p-5">
             <div className="flex items-start gap-3">
@@ -1075,59 +1110,6 @@ function MessagingEditor() {
           )}
         </div>
       </div>
-
-      {/* WhatsApp photo message: photo + text, sent first while Personalized Image is on; then the follow-ups */}
-      {channel === 'whatsapp' && (
-        <>
-          <div className="my-12 h-px bg-line" />
-          <h2 className="text-xl font-semibold">Photo Message (WhatsApp)</h2>
-          <p className="mt-1 text-[16px] text-muted">The photo with the customer's name, sent first. Then the follow-ups, one gap apart</p>
-          <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_1.1fr] lg:gap-10">
-            <div className="lg:sticky lg:top-8 lg:self-start">
-              <ChannelPreview
-                channel="whatsapp"
-                image={m.personalizedImage ? m.imageDataUrl || DEFAULT_IMAGE : null}
-                name={sample}
-                businessName={m.businessName || state.settings.business.name}
-                text={photoText}
-                time="10:15 AM"
-              />
-            </div>
-            <Card className="p-5 sm:p-6 lg:self-start">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <p className="text-[15px] font-medium">Personalized Image</p>
-                <p className="text-sm text-muted">The photo with each customer's name on it</p>
-                <p className="mt-0.5 text-xs text-muted">WhatsApp only, not in SMS or email</p>
-              </div>
-              <Toggle checked={m.personalizedImage} onChange={(v) => updateSettings('messaging', { personalizedImage: v })} label="Personalized image" />
-            </div>
-            {m.personalizedImage && (
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Button variant="outline" icon={ImagePlus} disabled={uploading} onClick={() => fileRef.current?.click()}>
-                  {uploading ? 'Uploading…' : m.imageDataUrl ? 'Replace Image' : 'Upload Image'}
-                </Button>
-                {m.imageDataUrl && (
-                  <Button variant="ghost" icon={Trash2} onClick={() => updateSettings('messaging', { imageDataUrl: null })}>
-                    Remove
-                  </Button>
-                )}
-                <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && onImage(e.target.files[0])} />
-              </div>
-            )}
-              <p className="mt-5 text-[15px] font-medium">{m.personalizedImage ? 'On: sent with the photo' : 'Off: Personalized Image is off'}</p>
-              <p className="mt-1 text-sm text-muted">
-                {m.personalizedImage
-                  ? 'Goes out first. Then the follow-ups (2nd and 3rd message), one gap apart, unless the customer already clicked the review link.'
-                  : 'Turn on Personalized Image to send this photo message first. While it is off, the text message goes first and then the follow-ups.'}
-              </p>
-              {isAgency && m.waMode === 'custom' && (
-                <p className="mt-3 text-sm text-muted">Edit its text under Custom Template → Template for → Photo (sent first).</p>
-              )}
-            </Card>
-          </div>
-        </>
-      )}
 
       {/* Follow-ups */}
       <div className="my-12 h-px bg-line" />
