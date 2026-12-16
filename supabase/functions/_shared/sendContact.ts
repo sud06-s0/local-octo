@@ -71,14 +71,19 @@ export async function sendContact(admin: SupabaseClient, row: DueRow, ctx: SendC
     const second = row.send_kind === 'second'
     const kind = second ? 'initial' : manual ? (row.send_kind as 'initial' | 'follow_up') : row.requests_sent === 0 ? 'initial' : 'follow_up'
 
+    // Follow-ups sent in this round (since the last first message). Requests keeps counting every message.
+    const { data: fsRow, error: fsErr } = await admin.from('contacts').select('followups_sent').eq('id', row.contact_id).maybeSingle()
+    const followUpsSent = !fsErr && fsRow ? Number(fsRow.followups_sent ?? 0) : Math.max(row.requests_sent - 1, 0)
+    const hasRoundColumn = !fsErr
+
     // Nothing left to send (follow-ups turned down since it was scheduled)
-    if (!manual && kind === 'follow_up' && row.requests_sent > maxFollowUps) {
+    if (!manual && kind === 'follow_up' && followUpsSent >= maxFollowUps) {
       await admin.from('contacts').update({ next_send_at: null }).eq('id', row.contact_id)
       return { status: 'finished' }
     }
 
-    // 1st follow-up = after 1 message sent, 2nd (and later) = the 2nd follow-up's photo
-    const followUpNo: 1 | 2 = row.requests_sent <= 1 ? 1 : 2
+    // 1st follow-up of the round → 1st follow-up photo; 2nd and later → the 2nd follow-up's photo
+    const followUpNo: 1 | 2 = followUpsSent < 1 ? 1 : 2
     const photoFollowUp = kind === 'follow_up' && !second && !!followUpPhotoId
     // Old contacts (already sent before): their own photo template and photo
     const resendId = resendPhotoId ?? (row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : null)
@@ -134,17 +139,25 @@ export async function sendContact(admin: SupabaseClient, row: DueRow, ctx: SendC
 
     const now = new Date()
     if (result.ok) {
-      // A first message sent again (Contacts menu) starts a new round: the count restarts at 1, so the follow-ups
-      // (1st, then 2nd follow-up photo) come after it again as per the settings
-      const sent = manual && kind === 'initial' ? 1 : row.requests_sent + 1
+      // Requests counts every message sent. A first message (also sent again from the Contacts menu) starts a new
+      // round: its follow-ups (1st, then 2nd follow-up photo) come after it again as per the settings
+      const sent = row.requests_sent + 1
+      const roundFollowUps = kind === 'initial' ? 0 : followUpsSent + 1
       // Clicked / Left review contacts (only reachable by a manual send) keep their status and get no automatic follow-ups
       const open = row.status === 'pending' || row.status === 'sent'
       // Gap set on Contacts → Schedule Requests (hours); default FOLLOW_UP_GAP_DAYS days
       const gapHours = Number(row.scheduling?.followUpGapHours) > 0 ? Number(row.scheduling.followUpGapHours) : FOLLOW_UP_GAP_DAYS * 24
-      const next = open && sent <= maxFollowUps ? new Date(now.getTime() + gapHours * 3_600_000).toISOString() : null
+      const next = open && roundFollowUps < maxFollowUps ? new Date(now.getTime() + gapHours * 3_600_000).toISOString() : null
       await admin
         .from('contacts')
-        .update({ requests_sent: sent, last_sent_at: now.toISOString(), next_send_at: next, send_kind: '', ...(open ? { status: 'sent' } : {}) })
+        .update({
+          requests_sent: sent,
+          ...(hasRoundColumn ? { followups_sent: roundFollowUps } : {}),
+          last_sent_at: now.toISOString(),
+          next_send_at: next,
+          send_kind: '',
+          ...(open ? { status: 'sent' } : {}),
+        })
         .eq('id', row.contact_id)
       return { status: 'sent' }
     } else {

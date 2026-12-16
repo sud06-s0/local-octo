@@ -462,11 +462,14 @@ async function sendContact(admin, row, ctx, opts = {}) {
   const manual = row.send_kind === "initial" || row.send_kind === "follow_up" || row.send_kind === "second";
   const second = row.send_kind === "second";
   const kind = second ? "initial" : manual ? row.send_kind : row.requests_sent === 0 ? "initial" : "follow_up";
-  if (!manual && kind === "follow_up" && row.requests_sent > maxFollowUps) {
+  const { data: fsRow, error: fsErr } = await admin.from("contacts").select("followups_sent").eq("id", row.contact_id).maybeSingle();
+  const followUpsSent = !fsErr && fsRow ? Number(fsRow.followups_sent ?? 0) : Math.max(row.requests_sent - 1, 0);
+  const hasRoundColumn = !fsErr;
+  if (!manual && kind === "follow_up" && followUpsSent >= maxFollowUps) {
     await admin.from("contacts").update({ next_send_at: null }).eq("id", row.contact_id);
     return { status: "finished" };
   }
-  const followUpNo = row.requests_sent <= 1 ? 1 : 2;
+  const followUpNo = followUpsSent < 1 ? 1 : 2;
   const photoFollowUp = kind === "follow_up" && !second && !!followUpPhotoId;
   const resendId = resendPhotoId ?? (row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : null);
   const resend = second && !opts.newContact && !!resendId;
@@ -507,11 +510,19 @@ async function sendContact(admin, row, ctx, opts = {}) {
   });
   const now = /* @__PURE__ */ new Date();
   if (result.ok) {
-    const sent = manual && kind === "initial" ? 1 : row.requests_sent + 1;
+    const sent = row.requests_sent + 1;
+    const roundFollowUps = kind === "initial" ? 0 : followUpsSent + 1;
     const open = row.status === "pending" || row.status === "sent";
     const gapHours = Number(row.scheduling?.followUpGapHours) > 0 ? Number(row.scheduling.followUpGapHours) : FOLLOW_UP_GAP_DAYS * 24;
-    const next = open && sent <= maxFollowUps ? new Date(now.getTime() + gapHours * 36e5).toISOString() : null;
-    await admin.from("contacts").update({ requests_sent: sent, last_sent_at: now.toISOString(), next_send_at: next, send_kind: "", ...open ? { status: "sent" } : {} }).eq("id", row.contact_id);
+    const next = open && roundFollowUps < maxFollowUps ? new Date(now.getTime() + gapHours * 36e5).toISOString() : null;
+    await admin.from("contacts").update({
+      requests_sent: sent,
+      ...hasRoundColumn ? { followups_sent: roundFollowUps } : {},
+      last_sent_at: now.toISOString(),
+      next_send_at: next,
+      send_kind: "",
+      ...open ? { status: "sent" } : {}
+    }).eq("id", row.contact_id);
     return { status: "sent" };
   } else {
     if (opts.instant) return { status: "failed", error: result.error ?? "Not sent" };
