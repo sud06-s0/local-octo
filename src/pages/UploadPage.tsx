@@ -359,7 +359,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                       uploads={items}
                       onOpen={setOpen}
                     />
-                    <Section title="On your Google profile" hint="Photos already on the Google Business Profile, with the date each was uploaded. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen}
+                    <Section title="On your Google profile" hint="The latest 30 photos on the Google Business Profile, with the date each was uploaded. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen}
                       note={
                         (syncNote || lists.googleError) && (
                           <p role="status" className={cn('mt-2 text-sm font-medium', syncNote?.ok ? 'text-emerald-700' : 'text-red-700')}>
