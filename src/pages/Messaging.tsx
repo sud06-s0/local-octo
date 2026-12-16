@@ -850,9 +850,9 @@ export default function Messaging() {
                   />
                   <p className="mt-1.5 text-xs text-muted">
                     {waFor === 'initial'
-                      ? `Text message: text only. Sent first, or one follow-up gap after the photo message while Personalized Image is on.`
+                      ? `Text message: text only. Sent first only while Personalized Image is off (with it on, the photo message goes first instead).`
                       : waFor === 'second'
-                        ? 'Photo message: the photo with the customer\'s name + this text, sent first (while Personalized Image is on). The text message follows one follow-up gap later.'
+                        ? 'Photo message: the photo with the customer\'s name + this text, sent first (while Personalized Image is on). Then the follow-ups.'
                         : `Follow-up: text only, sent if the customer hasn't clicked the review link.${m.followUpsEnabled ? '' : ' Follow-ups are off right now (Contacts → Schedule Requests).'}`}
                   </p>
                   {waFor === 'initial' ? (
@@ -1059,12 +1059,12 @@ export default function Messaging() {
         </div>
       </div>
 
-      {/* WhatsApp photo message: photo + text, sent first while Personalized Image is on (text message one gap later) */}
+      {/* WhatsApp photo message: photo + text, sent first while Personalized Image is on; then the follow-ups */}
       {channel === 'whatsapp' && (
         <>
           <div className="my-12 h-px bg-line" />
           <h2 className="text-xl font-semibold">Photo Message (WhatsApp)</h2>
-          <p className="mt-1 text-[16px] text-muted">The photo with the customer's name, sent first. The text message follows one follow-up gap later</p>
+          <p className="mt-1 text-[16px] text-muted">The photo with the customer's name, sent first. Then the follow-ups, one gap apart</p>
           <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_1.1fr] lg:gap-10">
             <div className="lg:sticky lg:top-8 lg:self-start">
               <ChannelPreview
@@ -1101,7 +1101,7 @@ export default function Messaging() {
               <p className="mt-5 text-[15px] font-medium">{m.personalizedImage ? 'On: sent with the photo' : 'Off: Personalized Image is off'}</p>
               <p className="mt-1 text-sm text-muted">
                 {m.personalizedImage
-                  ? 'Goes out first. The text message follows one follow-up gap later, then the follow-ups, unless the customer already clicked the review link.'
+                  ? 'Goes out first. Then the follow-ups (2nd and 3rd message), one gap apart, unless the customer already clicked the review link.'
                   : 'Turn on Personalized Image to send this photo message first. While it is off, the text message goes first and then the follow-ups.'}
               </p>
               {isAgency && m.waMode === 'custom' && (

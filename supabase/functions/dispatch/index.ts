@@ -84,10 +84,9 @@ Deno.serve(async (req) => {
       // SMS: the DLT template's fixed link format
       smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // Order when Personalized Image is on: 1st send = the photo message (photo with the customer's name + text),
-      // 2nd send = the text first message on WhatsApp (SMS / email get their follow-up), then the follow-ups.
-      // Manual "second (photo)" from Contacts always sends the photo.
+      // then follow-ups (2nd, 3rd…). Off: 1st send = the text message, then follow-ups.
+      // Manual "photo message" from Contacts always sends the photo.
       imageUrl: second || (!manual && kind === 'initial' && row.messaging?.personalizedImage) ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? '' : row.gender) : undefined,
-      waText: !manual && kind === 'follow_up' && row.requests_sent === 1 && !!row.messaging?.personalizedImage,
     })
 
     const now = new Date()
