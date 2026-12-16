@@ -1,5 +1,5 @@
 // src/components/MyTasks.tsx
-// Dashboard → My Tasks: what is waiting on you, across every business you can open.
+// Dashboard → My Tasks: what is waiting on you for the business selected at the top.
 //   Approve Video        business_videos ready (waiting for approval) — due the next video day (Rules → Videos)
 //   Approve Post         business_posts draft (waiting for approval)  — due its scheduled time
 //   Approve Review Replies  AI reply drafts on Reviews                 — due today
@@ -59,11 +59,12 @@ function Logo({ url, name }: { url: string; name: string }) {
 }
 
 export function MyTasks() {
-  const { businesses, switchBusiness } = useStore()
+  const { businesses, activeBusinessId, switchBusiness } = useStore()
   const navigate = useNavigate()
   const [tasks, setTasks] = useState<Task[] | null>(null)
   const [logos, setLogos] = useState<Map<string, string>>(new Map())
-  const ids = businesses.map((b) => b.id)
+  // Only the business selected at the top (switching business shows that business's tasks)
+  const ids = activeBusinessId ? [activeBusinessId] : []
   const key = ids.join(',')
 
   useEffect(() => {
