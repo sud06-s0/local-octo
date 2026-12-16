@@ -497,7 +497,7 @@ function FollowUpPhoto({ slot, label }: { slot: 'followUpImage1' | 'followUpImag
     setBusy(true)
     try {
       await uploadMessageImage(file, slot)
-      toast(`${label} photo uploaded`)
+      toast(`${label} image uploaded`)
     } catch {
       /* error toast shown by the store */
     } finally {
@@ -506,25 +506,27 @@ function FollowUpPhoto({ slot, label }: { slot: 'followUpImage1' | 'followUpImag
     }
   }
   return (
-    <div className="mt-3 flex flex-wrap items-center gap-3">
-      {url ? (
-        <img src={url} alt="" className="size-14 rounded-md object-cover ring-1 ring-line" />
-      ) : (
-        <span className="flex size-14 items-center justify-center rounded-md bg-white text-muted ring-1 ring-line">
-          <ImagePlus className="size-5" />
-        </span>
-      )}
-      <span className="min-w-24 text-sm font-medium">{label}</span>
-      <Button size="sm" variant="outline" icon={ImagePlus} disabled={busy} onClick={() => ref.current?.click()}>
-        {busy ? 'Uploading…' : url ? 'Replace' : 'Upload'}
-      </Button>
-      {url && (
-        <Button size="sm" variant="ghost" icon={Trash2} onClick={() => updateSettings('messaging', { [slot]: null })}>
-          Remove
+    <Card className="p-5">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <p className="text-[15px] font-medium">{label} image</p>
+          <p className="text-sm text-muted">The photo with each customer's name on it, sent with the {label}</p>
+          <p className="mt-0.5 text-xs text-muted">WhatsApp only, not in SMS or email. None uploaded = the first message's photo.</p>
+        </div>
+        {url && <img src={url} alt="" className="size-14 shrink-0 rounded-md object-cover ring-1 ring-line" />}
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button variant="outline" icon={ImagePlus} disabled={busy} onClick={() => ref.current?.click()}>
+          {busy ? 'Uploading…' : url ? 'Replace Image' : 'Upload Image'}
         </Button>
-      )}
-      <input ref={ref} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
-    </div>
+        {url && (
+          <Button variant="ghost" icon={Trash2} onClick={() => updateSettings('messaging', { [slot]: null })}>
+            Remove
+          </Button>
+        )}
+        <input ref={ref} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
+      </div>
+    </Card>
   )
 }
 
@@ -1211,9 +1213,6 @@ function MessagingEditor() {
                   text={followText}
                   time={n === 1 ? '2:30 PM' : '5:30 PM'}
                 />
-                <div className="mx-auto mt-2 flex max-w-xs justify-center">
-                  <FollowUpPhoto slot={n === 1 ? 'followUpImage1' : 'followUpImage2'} label={n === 1 ? '1st follow-up photo' : '2nd follow-up photo'} />
-                </div>
               </div>
             ))}
           </div>
@@ -1232,6 +1231,13 @@ function MessagingEditor() {
         )}
 
         <div className="space-y-6">
+          {/* Each follow-up's photo, like the Personalized Image card */}
+          {waFollowPhotoT && (
+            <>
+              <FollowUpPhoto slot="followUpImage1" label="1st follow-up" />
+              <FollowUpPhoto slot="followUpImage2" label="2nd follow-up" />
+            </>
+          )}
           <Card className="p-5 sm:p-6">
             <div className="flex items-start gap-3">
               <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-brand-50">
