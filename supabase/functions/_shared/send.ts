@@ -122,13 +122,13 @@ function fill(template: string, vars: Record<string, string>): string {
 /** Email subject: the custom template's subject when Custom is on and one is written, else the default. */
 export function emailSubject(kind: Kind, m: Messaging, firstName: string, businessName: string): string {
   const custom = m.mode === 'custom' ? (kind === 'follow_up' ? m.emailFollowUpSubject : m.emailSubject)?.trim() : ''
-  if (custom) return fill(custom, { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? '', reception_name: m.receptionName || m.ownerFirstName || businessName })
+  if (custom) return fill(custom, { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? '', reception_name: m.receptionName || businessName })
   return kind === 'follow_up' ? `A quick reminder from ${businessName}` : `How was your visit to ${businessName}?`
 }
 
 /** Full text used for email (WhatsApp/SMS text is fixed by their approved templates). */
 export function buildText(kind: Kind, m: Messaging, firstName: string, businessName: string, link: string): string {
-  const vars = { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? '', reception_name: m.receptionName || m.ownerFirstName || businessName, review_link: link }
+  const vars = { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? '', reception_name: m.receptionName || businessName, review_link: link }
   if (m.mode === 'custom') {
     return fill(kind === 'follow_up' ? m.customFollowUp || m.customMessage || '' : m.customMessage || '', vars)
   }
@@ -309,7 +309,8 @@ export const MONTHLY_LIMITS: Record<Channel, number> = { whatsapp: 500, sms: 100
 
 export async function deliver(given: DeliverInput): Promise<DeliverResult> {
   // Business Name and Reception / front desk name: exactly as typed in Messaging, for every send (automatic, instant,
-  // test, button taps). The business record's name / owner name only fill in when that Messaging box is empty.
+  // test, button taps). Only if a box is left empty: Business Name falls back to the business record's name, and
+  // Reception name to the Business Name (never the owner's name).
   const typedBusiness = given.messaging.businessName?.trim()
   const typedReception = given.messaging.receptionName?.trim()
   const input: DeliverInput = {
@@ -358,7 +359,7 @@ export async function deliver(given: DeliverInput): Promise<DeliverResult> {
       review_link: input.link,
       business_name: input.businessName,
       owner_name: input.messaging.ownerFirstName || input.businessName,
-      reception_name: input.messaging.receptionName || input.messaging.ownerFirstName || input.businessName,
+      reception_name: input.messaging.receptionName || input.businessName,
     }
     // WhatsApp custom mode: the agency's approved custom templates (otherwise the standard ones).
     // In Standard mode the agency's "default for all businesses" template (first, second or follow-up) is used when set.

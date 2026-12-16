@@ -1067,7 +1067,7 @@ function MessagingEditor() {
               <div>
                 <Label htmlFor="reception">Reception / front desk name</Label>
                 <Input id="reception" value={reception} placeholder="e.g. Anita" onChange={(e) => setReception(e.target.value)} />
-                <p className="mt-1 text-xs text-muted">Used where a message has Reception Name. If empty, the owner name is used.</p>
+                <p className="mt-1 text-xs text-muted">Used exactly as typed in WhatsApp messages where the template has Reception Name. If empty, the Business Name is used.</p>
               </div>
               <Button
                 variant="soft"

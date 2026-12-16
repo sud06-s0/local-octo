@@ -204,11 +204,11 @@ function fill(template, vars) {
 }
 function emailSubject(kind, m, firstName, businessName) {
   const custom = m.mode === "custom" ? (kind === "follow_up" ? m.emailFollowUpSubject : m.emailSubject)?.trim() : "";
-  if (custom) return fill(custom, { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? "", reception_name: m.receptionName || m.ownerFirstName || businessName });
+  if (custom) return fill(custom, { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? "", reception_name: m.receptionName || businessName });
   return kind === "follow_up" ? `A quick reminder from ${businessName}` : `How was your visit to ${businessName}?`;
 }
 function buildText(kind, m, firstName, businessName, link) {
-  const vars = { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? "", reception_name: m.receptionName || m.ownerFirstName || businessName, review_link: link };
+  const vars = { first_name: firstName, business_name: businessName, owner_name: m.ownerFirstName ?? "", reception_name: m.receptionName || businessName, review_link: link };
   if (m.mode === "custom") {
     return fill(kind === "follow_up" ? m.customFollowUp || m.customMessage || "" : m.customMessage || "", vars);
   }
@@ -347,7 +347,7 @@ async function deliver(given) {
       review_link: input.link,
       business_name: input.businessName,
       owner_name: input.messaging.ownerFirstName || input.businessName,
-      reception_name: input.messaging.receptionName || input.messaging.ownerFirstName || input.businessName
+      reception_name: input.messaging.receptionName || input.businessName
     };
     const chosen = input.templateId ? await templateById(input.admin, input.templateId) : null;
     const pick = chosen ? chosen : input.messaging.waMode === "custom" ? (await approvedTemplates(input.admin, input.businessId, {
