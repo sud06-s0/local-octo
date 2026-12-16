@@ -14,28 +14,24 @@ type Tab = 'single' | 'csv'
 function SingleContactForm() {
   const { addContacts } = useStore()
   const toast = useToast()
-  const empty: NewContact = { firstName: '', lastName: '', gender: '', email: '', phone: '', doNotContact: false }
+  const empty: NewContact = { firstName: '', lastName: '', gender: '', email: '', phone: '', doNotContact: false, noSend: false }
   const [form, setForm] = useState<NewContact>(empty)
-  const [consent, setConsent] = useState(false)
   const [touched, setTouched] = useState(false)
   const [busy, setBusy] = useState(false)
 
-  const emailOk = !form.email || isEmail(form.email)
   const phoneOk = !form.phone || isPhone(form.phone)
-  const hasMethod = !!form.email.trim() || !!form.phone.trim()
-  const valid = form.firstName.trim() && hasMethod && emailOk && phoneOk && (consent || form.doNotContact)
+  const valid = form.firstName.trim() && !!form.phone.trim() && phoneOk
 
   const submit = async () => {
     setTouched(true)
     if (!valid || busy) return
     setBusy(true)
     try {
-      const res = await addContacts([{ ...form, firstName: form.firstName.trim(), lastName: form.lastName.trim(), email: form.email.trim(), phone: form.phone.trim() }])
+      const res = await addContacts([{ ...form, firstName: form.firstName.trim(), lastName: '', email: '', phone: form.phone.trim() }])
       if (res.cooldown) toast(`${form.firstName} was asked in the last 30 days — not sending again yet`)
-      else if (res.invalid) toast('Check the phone number or email', 'error')
-      else toast(`${form.firstName} ${res.updated ? 'updated' : 'added'}${form.doNotContact ? ' to Do Not Contact list' : ' — review request scheduled'}`)
+      else if (res.invalid) toast('Check the WhatsApp number', 'error')
+      else toast(`${form.firstName} ${res.updated ? 'updated' : 'added'}${form.noSend ? ' — no message sent' : ' — review request scheduled'}`)
       setForm(empty)
-      setConsent(false)
       setTouched(false)
     } catch {
       /* error toast shown by the store */
@@ -53,10 +49,10 @@ function SingleContactForm() {
 
       <div className="mt-6 flex items-center justify-between gap-4 rounded-lg border border-line bg-canvas px-4 py-3">
         <div>
-          <p className="text-[15px] font-medium">Add to Do Not Contact List</p>
-          <p className="text-sm text-muted">Contact will not receive any messages</p>
+          <p className="text-[15px] font-medium">Don't send a message now</p>
+          <p className="text-sm text-muted">Saves the contact without sending anything. You can send later from the Contacts menu.</p>
         </div>
-        <Toggle checked={form.doNotContact} onChange={(v) => set('doNotContact', v)} label="Add to Do Not Contact list" />
+        <Toggle checked={!!form.noSend} onChange={(v) => set('noSend', v)} label="Don't send a message now" />
       </div>
 
       <form
@@ -66,16 +62,10 @@ function SingleContactForm() {
           submit()
         }}
       >
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <Label htmlFor="first" required>First Name</Label>
-            <Input id="first" placeholder="Enter first name" value={form.firstName} onChange={(e) => set('firstName', e.target.value)} />
-            {touched && !form.firstName.trim() && <p className="mt-1 text-xs text-red-600">First name is required</p>}
-          </div>
-          <div>
-            <Label htmlFor="last">Last Name</Label>
-            <Input id="last" placeholder="Enter last name" value={form.lastName} onChange={(e) => set('lastName', e.target.value)} />
-          </div>
+        <div>
+          <Label htmlFor="first" required>First Name</Label>
+          <Input id="first" placeholder="Enter first name" value={form.firstName} onChange={(e) => set('firstName', e.target.value)} />
+          {touched && !form.firstName.trim() && <p className="mt-1 text-xs text-red-600">First name is required</p>}
         </div>
         <div>
           <Label htmlFor="gender">Gender</Label>
@@ -96,24 +86,11 @@ function SingleContactForm() {
           )}
         </div>
         <div>
-          <Label htmlFor="email">Email</Label>
-          <Input id="email" type="email" placeholder="Enter email address" value={form.email} onChange={(e) => set('email', e.target.value)} />
-          {!emailOk && <p className="mt-1 text-xs text-red-600">Enter a valid email address</p>}
+          <Label htmlFor="phone" required>WhatsApp Number</Label>
+          <Input id="phone" type="tel" placeholder="Enter WhatsApp number" value={form.phone} onChange={(e) => set('phone', e.target.value)} />
+          {!phoneOk && <p className="mt-1 text-xs text-red-600">Enter a valid WhatsApp number with country code</p>}
+          {touched && !form.phone.trim() && <p className="mt-1 text-xs text-red-600">WhatsApp number is required</p>}
         </div>
-        <div>
-          <Label htmlFor="phone">Phone Number</Label>
-          <Input id="phone" type="tel" placeholder="Enter phone number" value={form.phone} onChange={(e) => set('phone', e.target.value)} />
-          {!phoneOk && <p className="mt-1 text-xs text-red-600">Enter a valid phone number with country code</p>}
-          <p className={cn('mt-2 text-xs', touched && !hasMethod ? 'text-red-600' : 'text-muted')}>
-            At least one contact method (email or phone) is required
-          </p>
-        </div>
-
-        {!form.doNotContact && (
-          <div className="rounded-lg border border-line px-4 py-4">
-            <Checkbox checked={consent} onChange={setConsent} label="I have the required consent to message this customer by email, SMS or WhatsApp" />
-          </div>
-        )}
 
         <Button type="submit" size="lg" icon={UserPlus} className="w-full" disabled={!valid || busy}>
           {busy ? 'Adding…' : 'Add Contact'}
@@ -158,7 +135,7 @@ function CsvImport() {
         headers.forEach((key, i) => {
           const v = (r[i] ?? '').trim()
           if (key === 'gender') c.gender = /^(m|male)$/i.test(v) ? 'male' : /^(f|female)$/i.test(v) ? 'female' : ''
-          else if (key && key !== 'doNotContact') c[key] = v
+          else if (key && key !== 'doNotContact' && key !== 'noSend') c[key] = v
         })
         // "name" column with full name -> split
         if (!c.lastName && c.firstName.includes(' ')) {

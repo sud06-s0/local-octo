@@ -24,7 +24,10 @@ export interface Contact {
   replyText?: string | null
 }
 
-export type NewContact = Pick<Contact, 'firstName' | 'lastName' | 'email' | 'phone' | 'gender' | 'doNotContact'>
+export type NewContact = Pick<Contact, 'firstName' | 'lastName' | 'email' | 'phone' | 'gender' | 'doNotContact'> & {
+  /** Save without scheduling any message (Add Contact → Don't send a message now) */
+  noSend?: boolean
+}
 
 export type ReplySource = 'google' | 'app' | 'draft'
 
