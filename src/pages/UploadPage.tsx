@@ -4,11 +4,11 @@
 // "Waiting to go to your Google profile" and "On your Google profile" (photo-upload action=list), click one to see it
 // bigger with its description. Photos are shrunk on the phone (max 2400px JPEG) before upload so they go fast on mobile data.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Camera, Check, ChevronDown, ChevronUp, ImagePlus, Loader2, Lock, Plus, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Camera, Check, ChevronDown, ChevronUp, ImagePlus, Loader2, Lock, Plus, RefreshCw, X } from 'lucide-react'
 import { brand } from '../config/brand'
 import { toJpegWithSize } from '../lib/image'
-import { formatDate } from '../lib/utils'
+import { cn, formatDate } from '../lib/utils'
 
 const API = `${((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim()}/functions/v1/photo-upload`
 const KEY = ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? '').trim()
@@ -24,6 +24,8 @@ interface Item {
 interface Photo {
   id: string
   url: string
+  /** Small version for the grid */
+  thumb?: string
   description: string
   at: string
   /** When the photo went on Google; null while waiting, or if Google's date isn't saved yet */
@@ -34,6 +36,8 @@ interface Lists {
   uploaded: Photo[]
   queuedCount: number
   uploadedCount: number
+  /** Set when Google couldn't be reached (the list then has only our own records) */
+  googleError?: string
 }
 
 async function post(form: FormData) {
@@ -43,7 +47,7 @@ async function post(form: FormData) {
   return body
 }
 
-function Section({ title, hint, photos, count, uploads, onOpen }: { title: string; hint: string; photos: Photo[]; count: number; uploads?: Item[]; onOpen: (p: Photo) => void }) {
+function Section({ title, hint, photos, count, uploads, action, note, onOpen }: { title: string; hint: string; photos: Photo[]; count: number; uploads?: Item[]; action?: ReactNode; note?: ReactNode; onOpen: (p: Photo) => void }) {
   const [all, setAll] = useState(false)
   const extra = uploads?.filter((u) => u.state !== 'done') ?? []
   const shown = all ? photos : photos.slice(0, Math.max(0, FIRST - extra.length))
@@ -53,8 +57,10 @@ function Section({ title, hint, photos, count, uploads, onOpen }: { title: strin
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[19px] font-bold text-ink">{title}</h2>
         <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-sm font-semibold text-brand-800">{total}</span>
+        {action && <div className="ml-auto">{action}</div>}
       </div>
       <p className="mt-1 text-[15px] text-ink/65">{hint}</p>
+      {note}
       {total === 0 ? (
         <p className="mt-3 rounded-xl border border-dashed border-line bg-white/60 px-4 py-6 text-center text-[15px] text-ink/60">Nothing here yet.</p>
       ) : (
@@ -75,7 +81,7 @@ function Section({ title, hint, photos, count, uploads, onOpen }: { title: strin
           ))}
           {shown.map((p) => (
             <button key={p.id} type="button" onClick={() => onOpen(p)} className="overflow-hidden rounded-xl bg-white ring-1 ring-line transition hover:ring-2 hover:ring-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500">
-              <img src={p.url} alt={p.description || 'Business photo'} loading="lazy" className="aspect-square w-full object-cover" />
+              <img src={p.thumb || p.url} alt={p.description || 'Business photo'} loading="lazy" referrerPolicy="no-referrer" onError={(e) => p.thumb && e.currentTarget.src !== p.url && (e.currentTarget.src = p.url)} className="aspect-square w-full object-cover" />
               {p.googleAt && <span className="block px-1 py-1.5 text-center text-xs font-medium text-ink/70">{formatDate(p.googleAt)}</span>}
             </button>
           ))}
@@ -104,6 +110,8 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const [lists, setLists] = useState<Lists | null>(null)
   const [open, setOpen] = useState<Photo | null>(null)
   const [drag, setDrag] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [syncNote, setSyncNote] = useState<{ ok: boolean; text: string } | null>(null)
   const camera = useRef<HTMLInputElement>(null)
   const gallery = useRef<HTMLInputElement>(null)
 
@@ -151,6 +159,32 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   useEffect(() => {
     if (unlocked) void loadLists(unlocked)
   }, [unlocked, loadLists])
+
+  // Sync button: get the newest photos from the Google Business Profile now
+  const sync = async () => {
+    setSyncing(true)
+    setSyncNote(null)
+    try {
+      const f = new FormData()
+      f.set('k', publicKey)
+      f.set('password', unlocked)
+      f.set('action', 'list')
+      f.set('sync', '1')
+      const next = (await post(f)) as Lists
+      if (next.googleError) return setSyncNote({ ok: false, text: next.googleError }) // keep what's on screen
+      const before = new Set((lists?.uploaded ?? []).map((p) => p.id))
+      const added = next.uploaded.filter((p) => !before.has(p.id)).length
+      setLists(next)
+      const time = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
+      setSyncNote({ ok: true, text: `Synced at ${time} · ${added ? `${added} new photo${added === 1 ? '' : 's'}` : 'already up to date'}` })
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Sync failed'
+      if (msg === 'Wrong password') return forget()
+      setSyncNote({ ok: false, text: msg })
+    } finally {
+      setSyncing(false)
+    }
+  }
 
   const unlock = async () => {
     if (!password.trim()) return
@@ -325,7 +359,20 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                       uploads={items}
                       onOpen={setOpen}
                     />
-                    <Section title="On your Google profile" hint="Photos already on the Google Business Profile, with the date each was uploaded. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen} />
+                    <Section title="On your Google profile" hint="Photos already on the Google Business Profile, with the date each was uploaded. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen}
+                      note={
+                        (syncNote || lists.googleError) && (
+                          <p role="status" className={cn('mt-2 text-sm font-medium', syncNote?.ok ? 'text-emerald-700' : 'text-red-700')}>
+                            {syncNote?.text ?? lists.googleError}
+                          </p>
+                        )
+                      }
+                      action={
+                        <button type="button" onClick={() => void sync()} disabled={syncing} className="inline-flex h-10 items-center gap-2 rounded-full bg-brand-700 px-4 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
+                          <RefreshCw className={cn('size-4', syncing && 'animate-spin')} /> {syncing ? 'Syncing…' : 'Sync from Google'}
+                        </button>
+                      }
+                    />
                   </>
                 )}
               </div>
@@ -342,7 +389,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
             <button type="button" onClick={() => setOpen(null)} aria-label="Close" className="absolute right-3 top-3 rounded-full bg-white/90 p-1.5 text-ink shadow hover:bg-white">
               <X className="size-5" />
             </button>
-            <img src={open.url} alt={open.description || 'Business photo'} className="max-h-[70vh] w-full bg-black object-contain" />
+            <img src={open.url} referrerPolicy="no-referrer" alt={open.description || 'Business photo'} className="max-h-[70vh] w-full bg-black object-contain" />
             <div className="p-4">
               {open.googleAt && (
                 <p className="mb-3 text-[15px] text-ink">
@@ -350,7 +397,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                 </p>
               )}
               <p className="text-sm font-semibold text-ink/60">Description</p>
-              <p className="mt-1 text-[15px] text-ink">{open.description || 'Written automatically before it goes to Google.'}</p>
+              <p className="mt-1 text-[15px] text-ink">{open.description || (open.googleAt ? 'No description on Google.' : 'Written automatically before it goes to Google.')}</p>
             </div>
           </div>
         </div>
