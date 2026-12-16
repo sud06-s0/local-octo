@@ -24,6 +24,7 @@ Deno.serve(async (req) => {
   if (kind !== 'initial' && kind !== 'second' && kind !== 'follow_up') return json({ error: 'kind must be initial, second or follow_up' }, 400)
   if (!(await isMember(admin, user.id, businessId))) return json({ error: 'Not allowed' }, 403)
   let contactIds = Array.isArray(body.contactIds) ? body.contactIds.map(String) : []
+  const fromForm = !contactIds.length
   // Added just now: find the contact by its number, stored the way the database saves it
   if (!contactIds.length && Array.isArray(body.phones) && body.phones.length) {
     const { data: biz } = await admin.from('businesses').select('country_code').eq('id', businessId).maybeSingle()
@@ -67,7 +68,8 @@ Deno.serve(async (req) => {
       scheduling: (b.scheduling ?? {}) as DueRow['scheduling'],
     }
     try {
-      const r = await sendContact(admin, row, ctx, { instant: true })
+      // Found by number = just added with the Add Contact form → new-contacts template; picked in the Contacts menu → old-contacts
+      const r = await sendContact(admin, row, ctx, { instant: true, newContact: fromForm })
       results.push({ contactId: row.contact_id, name, status: r.status === 'sent' ? 'sent' : 'failed', ...(r.error ? { error: r.error } : {}) })
     } catch (e) {
       console.error('send-now', row.contact_id, e)

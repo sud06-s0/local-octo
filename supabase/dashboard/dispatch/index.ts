@@ -469,7 +469,13 @@ async function sendContact(admin, row, ctx, opts = {}) {
   const followUpNo = row.requests_sent <= 1 ? 1 : 2;
   const photoFollowUp = kind === "follow_up" && !second && !!followUpPhotoId;
   const resendId = resendPhotoId ?? (row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : null);
-  const resend = second && row.requests_sent > 0 && !!resendId;
+  const resend = second && !opts.newContact && !!resendId;
+  if (second && !opts.newContact && !resendId) {
+    const error = "No old-contacts template set (Messaging \u2192 Template library \u2192 Use for old contacts)";
+    if (opts.instant) return { status: "failed", error };
+    await admin.from("contacts").update({ next_send_at: null, send_kind: "" }).eq("id", row.contact_id);
+    return { status: "failed", error };
+  }
   const result = await deliver({
     admin,
     businessId: row.business_id,

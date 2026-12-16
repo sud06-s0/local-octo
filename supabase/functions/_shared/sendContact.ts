@@ -62,7 +62,7 @@ export async function loadSendContext(admin: SupabaseClient, businessIds: string
   return { linkBase, nameBase, slugs, followUpPhotoId, resendPhotoId }
 }
 
-export async function sendContact(admin: SupabaseClient, row: DueRow, ctx: SendContext, opts: { instant?: boolean } = {}): Promise<SendOutcome> {
+export async function sendContact(admin: SupabaseClient, row: DueRow, ctx: SendContext, opts: { instant?: boolean; newContact?: boolean } = {}): Promise<SendOutcome> {
   const { linkBase, nameBase, slugs, followUpPhotoId, resendPhotoId } = ctx
     const maxFollowUps = row.messaging?.followUpsEnabled === false ? 0 : Number(row.scheduling?.followUps ?? 2)
     // Manual send from the Contacts menu: exactly the message that was picked, even past the follow-up limit
@@ -82,7 +82,15 @@ export async function sendContact(admin: SupabaseClient, row: DueRow, ctx: SendC
     const photoFollowUp = kind === 'follow_up' && !second && !!followUpPhotoId
     // Old contacts (already sent before): their own photo template and photo
     const resendId = resendPhotoId ?? (row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : null)
-    const resend = second && row.requests_sent > 0 && !!resendId
+    // New-contacts template only when the contact is being added (Add Contact form, or an added contact's automatic
+    // first message); every first message sent from the Contacts menu uses the old-contacts template
+    const resend = second && !opts.newContact && !!resendId
+    if (second && !opts.newContact && !resendId) {
+      const error = 'No old-contacts template set (Messaging → Template library → Use for old contacts)'
+      if (opts.instant) return { status: 'failed', error }
+      await admin.from('contacts').update({ next_send_at: null, send_kind: '' }).eq('id', row.contact_id)
+      return { status: 'failed', error }
+    }
     const result = await deliver({
       admin,
       businessId: row.business_id,

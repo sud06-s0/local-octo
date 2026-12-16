@@ -480,7 +480,13 @@ async function sendContact(admin, row, ctx, opts = {}) {
   const followUpNo = row.requests_sent <= 1 ? 1 : 2;
   const photoFollowUp = kind === "follow_up" && !second && !!followUpPhotoId;
   const resendId = resendPhotoId ?? (row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : null);
-  const resend = second && row.requests_sent > 0 && !!resendId;
+  const resend = second && !opts.newContact && !!resendId;
+  if (second && !opts.newContact && !resendId) {
+    const error = "No old-contacts template set (Messaging \u2192 Template library \u2192 Use for old contacts)";
+    if (opts.instant) return { status: "failed", error };
+    await admin.from("contacts").update({ next_send_at: null, send_kind: "" }).eq("id", row.contact_id);
+    return { status: "failed", error };
+  }
   const result = await deliver({
     admin,
     businessId: row.business_id,
@@ -547,6 +553,7 @@ Deno.serve(async (req) => {
   if (kind !== "initial" && kind !== "second" && kind !== "follow_up") return json({ error: "kind must be initial, second or follow_up" }, 400);
   if (!await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
   let contactIds = Array.isArray(body.contactIds) ? body.contactIds.map(String) : [];
+  const fromForm = !contactIds.length;
   if (!contactIds.length && Array.isArray(body.phones) && body.phones.length) {
     const { data: biz } = await admin.from("businesses").select("country_code").eq("id", businessId).maybeSingle();
     for (const p of body.phones.slice(0, 50)) {
@@ -587,7 +594,7 @@ Deno.serve(async (req) => {
       scheduling: b.scheduling ?? {}
     };
     try {
-      const r = await sendContact(admin, row, ctx, { instant: true });
+      const r = await sendContact(admin, row, ctx, { instant: true, newContact: fromForm });
       results.push({ contactId: row.contact_id, name, status: r.status === "sent" ? "sent" : "failed", ...r.error ? { error: r.error } : {} });
     } catch (e) {
       console.error("send-now", row.contact_id, e);
