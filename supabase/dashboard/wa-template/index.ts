@@ -189,7 +189,7 @@ async function findTemplateByName(cfg, name) {
 
 // supabase/functions/wa-template/index.ts
 var cleanName = (v) => (v ?? "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60);
-var COLS = "id, business_id, kind, name, language, body, params, status, reason, category, is_default, followup_photo, buttons, created_at, updated_at, businesses(name)";
+var COLS = "id, business_id, kind, name, language, body, params, status, reason, category, is_default, followup_photo, resend_photo, buttons, created_at, updated_at, businesses(name)";
 var errText = (e) => e instanceof Error ? e.message : String(e);
 function photoHandle(cfg) {
   let p = null;
@@ -299,6 +299,14 @@ Deno.serve(async (req) => {
     if (t.kind !== "initial_image") return json({ error: "Only a photo template can be used for photo follow-ups" }, 400);
     await admin.from("whatsapp_templates").update({ followup_photo: false }).neq("id", t.id).eq("followup_photo", true);
     await admin.from("whatsapp_templates").update({ followup_photo: !t.followup_photo }).eq("id", t.id);
+  }
+  if (action === "set_resend_photo") {
+    if (!agency) return json({ error: "Only the agency can choose the old contacts template" }, 403);
+    const { data: t } = await admin.from("whatsapp_templates").select("id, kind, resend_photo").eq("id", templateId ?? "").maybeSingle();
+    if (!t) return json({ error: "Template not found" }, 404);
+    if (t.kind !== "initial_image") return json({ error: "Only a photo template can be used for old contacts" }, 400);
+    await admin.from("whatsapp_templates").update({ resend_photo: false }).neq("id", t.id).eq("resend_photo", true);
+    await admin.from("whatsapp_templates").update({ resend_photo: !t.resend_photo }).eq("id", t.id);
   }
   let openQ = admin.from("whatsapp_templates").select("id, name").or("status.in.(not_created,pending,paused),and(status.eq.approved,category.is.null)");
   if (!agency) openQ = openQ.eq("business_id", businessId);

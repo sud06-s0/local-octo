@@ -58,6 +58,12 @@ Deno.serve(async (req) => {
     const { data: fp, error: fpErr } = await admin.from('whatsapp_templates').select('id').eq('followup_photo', true).eq('status', 'approved').limit(1).maybeSingle()
     if (!fpErr && fp) followUpPhotoId = fp.id
   }
+  // Old contacts' photo template for every business (Template library → Use for old contacts)
+  let resendPhotoId: string | null = null
+  if (rows.length) {
+    const { data: rp, error: rpErr } = await admin.from('whatsapp_templates').select('id').eq('resend_photo', true).eq('status', 'approved').limit(1).maybeSingle()
+    if (!rpErr && rp) resendPhotoId = rp.id
+  }
   const stats = { claimed: rows.length, sent: 0, failed: 0, finished: 0 }
 
   const handle = async (row: DueRow) => {
@@ -79,7 +85,8 @@ Deno.serve(async (req) => {
     const followUpNo: 1 | 2 = row.requests_sent <= 1 ? 1 : 2
     const photoFollowUp = kind === 'follow_up' && !second && !!followUpPhotoId
     // Old contacts (already sent before): their own photo template and photo
-    const resend = second && row.requests_sent > 0 && !!row.messaging?.waResendTemplateId
+    const resendId = resendPhotoId ?? (row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : null)
+    const resend = second && row.requests_sent > 0 && !!resendId
     const result = await deliver({
       admin,
       businessId: row.business_id,
@@ -98,7 +105,7 @@ Deno.serve(async (req) => {
       // Old contacts (already sent before) get the old-contacts photo template; a contact's very first send gets the
       // new-contacts one
       templateId: resend
-        ? String(row.messaging.waResendTemplateId)
+        ? resendId!
         : photoFollowUp
           ? followUpPhotoId!
           : undefined,

@@ -91,6 +91,8 @@ export interface WaTemplate {
   isDefault?: boolean
   /** Photo template every business uses for its follow-ups (1st and 2nd, each with its own photo) */
   followUpPhoto?: boolean
+  /** Photo template every business sends to old contacts (first message sent again) */
+  resendPhoto?: boolean
   /** Quick-reply buttons and what each tap does */
   buttons?: WaButton[]
   /** Which value fills each {{n}}: first_name, review_link… */

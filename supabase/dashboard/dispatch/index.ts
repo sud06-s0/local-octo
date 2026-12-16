@@ -456,6 +456,11 @@ Deno.serve(async (req) => {
     const { data: fp, error: fpErr } = await admin.from("whatsapp_templates").select("id").eq("followup_photo", true).eq("status", "approved").limit(1).maybeSingle();
     if (!fpErr && fp) followUpPhotoId = fp.id;
   }
+  let resendPhotoId = null;
+  if (rows.length) {
+    const { data: rp, error: rpErr } = await admin.from("whatsapp_templates").select("id").eq("resend_photo", true).eq("status", "approved").limit(1).maybeSingle();
+    if (!rpErr && rp) resendPhotoId = rp.id;
+  }
   const stats = { claimed: rows.length, sent: 0, failed: 0, finished: 0 };
   const handle = async (row) => {
     const maxFollowUps = row.messaging?.followUpsEnabled === false ? 0 : Number(row.scheduling?.followUps ?? 2);
@@ -469,7 +474,8 @@ Deno.serve(async (req) => {
     }
     const followUpNo = row.requests_sent <= 1 ? 1 : 2;
     const photoFollowUp = kind === "follow_up" && !second && !!followUpPhotoId;
-    const resend = second && row.requests_sent > 0 && !!row.messaging?.waResendTemplateId;
+    const resendId = resendPhotoId ?? (row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : null);
+    const resend = second && row.requests_sent > 0 && !!resendId;
     const result = await deliver({
       admin,
       businessId: row.business_id,
@@ -487,7 +493,7 @@ Deno.serve(async (req) => {
       smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // Old contacts (already sent before) get the old-contacts photo template; a contact's very first send gets the
       // new-contacts one
-      templateId: resend ? String(row.messaging.waResendTemplateId) : photoFollowUp ? followUpPhotoId : void 0,
+      templateId: resend ? resendId : photoFollowUp ? followUpPhotoId : void 0,
       // Order when Personalized Image is on: 1st send = the photo message (photo with the customer's name + text),
       // then follow-ups (2nd, 3rd…). Off: 1st send = the text message, then follow-ups.
       // Manual "photo message" from Contacts always sends the photo — with the old-contacts template when one is set

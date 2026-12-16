@@ -64,6 +64,8 @@ interface AppStore {
   setDefaultTemplate: (templateId: string) => Promise<void>
   /** Use a photo template for every business's follow-ups (again on the same one = turn off) */
   setFollowUpPhotoTemplate: (templateId: string) => Promise<void>
+  /** Use a photo template for every business's old contacts (again on the same one = turn off) */
+  setResendPhotoTemplate: (templateId: string) => Promise<void>
   switchBusiness: (id: string) => void
   createBusiness: (input: { name: string; address?: string; reviewLink?: string; mapsUrl?: string }) => Promise<void>
   importFromGoogle: (placeId: string) => Promise<{ added: number; imported: number }>
@@ -155,6 +157,7 @@ const toWaTemplate = (r: Row): WaTemplate => ({
   businessName: (r.businesses as Row | null)?.name ?? undefined,
   isDefault: !!r.is_default,
   followUpPhoto: !!r.followup_photo,
+  resendPhoto: !!r.resend_photo,
   buttons: Array.isArray(r.buttons) ? r.buttons : [],
   params: Array.isArray(r.params) ? r.params : [],
 })
@@ -703,6 +706,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setWaTemplates(res.templates.map(toWaTemplate))
   }, [activeId])
 
+  const setResendPhotoTemplate = useCallback(async (templateId: string) => {
+    if (!isLive) {
+      setWaTemplates((list) => list.map((x) => ({ ...x, resendPhoto: x.id === templateId ? !x.resendPhoto : false })))
+      return
+    }
+    const res = await invokeFn<{ templates: Row[] }>('wa-template', { businessId: activeId, action: 'set_resend_photo', templateId })
+    setWaTemplates(res.templates.map(toWaTemplate))
+  }, [activeId])
+
   /* ---------- Google Business Profile (OAuth) ---------- */
   const [google, setGoogle] = useState<GoogleConnection | null>(null)
   const demoGoogle = useRef<GoogleConnection>({ connected: false, email: '', locationTitle: '', needsLocation: false, lastSyncAt: null })
@@ -833,6 +845,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       deleteStandardTemplates,
       setDefaultTemplate,
       setFollowUpPhotoTemplate,
+      setResendPhotoTemplate,
       switchBusiness,
       createBusiness,
       importFromGoogle,
@@ -866,7 +879,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       refresh,
       resetDemo,
     }),
-    [loading, state, businesses, activeId, keys, feedback, waTemplates, submitWhatsAppTemplates, refreshWhatsAppTemplates, checkStandardTemplates, submitStandardTemplates, deleteStandardTemplates, setDefaultTemplate, setFollowUpPhotoTemplate, switchBusiness, createBusiness, importFromGoogle, google, refreshGoogle, connectGoogle, googleLocations, selectGoogleLocation, syncGoogleReviews, disconnectGoogle, postReviewReply, deleteReviewReply, addContacts, updateContact, editContact, requestsThisMonth, deleteWhatsAppTemplate, deleteContacts, refreshContacts, loadBusinesses, deleteContact, updateSettings, setShortCode, setReviewReply, markNotificationRead, markAllNotificationsRead, sendTest, draftReply, uploadMessageImage, uploadBusinessAsset, refresh, resetDemo],
+    [loading, state, businesses, activeId, keys, feedback, waTemplates, submitWhatsAppTemplates, refreshWhatsAppTemplates, checkStandardTemplates, submitStandardTemplates, deleteStandardTemplates, setDefaultTemplate, setFollowUpPhotoTemplate, setResendPhotoTemplate, switchBusiness, createBusiness, importFromGoogle, google, refreshGoogle, connectGoogle, googleLocations, selectGoogleLocation, syncGoogleReviews, disconnectGoogle, postReviewReply, deleteReviewReply, addContacts, updateContact, editContact, requestsThisMonth, deleteWhatsAppTemplate, deleteContacts, refreshContacts, loadBusinesses, deleteContact, updateSettings, setShortCode, setReviewReply, markNotificationRead, markAllNotificationsRead, sendTest, draftReply, uploadMessageImage, uploadBusinessAsset, refresh, resetDemo],
   )
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>

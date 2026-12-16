@@ -341,7 +341,7 @@ function WhatsAppApproval({
       setDeleting(false)
     }
   }
-  const { state, activeBusinessId, updateSettings, setDefaultTemplate, setFollowUpPhotoTemplate } = useStore()
+  const { state, activeBusinessId, updateSettings, setDefaultTemplate, setFollowUpPhotoTemplate, setResendPhotoTemplate } = useStore()
   const m = state.settings.messaging
   // Shared library: every custom template the agency made, in any business
   const list = templates.filter((t) => kinds.includes(t.kind))
@@ -397,7 +397,7 @@ function WhatsAppApproval({
                   <span className="flex flex-wrap gap-1.5">
                     {t.isDefault && <Badge tone="green">Default for all businesses</Badge>}
                     {active && <Badge tone="green">{t.kind === 'initial_image' ? 'New contacts' : 'In use here'}</Badge>}
-                    {t.kind === 'initial_image' && m.waResendTemplateId === t.id && <Badge tone="green">Old contacts (sent again)</Badge>}
+                    {t.resendPhoto && <Badge tone="green">Old contacts · all businesses</Badge>}
                     {t.followUpPhoto && <Badge tone="green">Follow-ups · all businesses</Badge>}
                     <CategoryBadge category={t.category} />
                     <Badge tone={STATUS_STYLE[t.status].tone}>{STATUS_STYLE[t.status].label}</Badge>
@@ -433,14 +433,17 @@ function WhatsAppApproval({
                     {t.status === 'approved' && t.kind === 'initial_image' && (
                       <button
                         type="button"
-                        onClick={() => {
-                          const on = m.waResendTemplateId === t.id
-                          updateSettings('messaging', { waResendTemplateId: on ? null : t.id })
-                          toast(on ? `${t.name} no longer used for old contacts` : `${t.name} is now sent to old contacts (sent again from Contacts)`)
+                        onClick={async () => {
+                          try {
+                            await setResendPhotoTemplate(t.id)
+                            toast(t.resendPhoto ? `${t.name} no longer used for old contacts` : `${t.name} is now sent to old contacts in all businesses`)
+                          } catch (e) {
+                            toast(e instanceof Error ? e.message : 'Could not change the old contacts template', 'error')
+                          }
                         }}
                         className="rounded-md px-2 py-1 text-xs font-medium text-brand-800 hover:bg-brand-50"
                       >
-                        {m.waResendTemplateId === t.id ? 'Stop using for old contacts' : 'Use for old contacts'}
+                        {t.resendPhoto ? 'Stop using for old contacts' : 'Use for old contacts'}
                       </button>
                     )}
                     {/* Photo template for the 1st and 2nd follow-up of every business (each with its own photo) */}
@@ -763,7 +766,9 @@ function MessagingEditor() {
   // WhatsApp first message = the photo message while Personalized Image is on (dispatch sends it first)
   const waPhotoFirst = channel === 'whatsapp' && m.personalizedImage
   // Old contacts' photo template (Template library → Use for old contacts), sent when the first message goes again
-  const waResendT = waPhotoFirst && m.waResendTemplateId ? (waTemplates.find((t) => t.id === m.waResendTemplateId && t.status === 'approved') ?? null) : null
+  const waResendT = waPhotoFirst
+    ? (waTemplates.find((t) => t.resendPhoto && t.status === 'approved') ?? waTemplates.find((t) => t.id === m.waResendTemplateId && t.status === 'approved') ?? null)
+    : null
   const photoText = waSecondT ? fillTemplate(templateText(waSecondT), vars) : waCustom && m.waSecondMessage ? fillTemplate(m.waSecondMessage, vars) : waStdFirst
   const initialText = channel === 'sms' ? smsFirst : waFirstT ? fillTemplate(templateText(waFirstT), vars) : waCustom ? fillTemplate(m.waMessage, vars) : waStd ? waStdFirst : useCustom ? fillTemplate(m.customMessage, vars) : smartFirst
   // Photo follow-ups (template set for all businesses): its text + the 1st / 2nd follow-up's photo
