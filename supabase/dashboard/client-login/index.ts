@@ -129,8 +129,12 @@ Deno.serve(async (req) => {
     return json({ ok: true, removedLogins: orphans.length });
   }
   if (body.action === "users" || body.action === "save-user" || body.action === "remove-user") {
-    const { data: own } = await admin.from("business_members").select("business_id").eq("user_id", user.id);
-    const myBiz = (own ?? []).map((m) => m.business_id);
+    const [{ data: own }, { data: me }] = await Promise.all([
+      admin.from("business_members").select("business_id").eq("user_id", user.id),
+      admin.from("profiles").select("is_platform_admin").eq("id", user.id).maybeSingle()
+    ]);
+    const { data: everyBiz } = me?.is_platform_admin ? await admin.from("businesses").select("id") : { data: null };
+    const myBiz = [.../* @__PURE__ */ new Set([...(own ?? []).map((m) => m.business_id), ...(everyBiz ?? []).map((b) => b.id)])];
     if (body.action === "users") {
       const { data: members } = myBiz.length ? await admin.from("business_members").select("business_id, user_id").in("business_id", myBiz) : { data: [] };
       const ids = [...new Set((members ?? []).map((m) => m.user_id))].filter((id) => id !== user.id);

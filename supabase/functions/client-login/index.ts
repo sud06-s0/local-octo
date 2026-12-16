@@ -95,8 +95,14 @@ Deno.serve(async (req) => {
 
   // ---- Settings → Users ----
   if (body.action === 'users' || body.action === 'save-user' || body.action === 'remove-user') {
-    const { data: own } = await admin.from('business_members').select('business_id').eq('user_id', user.id)
-    const myBiz = (own ?? []).map((m) => m.business_id as string)
+    // The agency's businesses = the ones this login sees in the app: its memberships, or every business for platform
+    // admins (the database lets them read all, so the business list in Settings shows all of them)
+    const [{ data: own }, { data: me }] = await Promise.all([
+      admin.from('business_members').select('business_id').eq('user_id', user.id),
+      admin.from('profiles').select('is_platform_admin').eq('id', user.id).maybeSingle(),
+    ])
+    const { data: everyBiz } = me?.is_platform_admin ? await admin.from('businesses').select('id') : { data: null }
+    const myBiz = [...new Set([...(own ?? []).map((m) => m.business_id as string), ...(everyBiz ?? []).map((b) => b.id as string)])]
 
     if (body.action === 'users') {
       const { data: members } = myBiz.length ? await admin.from('business_members').select('business_id, user_id').in('business_id', myBiz) : { data: [] }
