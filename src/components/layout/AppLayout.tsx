@@ -26,7 +26,6 @@ export function AppLayout() {
   useEffect(() => {
     const titles: [string, string][] = [
       ['/automation/images', 'Upload Images'],
-      ['/automation/image-seo', 'Image SEO & Geotags'],
       ['/automation/posting', 'Automate Posting'],
       ['/automation/social', 'Social Posts'],
       ['/settings/rules', 'Rules'],
