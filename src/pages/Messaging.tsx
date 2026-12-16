@@ -690,7 +690,6 @@ function MessagingEditor() {
   const [testTo, setTestTo] = useState('')
   const [sending, setSending] = useState(false)
   const [uploading, setUploading] = useState(false)
-  const [followNo, setFollowNo] = useState<1 | 2>(1)
   // WhatsApp custom templates (agency): own text + template names, submitted to Meta for approval
   const [waMsg, setWaMsg] = useState(m.waMessage)
   const [waFollow, setWaFollow] = useState(m.waFollowUp)
@@ -878,17 +877,6 @@ function MessagingEditor() {
                   </Button>
                 )}
                 <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && onImage(e.target.files[0])} />
-              </div>
-            )}
-            {/* Photo follow-ups: each follow-up has its own photo with the customer's name */}
-            {waTemplates.some((t) => t.followUpPhoto && t.status === 'approved') && (
-              <div className="mt-4 rounded-lg bg-canvas/70 p-3 ring-1 ring-line">
-                <p className="text-[15px] font-medium">Follow-up photos</p>
-                <p className="mt-0.5 text-sm text-muted">
-                  Sent with {waTemplates.find((t) => t.followUpPhoto)?.name}, with the customer's name on the photo. No photo uploaded = the first message's photo.
-                </p>
-                <FollowUpPhoto slot="followUpImage1" label="1st follow-up" />
-                <FollowUpPhoto slot="followUpImage2" label="2nd follow-up" />
               </div>
             )}
               <p className="mt-4 text-[15px] font-medium">{m.personalizedImage ? 'On: sent with the photo' : 'Off: Personalized Image is off'}</p>
@@ -1208,33 +1196,40 @@ function MessagingEditor() {
       <p className="mt-1 text-[16px] text-muted">Increase your review rate with automated follow-ups</p>
 
       <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_1.1fr] lg:gap-10">
-        {/* Phone preview: sticky and its own height, so a tall settings column can't stretch it */}
-        <div className="lg:sticky lg:top-8 lg:self-start">
-          {/* Photo follow-ups show the chosen follow-up's photo; otherwise follow-ups are text only */}
-          {waFollowPhotoT && (
-            <div className="mb-3 flex justify-center gap-2">
-              {([1, 2] as const).map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => setFollowNo(n)}
-                  className={cn('rounded-full px-3 py-1 text-sm font-medium ring-1', followNo === n ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-brand-800 ring-line hover:bg-brand-50')}
-                >
-                  {n === 1 ? '1st follow-up' : '2nd follow-up'}
-                </button>
-              ))}
-            </div>
-          )}
-          <ChannelPreview
-            channel={channel}
-            image={waFollowPhotoT ? (followNo === 1 ? m.followUpImage1 : m.followUpImage2) || m.imageDataUrl || DEFAULT_IMAGE : null}
-            name={sample}
-            businessName={m.businessName || state.settings.business.name}
-            text={followText}
-            time="2:30 PM"
-            reply="Just left a review! Thanks for your help!"
-          />
-        </div>
+        {/* Photo follow-ups: the 1st and then the 2nd follow-up, each with its own photo to change.
+            Otherwise one text preview (sticky, its own height, so a tall settings column can't stretch it). */}
+        {waFollowPhotoT ? (
+          <div className="space-y-10">
+            {([1, 2] as const).map((n) => (
+              <div key={n}>
+                <p className="mb-3 text-center text-[17px] font-semibold">{n === 1 ? '1st follow-up' : '2nd follow-up'}</p>
+                <ChannelPreview
+                  channel={channel}
+                  image={(n === 1 ? m.followUpImage1 : m.followUpImage2) || m.imageDataUrl || DEFAULT_IMAGE}
+                  name={sample}
+                  businessName={m.businessName || state.settings.business.name}
+                  text={followText}
+                  time={n === 1 ? '2:30 PM' : '5:30 PM'}
+                />
+                <div className="mx-auto mt-2 flex max-w-xs justify-center">
+                  <FollowUpPhoto slot={n === 1 ? 'followUpImage1' : 'followUpImage2'} label={n === 1 ? '1st follow-up photo' : '2nd follow-up photo'} />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="lg:sticky lg:top-8 lg:self-start">
+            <ChannelPreview
+              channel={channel}
+              image={null}
+              name={sample}
+              businessName={m.businessName || state.settings.business.name}
+              text={followText}
+              time="2:30 PM"
+              reply="Just left a review! Thanks for your help!"
+            />
+          </div>
+        )}
 
         <div className="space-y-6">
           <Card className="p-5 sm:p-6">
