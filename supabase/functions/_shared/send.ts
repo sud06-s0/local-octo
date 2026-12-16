@@ -162,7 +162,11 @@ async function sendWhatsApp(
   buttonPayloads.forEach((payload, i) =>
     components.push({ type: 'button', sub_type: 'quick_reply', index: String(i), parameters: [{ type: 'payload', payload }] }),
   )
-  const res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
+  // Time limit: WhatsApp downloads the photo while answering; a hang must end as a failed message, not a stuck send
+  let res: Response
+  try {
+    res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
+    signal: AbortSignal.timeout(25_000),
     method: 'POST',
     headers: { Authorization: `Bearer ${ch.token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -177,6 +181,10 @@ async function sendWhatsApp(
       },
     }),
   })
+  } catch (e) {
+    const timedOut = e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError')
+    return { ok: false, error: timedOut ? `WhatsApp did not answer in 25 s (photo: ${headerImage ?? 'none'})` : `WhatsApp request failed: ${e instanceof Error ? e.message : String(e)}` }
+  }
   const body = await readJson(res)
   const id = (body.messages as Array<{ id: string }> | undefined)?.[0]?.id
   if (!res.ok || !id) {

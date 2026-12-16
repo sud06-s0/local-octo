@@ -156,8 +156,19 @@ Deno.serve(async (req) => {
     }
   }
 
+  // One contact's error must not stop the others or leave it stuck: logged, retried in an hour
+  const safeHandle = async (row: DueRow) => {
+    console.log(`dispatch: ${row.contact_id} send_kind=${row.send_kind || 'auto'} sent=${row.requests_sent}`)
+    try {
+      await handle(row)
+    } catch (e) {
+      console.error(`dispatch: ${row.contact_id} failed`, e)
+      stats.failed++
+      await admin.from('contacts').update({ next_send_at: new Date(Date.now() + 3_600_000).toISOString() }).eq('id', row.contact_id)
+    }
+  }
   for (let i = 0; i < rows.length; i += CONCURRENCY) {
-    await Promise.all(rows.slice(i, i + CONCURRENCY).map(handle))
+    await Promise.all(rows.slice(i, i + CONCURRENCY).map(safeHandle))
   }
 
   return json({ ok: true, ...stats, at: new Date().toISOString() })
