@@ -57,9 +57,9 @@ Deno.serve(async (req) => {
     const maxFollowUps = row.messaging?.followUpsEnabled === false ? 0 : Number(row.scheduling?.followUps ?? 2)
     // Manual send from the Contacts menu: exactly the message that was picked, even past the follow-up limit
     const manual = row.send_kind === 'initial' || row.send_kind === 'follow_up' || row.send_kind === 'second'
-    // Manual "second (photo) message" goes out as a follow-up with the photo
+    // Manual "Send first message (photo)" from Contacts: the first message, with the photo
     const second = row.send_kind === 'second'
-    const kind = second ? 'follow_up' : manual ? (row.send_kind as 'initial' | 'follow_up') : row.requests_sent === 0 ? 'initial' : 'follow_up'
+    const kind = second ? 'initial' : manual ? (row.send_kind as 'initial' | 'follow_up') : row.requests_sent === 0 ? 'initial' : 'follow_up'
 
     // Nothing left to send (follow-ups turned down since it was scheduled)
     if (!manual && kind === 'follow_up' && row.requests_sent > maxFollowUps) {

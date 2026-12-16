@@ -449,7 +449,7 @@ Deno.serve(async (req) => {
     const maxFollowUps = row.messaging?.followUpsEnabled === false ? 0 : Number(row.scheduling?.followUps ?? 2);
     const manual = row.send_kind === "initial" || row.send_kind === "follow_up" || row.send_kind === "second";
     const second = row.send_kind === "second";
-    const kind = second ? "follow_up" : manual ? row.send_kind : row.requests_sent === 0 ? "initial" : "follow_up";
+    const kind = second ? "initial" : manual ? row.send_kind : row.requests_sent === 0 ? "initial" : "follow_up";
     if (!manual && kind === "follow_up" && row.requests_sent > maxFollowUps) {
       await admin.from("contacts").update({ next_send_at: null }).eq("id", row.contact_id);
       stats.finished++;
