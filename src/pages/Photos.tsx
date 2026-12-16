@@ -1,11 +1,11 @@
 // src/pages/Photos.tsx
-// Photo library for the selected business. Two ways in: the password-protected upload link (for phones) and
+// Upload Images: photo library for the selected business, with Image SEO & geotags and bulk actions (PhotoLibrary). Ways in: the password-protected upload link (for phones) and
 // drag & drop here. Photos are kept for Google Business Profile posts (posting comes later) and can be shown on
 // the website with the Gallery widget.
 
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
-import { Check, Code2, Copy, Download, Eye, EyeOff, Link2, Loader2, Mail, Save, Trash2, UploadCloud } from 'lucide-react'
+import { Check, Code2, Copy, Eye, EyeOff, Link2, Loader2, Mail, Save, UploadCloud } from 'lucide-react'
 import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
@@ -13,35 +13,24 @@ import { db, functionsBase, supabase } from '../lib/supabase'
 import { toJpegWithSize } from '../lib/image'
 import { cn } from '../lib/utils'
 import { GbpImport } from '../components/photos/GbpImport'
-import { removeFiles, uploadFile } from '../lib/storage'
+import { uploadFile } from '../lib/storage'
+import { PhotoLibrary } from '../components/photos/PhotoLibrary'
 import { MoveToR2 } from '../components/photos/MoveToR2'
 import { OptionCards } from '../components/ui/OptionCards'
 import { LINK_ORIGIN } from '../lib/links'
 import { useReviewSlug } from '../components/ReviewSlugField'
 
-interface Photo {
-  id: string
-  path: string
-  url: string
-  source: 'app' | 'link' | 'gbp'
-  status: 'new' | 'posted'
-  created_at: string
-}
 interface Uploading {
   name: string
   state: 'working' | 'done' | 'error'
   error?: string
 }
 
-const fmtDate = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
-
 export default function Photos() {
   const { mode, activeBusinessId, publicKey } = useStore()
   const toast = useToast()
   const [tab, setTab] = useState<'link' | 'drop' | 'gbp'>('link')
   const [reload, setReload] = useState(0)
-  const [photos, setPhotos] = useState<Photo[]>([])
-  const [loading, setLoading] = useState(true)
   const [password, setPassword] = useState('')
   const [savedPassword, setSavedPassword] = useState('')
   const [show, setShow] = useState(false)
@@ -57,26 +46,26 @@ export default function Photos() {
   const link = `${LINK_ORIGIN}/upload/${reviewSlug || publicKey}`
 
   useEffect(() => {
-    if (mode !== 'live' || !activeBusinessId) return setLoading(false)
+    if (mode !== 'live' || !activeBusinessId) return
     let off = false
-    setLoading(true)
     setUploads([])
-    Promise.all([
-      db().from('business_photos').select('id, path, url, source, status, created_at').eq('business_id', activeBusinessId).order('created_at', { ascending: false }).limit(500),
-      db().from('businesses').select('upload_password').eq('id', activeBusinessId).maybeSingle(),
-    ]).then(([p, b]) => {
-      if (off) return
-      setLoading(false)
-      if (p.error) toast(p.error.message.includes('business_photos') ? 'Run the SQL for photos first' : p.error.message, 'error')
-      setPhotos((p.data ?? []) as Photo[])
-      const pw = (b.data?.upload_password as string | undefined) ?? ''
-      setPassword(pw)
-      setSavedPassword(pw)
-    })
+    setPassword('')
+    setSavedPassword('')
+    void db()
+      .from('businesses')
+      .select('upload_password')
+      .eq('id', activeBusinessId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (off) return
+        const pw = (data?.upload_password as string | undefined) ?? ''
+        setPassword(pw)
+        setSavedPassword(pw)
+      })
     return () => {
       off = true
     }
-  }, [mode, activeBusinessId, reload]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mode, activeBusinessId])
 
   const copyLink = async () => {
     try {
@@ -131,46 +120,20 @@ export default function Photos() {
       try {
         const { blob, width, height } = await toJpegWithSize(f)
         const { path, url } = await uploadFile(activeBusinessId, `photos/${crypto.randomUUID()}.jpg`, blob, 'image/jpeg')
-        const { data, error } = await db()
-          .from('business_photos')
-          .insert({ business_id: activeBusinessId, path, url, width, height, size_bytes: blob.size, source: 'app' })
-          .select('id, path, url, source, status, created_at')
-          .single()
+        const { error } = await db().from('business_photos').insert({ business_id: activeBusinessId, path, url, width, height, size_bytes: blob.size, source: 'app' })
         if (error) throw new Error(error.message)
-        setPhotos((cur) => [data as Photo, ...cur])
         setUploads((cur) => cur.map((u) => (u.name === f.name && u.state === 'working' ? { ...u, state: 'done' } : u)))
       } catch (e) {
         setUploads((cur) => cur.map((u) => (u.name === f.name && u.state === 'working' ? { ...u, state: 'error', error: e instanceof Error ? e.message : 'Failed' } : u)))
       }
     }
+    setReload((n) => n + 1) // show them in the library below
   }
 
   const onDrop = (e: DragEvent) => {
     e.preventDefault()
     setOver(false)
     if (e.dataTransfer.files?.length) void addFiles(e.dataTransfer.files)
-  }
-
-  const remove = async (p: Photo) => {
-    if (!window.confirm('Delete this photo?')) return
-    const { data: extra } = await db().from('business_photos').select('seo_path').eq('id', p.id).maybeSingle()
-    await removeFiles(activeBusinessId!, [p.path, extra?.seo_path as string | null])
-    const { error } = await db().from('business_photos').delete().eq('id', p.id)
-    if (error) return toast(error.message, 'error')
-    setPhotos((cur) => cur.filter((x) => x.id !== p.id))
-  }
-
-  const download = async (p: Photo) => {
-    try {
-      const blob = await (await fetch(p.url)).blob()
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = p.path.split('/').pop() ?? 'photo.jpg'
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(a.href), 2000)
-    } catch {
-      window.open(p.url, '_blank')
-    }
   }
 
   if (mode !== 'live') {
@@ -185,7 +148,7 @@ export default function Photos() {
 
   return (
     <div className="w-full">
-      <PageHeader className="[&_h1]:text-[20px]" title="Automate Image Uploading" subtitle="Upload photos of the business. They're kept here for Google Business Profile posts and can be shown on the website." />
+      <PageHeader className="[&_h1]:text-[20px]" title="Automate Image Uploading" subtitle="Upload photos of the business. Then optimize them for Google search and add them to the Google Business Profile, all on this page." />
 
       {activeBusinessId && <MoveToR2 businessId={activeBusinessId} onMoved={() => setReload((n) => n + 1)} />}
       <Card className="mb-8 p-6">
@@ -301,36 +264,7 @@ export default function Photos() {
       </Card>
 
 
-      <h2 className="mb-3 text-lg font-semibold text-ink">
-        Photos <span className="text-base font-normal text-muted">({photos.length})</span>
-      </h2>
-      {loading ? (
-        <div className="flex h-40 items-center justify-center">
-          <Loader2 className="size-6 animate-spin text-brand-700" />
-        </div>
-      ) : photos.length ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {photos.map((p) => (
-            <div key={p.id} className="group relative overflow-hidden rounded-xl border border-line bg-canvas">
-              <img src={p.url} alt="" loading="lazy" className="aspect-square w-full object-cover" />
-              <div className="absolute right-2 top-2 flex gap-1 opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100">
-                <button onClick={() => download(p)} aria-label="Download" className="rounded-lg bg-white/95 p-1.5 text-ink shadow hover:bg-white">
-                  <Download className="size-4" />
-                </button>
-                <button onClick={() => remove(p)} aria-label="Delete" className="rounded-lg bg-white/95 p-1.5 text-red-700 shadow hover:bg-white">
-                  <Trash2 className="size-4" />
-                </button>
-              </div>
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs text-muted">
-                <span>{fmtDate(p.created_at)}</span>
-                <span>{p.status === 'posted' ? 'Posted' : p.source === 'link' ? 'From link' : p.source === 'gbp' ? 'From Google' : 'Uploaded'}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <Card className="p-10 text-center text-muted">No photos yet. Use the upload link on a phone or drag photos in.</Card>
-      )}
+      <PhotoLibrary refresh={reload} />
     </div>
   )
 }
