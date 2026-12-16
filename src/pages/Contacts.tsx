@@ -11,6 +11,7 @@ import { Modal } from '../components/ui/Modal'
 import { useToast } from '../components/ui/Toast'
 import { cn, formatDate, timeAgo } from '../lib/utils'
 import { brand } from '../config/brand'
+import { invokeFn } from '../lib/supabase'
 import type { Contact, ContactStatus, Gender } from '../types'
 
 const statusMeta: Record<ContactStatus, { label: string; tone: 'green' | 'gray' | 'amber' | 'red' | 'blue' }> = {
@@ -29,7 +30,7 @@ export default function Contacts() {
   const tabParam = params.get('tab')
   const tab: Tab = tabParam === 'add' || tabParam === 'schedule' ? tabParam : 'list'
   const setTab = (t: Tab) => setParams(t === 'list' ? {} : { tab: t }, { replace: true })
-  const { state, mode, updateContact, editContact, deleteContacts, requestsThisMonth, refreshContacts } = useStore()
+  const { state, mode, activeBusinessId, updateContact, editContact, deleteContacts, requestsThisMonth, refreshContacts } = useStore()
   /** Contacts waiting for the delete confirmation dialog (one from the ⋯ menu, or the selected ones) */
   const [toDelete, setToDelete] = useState<Contact[] | null>(null)
   // Edit details window
@@ -54,7 +55,6 @@ export default function Contacts() {
       window.removeEventListener('focus', tick)
     }
   }, [mode, refreshContacts])
-  const anytime = !!state.settings.scheduling.sendAnytime
   const toast = useToast()
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<StatusFilter>('all')
@@ -107,7 +107,24 @@ export default function Contacts() {
   )
   const limitMsg = `This month's review requests are used on every channel that's on (WhatsApp ${brand.monthlyLimits.whatsapp}, SMS ${brand.monthlyLimits.sms}, Email ${brand.monthlyLimits.email}). More can go out from the 1st.`
 
-  /** Queue the chosen message for several contacts (skips Do Not Contact, stays within the monthly limit). */
+  /** Contacts menu sends go out instantly (send-now) and say right away what happened. */
+  const sendNow = async (ids: string[], kind: 'initial' | 'second' | 'follow_up', what: string) => {
+    toast(`Sending ${what}…`)
+    try {
+      const res = await invokeFn<{ results: { name: string; status: string; error?: string }[] }>('send-now', { businessId: activeBusinessId, contactIds: ids, kind })
+      const sent = res.results.filter((r) => r.status === 'sent')
+      const failed = res.results.filter((r) => r.status !== 'sent')
+      if (sent.length) toast(`Sent — ${what} to ${sent.length === 1 ? sent[0].name : `${sent.length} contacts`}`)
+      for (const f of failed.slice(0, 3)) toast(`${f.name}: not sent — ${f.error ?? 'unknown error'}`, 'error')
+      if (failed.length > 3) toast(`${failed.length - 3} more not sent`, 'error')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not send', 'error')
+    } finally {
+      void refreshContacts()
+    }
+  }
+
+  /** Send the chosen message to several contacts now (skips Do Not Contact, stays within the monthly limit). */
   const sendMany = (list: Contact[], kind: 'initial' | 'follow_up') => {
     const what = kind === 'initial' ? 'first message' : 'follow-up'
     const ok = list.filter((c) => !c.doNotContact)
@@ -117,18 +134,16 @@ export default function Contacts() {
     const go = ok.slice(0, left)
     if (!go.length) return toast('All selected contacts are on the Do Not Contact list', 'error')
     const now = new Date().toISOString()
-    for (const c of go) {
-      // While Personalized Image is on, the first message is the photo message (old contacts' template when set)
-      const sendKind = kind === 'initial' && state.settings.messaging.personalizedImage ? 'second' : kind
-      if (mode === 'live') updateContact(c.id, { sendKind, nextSendAt: now, status: c.status === 'stopped' ? 'pending' : c.status })
-      else updateContact(c.id, { status: 'sent', requestsSent: c.requestsSent + 1, lastSentAt: now })
-    }
+    // While Personalized Image is on, the first message is the photo message (old contacts' template when set)
+    const sendKind = kind === 'initial' && state.settings.messaging.personalizedImage ? 'second' : kind
+    setSelected(new Set())
+    if (mode === 'live') return void sendNow(go.map((c) => c.id), sendKind, what)
+    for (const c of go) updateContact(c.id, { status: 'sent', requestsSent: c.requestsSent + 1, lastSentAt: now })
     const notes = [
       skippedDnc ? `${skippedDnc} on Do Not Contact skipped` : '',
       ok.length > go.length ? `${ok.length - go.length} not sent (only ${left} left this month)` : '',
     ].filter(Boolean)
-    toast(`Queued — ${what} for ${go.length} contact${go.length > 1 ? 's' : ''}${mode === 'live' && !anytime ? ' (9 AM–7 PM)' : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}`)
-    setSelected(new Set())
+    toast(`Sent — ${what} for ${go.length} contact${go.length > 1 ? 's' : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}`)
   }
 
   const act = (c: Contact, action: 'send_initial' | 'send_second' | 'send_follow_up' | 'stop' | 'dnc' | 'delete') => {
@@ -138,14 +153,8 @@ export default function Contacts() {
       if (c.doNotContact) return toast(`${name} is on the Do Not Contact list`, 'error')
       if (!monthLeft) return toast(limitMsg, 'error')
       if (mode === 'live') {
-        // The cron dispatcher sends exactly this message within a minute (inside 9 AM–7 PM unless Sending hours = Anytime),
-        // even past the follow-up limit; automatic scheduling keeps its own rules
-        updateContact(c.id, {
-          sendKind: action === 'send_initial' ? 'initial' : action === 'send_second' ? 'second' : 'follow_up',
-          nextSendAt: new Date().toISOString(),
-          status: c.status === 'stopped' ? 'pending' : c.status,
-        })
-        toast(anytime ? `Queued — ${name} gets the ${what} within a minute` : `Queued — ${name} gets the ${what} within a minute (9 AM–7 PM)`)
+        // Sent instantly (any time of day), even past the follow-up limit; automatic scheduling keeps its own rules
+        void sendNow([c.id], action === 'send_initial' ? 'initial' : action === 'send_second' ? 'second' : 'follow_up', what)
       } else {
         updateContact(c.id, { status: 'sent', requestsSent: c.requestsSent + 1, lastSentAt: new Date().toISOString() })
         toast(`${what.charAt(0).toUpperCase() + what.slice(1)} queued for ${name}`)

@@ -25,6 +25,25 @@ function functionsUrl() {
   return `${Deno.env.get("SUPABASE_URL")}/functions/v1`;
 }
 
+// supabase/functions/_shared/http.ts
+var corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-api-key, x-cron-secret",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+};
+function json(body, status = 200, extra = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json", ...extra }
+  });
+}
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
 // supabase/functions/_shared/waTemplates.ts
 function cleanButtons(list) {
   const out = [];
@@ -402,25 +421,6 @@ async function deliver(input) {
   return { ok: false, error: lastError };
 }
 
-// supabase/functions/_shared/http.ts
-var corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-api-key, x-cron-secret",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
-};
-function json(body, status = 200, extra = {}) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...corsHeaders, "Content-Type": "application/json", ...extra }
-  });
-}
-function safeEqual(a, b) {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
 // supabase/functions/_shared/reviewImage.ts
 var RENDER_VERSION = "2";
 function photoVersion(photoUrl) {
@@ -432,8 +432,90 @@ function contactImageUrl(token, photoUrl, gender, followUp) {
   return `${functionsUrl()}/review-image?t=${token}${followUp ? `&f=${followUp}` : ""}&v=${photoVersion(`${photoUrl ?? ""}|${gender ?? ""}`)}`;
 }
 
-// supabase/functions/dispatch/index.ts
+// supabase/functions/_shared/sendContact.ts
 var FOLLOW_UP_GAP_DAYS = Number(Deno.env.get("FOLLOW_UP_GAP_DAYS") ?? 3);
+async function loadSendContext(admin, businessIds) {
+  const linkBase = Deno.env.get("LINK_BASE_URL") || `${functionsUrl()}/r`;
+  const nameBase = Deno.env.get("LINK_BASE_URL") ? linkBase.replace(/\/r\/?$/, "") : "";
+  const slugs = /* @__PURE__ */ new Map();
+  if (nameBase && businessIds.length) {
+    const { data: bs } = await admin.from("businesses").select("id, review_slug").in("id", [...new Set(businessIds)]);
+    for (const b of bs ?? []) if (b.review_slug) slugs.set(b.id, b.review_slug);
+  }
+  const pick = async (col) => {
+    const { data, error } = await admin.from("whatsapp_templates").select("id").eq(col, true).eq("status", "approved").limit(1).maybeSingle();
+    return !error && data ? data.id : null;
+  };
+  const [followUpPhotoId, resendPhotoId] = await Promise.all([pick("followup_photo"), pick("resend_photo")]);
+  return { linkBase, nameBase, slugs, followUpPhotoId, resendPhotoId };
+}
+async function sendContact(admin, row, ctx, opts = {}) {
+  const { linkBase, nameBase, slugs, followUpPhotoId, resendPhotoId } = ctx;
+  const maxFollowUps = row.messaging?.followUpsEnabled === false ? 0 : Number(row.scheduling?.followUps ?? 2);
+  const manual = row.send_kind === "initial" || row.send_kind === "follow_up" || row.send_kind === "second";
+  const second = row.send_kind === "second";
+  const kind = second ? "initial" : manual ? row.send_kind : row.requests_sent === 0 ? "initial" : "follow_up";
+  if (!manual && kind === "follow_up" && row.requests_sent > maxFollowUps) {
+    await admin.from("contacts").update({ next_send_at: null }).eq("id", row.contact_id);
+    return { status: "finished" };
+  }
+  const followUpNo = row.requests_sent <= 1 ? 1 : 2;
+  const photoFollowUp = kind === "follow_up" && !second && !!followUpPhotoId;
+  const resendId = resendPhotoId ?? (row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : null);
+  const resend = second && row.requests_sent > 0 && !!resendId;
+  const result = await deliver({
+    admin,
+    businessId: row.business_id,
+    contactId: row.contact_id,
+    kind,
+    firstName: row.first_name,
+    gender: row.gender,
+    email: row.email,
+    phone: row.phone,
+    businessName: row.business_name,
+    messaging: row.messaging ?? {},
+    // Short link when the business has set its short code (r?t=sirmv-ab12), else the long token link
+    link: slugs.get(row.business_id) && row.code ? `${nameBase}/${slugs.get(row.business_id)}/${row.code}` : row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
+    // SMS: the DLT template's fixed link format
+    smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
+    // Old contacts (already sent before) get the old-contacts photo template; a contact's very first send gets the
+    // new-contacts one
+    templateId: resend ? resendId : photoFollowUp ? followUpPhotoId : void 0,
+    // Order when Personalized Image is on: 1st send = the photo message (photo with the customer's name + text),
+    // then follow-ups (2nd, 3rd…). Off: 1st send = the text message, then follow-ups.
+    // Manual "photo message" from Contacts always sends the photo — with the old-contacts template when one is set
+    // (Messaging → Template library → Use for old contacts), since these contacts were added earlier.
+    imageUrl: resend ? contactImageUrl(row.token, row.messaging?.resendImage || row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender, "r") : second || !manual && kind === "initial" && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : photoFollowUp ? contactImageUrl(
+      row.token,
+      (followUpNo === 1 ? row.messaging?.followUpImage1 : row.messaging?.followUpImage2) || row.messaging?.imageDataUrl,
+      row.messaging?.useTitle === false ? "" : row.gender,
+      followUpNo
+    ) : void 0
+  });
+  const now = /* @__PURE__ */ new Date();
+  if (result.ok) {
+    const sent = manual && kind === "initial" ? 1 : row.requests_sent + 1;
+    const open = row.status === "pending" || row.status === "sent";
+    const gapHours = Number(row.scheduling?.followUpGapHours) > 0 ? Number(row.scheduling.followUpGapHours) : FOLLOW_UP_GAP_DAYS * 24;
+    const next = open && sent <= maxFollowUps ? new Date(now.getTime() + gapHours * 36e5).toISOString() : null;
+    await admin.from("contacts").update({ requests_sent: sent, last_sent_at: now.toISOString(), next_send_at: next, send_kind: "", ...open ? { status: "sent" } : {} }).eq("id", row.contact_id);
+    return { status: "sent" };
+  } else {
+    if (opts.instant) return { status: "failed", error: result.error ?? "Not sent" };
+    let next = null;
+    if (result.limitReached) {
+      next = new Date(now.getTime() + 864e5).toISOString();
+    } else if (!result.noChannel) {
+      const since = new Date(now.getTime() - 864e5).toISOString();
+      const { count } = await admin.from("messages").select("id", { count: "exact", head: true }).eq("contact_id", row.contact_id).eq("status", "failed").gte("created_at", since);
+      if ((count ?? 0) < 3) next = new Date(now.getTime() + 36e5).toISOString();
+    }
+    await admin.from("contacts").update({ next_send_at: next, ...next ? {} : { send_kind: "" } }).eq("id", row.contact_id);
+    return { status: "failed", error: result.error };
+  }
+}
+
+// supabase/functions/dispatch/index.ts
 var PER_RUN = Number(Deno.env.get("DISPATCH_PER_RUN") ?? 100);
 var PER_BUSINESS = Number(Deno.env.get("DISPATCH_PER_BUSINESS") ?? 20);
 var CONCURRENCY = 5;
@@ -445,92 +527,15 @@ Deno.serve(async (req) => {
   const { data, error } = await admin.rpc("claim_due_contacts", { p_limit: PER_RUN, p_per_business: PER_BUSINESS });
   if (error) return json({ error: error.message }, 500);
   const rows = data ?? [];
-  const linkBase = Deno.env.get("LINK_BASE_URL") || `${functionsUrl()}/r`;
-  const nameBase = Deno.env.get("LINK_BASE_URL") ? linkBase.replace(/\/r\/?$/, "") : "";
-  const slugs = /* @__PURE__ */ new Map();
-  if (nameBase && rows.length) {
-    const { data: bs } = await admin.from("businesses").select("id, review_slug").in("id", [...new Set(rows.map((r) => r.business_id))]);
-    for (const b of bs ?? []) if (b.review_slug) slugs.set(b.id, b.review_slug);
-  }
-  let followUpPhotoId = null;
-  if (rows.length) {
-    const { data: fp, error: fpErr } = await admin.from("whatsapp_templates").select("id").eq("followup_photo", true).eq("status", "approved").limit(1).maybeSingle();
-    if (!fpErr && fp) followUpPhotoId = fp.id;
-  }
-  let resendPhotoId = null;
-  if (rows.length) {
-    const { data: rp, error: rpErr } = await admin.from("whatsapp_templates").select("id").eq("resend_photo", true).eq("status", "approved").limit(1).maybeSingle();
-    if (!rpErr && rp) resendPhotoId = rp.id;
-  }
   const stats = { claimed: rows.length, sent: 0, failed: 0, finished: 0 };
-  const handle = async (row) => {
-    const maxFollowUps = row.messaging?.followUpsEnabled === false ? 0 : Number(row.scheduling?.followUps ?? 2);
-    const manual = row.send_kind === "initial" || row.send_kind === "follow_up" || row.send_kind === "second";
-    const second = row.send_kind === "second";
-    const kind = second ? "initial" : manual ? row.send_kind : row.requests_sent === 0 ? "initial" : "follow_up";
-    if (!manual && kind === "follow_up" && row.requests_sent > maxFollowUps) {
-      await admin.from("contacts").update({ next_send_at: null }).eq("id", row.contact_id);
-      stats.finished++;
-      return;
-    }
-    const followUpNo = row.requests_sent <= 1 ? 1 : 2;
-    const photoFollowUp = kind === "follow_up" && !second && !!followUpPhotoId;
-    const resendId = resendPhotoId ?? (row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : null);
-    const resend = second && row.requests_sent > 0 && !!resendId;
-    const result = await deliver({
-      admin,
-      businessId: row.business_id,
-      contactId: row.contact_id,
-      kind,
-      firstName: row.first_name,
-      gender: row.gender,
-      email: row.email,
-      phone: row.phone,
-      businessName: row.business_name,
-      messaging: row.messaging ?? {},
-      // Short link when the business has set its short code (r?t=sirmv-ab12), else the long token link
-      link: slugs.get(row.business_id) && row.code ? `${nameBase}/${slugs.get(row.business_id)}/${row.code}` : row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
-      // SMS: the DLT template's fixed link format
-      smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
-      // Old contacts (already sent before) get the old-contacts photo template; a contact's very first send gets the
-      // new-contacts one
-      templateId: resend ? resendId : photoFollowUp ? followUpPhotoId : void 0,
-      // Order when Personalized Image is on: 1st send = the photo message (photo with the customer's name + text),
-      // then follow-ups (2nd, 3rd…). Off: 1st send = the text message, then follow-ups.
-      // Manual "photo message" from Contacts always sends the photo — with the old-contacts template when one is set
-      // (Messaging → Template library → Use for old contacts), since these contacts were added earlier.
-      imageUrl: resend ? contactImageUrl(row.token, row.messaging?.resendImage || row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender, "r") : second || !manual && kind === "initial" && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : photoFollowUp ? contactImageUrl(
-        row.token,
-        (followUpNo === 1 ? row.messaging?.followUpImage1 : row.messaging?.followUpImage2) || row.messaging?.imageDataUrl,
-        row.messaging?.useTitle === false ? "" : row.gender,
-        followUpNo
-      ) : void 0
-    });
-    const now = /* @__PURE__ */ new Date();
-    if (result.ok) {
-      const sent = manual && kind === "initial" ? 1 : row.requests_sent + 1;
-      const open = row.status === "pending" || row.status === "sent";
-      const gapHours = Number(row.scheduling?.followUpGapHours) > 0 ? Number(row.scheduling.followUpGapHours) : FOLLOW_UP_GAP_DAYS * 24;
-      const next = open && sent <= maxFollowUps ? new Date(now.getTime() + gapHours * 36e5).toISOString() : null;
-      await admin.from("contacts").update({ requests_sent: sent, last_sent_at: now.toISOString(), next_send_at: next, send_kind: "", ...open ? { status: "sent" } : {} }).eq("id", row.contact_id);
-      stats.sent++;
-    } else {
-      let next = null;
-      if (result.limitReached) {
-        next = new Date(now.getTime() + 864e5).toISOString();
-      } else if (!result.noChannel) {
-        const since = new Date(now.getTime() - 864e5).toISOString();
-        const { count } = await admin.from("messages").select("id", { count: "exact", head: true }).eq("contact_id", row.contact_id).eq("status", "failed").gte("created_at", since);
-        if ((count ?? 0) < 3) next = new Date(now.getTime() + 36e5).toISOString();
-      }
-      await admin.from("contacts").update({ next_send_at: next, ...next ? {} : { send_kind: "" } }).eq("id", row.contact_id);
-      stats.failed++;
-    }
-  };
+  if (!rows.length) return json({ ok: true, ...stats, at: (/* @__PURE__ */ new Date()).toISOString() });
+  const ctx = await loadSendContext(admin, rows.map((r) => r.business_id));
   const safeHandle = async (row) => {
     console.log(`dispatch: ${row.contact_id} send_kind=${row.send_kind || "auto"} sent=${row.requests_sent}`);
     try {
-      await handle(row);
+      const r = await sendContact(admin, row, ctx);
+      stats[r.status]++;
+      if (r.error) console.log(`dispatch: ${row.contact_id} not sent: ${r.error}`);
     } catch (e) {
       console.error(`dispatch: ${row.contact_id} failed`, e);
       stats.failed++;
