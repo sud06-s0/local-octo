@@ -56,6 +56,8 @@ interface Lists {
 
 // Agency sign-in for this browser (none for clients): sent with agency-only actions
 let agencyToken = ''
+// Agency key from the link opened in the app (#a=<key>, gbp-photo-delete mint): tools on give-review.com without signing in
+let agencyKey = ''
 const authHeaders = (): Record<string, string> => (agencyToken ? { Authorization: `Bearer ${agencyToken}` } : {})
 
 async function post(form: FormData) {
@@ -164,9 +166,31 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const [agency, setAgency] = useState(false)
   // A client login given "Optimize photos: View": upload only, no photo lists
   const [uploadOnly, setUploadOnly] = useState(false)
-  // Who is signed in to Local Octo in this browser. Opening the link from the app (Automation → Upload Images) uses the
-  // app's own address, where the agency is already signed in; give-review.com (the link clients get) has no sign-in.
+  // Agency tools: the link opened from the app (Automation → Upload Images) carries an agency key (#a=…, 12 hours),
+  // or someone signed in to Local Octo in this browser (agency, or a client login with "Optimize photos").
+  // The link clients get (Copy) has no key, so they upload, see the photos and delete wrong uploads (waiting ones only).
   const checkAccess = useCallback(async () => {
+    const keyStore = `lo.agency.${publicKey}`
+    try {
+      const m = window.location.hash.match(/[#&]a=([0-9]+\.[A-Za-z0-9_-]+)/)
+      if (m) {
+        sessionStorage.setItem(keyStore, m[1])
+        history.replaceState(null, '', window.location.pathname + window.location.search)
+      }
+      const key = sessionStorage.getItem(keyStore) ?? ''
+      if (key) {
+        const res = await fetch(DELETE_API, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'verify', k: publicKey, key }) })
+        const out = await res.json().catch(() => ({}))
+        if (out?.ok) {
+          agencyKey = key
+          setAgency(true)
+          return
+        }
+        sessionStorage.removeItem(keyStore)
+      }
+    } catch {
+      /* private mode */
+    }
     if (!supabase) return
     const { data } = await supabase.auth.getSession()
     const s = data.session
@@ -305,7 +329,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
         const res = await fetch(DELETE_API, {
           method: 'POST',
           headers: { apikey: KEY, 'Content-Type': 'application/json', ...authHeaders() },
-          body: JSON.stringify({ k: publicKey, photoIds: list.slice(i, i + CHUNK).map((p) => p.id) }),
+          body: JSON.stringify({ k: publicKey, key: agencyKey || undefined, photoIds: list.slice(i, i + CHUNK).map((p) => p.id) }),
         })
         const out = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(out?.error ?? 'Could not delete')
@@ -526,7 +550,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                       uploads={items}
                       onOpen={setOpen}
                       status
-                      picking={agency ? {
+                      picking={!uploadOnly ? {
                         ids: picked,
                         locked,
                         toggle: (id) =>
@@ -551,7 +575,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                               {seoNote.text}
                             </p>
                           )}
-                          {agency && queued.length > 0 && (
+                          {queued.length > 0 && (
                             <div className="mt-3 flex min-h-[54px] flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-white px-4 py-2">
                               <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
                                 <input type="checkbox" className="size-4 accent-brand-700" checked={selected.length === queued.length} disabled={locked} onChange={() => setPicked(selected.length === queued.length ? new Set() : new Set(queued.map((p) => p.id)))} />
@@ -559,9 +583,11 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                               </label>
                               {selected.length > 0 && (
                                 <div className="ml-auto flex flex-wrap gap-2">
-                                  <button type="button" onClick={() => void optimize(selectedTodo)} disabled={locked || !selectedTodo.length} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand-700 px-3 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
-                                    <Sparkles className="size-4" /> Optimize {selectedTodo.length}
-                                  </button>
+                                  {agency && (
+                                    <button type="button" onClick={() => void optimize(selectedTodo)} disabled={locked || !selectedTodo.length} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand-700 px-3 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
+                                      <Sparkles className="size-4" /> Optimize {selectedTodo.length}
+                                    </button>
+                                  )}
                                   <button type="button" onClick={() => void remove(selected)} disabled={locked} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
                                     <Trash2 className="size-4" /> Delete {selected.length}
                                   </button>
@@ -668,7 +694,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                       {progress ? <Loader2 className="size-5 animate-spin" /> : <Sparkles className="size-5" />} {progress ? 'Optimizing…' : 'Optimize this photo'}
                     </button>
                   )}
-                  {agency && <button type="button" onClick={() => void remove([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-[15px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
+                  {<button type="button" onClick={() => void remove([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-[15px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
                     <Trash2 className="size-5" /> Delete
                   </button>}
                 </div>

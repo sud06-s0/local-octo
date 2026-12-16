@@ -7,6 +7,11 @@
 // For each photo: DELETE the media item on Google, then remove our copy (row + file). Photos customers added to Google
 // can't be deleted by the owner; Google's error is returned for those.
 // → { deleted, failed, errors: string[] }
+// Agency key for the upload link page (so the tools show on give-review.com, where nobody is signed in):
+//   { action: 'mint', k } (signed in: agency or "Optimize photos: Edit") → { key, expires } — the app adds it to the
+//        link it opens (#a=<key>); valid 12 hours, for that business only (HMAC with the service role key)
+//   { action: 'verify', k, key } → { ok }   the page shows Optimize / Delete / Sync / Delete from Google when ok
+//   Deleting accepts { key } instead of a sign-in.
 // Verify JWT off (it checks the sign-in itself).
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
@@ -20,18 +25,36 @@ type Any = any
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+const HOURS = 12
+const b64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+async function sign(text: string) {
+  const secret = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(`upload-agency:${secret}`), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  return b64url(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text)))
+}
+/** "<expires unix>.<signature of businessId|expires>" */
+async function mintKey(businessId: string) {
+  const exp = Math.floor(Date.now() / 1000) + HOURS * 3600
+  return { key: `${exp}.${await sign(`${businessId}|${exp}`)}`, expires: new Date(exp * 1000).toISOString() }
+}
+async function keyOk(businessId: string, key: string) {
+  const [exp, sig] = String(key).split('.')
+  if (!/^\d+$/.test(exp ?? '') || !sig || Number(exp) * 1000 < Date.now()) return false
+  const want = await sign(`${businessId}|${exp}`)
+  if (want.length !== sig.length) return false
+  let diff = 0
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ sig.charCodeAt(i)
+  return diff === 0
+}
+
 Deno.serve(async (req) => {
   const pre = preflight(req)
   if (pre) return pre
   if (req.method !== 'POST') return json({ error: 'Use POST' }, 405)
   const admin = adminClient()
-  const user = await getUser(req, admin)
-  if (!user) return json({ error: 'Sign in to Local Octo to delete photos from Google' }, 401)
-
-  const body = (await req.json().catch(() => ({}))) as { k?: string; photoIds?: string[] }
+  const body = (await req.json().catch(() => ({}))) as { action?: string; k?: string; key?: string; photoIds?: string[] }
   const k = String(body.k ?? '').toLowerCase()
-  const ids = [...new Set((body.photoIds ?? []).map(String))].slice(0, 30)
-  if (!/^[a-z0-9_-]{1,60}$/.test(k) || !ids.length) return json({ error: 'Pick photos to delete' }, 400)
+  if (!/^[a-z0-9_-]{1,60}$/.test(k)) return json({ error: 'Link not found' }, 404)
 
   // The business: by its link name, or the public key (older links)
   const bySlug = await admin.from('businesses').select('id').eq('review_slug', k).maybeSingle()
@@ -39,12 +62,23 @@ Deno.serve(async (req) => {
   if (!biz) return json({ error: 'Link not found' }, 404)
   const businessId = String(biz.id)
 
-  // Agency, or a client login with "Optimize photos: Edit", who can open this business
-  if (!(await isMember(admin, user.id, businessId))) return json({ error: 'Not allowed' }, 403)
-  if (!(await isAgency(admin, user.id))) {
-    const { data: perm } = await admin.from('user_permissions').select('permissions').eq('user_id', user.id).maybeSingle()
-    if ((perm?.permissions as Record<string, string> | null)?.photos !== 'edit') return json({ error: 'Not allowed' }, 403)
+  if (body.action === 'verify') return json({ ok: await keyOk(businessId, String(body.key ?? '')) })
+
+  // Agency, or a client login with "Optimize photos: Edit", who can open this business — or a valid agency key
+  const viaKey = body.action !== 'mint' && !!body.key && (await keyOk(businessId, String(body.key)))
+  if (!viaKey) {
+    const user = await getUser(req, admin)
+    if (!user) return json({ error: 'Open the upload link from Local Octo (Automation → Upload Images) to use this' }, 401)
+    if (!(await isMember(admin, user.id, businessId))) return json({ error: 'Not allowed' }, 403)
+    if (!(await isAgency(admin, user.id))) {
+      const { data: perm } = await admin.from('user_permissions').select('permissions').eq('user_id', user.id).maybeSingle()
+      if ((perm?.permissions as Record<string, string> | null)?.photos !== 'edit') return json({ error: 'Not allowed' }, 403)
+    }
   }
+  if (body.action === 'mint') return json(await mintKey(businessId))
+
+  const ids = [...new Set((body.photoIds ?? []).map(String))].slice(0, 30)
+  if (!ids.length) return json({ error: 'Pick photos to delete' }, 400)
 
   let token: string
   let base: string

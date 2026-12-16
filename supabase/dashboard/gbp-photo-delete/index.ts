@@ -131,26 +131,52 @@ async function gbpBase(admin, businessId) {
 
 // supabase/functions/gbp-photo-delete/index.ts
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var HOURS = 12;
+var b64url = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+async function sign(text) {
+  const secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(`upload-agency:${secret}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return b64url(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text)));
+}
+async function mintKey(businessId) {
+  const exp = Math.floor(Date.now() / 1e3) + HOURS * 3600;
+  return { key: `${exp}.${await sign(`${businessId}|${exp}`)}`, expires: new Date(exp * 1e3).toISOString() };
+}
+async function keyOk(businessId, key) {
+  const [exp, sig] = String(key).split(".");
+  if (!/^\d+$/.test(exp ?? "") || !sig || Number(exp) * 1e3 < Date.now()) return false;
+  const want = await sign(`${businessId}|${exp}`);
+  if (want.length !== sig.length) return false;
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ sig.charCodeAt(i);
+  return diff === 0;
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
   if (req.method !== "POST") return json({ error: "Use POST" }, 405);
   const admin = adminClient();
-  const user = await getUser(req, admin);
-  if (!user) return json({ error: "Sign in to Local Octo to delete photos from Google" }, 401);
   const body = await req.json().catch(() => ({}));
   const k = String(body.k ?? "").toLowerCase();
-  const ids = [...new Set((body.photoIds ?? []).map(String))].slice(0, 30);
-  if (!/^[a-z0-9_-]{1,60}$/.test(k) || !ids.length) return json({ error: "Pick photos to delete" }, 400);
+  if (!/^[a-z0-9_-]{1,60}$/.test(k)) return json({ error: "Link not found" }, 404);
   const bySlug = await admin.from("businesses").select("id").eq("review_slug", k).maybeSingle();
   const biz = bySlug.data ?? (await admin.from("businesses").select("id").eq("public_key", k).maybeSingle()).data;
   if (!biz) return json({ error: "Link not found" }, 404);
   const businessId = String(biz.id);
-  if (!await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
-  if (!await isAgency(admin, user.id)) {
-    const { data: perm } = await admin.from("user_permissions").select("permissions").eq("user_id", user.id).maybeSingle();
-    if (perm?.permissions?.photos !== "edit") return json({ error: "Not allowed" }, 403);
+  if (body.action === "verify") return json({ ok: await keyOk(businessId, String(body.key ?? "")) });
+  const viaKey = body.action !== "mint" && !!body.key && await keyOk(businessId, String(body.key));
+  if (!viaKey) {
+    const user = await getUser(req, admin);
+    if (!user) return json({ error: "Open the upload link from Local Octo (Automation \u2192 Upload Images) to use this" }, 401);
+    if (!await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
+    if (!await isAgency(admin, user.id)) {
+      const { data: perm } = await admin.from("user_permissions").select("permissions").eq("user_id", user.id).maybeSingle();
+      if (perm?.permissions?.photos !== "edit") return json({ error: "Not allowed" }, 403);
+    }
   }
+  if (body.action === "mint") return json(await mintKey(businessId));
+  const ids = [...new Set((body.photoIds ?? []).map(String))].slice(0, 30);
+  if (!ids.length) return json({ error: "Pick photos to delete" }, 400);
   let token;
   let base;
   try {

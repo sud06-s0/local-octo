@@ -9,7 +9,7 @@ import { Check, Code2, Copy, Eye, EyeOff, Link2, Loader2, Mail, Save, UploadClou
 import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
-import { db, functionsBase, supabase } from '../lib/supabase'
+import { db, functionsBase, invokeFn, supabase } from '../lib/supabase'
 import { toJpegWithSize } from '../lib/image'
 import { cn } from '../lib/utils'
 import { GbpImport } from '../components/photos/GbpImport'
@@ -44,9 +44,18 @@ export default function Photos() {
   // Same name as the review link (Business details); the code is used only if no name is set
   const [reviewSlug] = useReviewSlug()
   const link = `${LINK_ORIGIN}/upload/${reviewSlug || publicKey}`
-  // Opened from here: the same page on this app's own address, where you're already signed in, so the agency tools
-  // (optimize, delete, sync, delete from Google) show with no extra sign-in. Copy gives the give-review.com link for clients.
-  const openLink = `${window.location.origin}/upload/${reviewSlug || publicKey}`
+  // Opened from here: the give-review.com link with an agency key (#a=…, valid 12 hours) so Optimize, Delete, Sync and
+  // Delete from Google show there without signing in. Copy gives the plain link for clients (upload and view only).
+  const openWithTools = async () => {
+    const tab = window.open('about:blank', '_blank')
+    try {
+      const r = await invokeFn<{ key: string }>('gbp-photo-delete', { action: 'mint', k: reviewSlug || publicKey })
+      if (tab) tab.location.href = `${link}#a=${r.key}`
+    } catch (e) {
+      if (tab) tab.location.href = link
+      toast(e instanceof Error ? `Opened without the agency tools: ${e.message}` : 'Opened without the agency tools', 'error')
+    }
+  }
 
   useEffect(() => {
     if (mode !== 'live' || !activeBusinessId) return
@@ -178,7 +187,17 @@ export default function Photos() {
               </p>
               <p className="mb-2 text-sm text-muted">Open it on any phone, enter the password, and upload photos straight from the camera or gallery.</p>
               <div className="flex flex-wrap items-center gap-2">
-                <a href={openLink} target="_blank" rel="noreferrer" title="Opens with your agency tools" className="break-all text-sm font-medium text-brand-800 hover:underline">
+                <a
+                  href={link}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Opens with your agency tools (optimize, delete, sync)"
+                  onClick={(e) => {
+                    e.preventDefault()
+                    void openWithTools()
+                  }}
+                  className="break-all text-sm font-medium text-brand-800 hover:underline"
+                >
                   {link}
                 </a>
                 <Button size="sm" variant="outline" icon={copied ? Check : Copy} onClick={copyLink}>
