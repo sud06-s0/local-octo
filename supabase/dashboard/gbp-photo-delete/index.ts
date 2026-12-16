@@ -142,10 +142,16 @@ async function mintKey(businessId) {
   const exp = Math.floor(Date.now() / 1e3) + HOURS * 3600;
   return { key: `${exp}.${await sign(`${businessId}|${exp}`)}`, expires: new Date(exp * 1e3).toISOString() };
 }
+var AGENCY_DAYS = 180;
+async function mintAgencyKey() {
+  const exp = Math.floor(Date.now() / 1e3) + AGENCY_DAYS * 86400;
+  return { key: `A${exp}.${await sign(`agency|${exp}`)}`, expires: new Date(exp * 1e3).toISOString() };
+}
 async function keyOk(businessId, key) {
-  const [exp, sig] = String(key).split(".");
+  const agencyWide = String(key).startsWith("A");
+  const [exp, sig] = String(key).replace(/^A/, "").split(".");
   if (!/^\d+$/.test(exp ?? "") || !sig || Number(exp) * 1e3 < Date.now()) return false;
-  const want = await sign(`${businessId}|${exp}`);
+  const want = await sign(agencyWide ? `agency|${exp}` : `${businessId}|${exp}`);
   if (want.length !== sig.length) return false;
   let diff = 0;
   for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ sig.charCodeAt(i);
@@ -169,7 +175,9 @@ Deno.serve(async (req) => {
     const user = await getUser(req, admin);
     if (!user) return json({ error: "Open the upload link from Local Octo (Automation \u2192 Upload Images) to use this" }, 401);
     if (!await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
-    if (!await isAgency(admin, user.id)) {
+    if (await isAgency(admin, user.id)) {
+      if (body.action === "mint") return json(await mintAgencyKey());
+    } else {
       const { data: perm } = await admin.from("user_permissions").select("permissions").eq("user_id", user.id).maybeSingle();
       if (perm?.permissions?.photos !== "edit") return json({ error: "Not allowed" }, 403);
     }

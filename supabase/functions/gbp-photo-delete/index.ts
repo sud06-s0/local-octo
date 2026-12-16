@@ -37,10 +37,18 @@ async function mintKey(businessId: string) {
   const exp = Math.floor(Date.now() / 1000) + HOURS * 3600
   return { key: `${exp}.${await sign(`${businessId}|${exp}`)}`, expires: new Date(exp * 1000).toISOString() }
 }
+/** Agency logins: "A<expires>.<signature of agency|expires>", 180 days, every business. The upload page keeps it in
+ *  the browser, so the tools show there even when the link is opened on its own later. */
+const AGENCY_DAYS = 180
+async function mintAgencyKey() {
+  const exp = Math.floor(Date.now() / 1000) + AGENCY_DAYS * 86400
+  return { key: `A${exp}.${await sign(`agency|${exp}`)}`, expires: new Date(exp * 1000).toISOString() }
+}
 async function keyOk(businessId: string, key: string) {
-  const [exp, sig] = String(key).split('.')
+  const agencyWide = String(key).startsWith('A')
+  const [exp, sig] = String(key).replace(/^A/, '').split('.')
   if (!/^\d+$/.test(exp ?? '') || !sig || Number(exp) * 1000 < Date.now()) return false
-  const want = await sign(`${businessId}|${exp}`)
+  const want = await sign(agencyWide ? `agency|${exp}` : `${businessId}|${exp}`)
   if (want.length !== sig.length) return false
   let diff = 0
   for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ sig.charCodeAt(i)
@@ -70,7 +78,9 @@ Deno.serve(async (req) => {
     const user = await getUser(req, admin)
     if (!user) return json({ error: 'Open the upload link from Local Octo (Automation → Upload Images) to use this' }, 401)
     if (!(await isMember(admin, user.id, businessId))) return json({ error: 'Not allowed' }, 403)
-    if (!(await isAgency(admin, user.id))) {
+    if (await isAgency(admin, user.id)) {
+      if (body.action === 'mint') return json(await mintAgencyKey())
+    } else {
       const { data: perm } = await admin.from('user_permissions').select('permissions').eq('user_id', user.id).maybeSingle()
       if ((perm?.permissions as Record<string, string> | null)?.photos !== 'edit') return json({ error: 'Not allowed' }, 403)
     }

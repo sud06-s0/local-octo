@@ -58,6 +58,7 @@ interface Lists {
 let agencyToken = ''
 // Agency key from the link opened in the app (#a=<key>, gbp-photo-delete mint): tools on give-review.com without signing in
 let agencyKey = ''
+const AGENCY_STORE = 'lo.agency.all'
 const authHeaders = (): Record<string, string> => (agencyToken ? { Authorization: `Bearer ${agencyToken}` } : {})
 
 async function post(form: FormData) {
@@ -179,12 +180,15 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
         setKeyNote(`The agency tools couldn't be turned on: ${decodeURIComponent(failed[1])}. Update the gbp-photo-delete function in Supabase (Verify JWT off), then open the link again from Local Octo.`)
         history.replaceState(null, '', window.location.pathname + window.location.search)
       }
-      const m = window.location.hash.match(/[#&]a=([0-9]+\.[A-Za-z0-9_-]+)/)
+      const m = window.location.hash.match(/[#&]a=(A?[0-9]+\.[A-Za-z0-9_-]+)/)
       if (m) {
-        sessionStorage.setItem(keyStore, m[1])
+        // Agency keys (A…) cover every business for 180 days and stay in this browser, so the tools also show when the
+        // link is opened on its own later; a client's "Optimize photos: Edit" key is for this business and this tab only
+        if (m[1].startsWith('A')) localStorage.setItem(AGENCY_STORE, m[1])
+        else sessionStorage.setItem(keyStore, m[1])
         history.replaceState(null, '', window.location.pathname + window.location.search)
       }
-      const key = sessionStorage.getItem(keyStore) ?? ''
+      const key = sessionStorage.getItem(keyStore) || localStorage.getItem(AGENCY_STORE) || ''
       if (key) {
         const res = await fetch(DELETE_API, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'verify', k: publicKey, key }) })
         const out = await res.json().catch(() => ({}))
@@ -193,7 +197,8 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
           setAgency(true)
           return
         }
-        sessionStorage.removeItem(keyStore)
+        if (key === localStorage.getItem(AGENCY_STORE)) localStorage.removeItem(AGENCY_STORE)
+        else sessionStorage.removeItem(keyStore)
         // Say why the agency tools didn't turn on (expired, or the function isn't updated yet)
         setKeyNote(
           res.ok && out?.ok === false
