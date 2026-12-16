@@ -164,9 +164,8 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const [agency, setAgency] = useState(false)
   // A client login given "Optimize photos: View": upload only, no photo lists
   const [uploadOnly, setUploadOnly] = useState(false)
-  // Who is signed in to Local Octo in this browser (each site keeps its own sign-in, so on give-review.com the
-  // agency signs in here with "Agency sign in")
-  const [signedIn, setSignedIn] = useState('')
+  // Who is signed in to Local Octo in this browser. Opening the link from the app (Automation → Upload Images) uses the
+  // app's own address, where the agency is already signed in; give-review.com (the link clients get) has no sign-in.
   const checkAccess = useCallback(async () => {
     if (!supabase) return
     const { data } = await supabase.auth.getSession()
@@ -174,7 +173,6 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     agencyToken = ''
     setAgency(false)
     setUploadOnly(false)
-    setSignedIn(s?.user.email ?? '')
     if (!s) return
     const { data: prof } = await supabase.from('profiles').select('account_type, is_platform_admin').eq('id', s.user.id).maybeSingle()
     let allowed = prof?.account_type === 'agency' || !!prof?.is_platform_admin
@@ -195,28 +193,6 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   useEffect(() => {
     void checkAccess().catch(() => null)
   }, [checkAccess])
-
-  // Agency sign in on this page
-  const [signInOpen, setSignInOpen] = useState(false)
-  const [siEmail, setSiEmail] = useState('')
-  const [siPassword, setSiPassword] = useState('')
-  const [siBusy, setSiBusy] = useState(false)
-  const [siError, setSiError] = useState('')
-  const signIn = async () => {
-    if (!supabase) return
-    setSiBusy(true)
-    setSiError('')
-    const { error: e } = await supabase.auth.signInWithPassword({ email: siEmail.trim(), password: siPassword })
-    setSiBusy(false)
-    if (e) return setSiError(e.message === 'Invalid login credentials' ? 'Wrong email or password' : e.message)
-    setSignInOpen(false)
-    setSiPassword('')
-    await checkAccess()
-  }
-  const signOut = async () => {
-    await supabase?.auth.signOut()
-    await checkAccess()
-  }
 
   useEffect(() => {
     fetch(`${API}?k=${publicKey}`, { headers: { apikey: KEY } })
@@ -439,56 +415,8 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
         <div className="mx-auto flex max-w-[1100px] items-center gap-2 px-4 py-3">
           <img src={brand.logoUrl} alt="" className="size-8 object-contain" />
           <span className="font-semibold text-ink">{brand.appName}</span>
-          {supabase && unlocked && (
-            <span className="ml-auto flex items-center gap-3 text-sm">
-              {signedIn ? (
-                <>
-                  <span className="hidden text-ink/60 sm:inline">{agency ? 'Agency tools on' : 'Signed in'} · {signedIn}</span>
-                  <button type="button" onClick={() => void signOut()} className="font-semibold text-brand-800 hover:underline">
-                    Sign out
-                  </button>
-                </>
-              ) : (
-                <button type="button" onClick={() => setSignInOpen(true)} className="font-semibold text-brand-800 hover:underline">
-                  Agency sign in
-                </button>
-              )}
-            </span>
-          )}
         </div>
       </header>
-      {signInOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setSignInOpen(false)} role="dialog" aria-modal="true">
-          <form
-            className="w-full max-w-[400px] rounded-2xl bg-white p-6 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={(e) => {
-              e.preventDefault()
-              void signIn()
-            }}
-          >
-            <p className="text-lg font-semibold text-ink">Agency sign in</p>
-            <p className="mt-1 text-sm text-ink/65">Your Local Octo login. Optimize, delete and sync show once you're signed in.</p>
-            <label htmlFor="si-email" className="mt-4 block text-sm font-medium text-ink">
-              Email
-            </label>
-            <input id="si-email" type="email" autoComplete="email" value={siEmail} onChange={(e) => setSiEmail(e.target.value)} className="mt-1 h-11 w-full rounded-lg border border-line px-3 text-[15px] outline-none focus:border-brand-500" />
-            <label htmlFor="si-pw" className="mt-3 block text-sm font-medium text-ink">
-              Password
-            </label>
-            <input id="si-pw" type="password" autoComplete="current-password" value={siPassword} onChange={(e) => setSiPassword(e.target.value)} className="mt-1 h-11 w-full rounded-lg border border-line px-3 text-[15px] outline-none focus:border-brand-500" />
-            {siError && <p className="mt-2 text-sm text-red-700">{siError}</p>}
-            <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => setSignInOpen(false)} className="h-10 rounded-lg border border-line px-4 text-sm font-semibold text-ink hover:bg-canvas">
-                Cancel
-              </button>
-              <button type="submit" disabled={siBusy || !siEmail.trim() || !siPassword} className="inline-flex h-10 items-center gap-2 rounded-lg bg-brand-700 px-4 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
-                {siBusy && <Loader2 className="size-4 animate-spin" />} Sign in
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
       <main className="mx-auto max-w-[1100px] px-4 py-8">
         {!info ? (
           error ? (

@@ -44,6 +44,9 @@ export default function Photos() {
   // Same name as the review link (Business details); the code is used only if no name is set
   const [reviewSlug] = useReviewSlug()
   const link = `${LINK_ORIGIN}/upload/${reviewSlug || publicKey}`
+  // Opened from here: the same page on this app's own address, where you're already signed in, so the agency tools
+  // (optimize, delete, sync, delete from Google) show with no extra sign-in. Copy gives the give-review.com link for clients.
+  const openLink = `${window.location.origin}/upload/${reviewSlug || publicKey}`
 
   useEffect(() => {
     if (mode !== 'live' || !activeBusinessId) return
@@ -175,7 +178,7 @@ export default function Photos() {
               </p>
               <p className="mb-2 text-sm text-muted">Open it on any phone, enter the password, and upload photos straight from the camera or gallery.</p>
               <div className="flex flex-wrap items-center gap-2">
-                <a href={link} target="_blank" rel="noreferrer" className="break-all text-sm font-medium text-brand-800 hover:underline">
+                <a href={openLink} target="_blank" rel="noreferrer" title="Opens with your agency tools" className="break-all text-sm font-medium text-brand-800 hover:underline">
                   {link}
                 </a>
                 <Button size="sm" variant="outline" icon={copied ? Check : Copy} onClick={copyLink}>
