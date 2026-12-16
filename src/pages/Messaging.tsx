@@ -668,6 +668,9 @@ export default function Messaging() {
   const waStdFirst = `Hi ${sample}, thanks for choosing ${m.businessName || state.settings.business.name}! Would you mind taking a moment to leave us a Google review? {review_link} Thank you!`
   const waStdFollow = `Hi ${sample}, just a quick reminder from ${m.businessName || state.settings.business.name} — your feedback means a lot to us! {review_link} Thank you!`
   const waStd = channel === 'whatsapp' && !waCustom
+  // WhatsApp first message = the photo message while Personalized Image is on (dispatch sends it first)
+  const waPhotoFirst = channel === 'whatsapp' && m.personalizedImage
+  const photoText = waSecondT ? fillTemplate(templateText(waSecondT), vars) : waCustom && m.waSecondMessage ? fillTemplate(m.waSecondMessage, vars) : waStdFirst
   const initialText = channel === 'sms' ? smsFirst : waFirstT ? fillTemplate(templateText(waFirstT), vars) : waCustom ? fillTemplate(m.waMessage, vars) : waStd ? waStdFirst : useCustom ? fillTemplate(m.customMessage, vars) : smartFirst
   const followText = channel === 'sms' ? smsFollow : waFollowT ? fillTemplate(templateText(waFollowT), vars) : waCustom ? fillTemplate(m.waFollowUp, vars) : waStd ? waStdFollow : useCustom ? fillTemplate(m.customFollowUp, vars) : smartFollow
 
@@ -719,13 +722,14 @@ export default function Messaging() {
           {/* The business's own photo, or the built-in demo photo until they upload one */}
           <ChannelPreview
             channel={channel}
-            // WhatsApp: first message is text only; the photo goes with the second message
-            image={channel !== 'whatsapp' && m.personalizedImage ? m.imageDataUrl || DEFAULT_IMAGE : null}
+            // WhatsApp with Personalized Image on: the first message is the photo message (its approved template, e.g.
+            // review_secs_op); off: the text message
+            image={m.personalizedImage ? m.imageDataUrl || DEFAULT_IMAGE : null}
             name={sample}
             businessName={m.businessName || state.settings.business.name}
-            text={initialText}
+            text={waPhotoFirst ? photoText : initialText}
             time="9:41 AM"
-            buttons={waFirstT?.buttons}
+            buttons={waPhotoFirst ? waSecondT?.buttons : waFirstT?.buttons}
           />
           <div className="mt-5 text-center">
             <Button onClick={() => setTestOpen(true)}>Send Test {channel === 'whatsapp' ? 'WhatsApp' : channel === 'sms' ? 'SMS' : 'Email'}</Button>
@@ -1072,7 +1076,7 @@ export default function Messaging() {
                 image={m.personalizedImage ? m.imageDataUrl || DEFAULT_IMAGE : null}
                 name={sample}
                 businessName={m.businessName || state.settings.business.name}
-                text={waSecondT ? fillTemplate(templateText(waSecondT), vars) : waCustom && m.waSecondMessage ? fillTemplate(m.waSecondMessage, vars) : waStdFirst}
+                text={photoText}
                 time="10:15 AM"
               />
             </div>
