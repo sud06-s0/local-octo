@@ -4,7 +4,7 @@
 // shared with the Dashboard (Copy Review Link / QR code).
 import { useMemo, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { ChartColumn, Mail, MapPin, MousePointerClick, Pencil, SquarePen, Star, UserPlus, type LucideIcon } from 'lucide-react'
+import { ChartColumn, Mail, MapPin, MousePointerClick, Pencil, Star, UserPlus, type LucideIcon } from 'lucide-react'
 import { Button, Card, EmptyState, LabeledDivider, UnderlineHeading } from './ui/primitives'
 import { useStore } from '../store/AppStore'
 import { Modal } from './ui/Modal'
@@ -76,7 +76,6 @@ export function BusinessOverview({ header = true }: { header?: boolean } = {}) {
   const stats = useMemo(
     () => ({
       newReviews: reviews.filter((r) => withinDays(r.createdAt, 30)).length,
-      updated: 0, // TODO: from Google Business Profile API (edited reviews)
       clicks: contacts.filter((c) => (c.status === 'clicked' || c.status === 'reviewed') && withinDays(c.lastSentAt, 30)).length,
       requests: contacts.filter((c) => withinDays(c.lastSentAt, 30)).reduce((n, c) => n + c.requestsSent, 0),
       added: contacts.filter((c) => withinDays(c.addedAt, 30)).length,
@@ -151,9 +150,8 @@ export function BusinessOverview({ header = true }: { header?: boolean } = {}) {
           <div className={header || !settings.business.reviewLink ? 'mt-7' : ''}>
             <LabeledDivider label="Last 30 Days Performance" />
           </div>
-          <div className="mt-5 grid grid-cols-2 gap-3 @lg:grid-cols-3 @3xl:grid-cols-5">
+          <div className="mt-5 grid grid-cols-2 gap-3 @lg:grid-cols-3 @3xl:grid-cols-4">
             <StatTile label="New Reviews" value={stats.newReviews} icon={Star} />
-            <StatTile label="Updated Reviews" value={stats.updated} icon={SquarePen} />
             <StatTile label="Link Clicks" value={stats.clicks} icon={MousePointerClick} />
             <StatTile label="Requests Sent" value={stats.requests} icon={Mail} />
             <StatTile label="Contacts Added" value={stats.added} icon={UserPlus} />
