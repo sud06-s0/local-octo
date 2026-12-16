@@ -28,7 +28,7 @@ const styleDefaults = {
 
 export const DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: 'random', minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: '' },
-  photos: { perWeek: 3, hour: 12, instructions: '' },
+  photos: { perWeek: 3, weekMix: 'random', minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: '' },
   videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: '' },
   faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: '' },
   blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1000, instructions: '' },
@@ -153,7 +153,16 @@ export const GROUPS: Group[] = [
     title: 'Photos (Image SEO & upload)',
     about: 'Photo uploads to Google and how photo descriptions are written.',
     fields: [
-      { key: 'perWeek', label: 'Uploads a week', help: 'Default when a business hasn’t picked its own.', type: 'number', min: 1, max: 7 },
+      {
+        key: 'weekMix',
+        label: 'Uploads each week',
+        help: 'Random: every week a different number between the two below (e.g. 2, then 3, then 1). A business that picked its own number keeps it.',
+        type: 'select',
+        options: [['random', 'Random each week'], ['fixed', 'Same number every week']],
+      },
+      { key: 'minPerWeek', label: 'Random: fewest a week', type: 'number', min: 1, max: 7 },
+      { key: 'maxPerWeek', label: 'Random: most a week', type: 'number', min: 1, max: 7 },
+      { key: 'perWeek', label: 'Same number: uploads a week', help: 'When "Same number every week" is picked.', type: 'number', min: 1, max: 7 },
       hour('hour', 'Upload from'),
       notes('Added when the AI describes a photo, e.g. “Name the treatment if you can see it”.'),
     ],

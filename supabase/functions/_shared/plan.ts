@@ -78,6 +78,12 @@ export function postSlotsMixed(after: Date, count: number, hour: number, seed: s
   return out
 }
 
+/** Photo upload day with a different number each week (own pattern, separate from posts), on the days after post days. */
+export function isPhotoDayMixed(now: Date, seed: string, min: number, max: number) {
+  const n = postsThisWeek(`${seed}|photos`, istWeekStart(now), min, max)
+  return weekdays(n, 1).includes(istDate(now).dow)
+}
+
 /** Is today (India time) a photo-upload day? */
 export function isPhotoDay(now: Date, perWeek: number) {
   return weekdays(perWeek, 1).includes(istDate(now).dow)

@@ -23,7 +23,7 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { getFile, putFile, removeFiles } from '../_shared/storage.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
 import { loadMap } from '../_shared/contentMap.ts'
-import { isPhotoDay, istDate } from '../_shared/plan.ts'
+import { isPhotoDay, isPhotoDayMixed, istDate } from '../_shared/plan.ts'
 import { extraRules, loadLogic } from '../_shared/logic.ts'
 
 // deno-lint-ignore no-explicit-any
@@ -332,7 +332,9 @@ async function dripUpload(admin: SupabaseClient, businessId: string, perWeek?: n
     .maybeSingle()
   const now = new Date()
   const L = (await loadLogic(admin, businessId)).photos
-  if (!isPhotoDay(now, Number(perWeek) || L.perWeek) || istDate(now).hour < L.hour) return false
+  // Business's own number → that many every week; otherwise Rules → Photos: random each week (1–3) or the same number
+  const photoDay = Number(perWeek) ? isPhotoDay(now, Number(perWeek)) : L.weekMix === 'random' ? isPhotoDayMixed(now, businessId, L.minPerWeek, L.maxPerWeek) : isPhotoDay(now, L.perWeek)
+  if (!photoDay || istDate(now).hour < L.hour) return false
   if (last?.gbp_uploaded_at) {
     const a = istDate(new Date(last.gbp_uploaded_at))
     const b = istDate(now)

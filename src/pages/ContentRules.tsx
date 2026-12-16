@@ -240,7 +240,9 @@ export default function ContentRules() {
           <>
             New photos are optimized within about 15 minutes.
             <br />
-            Uploads: {photoWeek} a week — {days(weekdays(photoWeek, 1))}, one a day from {at(L.photos.hour)}.
+            {!live.photos.perWeek && L.photos.weekMix === 'random'
+              ? `Uploads: random ${L.photos.minPerWeek}–${L.photos.maxPerWeek} a week (a different number each week), one a day from ${at(L.photos.hour)}.`
+              : `Uploads: ${photoWeek} a week — ${days(weekdays(photoWeek, 1))}, one a day from ${at(L.photos.hour)}.`}
           </>
         }
         uses="Your photo library (uploads, the upload link, Google photos) and the business location."

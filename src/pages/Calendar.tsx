@@ -201,12 +201,16 @@ export default function Calendar() {
     }
     // Photo uploads: photo weekdays from today, one per day while photos are waiting; then a reminder to add photos
     if (setup.images.on) {
-      const days = weekdays(setup.images.perWeek || L.photos.perWeek, 1)
+      // Random each week (Rules → Photos) unless the business picked its own number; same pattern the server uses
+      const photoMixed = !setup.images.perWeek && L.photos.weekMix === 'random'
+      const fixedPhotoDays = weekdays(setup.images.perWeek || L.photos.perWeek, 1)
+      const photoDaysFor = (d: Date) =>
+        photoMixed ? weekdays(postsThisWeek(`${activeBusinessId ?? ''}|photos`, istWeekStart(new Date(d.getFullYear(), d.getMonth(), d.getDate(), L.photos.hour)), L.photos.minPerWeek, L.photos.maxPerWeek), 1) : fixedPhotoDays
       let left = setup.photoWaiting
       let start = today
       if (setup.lastPhotoUpload && sameDay(setup.lastPhotoUpload, today)) start = addDays(today, 1)
       for (let d = start; d < horizon; d = addDays(d, 1)) {
-        if (!days.includes(d.getDay())) continue
+        if (!photoDaysFor(d).includes(d.getDay())) continue
         if (left > 0) {
           add('image', d, 'planned', 'Planned photo upload to Google (next waiting photo)', '/automation/image-seo', L.photos.hour)
           left--
