@@ -3,7 +3,7 @@
 //   GET  ?k=<public_key>                         -> { name, hasPassword }  (the public upload page)
 //   POST multipart k, password, file             -> { ok }  photo uploaded from the password-protected link (/upload/<public_key>)
 //   POST multipart k, password, action=list      -> { queued, uploaded } photos waiting to go to Google / already on Google
-//                                                   (each { id, url, description, at }, newest first; counts in queuedCount, uploadedCount)
+//                                                   (each { id, url, description, at, googleAt }, newest first; counts in queuedCount, uploadedCount)
 //   POST JSON { action: 'email', businessId, link } (signed in) -> emails the upload link + password to the signed-in user (Gmail)
 //   POST JSON { action: 'gbp-info', businessId } (signed in) -> how many photos the Google Business Profile has
 //   POST JSON { action: 'gbp-import', businessId, limit, customers, skipLogo } (signed in) -> copies the newest
@@ -15,7 +15,7 @@ import { json, preflight } from '../_shared/http.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { GoogleDisconnected } from '../_shared/gbp.ts'
 import { putFile, removeFiles } from '../_shared/storage.ts'
-import { gbpImport, gbpInfo } from '../_shared/gbpPhotos.ts'
+import { fillGoogleDates, gbpImport, gbpInfo } from '../_shared/gbpPhotos.ts'
 
 const MAX_BYTES = 12 * 1024 * 1024
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -90,12 +90,14 @@ Deno.serve(async (req) => {
   }
   // The photos on the upload page: queued for Google, and already on Google
   if (form.get('action') === 'list') {
+    // Photos imported from Google without the date they went on Google: fill it from Google first (at most every 10 min)
+    await fillGoogleDates(admin, b.id).catch((e) => console.error('google photo dates', String(e)))
     const cols = 'id, url, seo_description, created_at, gbp_uploaded_at'
     const [queued, uploaded] = await Promise.all([
       admin.from('business_photos').select(cols, { count: 'exact' }).eq('business_id', b.id).neq('source', 'gbp').is('gbp_uploaded_at', null).order('created_at', { ascending: false }).limit(200),
-      admin.from('business_photos').select(cols, { count: 'exact' }).eq('business_id', b.id).or('gbp_uploaded_at.not.is.null,source.eq.gbp').order('created_at', { ascending: false }).limit(200),
+      admin.from('business_photos').select(cols, { count: 'exact' }).eq('business_id', b.id).or('gbp_uploaded_at.not.is.null,source.eq.gbp').order('gbp_uploaded_at', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).limit(200),
     ])
-    const out = (rows: Any[] | null) => (rows ?? []).map((r) => ({ id: r.id, url: r.url, description: r.seo_description ?? '', at: r.gbp_uploaded_at ?? r.created_at }))
+    const out = (rows: Any[] | null) => (rows ?? []).map((r) => ({ id: r.id, url: r.url, description: r.seo_description ?? '', at: r.gbp_uploaded_at ?? r.created_at, googleAt: r.gbp_uploaded_at ?? null }))
     return json({ queued: out(queued.data), uploaded: out(uploaded.data), queuedCount: queued.count ?? 0, uploadedCount: uploaded.count ?? 0 })
   }
   if (!(file instanceof File)) return json({ ok: true, checked: true }) // password check only
