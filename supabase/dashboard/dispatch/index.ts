@@ -462,6 +462,7 @@ Deno.serve(async (req) => {
     }
     const followUpNo = row.requests_sent <= 1 ? 1 : 2;
     const photoFollowUp = kind === "follow_up" && !second && !!followUpPhotoId;
+    const resend = second && row.requests_sent > 0 && !!row.messaging?.waResendTemplateId;
     const result = await deliver({
       admin,
       businessId: row.business_id,
@@ -479,12 +480,12 @@ Deno.serve(async (req) => {
       smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // Old contacts (already sent before) get the old-contacts photo template; a contact's very first send gets the
       // new-contacts one
-      templateId: second && row.requests_sent > 0 && row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : photoFollowUp ? followUpPhotoId : void 0,
+      templateId: resend ? String(row.messaging.waResendTemplateId) : photoFollowUp ? followUpPhotoId : void 0,
       // Order when Personalized Image is on: 1st send = the photo message (photo with the customer's name + text),
       // then follow-ups (2nd, 3rd…). Off: 1st send = the text message, then follow-ups.
       // Manual "photo message" from Contacts always sends the photo — with the old-contacts template when one is set
       // (Messaging → Template library → Use for old contacts), since these contacts were added earlier.
-      imageUrl: second || !manual && kind === "initial" && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : photoFollowUp ? contactImageUrl(
+      imageUrl: resend ? contactImageUrl(row.token, row.messaging?.resendImage || row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender, "r") : second || !manual && kind === "initial" && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : photoFollowUp ? contactImageUrl(
         row.token,
         (followUpNo === 1 ? row.messaging?.followUpImage1 : row.messaging?.followUpImage2) || row.messaging?.imageDataUrl,
         row.messaging?.useTitle === false ? "" : row.gender,

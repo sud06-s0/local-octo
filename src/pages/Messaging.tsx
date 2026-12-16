@@ -485,7 +485,7 @@ function WhatsAppApproval({
 }
 
 /** Upload / replace / remove the photo of one follow-up (1st or 2nd). */
-function FollowUpPhoto({ slot, label }: { slot: 'followUpImage1' | 'followUpImage2'; label: string }) {
+function FollowUpPhoto({ slot, label, note }: { slot: 'followUpImage1' | 'followUpImage2' | 'resendImage'; label: string; note?: string }) {
   const { state, updateSettings, uploadMessageImage } = useStore()
   const toast = useToast()
   const ref = useRef<HTMLInputElement>(null)
@@ -510,7 +510,7 @@ function FollowUpPhoto({ slot, label }: { slot: 'followUpImage1' | 'followUpImag
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="text-[15px] font-medium">{label} image</p>
-          <p className="text-sm text-muted">The photo with each customer's name on it, sent with the {label}</p>
+          <p className="text-sm text-muted">The photo with each customer's name on it, {note ?? `sent with the ${label}`}</p>
           <p className="mt-0.5 text-xs text-muted">WhatsApp only, not in SMS or email. None uploaded = the first message's photo.</p>
         </div>
         {url && <img src={url} alt="" className="size-14 shrink-0 rounded-md object-cover ring-1 ring-line" />}
@@ -762,6 +762,8 @@ function MessagingEditor() {
   const waStd = channel === 'whatsapp' && !waCustom
   // WhatsApp first message = the photo message while Personalized Image is on (dispatch sends it first)
   const waPhotoFirst = channel === 'whatsapp' && m.personalizedImage
+  // Old contacts' photo template (Template library → Use for old contacts), sent when the first message goes again
+  const waResendT = waPhotoFirst && m.waResendTemplateId ? (waTemplates.find((t) => t.id === m.waResendTemplateId && t.status === 'approved') ?? null) : null
   const photoText = waSecondT ? fillTemplate(templateText(waSecondT), vars) : waCustom && m.waSecondMessage ? fillTemplate(m.waSecondMessage, vars) : waStdFirst
   const initialText = channel === 'sms' ? smsFirst : waFirstT ? fillTemplate(templateText(waFirstT), vars) : waCustom ? fillTemplate(m.waMessage, vars) : waStd ? waStdFirst : useCustom ? fillTemplate(m.customMessage, vars) : smartFirst
   // Photo follow-ups (template set for all businesses): its text + the 1st / 2nd follow-up's photo
@@ -811,8 +813,9 @@ function MessagingEditor() {
       <PageHeader title="First Message" subtitle="Configure how review requests are sent to your customers" />
 
       <div className="grid gap-8 lg:grid-cols-[1fr_1.1fr] lg:gap-10">
-        {/* Phone preview */}
-        <div className="lg:sticky lg:top-8 lg:self-start">
+        {/* Phone preview (two phones when old contacts get their own photo message: not sticky then, too tall) */}
+        <div className={cn(!waResendT && 'lg:sticky lg:top-8 lg:self-start')}>
+          {waResendT && <p className="mb-3 text-center text-[17px] font-semibold">New contacts (first message)</p>}
           {/* The business's own photo, or the built-in demo photo until they upload one */}
           <ChannelPreview
             channel={channel}
@@ -828,6 +831,21 @@ function MessagingEditor() {
           <div className="mt-5 text-center">
             <Button onClick={() => setTestOpen(true)}>Send Test {channel === 'whatsapp' ? 'WhatsApp' : channel === 'sms' ? 'SMS' : 'Email'}</Button>
           </div>
+          {/* Old contacts: the first message sent again from Contacts, with its own template and photo */}
+          {waResendT && (
+            <div className="mt-10">
+              <p className="mb-3 text-center text-[17px] font-semibold">Old contacts (first message sent again)</p>
+              <ChannelPreview
+                channel={channel}
+                image={m.resendImage || m.imageDataUrl || DEFAULT_IMAGE}
+                name={sample}
+                businessName={m.businessName || state.settings.business.name}
+                text={fillTemplate(templateText(waResendT), vars)}
+                time="9:41 AM"
+                buttons={waResendT.buttons}
+              />
+            </div>
+          )}
         </div>
 
         {/* Settings */}
@@ -892,6 +910,7 @@ function MessagingEditor() {
               )}
             </Card>
           )}
+          {waResendT && <FollowUpPhoto slot="resendImage" label="Old contacts" note="sent when the first message goes again to contacts added earlier" />}
           {channel === 'whatsapp' ? (
           <Card className="border-brand-200 bg-brand-50/60 p-5">
             <div className="flex items-start gap-3">

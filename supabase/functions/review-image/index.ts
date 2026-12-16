@@ -1,7 +1,7 @@
 // supabase/functions/review-image/index.ts
 // Personalised image shown above the WhatsApp/email review request.
 //   ?t=<contact token>                 -> business photo + "<FirstName>!"
-//   ?t=<contact token>&f=1|2           -> the 1st / 2nd follow-up's photo + "<FirstName>!" (first-message photo if not set)
+//   ?t=<contact token>&f=1|2|r         -> the 1st / 2nd follow-up's / old contacts' photo + "<FirstName>!" (first-message photo if not set)
 //   ?b=<business id>&n=<name>&s=<sig>  -> signed URL used by "Send Test Message"
 // WhatsApp downloads this URL once when the message is sent.
 
@@ -26,7 +26,7 @@ Deno.serve(async (req) => {
     gender = useTitle ? ((data as { gender?: string }).gender ?? null) : null
     const m = (data.businesses as unknown as { messaging?: Record<string, string | null> })?.messaging ?? {}
     const f = url.searchParams.get('f')
-    photo = (f === '1' || f === '2' ? m[`followUpImage${f}`] : null) || m.imageDataUrl || null
+    photo = (f === '1' || f === '2' ? m[`followUpImage${f}`] : f === 'r' ? m.resendImage : null) || m.imageDataUrl || null
   } else {
     const b = url.searchParams.get('b') ?? ''
     const n = url.searchParams.get('n') ?? ''

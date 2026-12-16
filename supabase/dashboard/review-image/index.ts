@@ -145,7 +145,7 @@ Deno.serve(async (req) => {
     gender = useTitle ? data.gender ?? null : null;
     const m = data.businesses?.messaging ?? {};
     const f = url.searchParams.get("f");
-    photo = (f === "1" || f === "2" ? m[`followUpImage${f}`] : null) || m.imageDataUrl || null;
+    photo = (f === "1" || f === "2" ? m[`followUpImage${f}`] : f === "r" ? m.resendImage : null) || m.imageDataUrl || null;
   } else {
     const b = url.searchParams.get("b") ?? "";
     const n = url.searchParams.get("n") ?? "";

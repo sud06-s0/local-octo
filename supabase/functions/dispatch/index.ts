@@ -78,6 +78,8 @@ Deno.serve(async (req) => {
     // 1st follow-up = after 1 message sent, 2nd (and later) = the 2nd follow-up's photo
     const followUpNo: 1 | 2 = row.requests_sent <= 1 ? 1 : 2
     const photoFollowUp = kind === 'follow_up' && !second && !!followUpPhotoId
+    // Old contacts (already sent before): their own photo template and photo
+    const resend = second && row.requests_sent > 0 && !!row.messaging?.waResendTemplateId
     const result = await deliver({
       admin,
       businessId: row.business_id,
@@ -95,7 +97,7 @@ Deno.serve(async (req) => {
       smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // Old contacts (already sent before) get the old-contacts photo template; a contact's very first send gets the
       // new-contacts one
-      templateId: second && row.requests_sent > 0 && row.messaging?.waResendTemplateId
+      templateId: resend
         ? String(row.messaging.waResendTemplateId)
         : photoFollowUp
           ? followUpPhotoId!
@@ -104,7 +106,9 @@ Deno.serve(async (req) => {
       // then follow-ups (2nd, 3rd…). Off: 1st send = the text message, then follow-ups.
       // Manual "photo message" from Contacts always sends the photo — with the old-contacts template when one is set
       // (Messaging → Template library → Use for old contacts), since these contacts were added earlier.
-      imageUrl: second || (!manual && kind === 'initial' && row.messaging?.personalizedImage)
+      imageUrl: resend
+        ? contactImageUrl(row.token, row.messaging?.resendImage || row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? '' : row.gender, 'r')
+        : second || (!manual && kind === 'initial' && row.messaging?.personalizedImage)
         ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? '' : row.gender)
         : photoFollowUp
           // Follow-ups: that follow-up's own photo with the customer's name (first-message photo if none uploaded)

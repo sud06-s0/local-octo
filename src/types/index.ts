@@ -189,6 +189,8 @@ export interface Settings {
     /** Photos for the 1st and 2nd follow-up (customer's name drawn on them), used with the photo follow-up template */
     followUpImage1?: string | null
     followUpImage2?: string | null
+    /** Photo for old contacts' photo message (first message sent again from Contacts) */
+    resendImage?: string | null
     followUpsEnabled: boolean
     /** channels each review request goes out on; not saved yet = WhatsApp only */
     channels?: { whatsapp: boolean; sms: boolean; email: boolean }
@@ -228,4 +230,4 @@ export interface AppState {
 }
 
 /** Which Messaging photo an upload replaces */
-export type MessageImageSlot = 'imageDataUrl' | 'followUpImage1' | 'followUpImage2'
+export type MessageImageSlot = 'imageDataUrl' | 'followUpImage1' | 'followUpImage2' | 'resendImage'
