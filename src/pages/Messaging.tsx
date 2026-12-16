@@ -690,6 +690,7 @@ function MessagingEditor() {
   const [testTo, setTestTo] = useState('')
   const [sending, setSending] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [followNo, setFollowNo] = useState<1 | 2>(1)
   // WhatsApp custom templates (agency): own text + template names, submitted to Meta for approval
   const [waMsg, setWaMsg] = useState(m.waMessage)
   const [waFollow, setWaFollow] = useState(m.waFollowUp)
@@ -762,7 +763,9 @@ function MessagingEditor() {
   const waPhotoFirst = channel === 'whatsapp' && m.personalizedImage
   const photoText = waSecondT ? fillTemplate(templateText(waSecondT), vars) : waCustom && m.waSecondMessage ? fillTemplate(m.waSecondMessage, vars) : waStdFirst
   const initialText = channel === 'sms' ? smsFirst : waFirstT ? fillTemplate(templateText(waFirstT), vars) : waCustom ? fillTemplate(m.waMessage, vars) : waStd ? waStdFirst : useCustom ? fillTemplate(m.customMessage, vars) : smartFirst
-  const followText = channel === 'sms' ? smsFollow : waFollowT ? fillTemplate(templateText(waFollowT), vars) : waCustom ? fillTemplate(m.waFollowUp, vars) : waStd ? waStdFollow : useCustom ? fillTemplate(m.customFollowUp, vars) : smartFollow
+  // Photo follow-ups (template set for all businesses): its text + the 1st / 2nd follow-up's photo
+  const waFollowPhotoT = channel === 'whatsapp' ? (waTemplates.find((t) => t.followUpPhoto && t.status === 'approved') ?? null) : null
+  const followText = channel === 'sms' ? smsFollow : waFollowPhotoT ? fillTemplate(templateText(waFollowPhotoT), vars) : waFollowT ? fillTemplate(templateText(waFollowT), vars) : waCustom ? fillTemplate(m.waFollowUp, vars) : waStd ? waStdFollow : useCustom ? fillTemplate(m.customFollowUp, vars) : smartFollow
 
   // Channels each review request goes out on (WhatsApp only until saved). At least one stays on.
   const on = m.channels ?? { whatsapp: true, sms: false, email: false }
@@ -1207,10 +1210,24 @@ function MessagingEditor() {
       <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_1.1fr] lg:gap-10">
         {/* Phone preview: sticky and its own height, so a tall settings column can't stretch it */}
         <div className="lg:sticky lg:top-8 lg:self-start">
-          {/* Follow-ups are text only */}
+          {/* Photo follow-ups show the chosen follow-up's photo; otherwise follow-ups are text only */}
+          {waFollowPhotoT && (
+            <div className="mb-3 flex justify-center gap-2">
+              {([1, 2] as const).map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setFollowNo(n)}
+                  className={cn('rounded-full px-3 py-1 text-sm font-medium ring-1', followNo === n ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-brand-800 ring-line hover:bg-brand-50')}
+                >
+                  {n === 1 ? '1st follow-up' : '2nd follow-up'}
+                </button>
+              ))}
+            </div>
+          )}
           <ChannelPreview
             channel={channel}
-            image={null}
+            image={waFollowPhotoT ? (followNo === 1 ? m.followUpImage1 : m.followUpImage2) || m.imageDataUrl || DEFAULT_IMAGE : null}
             name={sample}
             businessName={m.businessName || state.settings.business.name}
             text={followText}
