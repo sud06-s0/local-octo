@@ -38,6 +38,10 @@ async function isMember(admin, userId, businessId) {
   ]);
   return !!member || !!profile?.is_platform_admin;
 }
+async function isAgency(admin, userId) {
+  const { data } = await admin.from("profiles").select("account_type, is_platform_admin").eq("id", userId).maybeSingle();
+  return data?.account_type === "agency" || !!data?.is_platform_admin;
+}
 
 // supabase/functions/_shared/http.ts
 var corsHeaders = {
@@ -235,8 +239,8 @@ var styleDefaults = {
   slipsMax: 3
 };
 var DEFAULT_LOGIC = {
-  posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 3, hour: 12, instructions: "" },
+  posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
+  photos: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: "" },
   videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: "" },
   faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
   blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1e3, instructions: "" },
@@ -312,7 +316,16 @@ var GROUPS = [
     title: "Google posts",
     about: "How often posts go out and how they are written.",
     fields: [
-      { key: "perWeek", label: "Posts a week", help: "For businesses on the recommended plan (a business can still pick its own number in Automate Posting).", type: "number", min: 1, max: 7 },
+      {
+        key: "weekMix",
+        label: "Posts each week",
+        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. A business that picked its own number in Automate Posting keeps it.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: posts a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Posting time"),
       { key: "minWords", label: "Shortest post", type: "number", min: 40, max: 300, unit: "words" },
       { key: "maxWords", label: "Longest post", type: "number", min: 60, max: 300, unit: "words" },
@@ -327,7 +340,16 @@ var GROUPS = [
     title: "Photos (Image SEO & upload)",
     about: "Photo uploads to Google and how photo descriptions are written.",
     fields: [
-      { key: "perWeek", label: "Uploads a week", help: "Default when a business hasn\u2019t picked its own.", type: "number", min: 1, max: 7 },
+      {
+        key: "weekMix",
+        label: "Uploads each week",
+        help: "Random: every week a different number between the two below (e.g. 2, then 3, then 1). A business that picked its own number keeps it.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
@@ -512,12 +534,32 @@ function istDate(t) {
   const x = new Date(t.getTime() + IST_MS);
   return { y: x.getUTCFullYear(), m: x.getUTCMonth(), d: x.getUTCDate(), dow: x.getUTCDay(), hour: x.getUTCHours() };
 }
+function istAt(y, m, d, hour2) {
+  return new Date(Date.UTC(y, m, d, hour2) - IST_MS);
+}
+function postsThisWeek(seed, weekStartUtcMs, min, max) {
+  const lo = Math.min(7, Math.max(1, Math.round(min) || 1));
+  const hi = Math.min(7, Math.max(lo, Math.round(max) || lo));
+  let h = 2166136261;
+  for (const ch of `${seed}|${weekStartUtcMs}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return lo + (h >>> 0) % (hi - lo + 1);
+}
+function istWeekStart(t) {
+  const s = istDate(t);
+  const back = (s.dow + 6) % 7;
+  return istAt(s.y, s.m, s.d - back, 0).getTime();
+}
+function isPhotoDayMixed(now, seed, min, max) {
+  const n = postsThisWeek(`${seed}|photos`, istWeekStart(now), min, max);
+  return weekdays(n, 1).includes(istDate(now).dow);
+}
 function isPhotoDay(now, perWeek) {
   return weekdays(perWeek, 1).includes(istDate(now).dow);
 }
 
 // supabase/functions/image-seo/index.ts
 var BATCH = 8;
+var LINK_DAILY = 100;
 var COLS = "id, business_id, url, path, source, notes, seo_description, seo_filename, seo_path, seo_url, geo_lat, geo_lng, optimized_at, gbp_uploaded_media, seo_error, created_at";
 var slug = (s, max = 60) => s.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/g, "");
 function cityFrom(address) {
@@ -767,7 +809,8 @@ async function dripUpload(admin, businessId, perWeek) {
   const { data: last } = await admin.from("business_photos").select("gbp_uploaded_at").eq("business_id", businessId).neq("source", "gbp").not("gbp_uploaded_at", "is", null).order("gbp_uploaded_at", { ascending: false }).limit(1).maybeSingle();
   const now = /* @__PURE__ */ new Date();
   const L = (await loadLogic(admin, businessId)).photos;
-  if (!isPhotoDay(now, Number(perWeek) || L.perWeek) || istDate(now).hour < L.hour) return false;
+  const photoDay = Number(perWeek) ? isPhotoDay(now, Number(perWeek)) : L.weekMix === "random" ? isPhotoDayMixed(now, businessId, L.minPerWeek, L.maxPerWeek) : isPhotoDay(now, L.perWeek);
+  if (!photoDay || istDate(now).hour < L.hour) return false;
   if (last?.gbp_uploaded_at) {
     const a = istDate(new Date(last.gbp_uploaded_at));
     const b = istDate(now);
@@ -789,12 +832,51 @@ async function dripUpload(admin, businessId, perWeek) {
     return false;
   }
 }
+async function fromLink(admin, input) {
+  const k = String(input.k ?? "").toLowerCase();
+  if (!/^[a-z0-9_-]{1,60}$/.test(k)) return json({ error: "Link not found" }, 404);
+  const find = async (col) => (await admin.from("businesses").select("id, upload_password, image_seo").eq(col, k).maybeSingle()).data;
+  const b = (/^[a-f0-9]{24}$/.test(k) ? await find("public_key") : null) ?? await find("review_slug");
+  if (!b) return json({ error: "Link not found" }, 404);
+  if (!b.upload_password || !safeEqual(String(input.password ?? ""), b.upload_password)) {
+    await new Promise((r3) => setTimeout(r3, 800));
+    return json({ error: "Wrong password" }, 401);
+  }
+  const asked = (Array.isArray(input.photoIds) ? input.photoIds : []).map(String).filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, BATCH);
+  if (!asked.length) return json({ error: "Choose a photo first" }, 400);
+  const { data } = await admin.from("business_photos").select("id, path, seo_path, source, optimized_at").eq("business_id", b.id).in("id", asked).neq("source", "gbp").is("gbp_uploaded_at", null).is("gbp_uploaded_media", null);
+  const photos = data ?? [];
+  if (input.action === "link-delete") {
+    const own = photos.filter((p) => p.source === "link");
+    if (own.length) {
+      const { error } = await admin.from("business_photos").delete().in("id", own.map((p) => p.id));
+      if (error) return json({ error: error.message }, 500);
+      await removeFiles(admin, own.flatMap((p) => [p.path, p.seo_path]).filter(Boolean)).catch((e) => console.error("link delete files", String(e)));
+    }
+    return json({ deleted: own.length, skipped: asked.length - own.length });
+  }
+  const ids = photos.filter((p) => !p.optimized_at).map((p) => p.id);
+  if (!ids.length) return json({ optimized: 0, failed: 0, error: "" });
+  const { count } = await admin.from("business_photos").select("id", { count: "exact", head: true }).eq("business_id", b.id).gte("optimized_at", new Date(Date.now() - 864e5).toISOString());
+  const left = LINK_DAILY - (count ?? 0);
+  if (left <= 0) return json({ error: `The limit of ${LINK_DAILY} photos a day is reached. Please try again tomorrow.` }, 429);
+  const r = await optimize(admin, b.id, ids.slice(0, left), BATCH, b.image_seo?.auto !== true);
+  return json({ optimized: r.optimized, failed: r.failed, error: r.results.find((x) => !x.ok)?.error ?? "" });
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
   if (req.method !== "POST") return json({ error: "Use POST" }, 405);
   const admin = adminClient();
   const input = await req.json().catch(() => ({}));
+  if (input.action === "link-optimize" || input.action === "link-delete") {
+    try {
+      return await fromLink(admin, input);
+    } catch (e) {
+      console.error("link", e);
+      return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+    }
+  }
   if (input.action === "cron") {
     const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
     const secret = Deno.env.get("CRON_SECRET") ?? "";
@@ -813,6 +895,7 @@ Deno.serve(async (req) => {
   }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
+  if (!await isAgency(admin, user.id)) return json({ error: "Image SEO is available to agency logins only for now" }, 403);
   try {
     if (input.action === "save") {
       const { data: p } = await admin.from("business_photos").select(COLS).eq("id", input.photoId ?? "").maybeSingle();

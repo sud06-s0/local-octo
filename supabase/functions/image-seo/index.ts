@@ -8,6 +8,8 @@
 //   { action: 'optimize', businessId, photoIds?, limit? } -> optimizes the given (or next not-yet-optimized) photos
 //   { action: 'save', photoId, description }               -> saves an edited description (and updates Google)
 //   { action: 'scan', businessId }                         -> marks photos that are already optimized (no AI):
+//   Upload link page (no sign-in, the link password): { action: 'link-optimize' | 'link-delete', k, password, photoIds }
+//        -> optimizes waiting photos (100 a day) / deletes wrong uploads that aren't on Google yet
 //        Google photos that already have a description on Google, and JPEGs that already carry a geotag + description
 // Cron (cron-job.org, every 15 minutes, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
 //   -> for businesses with automatic Image SEO on, optimizes new photos. With "Upload to Google" on too, photos go up
@@ -16,7 +18,7 @@
 // Secrets: GROQ_API_KEY (optional GROQ_VISION_MODEL), CRON_SECRET. Uses the existing Google connection.
 
 import piexif from 'npm:piexifjs@1.0.6'
-import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
+import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
@@ -30,6 +32,7 @@ import { extraRules, loadLogic } from '../_shared/logic.ts'
 type Any = any
 
 const BATCH = 8
+const LINK_DAILY = 100
 const COLS = 'id, business_id, url, path, source, notes, seo_description, seo_filename, seo_path, seo_url, geo_lat, geo_lng, optimized_at, gbp_uploaded_media, seo_error, created_at'
 
 export const slug = (s: string, max = 60) =>
@@ -367,12 +370,56 @@ async function dripUpload(admin: SupabaseClient, businessId: string, perWeek?: n
   }
 }
 
+/** Upload link page (give-review.com/upload/<name>): optimize waiting photos, or delete wrong uploads, with the link password. */
+async function fromLink(admin: SupabaseClient, input: Any) {
+  const k = String(input.k ?? '').toLowerCase()
+  if (!/^[a-z0-9_-]{1,60}$/.test(k)) return json({ error: 'Link not found' }, 404)
+  const find = async (col: string) => (await admin.from('businesses').select('id, upload_password, image_seo').eq(col, k).maybeSingle()).data as Any
+  const b = (/^[a-f0-9]{24}$/.test(k) ? await find('public_key') : null) ?? (await find('review_slug'))
+  if (!b) return json({ error: 'Link not found' }, 404)
+  if (!b.upload_password || !safeEqual(String(input.password ?? ''), b.upload_password)) {
+    await new Promise((r) => setTimeout(r, 800))
+    return json({ error: 'Wrong password' }, 401)
+  }
+  const asked = (Array.isArray(input.photoIds) ? input.photoIds : []).map(String).filter((id: string) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, BATCH)
+  if (!asked.length) return json({ error: 'Choose a photo first' }, 400)
+  // Only photos still waiting (not from Google, not on Google yet)
+  const { data } = await admin.from('business_photos').select('id, path, seo_path, source, optimized_at').eq('business_id', b.id).in('id', asked).neq('source', 'gbp').is('gbp_uploaded_at', null).is('gbp_uploaded_media', null)
+  const photos = (data ?? []) as Any[]
+  if (input.action === 'link-delete') {
+    const own = photos.filter((p) => p.source === 'link')
+    if (own.length) {
+      const { error } = await admin.from('business_photos').delete().in('id', own.map((p) => p.id))
+      if (error) return json({ error: error.message }, 500)
+      await removeFiles(admin, own.flatMap((p) => [p.path, p.seo_path]).filter(Boolean)).catch((e) => console.error('link delete files', String(e)))
+    }
+    return json({ deleted: own.length, skipped: asked.length - own.length })
+  }
+  const ids = photos.filter((p) => !p.optimized_at).map((p) => p.id)
+  if (!ids.length) return json({ optimized: 0, failed: 0, error: '' })
+  const { count } = await admin.from('business_photos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('optimized_at', new Date(Date.now() - 86_400_000).toISOString())
+  const left = LINK_DAILY - (count ?? 0)
+  if (left <= 0) return json({ error: `The limit of ${LINK_DAILY} photos a day is reached. Please try again tomorrow.` }, 429)
+  // Automatic Image SEO on: Google gets them on the photo days; off: straight away
+  const r = await optimize(admin, b.id, ids.slice(0, left), BATCH, b.image_seo?.auto !== true)
+  return json({ optimized: r.optimized, failed: r.failed, error: r.results.find((x: Any) => !x.ok)?.error ?? '' })
+}
+
 Deno.serve(async (req) => {
   const pre = preflight(req)
   if (pre) return pre
   if (req.method !== 'POST') return json({ error: 'Use POST' }, 405)
   const admin = adminClient()
-  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; photoIds?: string[]; photoId?: string; description?: string; limit?: number }
+  const input = (await req.json().catch(() => ({}))) as Any
+
+  if (input.action === 'link-optimize' || input.action === 'link-delete') {
+    try {
+      return await fromLink(admin, input)
+    } catch (e) {
+      console.error('link', e)
+      return json({ error: e instanceof Error ? e.message : String(e) }, 500)
+    }
+  }
 
   if (input.action === 'cron') {
     const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
@@ -394,7 +441,7 @@ Deno.serve(async (req) => {
 
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
-  // Client logins with access to this screen can use it too (business membership is checked below)
+  if (!(await isAgency(admin, user.id))) return json({ error: 'Image SEO is available to agency logins only for now' }, 403)
 
   try {
     if (input.action === 'save') {
