@@ -3,11 +3,12 @@
 // (SQL 20261215000009); changed here. Any length up to 60; spaces and symbols become hyphens; unique.
 // Customers' own links become give-review.com/<review_slug>/<their code> (SMS keeps its approved r?t= format).
 import { useEffect, useState } from 'react'
+import { Check, Copy } from 'lucide-react'
 import { useStore } from '../store/AppStore'
 import { useToast } from './ui/Toast'
-import { Button, Input, Label } from './ui/primitives'
+import { Button, Card, Input, Label } from './ui/primitives'
 import { db, isLive } from '../lib/supabase'
-import { LINK_HOST } from '../lib/links'
+import { LINK_HOST, LINK_ORIGIN } from '../lib/links'
 
 const RESERVED = ['r', 'review', 'upload', 'connect', 'invite', 'login', 'assets', 'audit-report', 'social', 'google', 'api', 'app', 'admin', 'dashboard', 'settings']
 export const cleanSlug = (v: string) => v.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-{2,}/g, '-').slice(0, 60)
@@ -79,7 +80,8 @@ export async function savePendingReviewSlug(businessId: string | null): Promise<
   return saveReviewSlug(businessId, v)
 }
 
-export function ReviewSlugField() {
+/** bare = without the dividing line above it (used in the card on Reviews → Dashboard) */
+export function ReviewSlugField({ bare = false }: { bare?: boolean }) {
   const { activeBusinessId } = useStore()
   const toast = useToast()
   const [current] = useReviewSlug()
@@ -103,7 +105,7 @@ export function ReviewSlugField() {
   }
 
   return (
-    <div className="mt-5 border-t border-line pt-5">
+    <div className={bare ? '' : 'mt-5 border-t border-line pt-5'}>
       <Label htmlFor="bd-slug">Review link (business name)</Label>
       <div className="flex items-center gap-2">
         <span className="shrink-0 text-sm text-muted">{LINK_HOST}/</span>
@@ -131,5 +133,38 @@ export function ReviewSlugField() {
         </p>
       )}
     </div>
+  )
+}
+
+/** Reviews → Dashboard: set the review link name and copy the full link. */
+export function ReviewLinkCard({ className }: { className?: string }) {
+  const toast = useToast()
+  const [current] = useReviewSlug()
+  const [copied, setCopied] = useState(false)
+  const link = `${LINK_ORIGIN}/${current}`
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      toast('Could not copy. Select the link and copy it.', 'error')
+    }
+  }
+  return (
+    <Card className={className}>
+      {current && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <a href={link} target="_blank" rel="noreferrer" className="break-all font-medium text-brand-800 hover:underline">
+            {link}
+          </a>
+          <Button size="sm" variant="outline" icon={copied ? Check : Copy} onClick={copy}>
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
+        </div>
+      )}
+      <ReviewSlugField bare />
+      {current && <p className="mt-1.5 text-xs font-medium text-amber-700">If you change the name, links and QR codes already shared with the old name stop working. The photo upload link changes too.</p>}
+    </Card>
   )
 }
