@@ -19,6 +19,7 @@ import { supabase } from '../lib/supabase'
 const API = `${((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim()}/functions/v1/photo-upload`
 const KEY = ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? '').trim()
 const SEO_API = API.replace(/photo-upload$/, 'image-seo')
+const DELETE_API = API.replace(/photo-upload$/, 'gbp-photo-delete')
 const CHUNK = 6 // photos per request while optimizing
 const FIRST = 10 // photos shown per section before "Show all"
 
@@ -150,6 +151,9 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const [drag, setDrag] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
+  // Photos ticked in "On your Google profile" (agency): delete from Google
+  const [gPicked, setGPicked] = useState<Set<string>>(new Set())
+  const [gDeleting, setGDeleting] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [seoNote, setSeoNote] = useState<{ ok: boolean; text: string } | null>(null)
@@ -285,6 +289,36 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     setProgress(null)
     const did = `${ok} photo${ok === 1 ? '' : 's'} optimized`
     setSeoNote(why ? { ok: false, text: `${did}${failed ? `, ${failed} failed` : ''}. ${why}` } : { ok: true, text: `${did}. Open a photo to see its description, file name and location.` })
+  }
+
+  // Delete from the Google Business Profile (gbp-photo-delete; agency / "Optimize photos: Edit" only)
+  const removeFromGoogle = async (list: Photo[]) => {
+    if (!list.length || !window.confirm(`Delete ${list.length} photo${list.length === 1 ? '' : 's'} from the Google Business Profile? They're removed from Google and from here. This can't be undone.`)) return
+    setGDeleting(true)
+    setSyncNote(null)
+    let deleted = 0
+    const errors: string[] = []
+    try {
+      for (let i = 0; i < list.length; i += CHUNK) {
+        const res = await fetch(DELETE_API, {
+          method: 'POST',
+          headers: { apikey: KEY, 'Content-Type': 'application/json', ...authHeaders() },
+          body: JSON.stringify({ k: publicKey, photoIds: list.slice(i, i + CHUNK).map((p) => p.id) }),
+        })
+        const out = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(out?.error ?? 'Could not delete')
+        deleted += Number(out.deleted ?? 0)
+        errors.push(...((out.errors ?? []) as string[]))
+      }
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : 'Could not delete')
+    }
+    setOpen(null)
+    setGPicked(new Set())
+    await loadLists(unlocked)
+    setGDeleting(false)
+    const why = [...new Set(errors)].join(' ')
+    setSyncNote({ ok: !why, text: `${deleted} photo${deleted === 1 ? '' : 's'} deleted from Google.${why ? ` ${why}` : ''}` })
   }
 
   const remove = async (list: Photo[]) => {
@@ -537,12 +571,52 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                       }
                     />
                     <Section title="On your Google profile" hint="The latest 30 photos on the Google Business Profile, with the date each was uploaded. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen}
+                      picking={
+                        agency
+                          ? {
+                              ids: gPicked,
+                              locked: gDeleting,
+                              toggle: (id) =>
+                                setGPicked((cur) => {
+                                  const next = new Set(cur)
+                                  if (!next.delete(id)) next.add(id)
+                                  return next
+                                }),
+                            }
+                          : undefined
+                      }
                       note={
-                        (syncNote || lists.googleError) && (
-                          <p role="status" className={cn('mt-2 text-sm font-medium', syncNote?.ok ? 'text-emerald-700' : 'text-red-700')}>
-                            {syncNote?.text ?? lists.googleError}
-                          </p>
-                        )
+                        <>
+                          {(syncNote || lists.googleError) && (
+                            <p role="status" className={cn('mt-2 text-sm font-medium', syncNote?.ok ? 'text-emerald-700' : 'text-red-700')}>
+                              {syncNote?.text ?? lists.googleError}
+                            </p>
+                          )}
+                          {agency && lists.uploaded.length > 0 && (
+                            <div className="mt-3 flex min-h-[54px] flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-white px-4 py-2">
+                              <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
+                                <input
+                                  type="checkbox"
+                                  className="size-4 accent-brand-700"
+                                  checked={gPicked.size > 0 && gPicked.size === lists.uploaded.length}
+                                  disabled={gDeleting}
+                                  onChange={() => setGPicked(gPicked.size === lists.uploaded.length ? new Set() : new Set(lists.uploaded.map((p) => p.id)))}
+                                />
+                                Select all {lists.uploaded.length}
+                              </label>
+                              {gPicked.size > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void removeFromGoogle(lists.uploaded.filter((p) => gPicked.has(p.id)))}
+                                  disabled={gDeleting}
+                                  className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60"
+                                >
+                                  {gDeleting ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />} {gDeleting ? 'Deleting…' : `Delete ${gPicked.size} from Google`}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </>
                       }
                       action={
                         agency && <button type="button" onClick={() => void sync()} disabled={syncing} className="inline-flex h-10 items-center gap-2 rounded-full bg-brand-700 px-4 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
@@ -573,6 +647,11 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                 <p className="mb-3 text-[15px] text-ink">
                   <span className="font-semibold text-ink/60">Uploaded to Google:</span> {formatDate(open.googleAt)}
                 </p>
+              )}
+              {agency && lists?.uploaded.some((p) => p.id === open.id) && (
+                <button type="button" onClick={() => void removeFromGoogle([open])} disabled={gDeleting} className="mb-4 inline-flex h-11 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-[15px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
+                  {gDeleting ? <Loader2 className="size-5 animate-spin" /> : <Trash2 className="size-5" />} Delete from Google
+                </button>
               )}
               {!open.googleAt && (
                 <div className="mb-4 flex flex-wrap items-center gap-2">
