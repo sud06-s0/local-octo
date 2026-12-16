@@ -27,6 +27,9 @@ export interface Messaging {
   waFollowUpTemplateId?: string | null
   /** second message (photo + text) template picked from the library */
   waSecondTemplateId?: string | null
+  /** photo message for contacts already added and sent again from Contacts (e.g. "how has it been so far?");
+   *  new contacts get waSecondTemplateId */
+  waResendTemplateId?: string | null
   followUpsEnabled?: boolean
   /** Which channels each review request goes out on (set on the Messaging page). Default: WhatsApp only */
   channels?: { whatsapp?: boolean; sms?: boolean; email?: boolean }
@@ -337,8 +340,10 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
     }
     // WhatsApp custom mode: the agency's approved custom templates (otherwise the standard ones).
     // In Standard mode the agency's "default for all businesses" template (first, second or follow-up) is used when set.
-    const pick = input.templateId
-      ? await templateById(input.admin, input.templateId)
+    // A chosen template (button tap, or the photo message for old contacts) when it's approved; else the usual one
+    const chosen = input.templateId ? await templateById(input.admin, input.templateId) : null
+    const pick = chosen
+      ? chosen
       : input.messaging.waMode === 'custom'
         ? (
             await approvedTemplates(input.admin, input.businessId, {

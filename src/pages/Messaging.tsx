@@ -396,7 +396,8 @@ function WhatsAppApproval({
                   <span className="text-sm font-medium">{KIND_LABEL[t.kind]}</span>
                   <span className="flex flex-wrap gap-1.5">
                     {t.isDefault && <Badge tone="green">Default for all businesses</Badge>}
-                    {active && <Badge tone="green">In use here</Badge>}
+                    {active && <Badge tone="green">{t.kind === 'initial_image' ? 'New contacts' : 'In use here'}</Badge>}
+                    {t.kind === 'initial_image' && m.waResendTemplateId === t.id && <Badge tone="green">Old contacts (sent again)</Badge>}
                     <CategoryBadge category={t.category} />
                     <Badge tone={STATUS_STYLE[t.status].tone}>{STATUS_STYLE[t.status].label}</Badge>
                   </span>
@@ -424,7 +425,21 @@ function WhatsAppApproval({
                     )}
                     {t.status === 'approved' && !active && (
                       <button type="button" onClick={() => use(t)} className="rounded-md px-2 py-1 text-xs font-medium text-brand-800 hover:bg-brand-50">
-                        Use for this business
+                        {t.kind === 'initial_image' ? 'Use for new contacts' : 'Use for this business'}
+                      </button>
+                    )}
+                    {/* Photo message for contacts already added, when the first message is sent again from Contacts */}
+                    {t.status === 'approved' && t.kind === 'initial_image' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const on = m.waResendTemplateId === t.id
+                          updateSettings('messaging', { waResendTemplateId: on ? null : t.id })
+                          toast(on ? `${t.name} no longer used for old contacts` : `${t.name} is now sent to old contacts (sent again from Contacts)`)
+                        }}
+                        className="rounded-md px-2 py-1 text-xs font-medium text-brand-800 hover:bg-brand-50"
+                      >
+                        {m.waResendTemplateId === t.id ? 'Stop using for old contacts' : 'Use for old contacts'}
                       </button>
                     )}
                     {confirmId === t.id ? (

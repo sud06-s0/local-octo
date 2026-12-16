@@ -305,7 +305,8 @@ async function deliver(input) {
       owner_name: input.messaging.ownerFirstName || input.businessName,
       reception_name: input.messaging.receptionName || input.messaging.ownerFirstName || input.businessName
     };
-    const pick = input.templateId ? await templateById(input.admin, input.templateId) : input.messaging.waMode === "custom" ? (await approvedTemplates(input.admin, input.businessId, {
+    const chosen = input.templateId ? await templateById(input.admin, input.templateId) : null;
+    const pick = chosen ? chosen : input.messaging.waMode === "custom" ? (await approvedTemplates(input.admin, input.businessId, {
       initial: input.messaging.waTemplateId,
       second: input.messaging.waSecondTemplateId,
       followup: input.messaging.waFollowUpTemplateId
@@ -469,9 +470,11 @@ Deno.serve(async (req) => {
       link: slugs.get(row.business_id) && row.code ? `${nameBase}/${slugs.get(row.business_id)}/${row.code}` : row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // SMS: the DLT template's fixed link format
       smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
+      templateId: second && row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : void 0,
       // Order when Personalized Image is on: 1st send = the photo message (photo with the customer's name + text),
       // then follow-ups (2nd, 3rd…). Off: 1st send = the text message, then follow-ups.
-      // Manual "photo message" from Contacts always sends the photo.
+      // Manual "photo message" from Contacts always sends the photo — with the old-contacts template when one is set
+      // (Messaging → Template library → Use for old contacts), since these contacts were added earlier.
       imageUrl: second || !manual && kind === "initial" && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : void 0
     });
     const now = /* @__PURE__ */ new Date();

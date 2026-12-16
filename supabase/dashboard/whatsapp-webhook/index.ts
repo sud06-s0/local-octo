@@ -313,7 +313,8 @@ async function deliver(input) {
       owner_name: input.messaging.ownerFirstName || input.businessName,
       reception_name: input.messaging.receptionName || input.messaging.ownerFirstName || input.businessName
     };
-    const pick = input.templateId ? await templateById(input.admin, input.templateId) : input.messaging.waMode === "custom" ? (await approvedTemplates(input.admin, input.businessId, {
+    const chosen = input.templateId ? await templateById(input.admin, input.templateId) : null;
+    const pick = chosen ? chosen : input.messaging.waMode === "custom" ? (await approvedTemplates(input.admin, input.businessId, {
       initial: input.messaging.waTemplateId,
       second: input.messaging.waSecondTemplateId,
       followup: input.messaging.waFollowUpTemplateId

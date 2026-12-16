@@ -118,7 +118,9 @@ export default function Contacts() {
     if (!go.length) return toast('All selected contacts are on the Do Not Contact list', 'error')
     const now = new Date().toISOString()
     for (const c of go) {
-      if (mode === 'live') updateContact(c.id, { sendKind: kind, nextSendAt: now, status: c.status === 'stopped' ? 'pending' : c.status })
+      // While Personalized Image is on, the first message is the photo message (old contacts' template when set)
+      const sendKind = kind === 'initial' && state.settings.messaging.personalizedImage ? 'second' : kind
+      if (mode === 'live') updateContact(c.id, { sendKind, nextSendAt: now, status: c.status === 'stopped' ? 'pending' : c.status })
       else updateContact(c.id, { status: 'sent', requestsSent: c.requestsSent + 1, lastSentAt: now })
     }
     const notes = [

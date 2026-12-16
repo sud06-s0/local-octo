@@ -182,6 +182,8 @@ export interface Settings {
     waSecondButtons?: WaButton[]
     waFollowUpButtons?: WaButton[]
     waSecondTemplateId?: string | null
+    /** photo message for contacts already added, sent again from Contacts (new contacts get waSecondTemplateId) */
+    waResendTemplateId?: string | null
     followUpsEnabled: boolean
     /** channels each review request goes out on; not saved yet = WhatsApp only */
     channels?: { whatsapp: boolean; sms: boolean; email: boolean }
