@@ -129,8 +129,10 @@ export default function Automation() {
         } else for (const c of SOCIAL) to[c] = false
         patch = { ...cur, publishTo: to }
       }
-      const { error } = await db().from('businesses').update({ [col]: patch }).eq('id', activeBusinessId)
+      // .select: an update the database silently refuses (no rights on this business) comes back with no rows
+      const { data: saved, error } = await db().from('businesses').update({ [col]: patch }).eq('id', activeBusinessId).select('id')
       if (error) throw new Error(error.message)
+      if (!saved?.length) throw new Error("Not saved — this login can't change this business's settings")
       setRow({ ...row, [col]: patch })
       toast(`${ITEMS.find(([x]) => x === k)![1]}: ${next ? 'on' : 'off'}`)
       if (pathname.endsWith(`/automation/${k}`)) setReload((n) => n + 1)

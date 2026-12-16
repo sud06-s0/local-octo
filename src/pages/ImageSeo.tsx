@@ -200,13 +200,16 @@ export default function ImageSeo() {
 
   const setSetting = async (k: keyof Settings, on: boolean | number) => {
     if (!activeBusinessId) return
-    const next = { ...settings, [k]: on }
-    setSettings(next)
-    const { error } = await db().from('businesses').update({ image_seo: next }).eq('id', activeBusinessId)
-    if (error) {
-      toast(error.message, 'error')
+    setSettings({ ...settings, [k]: on })
+    // Read the saved settings again and change only this one, so a switch flipped elsewhere (the Automation list,
+    // another browser) isn't overwritten with this page's older copy
+    const { data: cur, error: readErr } = await db().from('businesses').select('image_seo').eq('id', activeBusinessId).maybeSingle()
+    const next = { ...((cur?.image_seo ?? {}) as Settings), [k]: on }
+    const { data: saved, error } = readErr ? { data: null, error: readErr } : await db().from('businesses').update({ image_seo: next }).eq('id', activeBusinessId).select('id')
+    if (error || !saved?.length) {
+      toast(error?.message ?? "Not saved — this login can't change this business's settings", 'error')
       setSettings(settings)
-    }
+    } else setSettings(next)
   }
 
   const runBatch = async () => {
