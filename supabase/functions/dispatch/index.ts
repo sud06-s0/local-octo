@@ -130,7 +130,9 @@ Deno.serve(async (req) => {
 
     const now = new Date()
     if (result.ok) {
-      const sent = row.requests_sent + 1
+      // A first message sent again (Contacts menu) starts a new round: the count restarts at 1, so the follow-ups
+      // (1st, then 2nd follow-up photo) come after it again as per the settings
+      const sent = manual && kind === 'initial' ? 1 : row.requests_sent + 1
       // Clicked / Left review contacts (only reachable by a manual send) keep their status and get no automatic follow-ups
       const open = row.status === 'pending' || row.status === 'sent'
       // Gap set on Contacts → Schedule Requests (hours); default FOLLOW_UP_GAP_DAYS days

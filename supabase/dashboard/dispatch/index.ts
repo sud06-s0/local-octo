@@ -507,7 +507,7 @@ Deno.serve(async (req) => {
     });
     const now = /* @__PURE__ */ new Date();
     if (result.ok) {
-      const sent = row.requests_sent + 1;
+      const sent = manual && kind === "initial" ? 1 : row.requests_sent + 1;
       const open = row.status === "pending" || row.status === "sent";
       const gapHours = Number(row.scheduling?.followUpGapHours) > 0 ? Number(row.scheduling.followUpGapHours) : FOLLOW_UP_GAP_DAYS * 24;
       const next = open && sent <= maxFollowUps ? new Date(now.getTime() + gapHours * 36e5).toISOString() : null;
