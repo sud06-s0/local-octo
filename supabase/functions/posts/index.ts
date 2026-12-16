@@ -17,7 +17,7 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
 import { gbpImport } from '../_shared/gbpPhotos.ts'
 import { BRIEF_RULES, briefLines, checkDraft, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
-import { postSlots } from '../_shared/plan.ts'
+import { istWeekStart, postSlots, postSlotsMixed, postsThisWeek } from '../_shared/plan.ts'
 import { extraRules, loadLogic, type Logic } from '../_shared/logic.ts'
 import { copyGooglePost, publishDueSocial } from '../_shared/social.ts'
 
@@ -72,6 +72,11 @@ function parseJson(text: string): Any {
 export const slots = (after: Date, perWeek: number, count: number, hour?: number): Date[] => postSlots(after, perWeek, count, hour)
 /** Posts a week: the business's own number, else the plan's (Rules & Logic → Google posts). */
 const perWeekOf = (s: Any, L: Logic) => (s.frequency === 'custom' ? Math.min(7, Math.max(1, Number(s.perWeek) || L.posts.perWeek)) : L.posts.perWeek)
+/** Rules & Logic → Google posts → Random each week (businesses that didn't pick their own number) */
+const mixedOf = (s: Any, L: Logic) => s.frequency !== 'custom' && L.posts.weekMix === 'random'
+/** The plan's post times: random 1–3 a week (steady per business and week), or the same number every week. */
+const planSlots = (businessId: string, s: Any, L: Logic, after: Date, count: number) =>
+  mixedOf(s, L) ? postSlotsMixed(after, count, L.posts.hour, businessId, L.posts.minPerWeek, L.posts.maxPerWeek) : slots(after, perWeekOf(s, L), count, L.posts.hour)
 
 async function context(admin: SupabaseClient, businessId: string) {
   const [{ data: b }, { data: audit }, { data: reviews }, profile, logic] = await Promise.all([
@@ -102,7 +107,7 @@ async function generate(admin: SupabaseClient, businessId: string, userId: strin
   const ctx = await context(admin, businessId)
   const s = ctx.settings
   const L = ctx.logic
-  const perWeek = perWeekOf(s, L)
+  const perWeek = mixedOf(s, L) ? postsThisWeek(businessId, istWeekStart(new Date()), L.posts.minPerWeek, L.posts.maxPerWeek) : perWeekOf(s, L)
   const count = Math.min(10, Math.max(1, Number(countIn) || perWeek))
 
   // Photos: least used first; Google profile photos only when the setting allows them
@@ -227,7 +232,7 @@ Reply with JSON only: {"posts": ["...", "..."]}`
     .limit(1)
     .maybeSingle()
   const after = last?.scheduled_for && new Date(last.scheduled_for) > new Date() ? new Date(last.scheduled_for) : new Date()
-  const when = slots(after, perWeek, count, L.posts.hour)
+  const when = planSlots(businessId, s, L, after, count)
 
   const style = s.imageStyle ?? 'some'
   const ctas: string[] = Array.isArray(s.ctas) && s.ctas.length ? s.ctas : ['Call Us Today!']
@@ -337,14 +342,17 @@ Deno.serve(async (req) => {
       const L = await loadLogic(admin, b.id)
       const perWeek = perWeekOf(ps, L)
       const { count } = await admin.from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).in('status', ['draft', 'scheduled']).gte('scheduled_for', new Date().toISOString())
-      const need = perWeek * L.posts.aheadWeeks - (count ?? 0)
+      // Posts the plan has in the next aheadWeeks weeks (random 1–3 a week, or the same number every week)
+      const horizon = Date.now() + L.posts.aheadWeeks * 7 * 86_400_000
+      const planned = mixedOf(ps, L) ? planSlots(b.id, ps, L, new Date(), 7 * L.posts.aheadWeeks).filter((t) => t.getTime() <= horizon).length : perWeek * L.posts.aheadWeeks
+      const need = planned - (count ?? 0)
       if (need < 1) continue
       const { data: conn } = await admin.from('google_connections').select('location_name').eq('business_id', b.id).maybeSingle()
       if (!conn?.location_name) continue
       tried++
       await admin.from('businesses').update({ post_settings: { ...ps, lastAutoGen: new Date().toISOString() } }).eq('id', b.id)
       try {
-        const r = await generate(admin, b.id, null, Math.min(need, perWeek))
+        const r = await generate(admin, b.id, null, Math.min(need, mixedOf(ps, L) ? L.posts.maxPerWeek : perWeek))
         written += Array.isArray((r as Any)?.posts) ? (r as Any).posts.length : 0
       } catch (e) {
         console.error('auto posts', b.id, String(e))

@@ -309,7 +309,7 @@ var styleDefaults = {
   slipsMax: 3
 };
 var DEFAULT_LOGIC = {
-  posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
+  posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
   photos: { perWeek: 3, hour: 12, instructions: "" },
   videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: "" },
   faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
@@ -386,7 +386,16 @@ var GROUPS = [
     title: "Google posts",
     about: "How often posts go out and how they are written.",
     fields: [
-      { key: "perWeek", label: "Posts a week", help: "For businesses on the recommended plan (a business can still pick its own number in Automate Posting).", type: "number", min: 1, max: 7 },
+      {
+        key: "weekMix",
+        label: "Posts each week",
+        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. A business that picked its own number in Automate Posting keeps it.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: posts a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Posting time"),
       { key: "minWords", label: "Shortest post", type: "number", min: 40, max: 300, unit: "words" },
       { key: "maxWords", label: "Longest post", type: "number", min: 60, max: 300, unit: "words" },
@@ -688,6 +697,28 @@ function postSlots(after, perWeek, count, hour2 = POST_HOUR_IST) {
   }
   return out;
 }
+function postsThisWeek(seed, weekStartUtcMs, min, max) {
+  const lo = Math.min(7, Math.max(1, Math.round(min) || 1));
+  const hi = Math.min(7, Math.max(lo, Math.round(max) || lo));
+  let h = 2166136261;
+  for (const ch of `${seed}|${weekStartUtcMs}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return lo + (h >>> 0) % (hi - lo + 1);
+}
+function istWeekStart(t) {
+  const s = istDate(t);
+  const back = (s.dow + 6) % 7;
+  return istAt(s.y, s.m, s.d - back, 0).getTime();
+}
+function postSlotsMixed(after, count, hour2, seed, min, max) {
+  const out = [];
+  const s = istDate(after);
+  for (let i = 1; out.length < count && i < 400; i++) {
+    const t = istAt(s.y, s.m, s.d + i, hour2);
+    const n = postsThisWeek(seed, istWeekStart(t), min, max);
+    if (weekdays(n).includes(istDate(t).dow)) out.push(t);
+  }
+  return out;
+}
 
 // supabase/functions/_shared/social.ts
 var CHANNELS = ["facebook", "instagram", "linkedin"];
@@ -897,6 +928,8 @@ function parseJson(text) {
 }
 var slots = (after, perWeek, count, hour2) => postSlots(after, perWeek, count, hour2);
 var perWeekOf = (s, L) => s.frequency === "custom" ? Math.min(7, Math.max(1, Number(s.perWeek) || L.posts.perWeek)) : L.posts.perWeek;
+var mixedOf = (s, L) => s.frequency !== "custom" && L.posts.weekMix === "random";
+var planSlots = (businessId, s, L, after, count) => mixedOf(s, L) ? postSlotsMixed(after, count, L.posts.hour, businessId, L.posts.minPerWeek, L.posts.maxPerWeek) : slots(after, perWeekOf(s, L), count, L.posts.hour);
 async function context(admin, businessId) {
   const [{ data: b }, { data: audit }, { data: reviews }, profile, logic] = await Promise.all([
     admin.from("businesses").select("id, name, address, website, post_settings").eq("id", businessId).maybeSingle(),
@@ -923,7 +956,7 @@ async function generate(admin, businessId, userId, countIn) {
   const ctx = await context(admin, businessId);
   const s = ctx.settings;
   const L = ctx.logic;
-  const perWeek = perWeekOf(s, L);
+  const perWeek = mixedOf(s, L) ? postsThisWeek(businessId, istWeekStart(/* @__PURE__ */ new Date()), L.posts.minPerWeek, L.posts.maxPerWeek) : perWeekOf(s, L);
   const count = Math.min(10, Math.max(1, Number(countIn) || perWeek));
   const sources = s.imageSource === "uploads" ? ["app", "link"] : ["app", "link", "gbp"];
   const { data: photos } = await admin.from("business_photos").select("id, url, notes, source, last_used_at, created_at").eq("business_id", businessId).in("source", sources).order("last_used_at", { ascending: true, nullsFirst: true }).order("created_at", { ascending: false }).limit(200);
@@ -1009,7 +1042,7 @@ Reply with JSON only: {"posts": ["...", "..."]}`;
   }
   const { data: last } = await admin.from("business_posts").select("scheduled_for").eq("business_id", businessId).in("status", ["draft", "scheduled"]).order("scheduled_for", { ascending: false }).limit(1).maybeSingle();
   const after = last?.scheduled_for && new Date(last.scheduled_for) > /* @__PURE__ */ new Date() ? new Date(last.scheduled_for) : /* @__PURE__ */ new Date();
-  const when = slots(after, perWeek, count, L.posts.hour);
+  const when = planSlots(businessId, s, L, after, count);
   const style = s.imageStyle ?? "some";
   const ctas = Array.isArray(s.ctas) && s.ctas.length ? s.ctas : ["Call Us Today!"];
   const approval = s.approval ?? "no";
@@ -1092,14 +1125,16 @@ Deno.serve(async (req) => {
       const L = await loadLogic(admin, b.id);
       const perWeek = perWeekOf(ps, L);
       const { count } = await admin.from("business_posts").select("id", { count: "exact", head: true }).eq("business_id", b.id).in("status", ["draft", "scheduled"]).gte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString());
-      const need = perWeek * L.posts.aheadWeeks - (count ?? 0);
+      const horizon = Date.now() + L.posts.aheadWeeks * 7 * 864e5;
+      const planned = mixedOf(ps, L) ? planSlots(b.id, ps, L, /* @__PURE__ */ new Date(), 7 * L.posts.aheadWeeks).filter((t) => t.getTime() <= horizon).length : perWeek * L.posts.aheadWeeks;
+      const need = planned - (count ?? 0);
       if (need < 1) continue;
       const { data: conn } = await admin.from("google_connections").select("location_name").eq("business_id", b.id).maybeSingle();
       if (!conn?.location_name) continue;
       tried++;
       await admin.from("businesses").update({ post_settings: { ...ps, lastAutoGen: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", b.id);
       try {
-        const r = await generate(admin, b.id, null, Math.min(need, perWeek));
+        const r = await generate(admin, b.id, null, Math.min(need, mixedOf(ps, L) ? L.posts.maxPerWeek : perWeek));
         written += Array.isArray(r?.posts) ? r.posts.length : 0;
       } catch (e) {
         console.error("auto posts", b.id, String(e));

@@ -49,6 +49,35 @@ export function postSlots(after: Date, perWeek: number, count: number, hour = PO
   return out
 }
 
+/** Random-but-steady posts a week: each business gets its own number between min and max for each week
+ *  (Monday–Sunday, India time). The same week always gives the same number, so writing ahead and the calendar agree. */
+export function postsThisWeek(seed: string, weekStartUtcMs: number, min: number, max: number): number {
+  const lo = Math.min(7, Math.max(1, Math.round(min) || 1))
+  const hi = Math.min(7, Math.max(lo, Math.round(max) || lo))
+  let h = 2166136261
+  for (const ch of `${seed}|${weekStartUtcMs}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619)
+  return lo + ((h >>> 0) % (hi - lo + 1))
+}
+
+/** Monday 00:00 India time of the week an instant falls in (as a UTC ms timestamp). */
+export function istWeekStart(t: Date): number {
+  const s = istDate(t)
+  const back = (s.dow + 6) % 7 // days since Monday
+  return istAt(s.y, s.m, s.d - back, 0).getTime()
+}
+
+/** Post times with a different number each week (postsThisWeek), spread over that week's days, at `hour`, after `after`. */
+export function postSlotsMixed(after: Date, count: number, hour: number, seed: string, min: number, max: number): Date[] {
+  const out: Date[] = []
+  const s = istDate(after)
+  for (let i = 1; out.length < count && i < 400; i++) {
+    const t = istAt(s.y, s.m, s.d + i, hour)
+    const n = postsThisWeek(seed, istWeekStart(t), min, max)
+    if (weekdays(n).includes(istDate(t).dow)) out.push(t)
+  }
+  return out
+}
+
 /** Is today (India time) a photo-upload day? */
 export function isPhotoDay(now: Date, perWeek: number) {
   return weekdays(perWeek, 1).includes(istDate(now).dow)

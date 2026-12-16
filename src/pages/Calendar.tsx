@@ -17,6 +17,7 @@ import { useStore } from '../store/AppStore'
 import { db } from '../lib/supabase'
 import { cn } from '../lib/utils'
 import { REPORT_EVERY_DAYS, weekdays } from '../lib/plan'
+import { istWeekStart, postsThisWeek } from '../../supabase/functions/_shared/plan'
 import { DEFAULT_LOGIC, useLogic } from '../lib/logic'
 
 type Kind = 'post' | 'image' | 'faq' | 'video' | 'reply' | 'report' | 'page' | 'widgets'
@@ -191,9 +192,12 @@ export default function Calendar() {
 
     // Posts: plan weekdays from the day after the last post already written (or tomorrow)
     if (setup.posts.on) {
-      const days = weekdays(setup.posts.perWeek || L.posts.perWeek)
+      // Random each week (Rules & Logic) for businesses on the plan: that week's own number, same as the server picks
+      const mixed = !setup.posts.perWeek && L.posts.weekMix === 'random'
+      const fixedDays = weekdays(setup.posts.perWeek || L.posts.perWeek)
+      const daysFor = (d: Date) => (mixed ? weekdays(postsThisWeek(activeBusinessId ?? '', istWeekStart(new Date(d.getFullYear(), d.getMonth(), d.getDate(), L.posts.hour)), L.posts.minPerWeek, L.posts.maxPerWeek)) : fixedDays)
       const start = setup.lastQueued && setup.lastQueued > new Date() ? addDays(startOfDay(setup.lastQueued), 1) : addDays(today, 1)
-      for (let d = start; d < horizon; d = addDays(d, 1)) if (days.includes(d.getDay())) add('post', d, 'planned', `Planned Google post — written ahead, published at ${at(L.posts.hour)}`, '/automation/posting')
+      for (let d = start; d < horizon; d = addDays(d, 1)) if (daysFor(d).includes(d.getDay())) add('post', d, 'planned', `Planned Google post — written ahead, published at ${at(L.posts.hour)}`, '/automation/posting')
     }
     // Photo uploads: photo weekdays from today, one per day while photos are waiting; then a reminder to add photos
     if (setup.images.on) {
@@ -247,7 +251,7 @@ export default function Calendar() {
       add('widgets', due < today ? today : due, 'reminder', due < today ? 'Install the FAQ and Reviews widgets — overdue (first 14 days)' : 'Install the FAQ and Reviews widgets (first 14 days)', '/automation/website')
     }
     return list.sort((x, y) => x.at.getTime() - y.at.getTime())
-  }, [items, setup, from, to, logic])
+  }, [items, setup, from, to, logic, activeBusinessId])
 
   const byDay = useMemo(() => {
     const m = new Map<string, Item[]>()

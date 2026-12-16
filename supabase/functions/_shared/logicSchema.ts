@@ -27,7 +27,7 @@ const styleDefaults = {
 } as Record<string, string | number>
 
 export const DEFAULT_LOGIC = {
-  posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: '' },
+  posts: { perWeek: 3, weekMix: 'random', minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: '' },
   photos: { perWeek: 3, hour: 12, instructions: '' },
   videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: '' },
   faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: '' },
@@ -129,7 +129,16 @@ export const GROUPS: Group[] = [
     title: 'Google posts',
     about: 'How often posts go out and how they are written.',
     fields: [
-      { key: 'perWeek', label: 'Posts a week', help: 'For businesses on the recommended plan (a business can still pick its own number in Automate Posting).', type: 'number', min: 1, max: 7 },
+      {
+        key: 'weekMix',
+        label: 'Posts each week',
+        help: 'Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. A business that picked its own number in Automate Posting keeps it.',
+        type: 'select',
+        options: [['random', 'Random each week'], ['fixed', 'Same number every week']],
+      },
+      { key: 'minPerWeek', label: 'Random: fewest a week', type: 'number', min: 1, max: 7 },
+      { key: 'maxPerWeek', label: 'Random: most a week', type: 'number', min: 1, max: 7 },
+      { key: 'perWeek', label: 'Same number: posts a week', help: 'When "Same number every week" is picked.', type: 'number', min: 1, max: 7 },
       hour('hour', 'Posting time'),
       { key: 'minWords', label: 'Shortest post', type: 'number', min: 40, max: 300, unit: 'words' },
       { key: 'maxWords', label: 'Longest post', type: 'number', min: 60, max: 300, unit: 'words' },

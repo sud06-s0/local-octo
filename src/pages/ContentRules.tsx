@@ -202,7 +202,9 @@ export default function ContentRules() {
         to="/automation/posting"
         when={
           <>
-            {p.perWeek} a week — {days(weekdays(p.perWeek))}, {at(L.posts.hour)}.
+            {!live.posts.perWeek && L.posts.weekMix === 'random'
+              ? `Random ${L.posts.minPerWeek}–${L.posts.maxPerWeek} a week (a different number each week), on Google and every connected social account, ${at(L.posts.hour)}.`
+              : `${p.perWeek} a week — ${days(weekdays(p.perWeek))}, ${at(L.posts.hour)}.`}
             <br />
             About {L.posts.aheadWeeks} week{L.posts.aheadWeeks === 1 ? '' : 's'} of posts are kept written ahead.
           </>
