@@ -599,8 +599,12 @@ export default function Messaging() {
   const waFirstT = channel === 'whatsapp' ? templateInUse(waTemplates, m, activeBusinessId, 'initial') : null
   const waSecondT = channel === 'whatsapp' ? templateInUse(waTemplates, m, activeBusinessId, 'initial_image') : null
   const waFollowT = channel === 'whatsapp' ? templateInUse(waTemplates, m, activeBusinessId, 'followup') : null
-  const initialText = channel === 'sms' ? smsFirst : waFirstT ? fillTemplate(templateText(waFirstT), vars) : waCustom ? fillTemplate(m.waMessage, vars) : useCustom ? fillTemplate(m.customMessage, vars) : smartFirst
-  const followText = channel === 'sms' ? smsFollow : waFollowT ? fillTemplate(templateText(waFollowT), vars) : waCustom ? fillTemplate(m.waFollowUp, vars) : useCustom ? fillTemplate(m.customFollowUp, vars) : smartFollow
+  // WhatsApp standard templates (waTemplates.ts STANDARD_TEMPLATES): what actually goes out when no custom/default one applies
+  const waStdFirst = `Hi ${sample}, thanks for choosing ${m.businessName || state.settings.business.name}! Would you mind taking a moment to leave us a Google review? {review_link} Thank you!`
+  const waStdFollow = `Hi ${sample}, just a quick reminder from ${m.businessName || state.settings.business.name} — your feedback means a lot to us! {review_link} Thank you!`
+  const waStd = channel === 'whatsapp' && !waCustom
+  const initialText = channel === 'sms' ? smsFirst : waFirstT ? fillTemplate(templateText(waFirstT), vars) : waCustom ? fillTemplate(m.waMessage, vars) : waStd ? waStdFirst : useCustom ? fillTemplate(m.customMessage, vars) : smartFirst
+  const followText = channel === 'sms' ? smsFollow : waFollowT ? fillTemplate(templateText(waFollowT), vars) : waCustom ? fillTemplate(m.waFollowUp, vars) : waStd ? waStdFollow : useCustom ? fillTemplate(m.customFollowUp, vars) : smartFollow
 
   // Channels each review request goes out on (WhatsApp only until saved). At least one stays on.
   const on = m.channels ?? { whatsapp: true, sms: false, email: false }
@@ -1003,7 +1007,7 @@ export default function Messaging() {
                 image={m.personalizedImage ? m.imageDataUrl || DEFAULT_IMAGE : null}
                 name={sample}
                 businessName={m.businessName || state.settings.business.name}
-                text={waSecondT ? fillTemplate(templateText(waSecondT), vars) : waCustom && m.waSecondMessage ? fillTemplate(m.waSecondMessage, vars) : smartFirst}
+                text={waSecondT ? fillTemplate(templateText(waSecondT), vars) : waCustom && m.waSecondMessage ? fillTemplate(m.waSecondMessage, vars) : waStdFirst}
                 time="10:15 AM"
               />
             </div>
