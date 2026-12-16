@@ -193,12 +193,12 @@ export default function App() {
       </Suspense>
     )
   }
-  // Public photo upload link: /upload/<public_key>
-  const upload = window.location.pathname.match(/\/upload\/([a-f0-9]{24})\/?$/)
+  // Public photo upload link: /upload/<review link name>, or /upload/<public_key> (older links)
+  const upload = window.location.pathname.match(/\/upload\/([a-z0-9_-]{1,60})\/?$/i)
   if (upload) {
     return (
       <Suspense fallback={<FullPageSpinner />}>
-        <UploadPage publicKey={upload[1]} />
+        <UploadPage publicKey={upload[1].toLowerCase()} />
       </Suspense>
     )
   }
