@@ -36,6 +36,11 @@ export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: s
           </span>
           <p className="mt-4 text-[17px] font-semibold">Something went wrong</p>
           <p className="mt-1 text-sm text-muted">This page didn't load properly. Reloading usually fixes it.</p>
+          {/* The actual error, so a screenshot shows the cause */}
+          <p className="mt-3 break-words rounded-lg bg-canvas px-3 py-2 text-left font-mono text-xs text-ink/70">
+            {String(this.state.error?.message || this.state.error).slice(0, 300)}
+            {typeof window !== 'undefined' && <span className="mt-1 block text-ink/50">{window.location.pathname}</span>}
+          </p>
           <button
             onClick={() => window.location.reload()}
             className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-brand-700 px-4 text-sm font-medium text-white hover:bg-brand-800"
