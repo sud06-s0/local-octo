@@ -132,7 +132,7 @@ export default function Contacts() {
   const act = (c: Contact, action: 'send_initial' | 'send_second' | 'send_follow_up' | 'stop' | 'dnc' | 'delete') => {
     const name = `${c.firstName} ${c.lastName}`.trim()
     if (action === 'send_initial' || action === 'send_second' || action === 'send_follow_up') {
-      const what = action === 'send_initial' ? 'first message' : action === 'send_second' ? 'second (photo) message' : 'follow-up'
+      const what = action === 'send_initial' ? 'text message' : action === 'send_second' ? 'photo message' : 'follow-up'
       if (c.doNotContact) return toast(`${name} is on the Do Not Contact list`, 'error')
       if (!monthLeft) return toast(limitMsg, 'error')
       if (mode === 'live') {
@@ -172,8 +172,8 @@ export default function Contacts() {
       {(close) => (
         <>
           <MenuItem onClick={() => { close(); openEdit(c) }}><Pencil className="size-4 text-muted" /> Edit details</MenuItem>
-          <MenuItem onClick={() => { close(); act(c, 'send_initial') }}><Send className="size-4 text-muted" /> Send first message</MenuItem>
-          <MenuItem onClick={() => { close(); act(c, 'send_second') }}><ImagePlus className="size-4 text-muted" /> Send second (photo) message</MenuItem>
+          <MenuItem onClick={() => { close(); act(c, 'send_second') }}><ImagePlus className="size-4 text-muted" /> Send photo message</MenuItem>
+          <MenuItem onClick={() => { close(); act(c, 'send_initial') }}><Send className="size-4 text-muted" /> Send text message</MenuItem>
           <MenuItem onClick={() => { close(); act(c, 'send_follow_up') }}><Reply className="size-4 text-muted" /> Send follow-up</MenuItem>
           <MenuItem onClick={() => { close(); act(c, 'stop') }}><CircleStop className="size-4 text-muted" /> Stop follow-ups</MenuItem>
           <MenuItem onClick={() => { close(); act(c, 'dnc') }}><Ban className="size-4 text-muted" /> {c.doNotContact ? 'Allow contact' : 'Do not contact'}</MenuItem>

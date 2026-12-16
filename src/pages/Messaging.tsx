@@ -57,8 +57,8 @@ function TokenChips({ onInsert, linkOptional }: { onInsert: (token: string) => v
 }
 
 const KIND_LABEL: Record<WaTemplateKind, string> = {
-  initial: 'First message',
-  initial_image: 'Second message (photo)',
+  initial: 'Text message',
+  initial_image: 'Photo message (sent first)',
   followup: 'Follow-up',
   followup_image: 'Follow-up with photo',
 }
@@ -554,6 +554,15 @@ function ChannelPreview({
         </div>
       ) : (
         <PhoneMockup>
+          {channel === 'whatsapp' && second && (
+            <>
+              <PreviewImage src={second.image} name={name} />
+              <OutgoingBubble time={time}>
+                <Rendered text={second.text} />
+              </OutgoingBubble>
+              <p className="my-1 text-center text-xs text-muted">Then the text message · after the follow-up gap</p>
+            </>
+          )}
           {channel === 'whatsapp' && image && <PreviewImage src={image} name={name} />}
           <OutgoingBubble time={time}>
             <Rendered text={text} />
@@ -566,15 +575,6 @@ function ChannelPreview({
                 </span>
               ))}
             </div>
-          )}
-          {channel === 'whatsapp' && second && (
-            <>
-              <p className="my-1 text-center text-xs text-muted">Second message · after the follow-up gap</p>
-              <PreviewImage src={second.image} name={name} />
-              <OutgoingBubble time={time}>
-                <Rendered text={second.text} />
-              </OutgoingBubble>
-            </>
           )}
           {reply && <IncomingBubble time="2:45 PM">{reply}</IncomingBubble>}
         </PhoneMockup>
@@ -843,16 +843,16 @@ export default function Messaging() {
                     value={waFor}
                     onChange={setWaFor}
                     options={[
-                      { value: 'initial', label: 'First message', icon: Send },
-                      { value: 'second', label: 'Second (photo)', icon: ImagePlus },
+                      { value: 'second', label: 'Photo (sent first)', icon: ImagePlus },
+                      { value: 'initial', label: 'Text message', icon: Send },
                       { value: 'followup', label: 'Follow-up', icon: Reply },
                     ]}
                   />
                   <p className="mt-1.5 text-xs text-muted">
                     {waFor === 'initial'
-                      ? 'First message: text only.'
+                      ? `Text message: text only. Sent first, or one follow-up gap after the photo message while Personalized Image is on.`
                       : waFor === 'second'
-                        ? 'Second message: the photo with the customer\'s name + this text, sent one follow-up gap after the first message (while Personalized Image is on).'
+                        ? 'Photo message: the photo with the customer\'s name + this text, sent first (while Personalized Image is on). The text message follows one follow-up gap later.'
                         : `Follow-up: text only, sent if the customer hasn't clicked the review link.${m.followUpsEnabled ? '' : ' Follow-ups are off right now (Contacts → Schedule Requests).'}`}
                   </p>
                   {waFor === 'initial' ? (
@@ -1059,12 +1059,12 @@ export default function Messaging() {
         </div>
       </div>
 
-      {/* WhatsApp second message: photo + text, one follow-up gap after the first message */}
+      {/* WhatsApp photo message: photo + text, sent first while Personalized Image is on (text message one gap later) */}
       {channel === 'whatsapp' && (
         <>
           <div className="my-12 h-px bg-line" />
-          <h2 className="text-xl font-semibold">Second Message (WhatsApp)</h2>
-          <p className="mt-1 text-[16px] text-muted">The photo with the customer's name, sent one follow-up gap after the first message</p>
+          <h2 className="text-xl font-semibold">Photo Message (WhatsApp)</h2>
+          <p className="mt-1 text-[16px] text-muted">The photo with the customer's name, sent first. The text message follows one follow-up gap later</p>
           <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_1.1fr] lg:gap-10">
             <div className="lg:sticky lg:top-8 lg:self-start">
               <ChannelPreview
@@ -1101,11 +1101,11 @@ export default function Messaging() {
               <p className="mt-5 text-[15px] font-medium">{m.personalizedImage ? 'On: sent with the photo' : 'Off: Personalized Image is off'}</p>
               <p className="mt-1 text-sm text-muted">
                 {m.personalizedImage
-                  ? 'Goes out one follow-up gap after the first message, unless the customer already clicked the review link. Then follow-ups continue as text.'
-                  : 'Turn on Personalized Image to send this photo message. While it is off, the second send is a normal text follow-up.'}
+                  ? 'Goes out first. The text message follows one follow-up gap later, then the follow-ups, unless the customer already clicked the review link.'
+                  : 'Turn on Personalized Image to send this photo message first. While it is off, the text message goes first and then the follow-ups.'}
               </p>
               {isAgency && m.waMode === 'custom' && (
-                <p className="mt-3 text-sm text-muted">Edit its text under Custom Template → Template for → Second (photo).</p>
+                <p className="mt-3 text-sm text-muted">Edit its text under Custom Template → Template for → Photo (sent first).</p>
               )}
             </Card>
           </div>

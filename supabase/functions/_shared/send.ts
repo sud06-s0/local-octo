@@ -261,6 +261,9 @@ export interface DeliverInput {
   only?: Channel
   /** WhatsApp: send this approved template instead of the usual one (a quick-reply button's "send a template") */
   templateId?: string
+  /** WhatsApp: send the text first-message template (used for the 2nd send when the photo message goes first);
+   *  SMS / email still follow `kind` */
+  waText?: boolean
 }
 
 /** "Adarsh" + male -> "Adarsh Sir", "Varsha" + female -> "Varsha Ma'am", otherwise just the first name. */
@@ -316,7 +319,9 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
     // Order: first message (text) → second message (photo + text, one follow-up gap later) → follow-ups (text).
     // The caller passes imageUrl only for the second message.
     const photo = input.imageUrl
-    let template = photo ? wa.initialImage : isFollow ? wa.followUp : wa.initial
+    // waText: the text "first message" template (sent second, after the photo message)
+    const waFollow = isFollow && !input.waText
+    let template = photo ? wa.initialImage : waFollow ? wa.followUp : wa.initial
     const waName = input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender)
     let params = [waName, input.businessName, input.link]
     const header = photo
@@ -341,8 +346,8 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
               second: input.messaging.waSecondTemplateId,
               followup: input.messaging.waFollowUpTemplateId,
             })
-          )[photo ? 'initial_image' : isFollow ? 'followup' : 'initial']
-        : await defaultFollowUp(input.admin, photo ? 'initial_image' : isFollow ? 'followup' : 'initial')
+          )[photo ? 'initial_image' : waFollow ? 'followup' : 'initial']
+        : await defaultFollowUp(input.admin, photo ? 'initial_image' : waFollow ? 'followup' : 'initial')
     if (pick) {
       template = pick.name
       lang = pick.language

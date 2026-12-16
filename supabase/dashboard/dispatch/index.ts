@@ -291,7 +291,8 @@ async function deliver(input) {
   if (input.phone && on.whatsapp && ch.whatsapp) {
     const wa = ch.whatsapp;
     const photo = input.imageUrl;
-    let template = photo ? wa.initialImage : isFollow ? wa.followUp : wa.initial;
+    const waFollow = isFollow && !input.waText;
+    let template = photo ? wa.initialImage : waFollow ? wa.followUp : wa.initial;
     const waName = input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender);
     let params = [waName, input.businessName, input.link];
     const header = photo;
@@ -308,7 +309,7 @@ async function deliver(input) {
       initial: input.messaging.waTemplateId,
       second: input.messaging.waSecondTemplateId,
       followup: input.messaging.waFollowUpTemplateId
-    }))[photo ? "initial_image" : isFollow ? "followup" : "initial"] : await defaultFollowUp(input.admin, photo ? "initial_image" : isFollow ? "followup" : "initial");
+    }))[photo ? "initial_image" : waFollow ? "followup" : "initial"] : await defaultFollowUp(input.admin, photo ? "initial_image" : waFollow ? "followup" : "initial");
     if (pick) {
       template = pick.name;
       lang = pick.language;
@@ -468,9 +469,11 @@ Deno.serve(async (req) => {
       link: slugs.get(row.business_id) && row.code ? `${nameBase}/${slugs.get(row.business_id)}/${row.code}` : row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // SMS: the DLT template's fixed link format
       smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
-      // Photo with the customer's name (business photo, or the demo photo if none uploaded) on the WhatsApp SECOND
-      // message: the first send after the first message. First message and later follow-ups are text only.
-      imageUrl: second || kind === "follow_up" && row.requests_sent === 1 && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : void 0
+      // Order when Personalized Image is on: 1st send = the photo message (photo with the customer's name + text),
+      // 2nd send = the text first message on WhatsApp (SMS / email get their follow-up), then the follow-ups.
+      // Manual "second (photo)" from Contacts always sends the photo.
+      imageUrl: second || !manual && kind === "initial" && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : void 0,
+      waText: !manual && kind === "follow_up" && row.requests_sent === 1 && !!row.messaging?.personalizedImage
     });
     const now = /* @__PURE__ */ new Date();
     if (result.ok) {

@@ -8,7 +8,7 @@ import type { WaButton, WaButtonAction, WaTemplate } from '../../types'
 export const ACTION_LABEL: Record<WaButtonAction, string> = {
   review: 'Send review link',
   feedback: 'Send private feedback link',
-  second: 'Send second (photo) message',
+  second: 'Send the photo message',
   template: 'Send a template…',
   none: 'Just record the answer',
 }
@@ -94,7 +94,7 @@ export function ButtonsEditor({ value, onChange, templates = [] }: { value: WaBu
       {value.some((b) => !b.text.trim()) && <p className="mt-2 text-xs text-red-600">Give every button a label, or remove it.</p>}
       {value.some((b) => b.action === 'template' && !b.templateId) && <p className="mt-2 text-xs text-red-600">Pick the template to send.</p>}
       {value.some((b) => b.action === 'second') && (
-        <p className="mt-2 text-xs text-muted">Each tap sends the second (photo) message with the review link, also from test messages.</p>
+        <p className="mt-2 text-xs text-muted">Each tap sends the photo message with the review link, also from test messages.</p>
       )}
     </div>
   )

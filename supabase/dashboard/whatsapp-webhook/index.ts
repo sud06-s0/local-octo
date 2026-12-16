@@ -299,7 +299,8 @@ async function deliver(input) {
   if (input.phone && on.whatsapp && ch.whatsapp) {
     const wa = ch.whatsapp;
     const photo = input.imageUrl;
-    let template = photo ? wa.initialImage : isFollow ? wa.followUp : wa.initial;
+    const waFollow = isFollow && !input.waText;
+    let template = photo ? wa.initialImage : waFollow ? wa.followUp : wa.initial;
     const waName = input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender);
     let params = [waName, input.businessName, input.link];
     const header = photo;
@@ -316,7 +317,7 @@ async function deliver(input) {
       initial: input.messaging.waTemplateId,
       second: input.messaging.waSecondTemplateId,
       followup: input.messaging.waFollowUpTemplateId
-    }))[photo ? "initial_image" : isFollow ? "followup" : "initial"] : await defaultFollowUp(input.admin, photo ? "initial_image" : isFollow ? "followup" : "initial");
+    }))[photo ? "initial_image" : waFollow ? "followup" : "initial"] : await defaultFollowUp(input.admin, photo ? "initial_image" : waFollow ? "followup" : "initial");
     if (pick) {
       template = pick.name;
       lang = pick.language;
@@ -507,14 +508,6 @@ async function handleButton(admin, from, payload, label, profileName = "") {
       only: "whatsapp",
       templateId: action === "template" ? templateId : void 0
     });
-    if (result.ok && action === "second" && c.requests_sent === 1) {
-      const sched = biz.scheduling ?? {};
-      const maxFollowUps = messaging.followUpsEnabled === false ? 0 : Number(sched.followUps ?? 2);
-      const sent = c.requests_sent + 1;
-      const open = c.status === "pending" || c.status === "sent";
-      const gapHours = Number(sched.followUpGapHours) > 0 ? Number(sched.followUpGapHours) : Number(Deno.env.get("FOLLOW_UP_GAP_DAYS") ?? 3) * 24;
-      await admin.from("contacts").update({ requests_sent: sent, last_sent_at: (/* @__PURE__ */ new Date()).toISOString(), next_send_at: open && sent <= maxFollowUps ? new Date(Date.now() + gapHours * 36e5).toISOString() : null }).eq("id", c.id);
-    }
     if (!result.ok) console.error("button template send", result.error);
     return;
   }
