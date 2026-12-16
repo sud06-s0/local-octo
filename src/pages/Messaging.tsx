@@ -1,6 +1,6 @@
 // src/pages/Messaging.tsx
 import { forwardRef, useEffect, useRef, useState } from 'react'
-import { Bell, CircleCheck, Eye, EyeOff, Clock, Calendar, ImagePlus, Mail, MessageCircle, MessageSquare, RefreshCw, Reply, Send, Smartphone, Sparkles, TrendingUp, Trash2, CircleStop } from 'lucide-react'
+import { Bell, CircleCheck, Eye, EyeOff, Clock, Calendar, ImagePlus, Mail, MessageCircle, MessageSquare, RefreshCw, Reply, Send, Smartphone, Sparkles, TrendingUp, Trash2, CircleStop, Loader2 } from 'lucide-react'
 import { Badge, Button, Card, Input, Label, PageHeader, Segmented, Textarea, Toggle } from '../components/ui/primitives'
 import { IncomingBubble, OutgoingBubble, PhoneMockup } from '../components/ui/PhoneMockup'
 import { Modal } from '../components/ui/Modal'
@@ -583,7 +583,20 @@ function ChannelPreview({
   )
 }
 
+/** The editor keeps its own copies of the fields (names, templates…). It's built again once the business's settings
+ *  have loaded, and for each business, so the fields never show another business's values (Update would save them). */
 export default function Messaging() {
+  const { loading, activeBusinessId } = useStore()
+  if (loading)
+    return (
+      <div className="flex h-64 w-full items-center justify-center">
+        <Loader2 className="size-6 animate-spin text-brand-700" />
+      </div>
+    )
+  return <MessagingEditor key={activeBusinessId ?? 'none'} />
+}
+
+function MessagingEditor() {
   const { state, mode, activeBusinessId, updateSettings, sendTest, uploadMessageImage, waTemplates, submitWhatsAppTemplates, refreshWhatsAppTemplates } = useStore()
   const [channel, setChannel] = useState<Channel>('whatsapp')
   const toast = useToast()
@@ -1189,10 +1202,17 @@ export default function Messaging() {
             <p className="text-[17px] font-semibold">How Follow-ups Work</p>
             <ul className="mt-5 space-y-5">
               {[
-                { icon: Clock, t: 'Automatic Timing', d: `First follow-up sent ${gapLabel(state.settings.scheduling.followUpGapHours ?? brand.followUpGapDays * 24)} after the initial message` },
-                { icon: Bell, t: 'Up to 3 Reminders', d: 'Gentle nudges spread out over time for best results' },
-                { icon: CircleStop, t: 'Smart Stop', d: 'Stops immediately when customer clicks or responds' },
-                { icon: Calendar, t: 'Business Hours Only', d: 'Messages sent during appropriate times for your customers' },
+                // From Contacts → Schedule Requests, so this matches what is actually sent
+                { icon: Clock, t: 'Automatic Timing', d: `First follow-up sent ${gapLabel(state.settings.scheduling.followUpGapHours ?? brand.followUpGapDays * 24)} after the first message` },
+                {
+                  icon: Bell,
+                  t: `${m.followUpsEnabled ? state.settings.scheduling.followUps : 0} follow-up${(m.followUpsEnabled ? state.settings.scheduling.followUps : 0) === 1 ? '' : 's'}`,
+                  d: 'Set in Contacts → Schedule Requests, one gap apart',
+                },
+                { icon: CircleStop, t: 'Smart Stop', d: 'Stops as soon as the customer clicks the review link' },
+                state.settings.scheduling.sendAnytime
+                  ? { icon: Calendar, t: 'Any time', d: 'Sending hours are set to Anytime (Contacts → Schedule Requests)' }
+                  : { icon: Calendar, t: 'Daytime only', d: 'Sent between 9 AM and 7 PM' },
               ].map(({ icon: Icon, t, d }) => (
                 <li key={t} className="flex items-start gap-3">
                   <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-canvas">
