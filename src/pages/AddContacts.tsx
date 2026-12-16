@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router'
 import { Download, FileText, Upload, UserPlus, X } from 'lucide-react'
 import { Button, Card, Checkbox, Input, Label, Segmented, Toggle } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
+import { invokeFn } from '../lib/supabase'
 import { useToast } from '../components/ui/Toast'
 import { cn, isEmail, isPhone, parseCsv } from '../lib/utils'
 import type { NewContact } from '../types'
@@ -12,7 +13,7 @@ import type { NewContact } from '../types'
 type Tab = 'single' | 'csv'
 
 function SingleContactForm() {
-  const { addContacts } = useStore()
+  const { addContacts, mode, activeBusinessId, state, refreshContacts } = useStore()
   const toast = useToast()
   const empty: NewContact = { firstName: '', lastName: '', gender: '', email: '', phone: '', doNotContact: false, noSend: true }
   const [form, setForm] = useState<NewContact>(empty)
@@ -27,10 +28,24 @@ function SingleContactForm() {
     if (!valid || busy) return
     setBusy(true)
     try {
-      const res = await addContacts([{ ...form, firstName: form.firstName.trim(), lastName: '', email: '', phone: form.phone.trim() }])
+      // Send on: saved without a schedule, then the first message goes out instantly (follow-ups are scheduled after it)
+      const sendNow = !form.noSend && mode === 'live'
+      const res = await addContacts([{ ...form, noSend: form.noSend || sendNow, firstName: form.firstName.trim(), lastName: '', email: '', phone: form.phone.trim() }])
       if (res.cooldown) toast(`${form.firstName} was asked in the last 30 days — not sending again yet`)
       else if (res.invalid) toast('Check the WhatsApp number', 'error')
-      else toast(`${form.firstName} ${res.updated ? 'updated' : 'added'}${form.noSend ? ' — no message sent' : ' — review request scheduled'}`)
+      else if (sendNow) {
+        const kind = state.settings.messaging.personalizedImage ? 'second' : 'initial'
+        try {
+          const out = await invokeFn<{ results: { name: string; status: string; error?: string }[] }>('send-now', { businessId: activeBusinessId, phones: [form.phone.trim()], kind })
+          const r = out.results[0]
+          if (r?.status === 'sent') toast(`${form.firstName} ${res.updated ? 'updated' : 'added'} — first message sent`)
+          else toast(`${form.firstName} ${res.updated ? 'updated' : 'added'}, but the message was not sent — ${r?.error ?? 'unknown error'}`, 'error')
+        } catch (e) {
+          toast(`${form.firstName} ${res.updated ? 'updated' : 'added'}, but the message was not sent — ${e instanceof Error ? e.message : 'error'}`, 'error')
+        } finally {
+          void refreshContacts()
+        }
+      } else toast(`${form.firstName} ${res.updated ? 'updated' : 'added'}${form.noSend ? ' — no message sent' : ' — review request scheduled'}`)
       setForm(empty)
       setTouched(false)
     } catch {

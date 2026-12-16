@@ -534,10 +534,22 @@ Deno.serve(async (req) => {
   const admin = adminClient();
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in again" }, 401);
-  const { businessId, contactIds, kind } = await req.json().catch(() => ({}));
-  if (!businessId || !Array.isArray(contactIds) || !contactIds.length) return json({ error: "businessId and contactIds are required" }, 400);
+  const body = await req.json().catch(() => ({}));
+  const { businessId, kind } = body;
+  if (!businessId) return json({ error: "businessId is required" }, 400);
   if (kind !== "initial" && kind !== "second" && kind !== "follow_up") return json({ error: "kind must be initial, second or follow_up" }, 400);
   if (!await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
+  let contactIds = Array.isArray(body.contactIds) ? body.contactIds.map(String) : [];
+  if (!contactIds.length && Array.isArray(body.phones) && body.phones.length) {
+    const { data: biz } = await admin.from("businesses").select("country_code").eq("id", businessId).maybeSingle();
+    for (const p of body.phones.slice(0, 50)) {
+      const { data: norm } = await admin.rpc("normalize_phone", { p_phone: String(p), p_country: biz?.country_code ?? "91" });
+      if (!norm) continue;
+      const { data: hit } = await admin.from("contacts").select("id").eq("business_id", businessId).eq("phone", String(norm)).maybeSingle();
+      if (hit) contactIds.push(hit.id);
+    }
+  }
+  if (!contactIds.length) return json({ error: "Contact not found" }, 404);
   const [{ data: b, error: bErr }, { data: cs, error: cErr }] = await Promise.all([
     admin.from("businesses").select("id, name, review_link, short_code, messaging, scheduling").eq("id", businessId).maybeSingle(),
     admin.from("contacts").select("id, first_name, gender, status, email, phone, token, code, requests_sent, do_not_contact").eq("business_id", businessId).in("id", contactIds.slice(0, 200))
