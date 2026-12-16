@@ -689,5 +689,8 @@ Deno.serve(async (req) => {
     title: `Review page: ${LABEL[rating]}`,
     body: `${target.firstName || customerName || "A customer"} picked ${LABEL[rating]}${text ? `: "${text.slice(0, 120)}"` : ""}`
   });
+  if (positive && target.contactId && target.reviewLink) {
+    await admin.from("contacts").update({ status: "reviewed", next_send_at: null, send_kind: "" }).eq("id", target.contactId);
+  }
   return json({ ok: true, reviewLink: positive ? target.reviewLink || null : null });
 });
