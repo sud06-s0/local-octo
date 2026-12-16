@@ -5,13 +5,15 @@
 // bigger with its description. Photos are shrunk on the phone (max 2400px JPEG) before upload so they go fast on mobile data.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Camera, Check, ChevronDown, ChevronUp, ImagePlus, Loader2, Lock, Plus, RefreshCw, X } from 'lucide-react'
+import { Camera, Check, ChevronDown, ChevronUp, ImagePlus, Loader2, Lock, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
 import { brand } from '../config/brand'
 import { toJpegWithSize } from '../lib/image'
 import { cn, formatDate } from '../lib/utils'
 
 const API = `${((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim()}/functions/v1/photo-upload`
 const KEY = ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? '').trim()
+const SEO_API = API.replace(/photo-upload$/, 'image-seo')
+const CHUNK = 6 // photos per request while optimizing
 const FIRST = 10 // photos shown per section before "Show all"
 
 interface Item {
@@ -52,7 +54,20 @@ async function post(form: FormData) {
   return body
 }
 
-function Section({ title, hint, photos, count, uploads, action, note, onOpen }: { title: string; hint: string; photos: Photo[]; count: number; uploads?: Item[]; action?: ReactNode; note?: ReactNode; onOpen: (p: Photo) => void }) {
+async function seoCall<T>(body: Record<string, unknown>): Promise<T> {
+  const res = await fetch(SEO_API, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const out = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(out?.error ?? 'Something went wrong. Please try again.')
+  return out as T
+}
+
+interface Picking {
+  ids: Set<string>
+  toggle: (id: string) => void
+  locked: boolean
+}
+
+function Section({ title, hint, photos, count, uploads, action, note, picking, onOpen }: { title: string; hint: string; photos: Photo[]; count: number; uploads?: Item[]; action?: ReactNode; note?: ReactNode; picking?: Picking; onOpen: (p: Photo) => void }) {
   const [all, setAll] = useState(false)
   const extra = uploads?.filter((u) => u.state !== 'done') ?? []
   const shown = all ? photos : photos.slice(0, Math.max(0, FIRST - extra.length))
@@ -85,10 +100,18 @@ function Section({ title, hint, photos, count, uploads, action, note, onOpen }: 
             </div>
           ))}
           {shown.map((p) => (
-            <button key={p.id} type="button" onClick={() => onOpen(p)} className="overflow-hidden rounded-xl bg-white ring-1 ring-line transition hover:ring-2 hover:ring-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500">
-              <img src={p.thumb || p.url} alt={p.description || 'Business photo'} loading="lazy" referrerPolicy="no-referrer" onError={(e) => p.thumb && e.currentTarget.src !== p.url && (e.currentTarget.src = p.url)} className="aspect-square w-full object-cover" />
-              {p.googleAt && <span className="block px-1 py-1.5 text-center text-xs font-medium text-ink/70">{formatDate(p.googleAt)}</span>}
-            </button>
+            <div key={p.id} className={cn('relative overflow-hidden rounded-xl bg-white transition', picking?.ids.has(p.id) ? 'ring-2 ring-brand-600' : 'ring-1 ring-line hover:ring-2 hover:ring-brand-400')}>
+              <button type="button" onClick={() => onOpen(p)} className="block w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+                <img src={p.thumb || p.url} alt={p.description || 'Business photo'} loading="lazy" referrerPolicy="no-referrer" onError={(e) => p.thumb && e.currentTarget.src !== p.url && (e.currentTarget.src = p.url)} className="aspect-square w-full object-cover" />
+                {p.googleAt && <span className="block px-1 py-1.5 text-center text-xs font-medium text-ink/70">{formatDate(p.googleAt)}</span>}
+                {picking && <span className={cn('block px-1 py-1.5 text-center text-xs font-semibold', p.optimized ? 'text-emerald-700' : 'text-amber-800')}>{p.optimized ? 'Optimized' : 'Not optimized'}</span>}
+              </button>
+              {picking && (
+                <label className="absolute right-1.5 top-1.5 flex size-9 cursor-pointer items-center justify-center rounded-lg bg-white/95 shadow">
+                  <input type="checkbox" className="size-4 accent-brand-700" aria-label="Select photo" checked={picking.ids.has(p.id)} disabled={picking.locked} onChange={() => picking.toggle(p.id)} />
+                </label>
+              )}
+            </div>
           ))}
         </div>
       )}
@@ -116,6 +139,10 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const [open, setOpen] = useState<Photo | null>(null)
   const [drag, setDrag] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [seoNote, setSeoNote] = useState<{ ok: boolean; text: string } | null>(null)
   const [syncNote, setSyncNote] = useState<{ ok: boolean; text: string } | null>(null)
   const camera = useRef<HTMLInputElement>(null)
   const gallery = useRef<HTMLInputElement>(null)
@@ -191,6 +218,58 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     }
   }
 
+  // Image SEO for waiting photos: description, file name and geotag, a few at a time
+  const optimize = async (list: Photo[]) => {
+    const ids = list.filter((p) => !p.optimized).map((p) => p.id)
+    if (!ids.length || progress) return
+    setSeoNote(null)
+    setProgress({ done: 0, total: ids.length })
+    let ok = 0
+    let failed = 0
+    let why = ''
+    try {
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        const out = await seoCall<{ optimized: number; failed: number; error: string }>({ action: 'link-optimize', k: publicKey, password: unlocked, photoIds: ids.slice(i, i + CHUNK) })
+        ok += out.optimized
+        failed += out.failed
+        why = why || out.error
+        setProgress({ done: Math.min(i + CHUNK, ids.length), total: ids.length })
+      }
+    } catch (e) {
+      why = e instanceof Error ? e.message : 'Could not optimize'
+    }
+    setOpen(null)
+    setPicked(new Set())
+    await loadLists(unlocked)
+    setProgress(null)
+    const did = `${ok} photo${ok === 1 ? '' : 's'} optimized`
+    setSeoNote(why ? { ok: false, text: `${did}${failed ? `, ${failed} failed` : ''}. ${why}` } : { ok: true, text: `${did}. Open a photo to see its description, file name and location.` })
+  }
+
+  const remove = async (list: Photo[]) => {
+    if (!list.length || !window.confirm(`Delete ${list.length} photo${list.length === 1 ? '' : 's'}? This can't be undone.`)) return
+    setDeleting(true)
+    setSeoNote(null)
+    let deleted = 0
+    let skipped = 0
+    let why = ''
+    try {
+      for (let i = 0; i < list.length; i += CHUNK) {
+        const out = await seoCall<{ deleted: number; skipped: number }>({ action: 'link-delete', k: publicKey, password: unlocked, photoIds: list.slice(i, i + CHUNK).map((p) => p.id) })
+        deleted += out.deleted
+        skipped += out.skipped
+      }
+    } catch (e) {
+      why = e instanceof Error ? e.message : 'Could not delete'
+    }
+    if (skipped) why = why || `${skipped} ${skipped === 1 ? 'was' : 'were'} added inside the Local Octo app and can only be deleted there.`
+    setOpen(null)
+    setPicked(new Set())
+    await loadLists(unlocked)
+    setDeleting(false)
+    setSeoNote({ ok: !why, text: `${deleted} photo${deleted === 1 ? '' : 's'} deleted.${why ? ` ${why}` : ''}` })
+  }
+
   const unlock = async () => {
     if (!password.trim()) return
     setChecking(true)
@@ -245,6 +324,11 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     setItems((cur) => cur.filter((it) => it.state === 'error'))
   }
 
+  const queued = lists?.queued ?? []
+  const todo = queued.filter((p) => !p.optimized)
+  const selected = queued.filter((p) => picked.has(p.id))
+  const selectedTodo = selected.filter((p) => !p.optimized)
+  const locked = !!progress || deleting
   const working = items.some((i) => i.state === 'working')
   const justDone = items.length === 0 ? 0 : items.filter((i) => i.state === 'done').length
 
@@ -363,6 +447,51 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                       count={lists.queuedCount}
                       uploads={items}
                       onOpen={setOpen}
+                      picking={{
+                        ids: picked,
+                        locked,
+                        toggle: (id) =>
+                          setPicked((cur) => {
+                            const next = new Set(cur)
+                            if (!next.delete(id)) next.add(id)
+                            return next
+                          }),
+                      }}
+                      action={
+                        queued.length > 0 && (
+                          <button type="button" onClick={() => void optimize(todo)} disabled={locked || !todo.length} className="inline-flex h-10 items-center gap-2 rounded-full bg-brand-700 px-4 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
+                            {progress ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+                            {progress ? `Optimizing ${progress.done} of ${progress.total}…` : todo.length ? `Optimize all (${todo.length})` : 'All optimized'}
+                          </button>
+                        )
+                      }
+                      note={
+                        <>
+                          {seoNote && (
+                            <p role="status" className={cn('mt-2 text-sm font-medium', seoNote.ok ? 'text-emerald-700' : 'text-red-700')}>
+                              {seoNote.text}
+                            </p>
+                          )}
+                          {queued.length > 0 && (
+                            <div className="mt-3 flex min-h-[54px] flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-white px-4 py-2">
+                              <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
+                                <input type="checkbox" className="size-4 accent-brand-700" checked={selected.length === queued.length} disabled={locked} onChange={() => setPicked(selected.length === queued.length ? new Set() : new Set(queued.map((p) => p.id)))} />
+                                Select all {queued.length}
+                              </label>
+                              {selected.length > 0 && (
+                                <div className="ml-auto flex flex-wrap gap-2">
+                                  <button type="button" onClick={() => void optimize(selectedTodo)} disabled={locked || !selectedTodo.length} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand-700 px-3 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
+                                    <Sparkles className="size-4" /> Optimize {selectedTodo.length}
+                                  </button>
+                                  <button type="button" onClick={() => void remove(selected)} disabled={locked} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
+                                    <Trash2 className="size-4" /> Delete {selected.length}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      }
                     />
                     <Section title="On your Google profile" hint="The latest 30 photos on the Google Business Profile, with the date each was uploaded. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen}
                       note={
@@ -401,8 +530,21 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                   <span className="font-semibold text-ink/60">Uploaded to Google:</span> {formatDate(open.googleAt)}
                 </p>
               )}
-              {open.optimized === false && !open.googleAt && (
-                <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-[15px] font-medium text-amber-900">Not optimized yet. The description, file name and location are added when it is.</p>
+              {!open.googleAt && (
+                <div className="mb-4 flex flex-wrap items-center gap-2">
+                  {open.optimized ? (
+                    <span className="mr-auto inline-flex items-center gap-1.5 text-[15px] font-semibold text-emerald-700">
+                      <Check className="size-4" /> Optimized
+                    </span>
+                  ) : (
+                    <button type="button" onClick={() => void optimize([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl bg-brand-700 px-5 text-[15px] font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
+                      {progress ? <Loader2 className="size-5 animate-spin" /> : <Sparkles className="size-5" />} {progress ? 'Optimizing…' : 'Optimize this photo'}
+                    </button>
+                  )}
+                  <button type="button" onClick={() => void remove([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-[15px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
+                    <Trash2 className="size-5" /> Delete
+                  </button>
+                </div>
               )}
               <dl className="space-y-3 text-[15px] text-ink">
                 <div>
