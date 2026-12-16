@@ -3,7 +3,7 @@
 // isolated); demo mode (no env vars) uses sample data saved in localStorage.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { AppNotification, AppState, Contact, CustomerFeedback, GbpLocation, GoogleConnection, NewContact, Review, ReviewReply, Settings, WaStandardTemplate, WaTemplate, WaTemplateKind } from '../types'
+import type { AppNotification, AppState, Contact, CustomerFeedback, GbpLocation, GoogleConnection, MessageImageSlot, NewContact, Review, ReviewReply, Settings, WaStandardTemplate, WaTemplate, WaTemplateKind } from '../types'
 import { demoFeedback, initialState } from '../data/mockData'
 import { storage, uid } from '../lib/utils'
 import { toJpegBlob } from '../lib/image'
@@ -62,6 +62,8 @@ interface AppStore {
   deleteStandardTemplates: (kinds: WaTemplateKind[]) => Promise<WaStandardTemplate[]>
   /** Make a follow-up the default for all businesses (again on the default = turn off) */
   setDefaultTemplate: (templateId: string) => Promise<void>
+  /** Use a photo template for every business's follow-ups (again on the same one = turn off) */
+  setFollowUpPhotoTemplate: (templateId: string) => Promise<void>
   switchBusiness: (id: string) => void
   createBusiness: (input: { name: string; address?: string; reviewLink?: string; mapsUrl?: string }) => Promise<void>
   importFromGoogle: (placeId: string) => Promise<{ added: number; imported: number }>
@@ -98,7 +100,8 @@ interface AppStore {
   sendTest: (to: string, channel?: 'whatsapp' | 'sms' | 'email') => Promise<string>
   /** style: one of the 10 review & reply styles (Rules); none → a different one from the last reply */
   draftReply: (review: Review, style?: string) => Promise<string>
-  uploadMessageImage: (file: File) => Promise<void>
+  /** slot: the first-message photo (default) or the 1st / 2nd follow-up's photo */
+  uploadMessageImage: (file: File, slot?: MessageImageSlot) => Promise<void>
   uploadBusinessAsset: (file: File, prefix: string) => Promise<string>
   refresh: () => Promise<void>
   resetDemo: () => void
@@ -151,6 +154,7 @@ const toWaTemplate = (r: Row): WaTemplate => ({
   businessId: r.business_id,
   businessName: (r.businesses as Row | null)?.name ?? undefined,
   isDefault: !!r.is_default,
+  followUpPhoto: !!r.followup_photo,
   buttons: Array.isArray(r.buttons) ? r.buttons : [],
   params: Array.isArray(r.params) ? r.params : [],
 })
@@ -525,7 +529,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const uploadMessageImage = useCallback(
-    async (file: File) => {
+    async (file: File, slot: MessageImageSlot = 'imageDataUrl') => {
+      const patch = (url: string) => (slot === 'imageDataUrl' ? { imageDataUrl: url, personalizedImage: true } : { [slot]: url })
       if (!isLive || !activeId) {
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader()
@@ -533,7 +538,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           reader.onerror = () => reject(reader.error)
           reader.readAsDataURL(file)
         })
-        updateSettings('messaging', { imageDataUrl: dataUrl, personalizedImage: true })
+        updateSettings('messaging', patch(dataUrl))
         return
       }
       // Always a normal JPEG (max 1600 px): the review-image function only reads JPG/PNG and has a short time limit
@@ -552,7 +557,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         toast(e instanceof Error ? e.message : 'Upload failed', 'error')
         throw e
       }
-      updateSettings('messaging', { imageDataUrl: saved.url, personalizedImage: true })
+      updateSettings('messaging', patch(saved.url))
     },
     [activeId, check, toast, updateSettings],
   )
@@ -689,6 +694,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setWaTemplates(res.templates.map(toWaTemplate))
   }, [activeId])
 
+  const setFollowUpPhotoTemplate = useCallback(async (templateId: string) => {
+    if (!isLive) {
+      setWaTemplates((list) => list.map((x) => ({ ...x, followUpPhoto: x.id === templateId ? !x.followUpPhoto : false })))
+      return
+    }
+    const res = await invokeFn<{ templates: Row[] }>('wa-template', { businessId: activeId, action: 'set_followup_photo', templateId })
+    setWaTemplates(res.templates.map(toWaTemplate))
+  }, [activeId])
+
   /* ---------- Google Business Profile (OAuth) ---------- */
   const [google, setGoogle] = useState<GoogleConnection | null>(null)
   const demoGoogle = useRef<GoogleConnection>({ connected: false, email: '', locationTitle: '', needsLocation: false, lastSyncAt: null })
@@ -818,6 +832,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       submitStandardTemplates,
       deleteStandardTemplates,
       setDefaultTemplate,
+      setFollowUpPhotoTemplate,
       switchBusiness,
       createBusiness,
       importFromGoogle,
@@ -851,7 +866,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       refresh,
       resetDemo,
     }),
-    [loading, state, businesses, activeId, keys, feedback, waTemplates, submitWhatsAppTemplates, refreshWhatsAppTemplates, checkStandardTemplates, submitStandardTemplates, deleteStandardTemplates, setDefaultTemplate, switchBusiness, createBusiness, importFromGoogle, google, refreshGoogle, connectGoogle, googleLocations, selectGoogleLocation, syncGoogleReviews, disconnectGoogle, postReviewReply, deleteReviewReply, addContacts, updateContact, editContact, requestsThisMonth, deleteWhatsAppTemplate, deleteContacts, refreshContacts, loadBusinesses, deleteContact, updateSettings, setShortCode, setReviewReply, markNotificationRead, markAllNotificationsRead, sendTest, draftReply, uploadMessageImage, uploadBusinessAsset, refresh, resetDemo],
+    [loading, state, businesses, activeId, keys, feedback, waTemplates, submitWhatsAppTemplates, refreshWhatsAppTemplates, checkStandardTemplates, submitStandardTemplates, deleteStandardTemplates, setDefaultTemplate, setFollowUpPhotoTemplate, switchBusiness, createBusiness, importFromGoogle, google, refreshGoogle, connectGoogle, googleLocations, selectGoogleLocation, syncGoogleReviews, disconnectGoogle, postReviewReply, deleteReviewReply, addContacts, updateContact, editContact, requestsThisMonth, deleteWhatsAppTemplate, deleteContacts, refreshContacts, loadBusinesses, deleteContact, updateSettings, setShortCode, setReviewReply, markNotificationRead, markAllNotificationsRead, sendTest, draftReply, uploadMessageImage, uploadBusinessAsset, refresh, resetDemo],
   )
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>

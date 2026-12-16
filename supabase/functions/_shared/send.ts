@@ -30,6 +30,9 @@ export interface Messaging {
   /** photo message for contacts already added and sent again from Contacts (e.g. "how has it been so far?");
    *  new contacts get waSecondTemplateId */
   waResendTemplateId?: string | null
+  /** Photos for the 1st and 2nd follow-up (with the customer's name), when the photo follow-up template is set */
+  followUpImage1?: string | null
+  followUpImage2?: string | null
   followUpsEnabled?: boolean
   /** Which channels each review request goes out on (set on the Messaging page). Default: WhatsApp only */
   channels?: { whatsapp?: boolean; sms?: boolean; email?: boolean }

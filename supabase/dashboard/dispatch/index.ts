@@ -420,8 +420,8 @@ function photoVersion(photoUrl) {
   for (const c of `${RENDER_VERSION}|${photoUrl ?? ""}`) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
   return (h >>> 0).toString(36);
 }
-function contactImageUrl(token, photoUrl, gender) {
-  return `${functionsUrl()}/review-image?t=${token}&v=${photoVersion(`${photoUrl ?? ""}|${gender ?? ""}`)}`;
+function contactImageUrl(token, photoUrl, gender, followUp) {
+  return `${functionsUrl()}/review-image?t=${token}${followUp ? `&f=${followUp}` : ""}&v=${photoVersion(`${photoUrl ?? ""}|${gender ?? ""}`)}`;
 }
 
 // supabase/functions/dispatch/index.ts
@@ -444,6 +444,11 @@ Deno.serve(async (req) => {
     const { data: bs } = await admin.from("businesses").select("id, review_slug").in("id", [...new Set(rows.map((r) => r.business_id))]);
     for (const b of bs ?? []) if (b.review_slug) slugs.set(b.id, b.review_slug);
   }
+  let followUpPhotoId = null;
+  if (rows.length) {
+    const { data: fp, error: fpErr } = await admin.from("whatsapp_templates").select("id").eq("followup_photo", true).eq("status", "approved").limit(1).maybeSingle();
+    if (!fpErr && fp) followUpPhotoId = fp.id;
+  }
   const stats = { claimed: rows.length, sent: 0, failed: 0, finished: 0 };
   const handle = async (row) => {
     const maxFollowUps = row.messaging?.followUpsEnabled === false ? 0 : Number(row.scheduling?.followUps ?? 2);
@@ -455,6 +460,8 @@ Deno.serve(async (req) => {
       stats.finished++;
       return;
     }
+    const followUpNo = row.requests_sent <= 1 ? 1 : 2;
+    const photoFollowUp = kind === "follow_up" && !second && !!followUpPhotoId;
     const result = await deliver({
       admin,
       businessId: row.business_id,
@@ -472,12 +479,17 @@ Deno.serve(async (req) => {
       smsLink: row.short_code && row.code ? `${linkBase}?t=${row.short_code}-${row.code}` : `${linkBase}?t=${row.token}`,
       // Old contacts (already sent before) get the old-contacts photo template; a contact's very first send gets the
       // new-contacts one
-      templateId: second && row.requests_sent > 0 && row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : void 0,
+      templateId: second && row.requests_sent > 0 && row.messaging?.waResendTemplateId ? String(row.messaging.waResendTemplateId) : photoFollowUp ? followUpPhotoId : void 0,
       // Order when Personalized Image is on: 1st send = the photo message (photo with the customer's name + text),
       // then follow-ups (2nd, 3rd…). Off: 1st send = the text message, then follow-ups.
       // Manual "photo message" from Contacts always sends the photo — with the old-contacts template when one is set
       // (Messaging → Template library → Use for old contacts), since these contacts were added earlier.
-      imageUrl: second || !manual && kind === "initial" && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : void 0
+      imageUrl: second || !manual && kind === "initial" && row.messaging?.personalizedImage ? contactImageUrl(row.token, row.messaging?.imageDataUrl, row.messaging?.useTitle === false ? "" : row.gender) : photoFollowUp ? contactImageUrl(
+        row.token,
+        (followUpNo === 1 ? row.messaging?.followUpImage1 : row.messaging?.followUpImage2) || row.messaging?.imageDataUrl,
+        row.messaging?.useTitle === false ? "" : row.gender,
+        followUpNo
+      ) : void 0
     });
     const now = /* @__PURE__ */ new Date();
     if (result.ok) {

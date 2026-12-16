@@ -341,7 +341,7 @@ function WhatsAppApproval({
       setDeleting(false)
     }
   }
-  const { state, activeBusinessId, updateSettings, setDefaultTemplate } = useStore()
+  const { state, activeBusinessId, updateSettings, setDefaultTemplate, setFollowUpPhotoTemplate } = useStore()
   const m = state.settings.messaging
   // Shared library: every custom template the agency made, in any business
   const list = templates.filter((t) => kinds.includes(t.kind))
@@ -398,6 +398,7 @@ function WhatsAppApproval({
                     {t.isDefault && <Badge tone="green">Default for all businesses</Badge>}
                     {active && <Badge tone="green">{t.kind === 'initial_image' ? 'New contacts' : 'In use here'}</Badge>}
                     {t.kind === 'initial_image' && m.waResendTemplateId === t.id && <Badge tone="green">Old contacts (sent again)</Badge>}
+                    {t.followUpPhoto && <Badge tone="green">Follow-ups · all businesses</Badge>}
                     <CategoryBadge category={t.category} />
                     <Badge tone={STATUS_STYLE[t.status].tone}>{STATUS_STYLE[t.status].label}</Badge>
                   </span>
@@ -442,6 +443,23 @@ function WhatsAppApproval({
                         {m.waResendTemplateId === t.id ? 'Stop using for old contacts' : 'Use for old contacts'}
                       </button>
                     )}
+                    {/* Photo template for the 1st and 2nd follow-up of every business (each with its own photo) */}
+                    {t.status === 'approved' && t.kind === 'initial_image' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await setFollowUpPhotoTemplate(t.id)
+                            toast(t.followUpPhoto ? `${t.name} no longer used for follow-ups` : `${t.name} is now the follow-up (1st and 2nd) for all businesses`)
+                          } catch (e) {
+                            toast(e instanceof Error ? e.message : 'Could not change the follow-up template', 'error')
+                          }
+                        }}
+                        className="rounded-md px-2 py-1 text-xs font-medium text-brand-800 hover:bg-brand-50"
+                      >
+                        {t.followUpPhoto ? 'Stop using for follow-ups' : 'Use for follow-ups'}
+                      </button>
+                    )}
                     {confirmId === t.id ? (
                       <span className="flex items-center gap-2 text-xs">
                         <span className="text-red-700">Delete from WhatsApp too?</span>
@@ -462,6 +480,50 @@ function WhatsAppApproval({
           })}
         </ul>
       )}
+    </div>
+  )
+}
+
+/** Upload / replace / remove the photo of one follow-up (1st or 2nd). */
+function FollowUpPhoto({ slot, label }: { slot: 'followUpImage1' | 'followUpImage2'; label: string }) {
+  const { state, updateSettings, uploadMessageImage } = useStore()
+  const toast = useToast()
+  const ref = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const url = state.settings.messaging[slot] ?? null
+  const onFile = async (file: File) => {
+    if (!file.type.startsWith('image/') && !/\.(heic|heif)$/i.test(file.name)) return toast('Please choose an image file', 'error')
+    if (file.size > 20 * 1024 * 1024) return toast('Image must be under 20 MB', 'error')
+    setBusy(true)
+    try {
+      await uploadMessageImage(file, slot)
+      toast(`${label} photo uploaded`)
+    } catch {
+      /* error toast shown by the store */
+    } finally {
+      setBusy(false)
+      if (ref.current) ref.current.value = ''
+    }
+  }
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-3">
+      {url ? (
+        <img src={url} alt="" className="size-14 rounded-md object-cover ring-1 ring-line" />
+      ) : (
+        <span className="flex size-14 items-center justify-center rounded-md bg-white text-muted ring-1 ring-line">
+          <ImagePlus className="size-5" />
+        </span>
+      )}
+      <span className="min-w-24 text-sm font-medium">{label}</span>
+      <Button size="sm" variant="outline" icon={ImagePlus} disabled={busy} onClick={() => ref.current?.click()}>
+        {busy ? 'Uploading…' : url ? 'Replace' : 'Upload'}
+      </Button>
+      {url && (
+        <Button size="sm" variant="ghost" icon={Trash2} onClick={() => updateSettings('messaging', { [slot]: null })}>
+          Remove
+        </Button>
+      )}
+      <input ref={ref} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
     </div>
   )
 }
@@ -813,6 +875,17 @@ function MessagingEditor() {
                   </Button>
                 )}
                 <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && onImage(e.target.files[0])} />
+              </div>
+            )}
+            {/* Photo follow-ups: each follow-up has its own photo with the customer's name */}
+            {waTemplates.some((t) => t.followUpPhoto && t.status === 'approved') && (
+              <div className="mt-4 rounded-lg bg-canvas/70 p-3 ring-1 ring-line">
+                <p className="text-[15px] font-medium">Follow-up photos</p>
+                <p className="mt-0.5 text-sm text-muted">
+                  Sent with {waTemplates.find((t) => t.followUpPhoto)?.name}, with the customer's name on the photo. No photo uploaded = the first message's photo.
+                </p>
+                <FollowUpPhoto slot="followUpImage1" label="1st follow-up" />
+                <FollowUpPhoto slot="followUpImage2" label="2nd follow-up" />
               </div>
             )}
               <p className="mt-4 text-[15px] font-medium">{m.personalizedImage ? 'On: sent with the photo' : 'Off: Personalized Image is off'}</p>

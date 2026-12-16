@@ -1,8 +1,5 @@
 // supabase/dashboard/review-image/index.ts
-// Self-contained copy of supabase/functions/review-image for pasting into the Supabase dashboard editor.
-// Function name in Supabase must be exactly: review-image   ·   Turn OFF "Verify JWT" for this function.
-// @ts-nocheck  (bundled JavaScript — the typed source lives in supabase/functions)
-
+// @ts-nocheck
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -146,7 +143,9 @@ Deno.serve(async (req) => {
     name = data.first_name;
     const useTitle = data.businesses?.messaging?.useTitle !== false;
     gender = useTitle ? data.gender ?? null : null;
-    photo = data.businesses?.messaging?.imageDataUrl ?? null;
+    const m = data.businesses?.messaging ?? {};
+    const f = url.searchParams.get("f");
+    photo = (f === "1" || f === "2" ? m[`followUpImage${f}`] : null) || m.imageDataUrl || null;
   } else {
     const b = url.searchParams.get("b") ?? "";
     const n = url.searchParams.get("n") ?? "";

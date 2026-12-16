@@ -40,8 +40,9 @@ export function photoVersion(photoUrl?: string | null): string {
 }
 
 /** Image URL for a real contact (name comes from the database). */
-export function contactImageUrl(token: string, photoUrl?: string | null, gender?: string | null): string {
-  return `${functionsUrl()}/review-image?t=${token}&v=${photoVersion(`${photoUrl ?? ''}|${gender ?? ''}`)}`
+export function contactImageUrl(token: string, photoUrl?: string | null, gender?: string | null, followUp?: 1 | 2): string {
+  // followUp: the 1st / 2nd follow-up's own photo (Messaging → Follow-up 1 / 2 photo)
+  return `${functionsUrl()}/review-image?t=${token}${followUp ? `&f=${followUp}` : ''}&v=${photoVersion(`${photoUrl ?? ''}|${gender ?? ''}`)}`
 }
 
 /** Signed image URL for test messages (any name, but only for that business). */

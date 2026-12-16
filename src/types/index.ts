@@ -86,6 +86,8 @@ export interface WaTemplate {
   businessName?: string
   /** The follow-up every business uses by default */
   isDefault?: boolean
+  /** Photo template every business uses for its follow-ups (1st and 2nd, each with its own photo) */
+  followUpPhoto?: boolean
   /** Quick-reply buttons and what each tap does */
   buttons?: WaButton[]
   /** Which value fills each {{n}}: first_name, review_link… */
@@ -184,6 +186,9 @@ export interface Settings {
     waSecondTemplateId?: string | null
     /** photo message for contacts already added, sent again from Contacts (new contacts get waSecondTemplateId) */
     waResendTemplateId?: string | null
+    /** Photos for the 1st and 2nd follow-up (customer's name drawn on them), used with the photo follow-up template */
+    followUpImage1?: string | null
+    followUpImage2?: string | null
     followUpsEnabled: boolean
     /** channels each review request goes out on; not saved yet = WhatsApp only */
     channels?: { whatsapp: boolean; sms: boolean; email: boolean }
@@ -221,3 +226,6 @@ export interface AppState {
   notifications: AppNotification[]
   settings: Settings
 }
+
+/** Which Messaging photo an upload replaces */
+export type MessageImageSlot = 'imageDataUrl' | 'followUpImage1' | 'followUpImage2'

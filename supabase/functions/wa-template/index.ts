@@ -50,7 +50,7 @@ interface Messaging {
 /** WhatsApp template names: lowercase letters, numbers and underscores. */
 const cleanName = (v?: string) => (v ?? '').toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60)
 
-const COLS = 'id, business_id, kind, name, language, body, params, status, reason, category, is_default, buttons, created_at, updated_at, businesses(name)'
+const COLS = 'id, business_id, kind, name, language, body, params, status, reason, category, is_default, followup_photo, buttons, created_at, updated_at, businesses(name)'
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** One sample-photo upload per request, shared by every photo template submitted in it. */
@@ -71,7 +71,7 @@ Deno.serve(async (req) => {
   const { businessId, action = 'refresh', kinds, templateId, standardKinds } = (await req.json().catch(() => ({}))) as {
     businessId?: string
     templateId?: string
-    action?: 'submit' | 'refresh' | 'standard' | 'submit_standard' | 'delete' | 'set_default' | 'delete_standard'
+    action?: 'submit' | 'refresh' | 'standard' | 'submit_standard' | 'delete' | 'set_default' | 'set_followup_photo' | 'delete_standard'
     /** submit_standard / delete_standard: which standard templates (follow-up is optional, only when asked) */
     standardKinds?: TemplateKind[]
     kinds?: Array<'initial' | 'second' | 'followup'>
@@ -184,6 +184,16 @@ Deno.serve(async (req) => {
     if (!t) return json({ error: 'Template not found' }, 404)
     await admin.from('whatsapp_templates').update({ is_default: false }).eq('kind', t.kind).neq('id', t.id)
     await admin.from('whatsapp_templates').update({ is_default: !t.is_default }).eq('id', t.id)
+  }
+
+  // The photo template every business uses for its follow-ups (agency only); pressing it again turns it off
+  if (action === 'set_followup_photo') {
+    if (!agency) return json({ error: 'Only the agency can choose the follow-up template' }, 403)
+    const { data: t } = await admin.from('whatsapp_templates').select('id, kind, followup_photo').eq('id', templateId ?? '').maybeSingle()
+    if (!t) return json({ error: 'Template not found' }, 404)
+    if (t.kind !== 'initial_image') return json({ error: 'Only a photo template can be used for photo follow-ups' }, 400)
+    await admin.from('whatsapp_templates').update({ followup_photo: false }).neq('id', t.id).eq('followup_photo', true)
+    await admin.from('whatsapp_templates').update({ followup_photo: !t.followup_photo }).eq('id', t.id)
   }
 
   // Check every template that isn't final yet (also runs right after submit)
