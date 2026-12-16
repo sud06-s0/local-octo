@@ -17,6 +17,7 @@ import { removeFiles, uploadFile } from '../lib/storage'
 import { MoveToR2 } from '../components/photos/MoveToR2'
 import { OptionCards } from '../components/ui/OptionCards'
 import { LINK_ORIGIN } from '../lib/links'
+import { useReviewSlug } from '../components/ReviewSlugField'
 
 interface Photo {
   id: string
@@ -51,7 +52,9 @@ export default function Photos() {
   const [over, setOver] = useState(false)
   const input = useRef<HTMLInputElement>(null)
 
-  const link = `${LINK_ORIGIN}/upload/${publicKey}`
+  // Same name as the review link (Business details); the code is used only if no name is set
+  const [reviewSlug] = useReviewSlug()
+  const link = `${LINK_ORIGIN}/upload/${reviewSlug || publicKey}`
 
   useEffect(() => {
     if (mode !== 'live' || !activeBusinessId) return setLoading(false)
