@@ -121,7 +121,7 @@ export function ReviewSlugField() {
       <div className="flex items-center gap-2">
         <span className="shrink-0 text-sm text-muted">{LINK_HOST}/</span>
         <Input id="bd-slug" value={v} maxLength={60} disabled={busy} placeholder="your-business-name" onChange={(e) => setV(cleanSlug(e.target.value))} />
-        <Button disabled={!valid || busy} onClick={() => setConfirm(true)}>
+        <Button className="shrink-0 whitespace-nowrap" disabled={!valid || busy} onClick={() => setConfirm(true)}>
           {busy ? 'Saving…' : 'Fix this link'}
         </Button>
       </div>
