@@ -28,7 +28,7 @@ export function ReviewQrButton({ link, onNeedShortLink }: { link: string; onNeed
         disabled={!link}
         onClick={() => {
           if (!hasShort) {
-            toast('Set the review link name first (Business details), then make the QR code.', 'error')
+            toast('Set the review link first (Settings → Link), then make the QR code.', 'error')
             onNeedShortLink?.()
             return
           }

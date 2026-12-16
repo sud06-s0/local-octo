@@ -9,10 +9,8 @@ import { Button, Card, EmptyState, LabeledDivider, UnderlineHeading } from './ui
 import { useStore } from '../store/AppStore'
 import { Modal } from './ui/Modal'
 import { GoogleLinkBox } from './GoogleConnectCard'
-import { useToast } from './ui/Toast'
 import { cn } from '../lib/utils'
 import { brand } from '../config/brand'
-import { ReviewSlugField, savePendingReviewSlug } from './ReviewSlugField'
 
 type Range = '7d' | '30d' | 'all'
 const DAY = 86_400_000
@@ -33,10 +31,9 @@ function StatTile({ label, value, icon: Icon }: { label: string; value: number; 
   )
 }
 
-/** Business details: everything read-only (it comes from Google); only the review link name can be changed. */
+/** Business details: read-only (it comes from Google). The review link name is set in Settings → Link. */
 export function BusinessDetailsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { state, activeBusinessId } = useStore()
-  const toast = useToast()
+  const { state } = useStore()
   const b = state.settings.business
   const rows: [string, string][] = [
     ['Business name', b.name],
@@ -50,22 +47,9 @@ export function BusinessDetailsModal({ open, onClose }: { open: boolean; onClose
       onClose={onClose}
       title="Business details"
       footer={
-        <>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            onClick={async () => {
-              // Only the review link name is saved here
-              const err = await savePendingReviewSlug(activeBusinessId)
-              if (err) return toast(err, 'error')
-              onClose()
-              toast('Saved')
-            }}
-          >
-            Save
-          </Button>
-        </>
+        <Button variant="outline" onClick={onClose}>
+          Close
+        </Button>
       }
     >
       <dl className="space-y-4">
@@ -76,8 +60,7 @@ export function BusinessDetailsModal({ open, onClose }: { open: boolean; onClose
           </div>
         ))}
       </dl>
-      <p className="mt-3 text-xs text-muted">These come from the linked Google Business Profile and can't be changed here.</p>
-      <ReviewSlugField />
+      <p className="mt-3 text-xs text-muted">These come from the linked Google Business Profile and can't be changed here. The review link name is in Settings → Link.</p>
     </Modal>
   )
 }

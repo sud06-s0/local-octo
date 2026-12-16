@@ -40,6 +40,7 @@ const SetupWizard = lazyPage(() => import('./pages/SetupWizard'))
 const Businesses = lazyPage(() => import('./pages/Businesses'))
 const Users = lazyPage(() => import('./pages/Users'))
 const SettingsLayout = lazyPage(() => import('./pages/SettingsLayout'))
+const SettingsLink = lazyPage(() => import('./pages/SettingsLink'))
 const Competition = lazyPage(() => import('./pages/Competition'))
 const UploadPage = lazyPage(() => import('./pages/UploadPage'))
 const InvitePage = lazyPage(() => import('./pages/InvitePage'))
@@ -163,6 +164,7 @@ function Gate() {
           <Route index element={<SettingsHome />} />
           <Route path="users" element={<AgencyOnly><Users /></AgencyOnly>} />
           <Route path="business" element={<AgencyOnly><Users view="business" /></AgencyOnly>} />
+          <Route path="link" element={<AgencyOnly><SettingsLink /></AgencyOnly>} />
           <Route path="integrations" element={<Screen id="integrations"><Integrations /></Screen>} />
           <Route path="rules" element={<AgencyOnly><ContentRules /></AgencyOnly>} />
           <Route path="logic" element={<AgencyOnly><Logic /></AgencyOnly>} />

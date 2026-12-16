@@ -18,7 +18,7 @@ import { db, invokeFn } from '../lib/supabase'
 import { loadSetup } from '../lib/setup'
 import { TrainModal } from '../components/TrainModal'
 import { areaLabel, type Training } from '../lib/training'
-import { ReviewSlugField, savePendingReviewSlug, useReviewSlug } from '../components/ReviewSlugField'
+import { useReviewSlug } from '../components/ReviewSlugField'
 
 export interface ProfileSettings {
   keywords: string[]
@@ -583,9 +583,6 @@ export default function Business() {
               disabled={!businessDetailsValid(details)}
               onClick={async () => {
                 await updateSettings('business', { name: details.name.trim(), address: details.address.trim(), reviewLink: details.reviewLink.trim(), mapsUrl: details.mapsUrl.trim() })
-                // The review link name typed in the dialog is saved too (not only with its own Set button)
-                const slugErr = await savePendingReviewSlug(activeBusinessId)
-                if (slugErr) return toast(slugErr, 'error')
                 setDetailsOpen(false)
                 toast('Business details saved')
               }}
@@ -596,7 +593,6 @@ export default function Business() {
         }
       >
         <BusinessDetailsForm value={details} onChange={setDetails} />
-        <ReviewSlugField />
       </Modal>
     </div>
   )
