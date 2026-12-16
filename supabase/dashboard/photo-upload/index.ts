@@ -266,9 +266,26 @@ async function fillGoogleDates(admin, businessId) {
     );
   return filled;
 }
+var mediaKey = (name) => String(name ?? "").split("/").pop() ?? "";
+var liveCache = /* @__PURE__ */ new Map();
+async function livePhotos(admin, businessId, fresh = false) {
+  const hit = liveCache.get(businessId);
+  if (hit && Date.now() - hit.at < (fresh ? 5e3 : 2 * 6e4)) return hit.photos;
+  const { token, base } = await gbpBase(admin, businessId);
+  const [own, customers] = await Promise.all([listMedia(token, `${base}/media`, 2e3), listMedia(token, `${base}/media/customers`, 1e3).catch(() => [])]);
+  const pick = (list, customer) => list.filter((m) => m?.mediaFormat === "PHOTO" && m?.googleUrl && m?.name && !["LOGO", "PROFILE"].includes(m?.locationAssociation?.category ?? "")).map((m) => {
+    const url = String(m.googleUrl);
+    const small = /^https:\/\/lh\d\.googleusercontent\.com\/.+=[swh]\d[\w-]*$/.test(url) ? url.replace(/=[swh]\d[\w-]*$/, "=s400") : "";
+    return { key: mediaKey(m.name), url, thumb: small || String(m.thumbnailUrl ?? "") || url, description: String(m.description ?? "").trim(), at: String(m.createTime ?? ""), customer };
+  });
+  const photos = [...pick(own, false), ...pick(customers, true)].sort((a, b) => b.at.localeCompare(a.at));
+  liveCache.set(businessId, { at: Date.now(), photos });
+  return photos;
+}
 
 // supabase/functions/photo-upload/index.ts
 var MAX_BYTES = 12 * 1024 * 1024;
+var SHOW_LATEST = 30;
 var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function sameText(a, b) {
   const x = new TextEncoder().encode(a);
@@ -277,14 +294,22 @@ function sameText(a, b) {
   for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
   return diff === 0;
 }
+async function findBusiness(admin, k) {
+  const cols = "id, name, upload_password";
+  if (/^[a-f0-9]{24}$/.test(k)) {
+    const { data: data2 } = await admin.from("businesses").select(cols).eq("public_key", k).maybeSingle();
+    if (data2) return data2;
+  }
+  if (!/^[a-z0-9_-]{1,60}$/.test(k)) return null;
+  const { data } = await admin.from("businesses").select(cols).eq("review_slug", k).maybeSingle();
+  return data ?? null;
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
   const admin = adminClient();
   if (req.method === "GET") {
-    const k2 = new URL(req.url).searchParams.get("k") ?? "";
-    if (!/^[a-f0-9]{24}$/.test(k2)) return json({ error: "Link not found" }, 404);
-    const { data: b2 } = await admin.from("businesses").select("name, upload_password").eq("public_key", k2).maybeSingle();
+    const b2 = await findBusiness(admin, (new URL(req.url).searchParams.get("k") ?? "").toLowerCase());
     if (!b2) return json({ error: "Link not found" }, 404);
     return json({ name: b2.name, hasPassword: !!b2.upload_password });
   }
@@ -306,7 +331,8 @@ Deno.serve(async (req) => {
     const { data: b2 } = await admin.from("businesses").select("name, upload_password, public_key").eq("id", body.businessId).single();
     if (!b2?.upload_password) return json({ error: "Set a link password first" }, 400);
     const link = String(body.link ?? "").startsWith("https://") ? String(body.link) : "";
-    if (!link.endsWith(`/upload/${b2.public_key}`)) return json({ error: "Bad link" }, 400);
+    const { data: sl } = await admin.from("businesses").select("review_slug").eq("id", body.businessId).maybeSingle();
+    if (!link.endsWith(`/upload/${b2.public_key}`) && !(sl?.review_slug && link.endsWith(`/upload/${sl.review_slug}`))) return json({ error: "Bad link" }, 400);
     const gUser = Deno.env.get("GMAIL_USER") ?? "";
     const gPass = (Deno.env.get("GMAIL_APP_PASSWORD") ?? "").replace(/\s/g, "");
     if (!gUser || !gPass) return json({ error: "Email is not set up (GMAIL_USER / GMAIL_APP_PASSWORD)" }, 500);
@@ -322,11 +348,10 @@ Save this link on your phone's home screen to upload quickly.`;
   }
   const form = await req.formData().catch(() => null);
   if (!form) return json({ error: "Bad upload" }, 400);
-  const k = String(form.get("k") ?? "");
+  const k = String(form.get("k") ?? "").toLowerCase();
   const password = String(form.get("password") ?? "");
   const file = form.get("file");
-  if (!/^[a-f0-9]{24}$/.test(k)) return json({ error: "Link not found" }, 404);
-  const { data: b } = await admin.from("businesses").select("id, upload_password").eq("public_key", k).maybeSingle();
+  const b = await findBusiness(admin, k);
   if (!b) return json({ error: "Link not found" }, 404);
   if (!b.upload_password || !sameText(password, b.upload_password)) {
     await new Promise((r) => setTimeout(r, 800));
@@ -334,13 +359,28 @@ Save this link on your phone's home screen to upload quickly.`;
   }
   if (form.get("action") === "list") {
     await fillGoogleDates(admin, b.id).catch((e) => console.error("google photo dates", String(e)));
-    const cols = "id, url, seo_description, created_at, gbp_uploaded_at";
+    let googleError = "";
+    const live = await livePhotos(admin, b.id, form.get("sync") === "1").catch((e) => {
+      console.error("google photos live", String(e));
+      googleError = e instanceof GoogleDisconnected ? "The Google profile is not connected. Please ask your agency to connect it." : "Could not reach Google just now. Please try again in a minute.";
+      return [];
+    });
+    const cols = "id, url, seo_description, seo_filename, geo_lat, geo_lng, optimized_at, created_at, gbp_uploaded_at, gbp_media_id, gbp_uploaded_media";
+    const seo = (r) => ({ optimized: !!r?.optimized_at, filename: r?.seo_filename ?? "", lat: r?.geo_lat ?? null, lng: r?.geo_lng ?? null });
     const [queued, uploaded] = await Promise.all([
       admin.from("business_photos").select(cols, { count: "exact" }).eq("business_id", b.id).neq("source", "gbp").is("gbp_uploaded_at", null).order("created_at", { ascending: false }).limit(200),
-      admin.from("business_photos").select(cols, { count: "exact" }).eq("business_id", b.id).or("gbp_uploaded_at.not.is.null,source.eq.gbp").order("gbp_uploaded_at", { ascending: false, nullsFirst: false }).order("created_at", { ascending: false }).limit(200)
+      admin.from("business_photos").select(cols, { count: "exact" }).eq("business_id", b.id).or("gbp_uploaded_at.not.is.null,source.eq.gbp").order("gbp_uploaded_at", { ascending: false, nullsFirst: false }).order("created_at", { ascending: false }).limit(1e3)
     ]);
-    const out = (rows) => (rows ?? []).map((r) => ({ id: r.id, url: r.url, description: r.seo_description ?? "", at: r.gbp_uploaded_at ?? r.created_at, googleAt: r.gbp_uploaded_at ?? null }));
-    return json({ queued: out(queued.data), uploaded: out(uploaded.data), queuedCount: queued.count ?? 0, uploadedCount: uploaded.count ?? 0 });
+    const out = (rows2) => (rows2 ?? []).map((r) => ({ id: r.id, url: r.url, description: r.seo_description ?? "", at: r.gbp_uploaded_at ?? r.created_at, googleAt: r.gbp_uploaded_at ?? null, ...seo(r) }));
+    const rows = uploaded.data ?? [];
+    const byKey = /* @__PURE__ */ new Map();
+    for (const r of rows) for (const n of [r.gbp_media_id, r.gbp_uploaded_media]) if (n) byKey.set(mediaKey(n), r);
+    const matched = new Set(live.map((m) => byKey.get(m.key)?.id).filter(Boolean));
+    const all = [
+      ...live.map((m) => ({ id: `g-${m.key}`, url: m.url, thumb: m.thumb, description: byKey.get(m.key)?.seo_description || m.description, at: m.at, googleAt: m.at || null, customer: m.customer, ...seo(byKey.get(m.key)) })),
+      ...out(rows.filter((r) => !matched.has(r.id)))
+    ].sort((x, y) => (Date.parse(y.googleAt ?? "") || 0) - (Date.parse(x.googleAt ?? "") || 0)).slice(0, SHOW_LATEST);
+    return json({ queued: out(queued.data), uploaded: all, queuedCount: queued.count ?? 0, uploadedCount: all.length, googleError });
   }
   if (!(file instanceof File)) return json({ ok: true, checked: true });
   if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return json({ error: "Only JPG, PNG or WebP photos" }, 400);

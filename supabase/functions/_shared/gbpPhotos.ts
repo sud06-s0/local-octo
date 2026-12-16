@@ -126,25 +126,29 @@ export interface LivePhoto {
   thumb: string
   description: string
   at: string
+  /** Added by a customer (the owner can't delete these on Google) */
+  customer?: boolean
 }
 /** Last part of a Google media name: the same photo keeps it even if the account part of the name changes. */
 export const mediaKey = (name: unknown) => String(name ?? '').split('/').pop() ?? ''
 const liveCache = new Map<string, { at: number; photos: LivePhoto[] }>()
-/** Every photo the business has on its Google profile right now (not customers' photos), newest first. Kept for 2 minutes;
- *  fresh = the Sync button: ask Google again (at most every 5 seconds). */
+/** Every photo on the Google profile right now — the business's own and its customers' (not the logo / profile
+ *  picture), newest first. Kept for 2 minutes; fresh = the Sync button: ask Google again (at most every 5 seconds). */
 export async function livePhotos(admin: Any, businessId: string, fresh = false): Promise<LivePhoto[]> {
   const hit = liveCache.get(businessId)
   if (hit && Date.now() - hit.at < (fresh ? 5_000 : 2 * 60_000)) return hit.photos
   const { token, base } = await gbpBase(admin, businessId)
-  const photos = (await listMedia(token, `${base}/media`, 2000))
-    .filter((m) => m?.mediaFormat === 'PHOTO' && m?.googleUrl && m?.name && !['LOGO', 'PROFILE'].includes(m?.locationAssociation?.category ?? ''))
-    .map((m) => {
-      const url = String(m.googleUrl)
-      // Google image links end in a size (=s0 is the original): ask for a small one for the grid
-      const small = /^https:\/\/lh\d\.googleusercontent\.com\/.+=[swh]\d[\w-]*$/.test(url) ? url.replace(/=[swh]\d[\w-]*$/, '=s400') : ''
-      return { key: mediaKey(m.name), url, thumb: small || String(m.thumbnailUrl ?? '') || url, description: String(m.description ?? '').trim(), at: String(m.createTime ?? '') }
-    })
-    .sort((a, b) => b.at.localeCompare(a.at))
+  const [own, customers] = await Promise.all([listMedia(token, `${base}/media`, 2000), listMedia(token, `${base}/media/customers`, 1000).catch(() => [])])
+  const pick = (list: Any[], customer: boolean) =>
+    list
+      .filter((m) => m?.mediaFormat === 'PHOTO' && m?.googleUrl && m?.name && !['LOGO', 'PROFILE'].includes(m?.locationAssociation?.category ?? ''))
+      .map((m) => {
+        const url = String(m.googleUrl)
+        // Google image links end in a size (=s0 is the original): ask for a small one for the grid
+        const small = /^https:\/\/lh\d\.googleusercontent\.com\/.+=[swh]\d[\w-]*$/.test(url) ? url.replace(/=[swh]\d[\w-]*$/, '=s400') : ''
+        return { key: mediaKey(m.name), url, thumb: small || String(m.thumbnailUrl ?? '') || url, description: String(m.description ?? '').trim(), at: String(m.createTime ?? ''), customer }
+      })
+  const photos = [...pick(own, false), ...pick(customers, true)].sort((a, b) => b.at.localeCompare(a.at))
   liveCache.set(businessId, { at: Date.now(), photos })
   return photos
 }

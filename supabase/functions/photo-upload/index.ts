@@ -2,8 +2,8 @@
 // Photos for a business.
 //   GET  ?k=<public_key>                         -> { name, hasPassword }  (the public upload page)
 //   POST multipart k, password, file             -> { ok }  photo uploaded from the password-protected link (/upload/<public_key>)
-//   POST multipart k, password, action=list      -> { queued, uploaded } photos waiting to go to Google / already on Google
-//                                                   (each { id, url, description, at, googleAt }, newest first; counts in queuedCount, uploadedCount)
+//   POST multipart k, password, action=list[, sync=1] -> { queued, uploaded, googleError } photos waiting to go to Google /
+//        on Google right now (the business's own and customers' photos, latest 30; sync=1 asks Google again)
 //   POST JSON { action: 'email', businessId, link } (signed in) -> emails the upload link + password to the signed-in user (Gmail)
 //   POST JSON { action: 'gbp-info', businessId } (signed in) -> how many photos the Google Business Profile has
 //   POST JSON { action: 'gbp-import', businessId, limit, customers, skipLogo } (signed in) -> copies the newest
@@ -15,9 +15,10 @@ import { json, preflight } from '../_shared/http.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { GoogleDisconnected } from '../_shared/gbp.ts'
 import { putFile, removeFiles } from '../_shared/storage.ts'
-import { fillGoogleDates, gbpImport, gbpInfo } from '../_shared/gbpPhotos.ts'
+import { fillGoogleDates, gbpImport, gbpInfo, livePhotos, mediaKey } from '../_shared/gbpPhotos.ts'
 
 const MAX_BYTES = 12 * 1024 * 1024
+const SHOW_LATEST = 30
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 function sameText(a: string, b: string): boolean {
@@ -28,10 +29,20 @@ function sameText(a: string, b: string): boolean {
   return diff === 0
 }
 
-/* ---------------- Google Business Profile photos: see _shared/gbpPhotos.ts ---------------- */
-
 // deno-lint-ignore no-explicit-any
 type Any = any
+
+/** The upload link's business: by its name (review_slug) or the 24-character public key. */
+async function findBusiness(admin: Any, k: string) {
+  const cols = 'id, name, upload_password'
+  if (/^[a-f0-9]{24}$/.test(k)) {
+    const { data } = await admin.from('businesses').select(cols).eq('public_key', k).maybeSingle()
+    if (data) return data
+  }
+  if (!/^[a-z0-9_-]{1,60}$/.test(k)) return null
+  const { data } = await admin.from('businesses').select(cols).eq('review_slug', k).maybeSingle()
+  return data ?? null
+}
 
 Deno.serve(async (req) => {
   const pre = preflight(req)
@@ -39,19 +50,17 @@ Deno.serve(async (req) => {
   const admin = adminClient()
 
   if (req.method === 'GET') {
-    const k = new URL(req.url).searchParams.get('k') ?? ''
-    if (!/^[a-f0-9]{24}$/.test(k)) return json({ error: 'Link not found' }, 404)
-    const { data: b } = await admin.from('businesses').select('name, upload_password').eq('public_key', k).maybeSingle()
+    const b = await findBusiness(admin, (new URL(req.url).searchParams.get('k') ?? '').toLowerCase())
     if (!b) return json({ error: 'Link not found' }, 404)
     return json({ name: b.name, hasPassword: !!b.upload_password })
   }
   if (req.method !== 'POST') return json({ error: 'Use GET or POST' }, 405)
 
-  // Signed-in: email the link and password to yourself
+  // Signed-in actions (JSON)
   if ((req.headers.get('content-type') ?? '').includes('application/json')) {
     const user = await getUser(req, admin)
     if (!user?.email) return json({ error: 'Sign in required' }, 401)
-    const body = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; link?: string; limit?: number; customers?: boolean; skipLogo?: boolean }
+    const body = (await req.json().catch(() => ({}))) as Any
     if (!body.businessId || !['email', 'gbp-info', 'gbp-import'].includes(body.action ?? '')) return json({ error: 'Unknown action' }, 400)
     if (!(await isMember(admin, user.id, body.businessId))) return json({ error: 'Not allowed' }, 403)
     if (body.action === 'gbp-info' || body.action === 'gbp-import') {
@@ -65,7 +74,8 @@ Deno.serve(async (req) => {
     const { data: b } = await admin.from('businesses').select('name, upload_password, public_key').eq('id', body.businessId).single()
     if (!b?.upload_password) return json({ error: 'Set a link password first' }, 400)
     const link = String(body.link ?? '').startsWith('https://') ? String(body.link) : ''
-    if (!link.endsWith(`/upload/${b.public_key}`)) return json({ error: 'Bad link' }, 400)
+    const { data: sl } = await admin.from('businesses').select('review_slug').eq('id', body.businessId).maybeSingle()
+    if (!link.endsWith(`/upload/${b.public_key}`) && !(sl?.review_slug && link.endsWith(`/upload/${sl.review_slug}`))) return json({ error: 'Bad link' }, 400)
     const gUser = Deno.env.get('GMAIL_USER') ?? ''
     const gPass = (Deno.env.get('GMAIL_APP_PASSWORD') ?? '').replace(/\s/g, '')
     if (!gUser || !gPass) return json({ error: 'Email is not set up (GMAIL_USER / GMAIL_APP_PASSWORD)' }, 500)
@@ -75,35 +85,52 @@ Deno.serve(async (req) => {
     return r.ok ? json({ ok: true, to: user.email }) : json({ error: r.error ?? 'Email failed' }, 502)
   }
 
-  // Public upload link
+  // The public link (multipart): password checked first
   const form = await req.formData().catch(() => null)
   if (!form) return json({ error: 'Bad upload' }, 400)
-  const k = String(form.get('k') ?? '')
+  const k = String(form.get('k') ?? '').toLowerCase()
   const password = String(form.get('password') ?? '')
   const file = form.get('file')
-  if (!/^[a-f0-9]{24}$/.test(k)) return json({ error: 'Link not found' }, 404)
-  const { data: b } = await admin.from('businesses').select('id, upload_password').eq('public_key', k).maybeSingle()
+  const b = await findBusiness(admin, k)
   if (!b) return json({ error: 'Link not found' }, 404)
   if (!b.upload_password || !sameText(password, b.upload_password)) {
-    await new Promise((r) => setTimeout(r, 800)) // slow down guessing
+    await new Promise((r) => setTimeout(r, 800))
     return json({ error: 'Wrong password' }, 401)
   }
-  // The photos on the upload page: queued for Google, and already on Google
+
   if (form.get('action') === 'list') {
-    // Photos imported from Google without the date they went on Google: fill it from Google first (at most every 10 min)
     await fillGoogleDates(admin, b.id).catch((e) => console.error('google photo dates', String(e)))
-    const cols = 'id, url, seo_description, created_at, gbp_uploaded_at'
+    // What's on Google right now (business's own and customers' photos); sync=1 asks Google again
+    let googleError = ''
+    const live = await livePhotos(admin, b.id, form.get('sync') === '1').catch((e) => {
+      console.error('google photos live', String(e))
+      googleError = e instanceof GoogleDisconnected ? 'The Google profile is not connected. Please ask your agency to connect it.' : 'Could not reach Google just now. Please try again in a minute.'
+      return []
+    })
+    const cols = 'id, url, seo_description, seo_filename, geo_lat, geo_lng, optimized_at, created_at, gbp_uploaded_at, gbp_media_id, gbp_uploaded_media'
+    const seo = (r: Any) => ({ optimized: !!r?.optimized_at, filename: r?.seo_filename ?? '', lat: r?.geo_lat ?? null, lng: r?.geo_lng ?? null })
     const [queued, uploaded] = await Promise.all([
       admin.from('business_photos').select(cols, { count: 'exact' }).eq('business_id', b.id).neq('source', 'gbp').is('gbp_uploaded_at', null).order('created_at', { ascending: false }).limit(200),
-      admin.from('business_photos').select(cols, { count: 'exact' }).eq('business_id', b.id).or('gbp_uploaded_at.not.is.null,source.eq.gbp').order('gbp_uploaded_at', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).limit(200),
+      admin.from('business_photos').select(cols, { count: 'exact' }).eq('business_id', b.id).or('gbp_uploaded_at.not.is.null,source.eq.gbp').order('gbp_uploaded_at', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).limit(1000),
     ])
-    const out = (rows: Any[] | null) => (rows ?? []).map((r) => ({ id: r.id, url: r.url, description: r.seo_description ?? '', at: r.gbp_uploaded_at ?? r.created_at, googleAt: r.gbp_uploaded_at ?? null }))
-    return json({ queued: out(queued.data), uploaded: out(uploaded.data), queuedCount: queued.count ?? 0, uploadedCount: uploaded.count ?? 0 })
+    const out = (rows: Any[] | null) => (rows ?? []).map((r) => ({ id: r.id, url: r.url, description: r.seo_description ?? '', at: r.gbp_uploaded_at ?? r.created_at, googleAt: r.gbp_uploaded_at ?? null, ...seo(r) }))
+    const rows = (uploaded.data ?? []) as Any[]
+    const byKey = new Map<string, Any>()
+    for (const r of rows) for (const n of [r.gbp_media_id, r.gbp_uploaded_media]) if (n) byKey.set(mediaKey(n), r)
+    const matched = new Set(live.map((m) => byKey.get(m.key)?.id).filter(Boolean))
+    const all = [
+      ...live.map((m) => ({ id: `g-${m.key}`, url: m.url, thumb: m.thumb, description: byKey.get(m.key)?.seo_description || m.description, at: m.at, googleAt: m.at || null, customer: m.customer, ...seo(byKey.get(m.key)) })),
+      ...out(rows.filter((r) => !matched.has(r.id))),
+    ]
+      .sort((x, y) => (Date.parse(y.googleAt ?? '') || 0) - (Date.parse(x.googleAt ?? '') || 0))
+      .slice(0, SHOW_LATEST)
+    return json({ queued: out(queued.data), uploaded: all, queuedCount: queued.count ?? 0, uploadedCount: all.length, googleError })
   }
-  if (!(file instanceof File)) return json({ ok: true, checked: true }) // password check only
+
+  // No file: just checking the password
+  if (!(file instanceof File)) return json({ ok: true, checked: true })
   if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return json({ error: 'Only JPG, PNG or WebP photos' }, 400)
   if (file.size > MAX_BYTES) return json({ error: 'Photo is too large (max 12 MB)' }, 400)
-
   const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg'
   let saved: { path: string; url: string }
   try {
