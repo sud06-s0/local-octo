@@ -85,8 +85,25 @@ function PreviewImage({ src, name }: { src: string; name: string }) {
 
 /** The 4 standard templates: submitted to Meta from here, with their approval status. */
 function StandardTemplates({ canSubmit }: { canSubmit: boolean }) {
-  const { mode, checkStandardTemplates, submitStandardTemplates, deleteStandardTemplates } = useStore()
+  const { mode, checkStandardTemplates, submitStandardTemplates, deleteStandardTemplates, waTemplates, setDefaultTemplate } = useStore()
+  const toast = useToast()
   const [confirmDel, setConfirmDel] = useState(false)
+  // Approved templates from the library (e.g. Utility ones): set as default they replace the standard message for every
+  // business (Standard mode sends the default when there is one — send.ts defaultFollowUp)
+  const approved = (kind: WaTemplateKind) => waTemplates.filter((t) => t.kind === kind && t.status === 'approved')
+  const defaultFor = (kind: WaTemplateKind) => approved(kind).find((t) => t.isDefault) ?? null
+  const [settingDefault, setSettingDefault] = useState(false)
+  const makeDefault = async (t: WaTemplate) => {
+    setSettingDefault(true)
+    try {
+      await setDefaultTemplate(t.id)
+      toast(t.isDefault ? `${t.name} is no longer used for all businesses` : `${t.name} is now sent for all businesses`)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not change it', 'error')
+    } finally {
+      setSettingDefault(false)
+    }
+  }
   const [list, setList] = useState<WaStandardTemplate[] | null>(null)
   const [busy, setBusy] = useState<'' | 'check' | 'submit'>('')
   const [error, setError] = useState('')
@@ -152,11 +169,37 @@ function StandardTemplates({ canSubmit }: { canSubmit: boolean }) {
       {shown && !shown.length && !canSubmit && <p className="mt-3 text-sm text-muted">No approved WhatsApp messages yet. Your agency handles approvals.</p>}
       {shown && (
         <ul className="mt-4 space-y-2.5">
-          {shown.map((t) => (
-            <li key={t.kind} className="rounded-lg p-3 ring-1 ring-line">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+          {shown.map((t) => {
+            const def = defaultFor(t.kind as WaTemplateKind)
+            const options = approved(t.kind as WaTemplateKind).filter((x) => !x.isDefault)
+            return (
+            <li key={t.kind} className={cn('rounded-lg p-3 ring-1', def ? 'ring-emerald-300 bg-emerald-50/40' : 'ring-line')}>
+              {def && (
+                <div className="mb-2.5 border-b border-emerald-200 pb-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium">
+                      {KIND_LABEL[t.kind]} <span className="font-mono text-xs text-muted">· {def.name}</span>
+                    </span>
+                    <span className="flex flex-wrap gap-1.5">
+                      <Badge tone="green">Sent for all businesses</Badge>
+                      <CategoryBadge category={def.category} />
+                      <Badge tone="green">Approved</Badge>
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-ink/80">
+                    {t.kind.endsWith('_image') && <span className="font-medium text-ink/70">[Photo] </span>}
+                    {templateText(def)}
+                  </p>
+                  {canSubmit && (
+                    <button type="button" disabled={settingDefault} onClick={() => void makeDefault(def)} className="mt-1.5 rounded-md px-1.5 py-1 text-xs font-medium text-muted hover:bg-canvas hover:text-ink disabled:opacity-60">
+                      Stop using it (send the standard one below)
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className={cn('flex flex-wrap items-center justify-between gap-2', def && 'opacity-60')}>
                 <span className="text-sm font-medium">
-                  {KIND_LABEL[t.kind]} <span className="font-mono text-xs text-muted">· {t.name}</span>
+                  {def ? 'Standard (not used)' : KIND_LABEL[t.kind]} <span className="font-mono text-xs text-muted">· {t.name}</span>
                 </span>
                 <span className="flex flex-wrap gap-1.5">
                   {t.kind === 'followup' && <Badge tone="gray">Optional</Badge>}
@@ -164,10 +207,31 @@ function StandardTemplates({ canSubmit }: { canSubmit: boolean }) {
                   <Badge tone={STATUS_STYLE[t.status].tone}>{STATUS_STYLE[t.status].label}</Badge>
                 </span>
               </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-muted">
+              <p className={cn('mt-1.5 text-xs leading-relaxed text-muted', def && 'opacity-60')}>
                 {t.kind.endsWith('_image') && <span className="font-medium text-ink/70">[Photo] </span>}
                 {STANDARD_BODY[t.kind]}
               </p>
+              {canSubmit && options.length > 0 && (
+                <label className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                  {def ? 'Send another approved template instead:' : 'Send an approved template instead, for all businesses:'}
+                  <select
+                    value=""
+                    disabled={settingDefault}
+                    onChange={(e) => {
+                      const pick = options.find((x) => x.id === e.target.value)
+                      if (pick) void makeDefault(pick)
+                    }}
+                    className="h-8 rounded-md border border-line bg-white px-2 text-xs text-ink"
+                  >
+                    <option value="">Choose…</option>
+                    {options.map((x) => (
+                      <option key={x.id} value={x.id}>
+                        {x.name} · {(x.category ?? 'pending').toLowerCase()}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {t.reason && <p className="mt-1.5 text-xs text-red-600">{t.reason}</p>}
               {t.kind === 'followup' && canSubmit && (
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
@@ -192,7 +256,8 @@ function StandardTemplates({ canSubmit }: { canSubmit: boolean }) {
                 </div>
               )}
             </li>
-          ))}
+            )
+          })}
         </ul>
       )}
       {mode === 'demo' && <p className="mt-3 text-xs text-muted">Demo data. Connect WhatsApp to see the real status.</p>}
