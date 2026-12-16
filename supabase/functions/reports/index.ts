@@ -5,7 +5,7 @@
 // was added. Top competitor and market estimate come from the latest audit.
 // Needs the "Business Profile Performance API" enabled in Google Cloud. Uses the existing Google connection.
 
-import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
+import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 
@@ -145,7 +145,7 @@ Deno.serve(async (req) => {
   const admin = adminClient()
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
-  if (!(await isAgency(admin, user.id))) return json({ error: 'Reports are available to agency logins only for now' }, 403)
+  // Client logins with access to this screen can use it too (business membership is checked below)
   const input = (await req.json().catch(() => ({}))) as { businessId?: string; months?: number }
   const businessId = input.businessId ?? ''
   if (!businessId) return json({ error: 'businessId is required' }, 400)

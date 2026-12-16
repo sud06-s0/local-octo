@@ -16,7 +16,7 @@
 // Secrets: GROQ_API_KEY (optional GROQ_VISION_MODEL), CRON_SECRET. Uses the existing Google connection.
 
 import piexif from 'npm:piexifjs@1.0.6'
-import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
+import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
@@ -392,7 +392,7 @@ Deno.serve(async (req) => {
 
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
-  if (!(await isAgency(admin, user.id))) return json({ error: 'Image SEO is available to agency logins only for now' }, 403)
+  // Client logins with access to this screen can use it too (business membership is checked below)
 
   try {
     if (input.action === 'save') {

@@ -10,7 +10,6 @@ import { ToastProvider } from './components/ui/Toast'
 import { AppLayout } from './components/layout/AppLayout'
 import ReviewPage from './pages/ReviewPage'
 import { SCREENS, type ScreenId } from './lib/screens'
-import { Eye } from 'lucide-react'
 import { LINK_HOST } from './lib/links'
 const Dashboard = lazyPage(() => import('./pages/Dashboard'))
 const Contacts = lazyPage(() => import('./pages/Contacts'))
@@ -82,9 +81,6 @@ function Screen({ id, children }: { id: ScreenId; children: React.ReactNode }) {
   if (a === 'view')
     return (
       <>
-        <div className="mb-4 flex items-center gap-2 rounded-lg bg-amber-50 px-4 py-2.5 text-sm text-amber-900 ring-1 ring-amber-200">
-          <Eye className="size-4" /> View only. Ask your agency if you need to make changes.
-        </div>
         <fieldset disabled className="contents">
           {children}
         </fieldset>
@@ -169,7 +165,7 @@ function Gate() {
           <Route path="rules" element={<AgencyOnly><ContentRules /></AgencyOnly>} />
           <Route path="logic" element={<AgencyOnly><Logic /></AgencyOnly>} />
         </Route>
-        <Route path="no-access" element={<div className="p-10 text-center text-muted">You don't have access to any screens yet. Ask your agency.</div>} />
+        <Route path="no-access" element={<div className="p-10 text-center text-muted">You don't have access to any screens yet.</div>} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

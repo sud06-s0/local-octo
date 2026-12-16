@@ -761,7 +761,7 @@ export default function SetupWizard() {
                 </div>
               </div>
             )}
-            {kw?.outdated && <p className="mt-2 text-sm text-amber-700">Some keywords still show the old difficulty. {isAgency ? 'Use Recalculate difficulty to scan them on Google Maps.' : 'Ask your agency to recalculate them.'}</p>}
+            {kw?.outdated && <p className="mt-2 text-sm text-amber-700">Some keywords still show the old difficulty.{isAgency ? ' Use Recalculate difficulty to scan them on Google Maps.' : ''}</p>}
             {ideasError && <p className="mt-2 text-sm text-amber-700">{ideasError}</p>}
           </>
         )}

@@ -463,7 +463,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       // No row came back = the database refused the change (this login may not edit this business): undo it on screen
       if (!data?.length) {
         setState((st) => ({ ...st, settings: { ...st.settings, [key]: prev } }))
-        toast("Not saved — this login can't change this business's settings. Ask the agency to change it.", 'error')
+        toast("Not saved — this login can't change this business's settings.", 'error')
       }
     },
     [activeId, check, toast],
@@ -479,7 +479,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           if (error.code === '23505') return 'This short link is already taken. Try another.'
           return error.message
         }
-        if (!data?.length) return "This login can't change this business. Ask the agency."
+        if (!data?.length) return "This login can't change this business."
       }
       setState((s) => ({ ...s, settings: { ...s.settings, business: { ...s.settings.business, shortCode: c } } }))
       return null

@@ -7,7 +7,7 @@
 //        'footer') or the whole site ('all'); returns { content } (the app saves it and keeps Undo/Redo)
 // Secrets: GROQ_API_KEY (optional GROQ_MODEL). Uses the existing Google connection when there is one.
 
-import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
+import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import { DEFAULT_ORDER, type Img, type SectionId, type SiteContent, type TemplateId } from '../../../src/lib/site/types.ts'
@@ -360,7 +360,7 @@ Deno.serve(async (req) => {
   const admin = adminClient()
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
-  if (!(await isAgency(admin, user.id))) return json({ error: 'The website builder is available to agency logins only for now' }, 403)
+  // Client logins with access to this screen can use it too (business membership is checked below)
   const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; template?: string; target?: string; instruction?: string; content?: SiteContent }
   const businessId = input.businessId ?? ''
   if (!businessId) return json({ error: 'businessId is required' }, 400)

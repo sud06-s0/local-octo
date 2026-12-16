@@ -6,7 +6,7 @@
 // Momentum = reviews gained since the previous audit (review counts kept in businesses.competitor_snapshot).
 // Secrets: GOOGLE_PLACES_API_KEY
 
-import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
+import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 
 // deno-lint-ignore no-explicit-any
@@ -112,7 +112,7 @@ Deno.serve(async (req) => {
   const admin = adminClient()
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
-  if (!(await isAgency(admin, user.id))) return json({ error: 'Competition is available to agency logins only for now' }, 403)
+  // Client logins with access to this screen can use it too (business membership is checked below)
   const input = (await req.json().catch(() => ({}))) as { businessId?: string; refresh?: boolean }
   const businessId = input.businessId ?? ''
   if (!businessId) return json({ error: 'businessId is required' }, 400)

@@ -10,7 +10,7 @@
 //      applies after rendering. See _shared/plan.ts.
 // Secrets: GROQ_API_KEY, VIDEO_RENDER_URL, VIDEO_RENDER_SECRET, CRON_SECRET (optional: GROQ_MODEL, GROQ_VISION_MODEL)
 
-import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
+import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { istDate } from '../_shared/plan.ts'
 import { extraRules, loadLogic } from '../_shared/logic.ts'
@@ -346,7 +346,7 @@ Deno.serve(async (req) => {
 
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
-  if (!(await isAgency(admin, user.id))) return json({ error: 'Videos are available to agency logins only for now' }, 403)
+  // Client logins with access to this screen can use it too (business membership is checked below)
 
   try {
     if (input.action === 'render') {

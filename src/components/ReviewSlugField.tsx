@@ -76,7 +76,7 @@ export async function saveReviewSlug(businessId: string, value: string): Promise
   if (locks.get(businessId)) return "The review link is fixed and can't be changed"
   const { data, error } = await db().from('businesses').update({ review_slug: clean, review_slug_locked: true }).eq('id', businessId).select('id')
   if (error) return /review_slug_locked/.test(error.message) ? 'Run 20261216000001_review_slug_lock.sql in Supabase first, then set the link.' : /fixed/.test(error.message) ? "The review link is fixed and can't be changed" : friendly(error.message)
-  if (!data?.length) return "This login can't change the review link. Ask the agency."
+  if (!data?.length) return "This login can't change the review link."
   setShared(businessId, clean, true)
   return null
 }

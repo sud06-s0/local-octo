@@ -35,10 +35,6 @@ async function isMember(admin, userId, businessId) {
   ]);
   return !!member || !!profile?.is_platform_admin;
 }
-async function isAgency(admin, userId) {
-  const { data } = await admin.from("profiles").select("account_type, is_platform_admin").eq("id", userId).maybeSingle();
-  return data?.account_type === "agency" || !!data?.is_platform_admin;
-}
 
 // supabase/functions/_shared/http.ts
 var corsHeaders = {
@@ -465,7 +461,6 @@ Deno.serve(async (req) => {
   const admin = adminClient();
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
-  if (!await isAgency(admin, user.id)) return json({ error: "The website builder is available to agency logins only for now" }, 403);
   const input = await req.json().catch(() => ({}));
   const businessId = input.businessId ?? "";
   if (!businessId) return json({ error: "businessId is required" }, 400);
