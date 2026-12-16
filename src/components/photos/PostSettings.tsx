@@ -130,10 +130,15 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
   const save = async () => {
     if (branded && !v.ctas.length) return toast('Pick at least one call to action for branded images', 'error')
     setSaving(true)
-    const value = { ...v, approval: !branded && v.approval === 'branded' ? 'no' : v.approval }
-    const { error } = await db().from('businesses').update({ post_settings: value }).eq('id', businessId)
+    // Automatic posting on/off is saved by its own switch (here or in the Automation list): keep what's saved,
+    // so this page's older copy can't turn it back off; other saved fields this page doesn't edit are kept too
+    const { data: cur } = await db().from('businesses').select('post_settings').eq('id', businessId).maybeSingle()
+    const stored = ((cur?.post_settings as Record<string, unknown> | null) ?? {}) as Record<string, unknown>
+    const value = { ...stored, ...v, auto: typeof stored.auto === 'boolean' ? stored.auto : v.auto, approval: !branded && v.approval === 'branded' ? 'no' : v.approval } as PostSettingsValue
+    const { data: ok, error } = await db().from('businesses').update({ post_settings: value }).eq('id', businessId).select('id')
     setSaving(false)
     if (error) return toast(error.message, 'error')
+    if (!ok?.length) return toast("Not saved — this login can't change this business's settings", 'error')
     setV(value)
     setSaved(JSON.stringify(value))
     toast('Post settings saved')
@@ -146,11 +151,11 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
     setV((cur) => ({ ...cur, auto: on }))
     const { data, error: readErr } = await db().from('businesses').select('post_settings').eq('id', businessId).maybeSingle()
     const stored = ((data?.post_settings as Record<string, unknown> | null) ?? {}) as Record<string, unknown>
-    const { error } = readErr ? { error: readErr } : await db().from('businesses').update({ post_settings: { ...stored, auto: on } }).eq('id', businessId)
+    const res = readErr ? { data: null, error: readErr } : await db().from('businesses').update({ post_settings: { ...stored, auto: on } }).eq('id', businessId).select('id')
     setAutoBusy(false)
-    if (error) {
+    if (res.error || !res.data?.length) {
       setV((cur) => ({ ...cur, auto: !on }))
-      return toast(error.message, 'error')
+      return toast(res.error?.message ?? "Not saved — this login can't change this business's settings", 'error')
     }
     // Keep other unsaved edits marked as unsaved, but not this switch
     setSaved((prev) => JSON.stringify({ ...JSON.parse(prev), auto: on }))

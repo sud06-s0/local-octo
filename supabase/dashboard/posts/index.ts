@@ -1132,7 +1132,8 @@ Deno.serve(async (req) => {
       const { data: conn } = await admin.from("google_connections").select("location_name").eq("business_id", b.id).maybeSingle();
       if (!conn?.location_name) continue;
       tried++;
-      await admin.from("businesses").update({ post_settings: { ...ps, lastAutoGen: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", b.id);
+      const { data: freshB } = await admin.from("businesses").select("post_settings").eq("id", b.id).maybeSingle();
+      await admin.from("businesses").update({ post_settings: { ...freshB?.post_settings ?? ps, lastAutoGen: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", b.id);
       try {
         const r = await generate(admin, b.id, null, Math.min(need, mixedOf(ps, L) ? L.posts.maxPerWeek : perWeek));
         written += Array.isArray(r?.posts) ? r.posts.length : 0;

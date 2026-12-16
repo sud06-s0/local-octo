@@ -333,9 +333,11 @@ export default function SetupWizard() {
     try {
       if (step === 'logo') {
         if (logo) {
+          // On top of the latest saved settings (switches flipped meanwhile stay as they are)
+          const { data: cur } = await db().from('businesses').select('post_settings, video_settings').eq('id', bid).maybeSingle()
           await db()
             .from('businesses')
-            .update({ post_settings: { ...(settings?.post ?? {}), logoUrl: logo }, video_settings: { ...(settings?.video ?? {}), logoUrl: logo } })
+            .update({ post_settings: { ...((cur?.post_settings as object) ?? settings?.post ?? {}), logoUrl: logo }, video_settings: { ...((cur?.video_settings as object) ?? settings?.video ?? {}), logoUrl: logo } })
             .eq('id', bid)
           toast('I love your logo!')
         }

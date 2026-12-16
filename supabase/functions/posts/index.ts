@@ -350,7 +350,9 @@ Deno.serve(async (req) => {
       const { data: conn } = await admin.from('google_connections').select('location_name').eq('business_id', b.id).maybeSingle()
       if (!conn?.location_name) continue
       tried++
-      await admin.from('businesses').update({ post_settings: { ...ps, lastAutoGen: new Date().toISOString() } }).eq('id', b.id)
+      // Read again right before writing, so a switch flipped since this run started isn't undone
+      const { data: freshB } = await admin.from('businesses').select('post_settings').eq('id', b.id).maybeSingle()
+      await admin.from('businesses').update({ post_settings: { ...((freshB?.post_settings as Any) ?? ps), lastAutoGen: new Date().toISOString() } }).eq('id', b.id)
       try {
         const r = await generate(admin, b.id, null, Math.min(need, mixedOf(ps, L) ? L.posts.maxPerWeek : perWeek))
         written += Array.isArray((r as Any)?.posts) ? (r as Any).posts.length : 0
