@@ -166,6 +166,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const [agency, setAgency] = useState(false)
   // A client login given "Optimize photos: View": upload only, no photo lists
   const [uploadOnly, setUploadOnly] = useState(false)
+  const [keyNote, setKeyNote] = useState('')
   // Agency tools: the link opened from the app (Automation → Upload Images) carries an agency key (#a=…, 12 hours),
   // or someone signed in to Local Octo in this browser (agency, or a client login with "Optimize photos").
   // The link clients get (Copy) has no key, so they upload, see the photos and delete wrong uploads (waiting ones only).
@@ -187,6 +188,12 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
           return
         }
         sessionStorage.removeItem(keyStore)
+        // Say why the agency tools didn't turn on (expired, or the function isn't updated yet)
+        setKeyNote(
+          res.ok && out?.ok === false
+            ? 'The agency link has expired. Open the link again from Local Octo (Automation → Upload Images).'
+            : `The agency tools couldn't be checked${out?.error ? `: ${out.error}` : ''}. Update the gbp-photo-delete function in Supabase, then open the link again from Local Octo.`,
+        )
       }
     } catch {
       /* private mode */
@@ -487,6 +494,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
           </div>
         ) : (
           <>
+            {keyNote && <p className="mb-4 rounded-lg bg-amber-50 px-4 py-3 text-[15px] font-medium text-amber-900 ring-1 ring-amber-200">{keyNote}</p>}
             <h1 className="text-[24px] font-bold tracking-tight text-ink">Photos for {info.name}</h1>
             <p className="mt-1 text-[15px] text-ink/70">Add photos here. They're described and added to the Google profile for you, a few each week.</p>
 
