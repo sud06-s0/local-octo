@@ -1,7 +1,7 @@
 // src/pages/Automation.tsx
 // Automation hub (agency only while in testing): settings list on the left with an on/off switch per automation,
 // the chosen automation on the right. Switches save straight away into the same settings the pages use:
-//   Upload Images → image_seo.uploadToGoogle · Image SEO & Geotags → image_seo.auto · Automate Posting → post_settings.auto
+//   Upload Images (with Image SEO & Geotags) → image_seo.auto + uploadToGoogle · Automate Posting → post_settings.auto
 //   Social Posts → post_settings.publishTo (Facebook / Instagram / LinkedIn copies, connected accounts only)
 //   Automate Videos → video_settings.auto · Website & AI SEO → widget_settings.autoFaq + autoBlog
 //   Account Manager → account_manager.paused (off = no emails) · Calendar has no switch. (Rules and Logic are their own sidebar items.)
@@ -13,10 +13,9 @@ import { db, invokeFn } from '../lib/supabase'
 import { useToast } from '../components/ui/Toast'
 import { cn } from '../lib/utils'
 
-type Key = 'images' | 'image-seo' | 'posting' | 'social' | 'videos' | 'website' | 'account-manager' | 'calendar'
+type Key = 'images' | 'posting' | 'social' | 'videos' | 'website' | 'account-manager' | 'calendar'
 const ITEMS: [Key, string][] = [
   ['images', 'Upload Images'],
-  ['image-seo', 'Image SEO & Geotags'],
   ['posting', 'Automate Posting'],
   ['social', 'Social Posts'],
   ['videos', 'Automate Videos'],
@@ -32,9 +31,7 @@ const SOCIAL = ['facebook', 'instagram', 'linkedin'] as const
 function isOn(k: Key, r: Row): boolean | null {
   switch (k) {
     case 'images':
-      return r.image_seo.uploadToGoogle === true
-    case 'image-seo':
-      return r.image_seo.auto === true
+      return r.image_seo.auto === true || r.image_seo.uploadToGoogle === true
     case 'posting':
       return r.post_settings.auto === true
     case 'social': {
@@ -102,13 +99,12 @@ export default function Automation() {
     setBusy(k)
     try {
       // Read the column again so nothing saved in the page meanwhile is lost
-      const col = k === 'images' || k === 'image-seo' ? 'image_seo' : k === 'posting' || k === 'social' ? 'post_settings' : k === 'videos' ? 'video_settings' : k === 'website' ? 'widget_settings' : 'account_manager'
+      const col = k === 'images' ? 'image_seo' : k === 'posting' || k === 'social' ? 'post_settings' : k === 'videos' ? 'video_settings' : k === 'website' ? 'widget_settings' : 'account_manager'
       const { data, error: readErr } = await db().from('businesses').select(col).eq('id', activeBusinessId).maybeSingle()
       if (readErr) throw new Error(readErr.message)
       const cur = ((data as J | null)?.[col] ?? {}) as J
       let patch: J
-      if (k === 'images') patch = { ...cur, uploadToGoogle: next }
-      else if (k === 'image-seo') patch = { ...cur, auto: next }
+      if (k === 'images') patch = { ...cur, auto: next, uploadToGoogle: next }
       else if (k === 'posting' || k === 'videos') patch = { ...cur, auto: next }
       else if (k === 'website') patch = { ...cur, autoFaq: next, autoBlog: next }
       else if (k === 'account-manager') {
