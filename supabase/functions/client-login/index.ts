@@ -10,7 +10,8 @@
 //   { action: 'reset', businessId, userId } → { password }  (new password, old one stops working)
 // Settings → Users (all client logins across the agency's businesses, with screen permissions):
 //   { action: 'users' } → { users: [{ id, email, full_name, businessIds, permissions, password }] }
-//   { action: 'save-user', userId?, email, firstName, lastName, password?, businessIds, permissions } → { id, password? }
+//   { action: 'save-user', userId?, email, firstName, lastName, password?, businessIds, allBusinesses?, permissions } → { id, password? }
+//     allBusinesses: every business now and every one added later (user_permissions.all_businesses + SQL trigger)
 //   { action: 'remove-user', userId } → { ok }   removes access to all of this agency's businesses
 // Settings → Delete business:
 //   { action: 'delete-business', businessId, name } → { ok, removedLogins }  deletes the business and everything in it
@@ -37,6 +38,7 @@ Deno.serve(async (req) => {
     lastName?: string
     businessIds?: string[]
     permissions?: Record<string, string>
+    allBusinesses?: boolean
     userId?: string
     businessId?: string
     newBusinessName?: string
@@ -105,7 +107,7 @@ Deno.serve(async (req) => {
       const clientIds = (profiles ?? []).map((p) => p.id as string)
       const [{ data: perms }, { data: creds }] = clientIds.length
         ? await Promise.all([
-            admin.from('user_permissions').select('user_id, permissions').in('user_id', clientIds),
+            admin.from('user_permissions').select('user_id, permissions, all_businesses').in('user_id', clientIds),
             admin.from('client_credentials').select('user_id, password_enc').in('user_id', clientIds),
           ])
         : [{ data: [] }, { data: [] }]
@@ -118,6 +120,7 @@ Deno.serve(async (req) => {
             full_name: p.full_name ?? '',
             businessIds: (members ?? []).filter((m) => m.user_id === p.id).map((m) => m.business_id),
             permissions: (perms ?? []).find((x) => x.user_id === p.id)?.permissions ?? null,
+            allBusinesses: !!(perms ?? []).find((x) => x.user_id === p.id)?.all_businesses,
             password: enc ? await decrypt(enc).catch(() => null) : null,
           }
         }),
@@ -142,7 +145,9 @@ Deno.serve(async (req) => {
       const v = String(body.permissions?.[k] ?? 'hide')
       permissions[k] = ['edit', 'view', 'hide'].includes(v) ? v : 'hide'
     }
-    const wanted = [...new Set((body.businessIds ?? []).map(String))].filter((id) => myBiz.includes(id))
+    // All businesses: every business of this agency now (and later ones via the SQL trigger, 20261216000002)
+    const all = body.allBusinesses === true
+    const wanted = all ? myBiz : [...new Set((body.businessIds ?? []).map(String))].filter((id) => myBiz.includes(id))
     if (!wanted.length) return json({ error: 'Pick at least one business' }, 400)
     const fullName = `${String(body.firstName ?? '').trim()} ${String(body.lastName ?? '').trim()}`.trim().slice(0, 120)
     let target = String(body.userId ?? '')
@@ -178,8 +183,9 @@ Deno.serve(async (req) => {
     if (add.length) await admin.from('business_members').upsert(add.map((business_id) => ({ business_id, user_id: target, role: 'member' })), { onConflict: 'business_id,user_id', ignoreDuplicates: true })
     if (drop.length) await admin.from('business_members').delete().eq('user_id', target).in('business_id', drop)
 
-    const { error: permError } = await admin.from('user_permissions').upsert({ user_id: target, permissions, updated_by: user.id, updated_at: new Date().toISOString() })
-    if (permError) return json({ error: permError.message.includes('user_permissions') ? 'Run the SQL for user permissions first' : permError.message }, 500)
+    const { error: permError } = await admin.from('user_permissions').upsert({ user_id: target, permissions, all_businesses: all, updated_by: user.id, updated_at: new Date().toISOString() })
+    if (permError)
+      return json({ error: permError.message.includes('all_businesses') ? 'Run 20261216000002_all_businesses.sql in Supabase first' : permError.message.includes('user_permissions') ? 'Run the SQL for user permissions first' : permError.message }, 500)
     return json({ ok: true, id: target, password: newPassword })
   }
 

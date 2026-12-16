@@ -18,6 +18,7 @@ interface UserRow {
   email: string
   full_name: string
   businessIds: string[]
+  allBusinesses?: boolean
   permissions: Record<string, string> | null
   password: string | null
 }
@@ -28,6 +29,7 @@ interface Draft {
   lastName: string
   password: string
   businessIds: string[]
+  allBusinesses?: boolean
   permissions: Record<ScreenId, Access>
 }
 
@@ -96,16 +98,16 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
   )
 
   const openNew = () =>
-    setDraft({ email: '', firstName: '', lastName: '', password: newPassword(), businessIds: activeBusinessId ? [activeBusinessId] : [], permissions: { ...CLIENT_DEFAULTS } })
+    setDraft({ email: '', firstName: '', lastName: '', password: newPassword(), businessIds: activeBusinessId ? [activeBusinessId] : [], allBusinesses: false, permissions: { ...CLIENT_DEFAULTS } })
   const openEdit = (u: UserRow) => {
     const [firstName, ...rest] = (u.full_name || '').split(' ')
-    setDraft({ id: u.id, email: u.email, firstName: firstName ?? '', lastName: rest.join(' '), password: '', businessIds: u.businessIds, permissions: withDefaults(u.permissions) })
+    setDraft({ id: u.id, email: u.email, firstName: firstName ?? '', lastName: rest.join(' '), password: '', businessIds: u.businessIds, allBusinesses: !!u.allBusinesses, permissions: withDefaults(u.permissions) })
   }
 
   const save = async () => {
     if (!draft) return
     if (!draft.id && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email.trim())) return toast('Enter a valid email', 'error')
-    if (!draft.businessIds.length) return toast('Pick at least one business', 'error')
+    if (!draft.allBusinesses && !draft.businessIds.length) return toast('Pick at least one business', 'error')
     setSaving(true)
     try {
       const r = await invokeFn<{ id: string; password?: string }>('client-login', {
@@ -115,7 +117,8 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
         firstName: draft.firstName,
         lastName: draft.lastName,
         password: draft.password,
-        businessIds: draft.businessIds,
+        businessIds: draft.allBusinesses ? businesses.map((b) => b.id) : draft.businessIds,
+        allBusinesses: !!draft.allBusinesses,
         permissions: draft.permissions,
       })
       if (r.password) setCreated({ email: draft.email.trim(), password: r.password })
@@ -201,7 +204,7 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
                           </div>
                         </div>
                       </td>
-                      <td className="px-5 py-3 text-ink">{u.businessIds.map(bizName).join(', ')}</td>
+                      <td className="px-5 py-3 text-ink">{u.allBusinesses ? <span className="font-medium text-brand-800">All businesses (now and future)</span> : u.businessIds.map(bizName).join(', ')}</td>
                       <td className="px-5 py-3">
                         <div className="flex max-w-md flex-wrap gap-1">
                           {open.map((s) => (
@@ -349,9 +352,9 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
                   <p className="font-semibold text-ink">Which businesses can this user open?</p>
                   <p className="text-sm text-muted">They only see the businesses ticked here.</p>
                 </div>
-                <ul className="max-h-60 space-y-1 overflow-auto">
+                <ul className={cn('max-h-60 space-y-1 overflow-auto', draft.allBusinesses && 'pointer-events-none opacity-50')} aria-disabled={draft.allBusinesses}>
                   {businesses.map((b) => {
-                    const on = draft.businessIds.includes(b.id)
+                    const on = !!draft.allBusinesses || draft.businessIds.includes(b.id)
                     return (
                       <li key={b.id}>
                         <label className={cn('flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 ring-1', on ? 'bg-brand-50 ring-brand-200' : 'ring-line hover:bg-canvas')}>
@@ -367,6 +370,14 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
                     )
                   })}
                 </ul>
+                {/* Every business now and every business added later, with the permissions set on the right */}
+                <label className={cn('flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 ring-1', draft.allBusinesses ? 'bg-brand-50 ring-brand-300' : 'ring-line hover:bg-canvas')}>
+                  <input type="checkbox" checked={!!draft.allBusinesses} onChange={() => setDraft({ ...draft, allBusinesses: !draft.allBusinesses })} className="mt-0.5 size-4 accent-[#9b30d9]" />
+                  <span>
+                    <span className="block text-sm font-semibold text-ink">All businesses</span>
+                    <span className="block text-xs text-muted">Every business now and every business added later, with the permissions set here.</span>
+                  </span>
+                </label>
               </div>
             </div>
 
