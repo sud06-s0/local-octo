@@ -4,6 +4,7 @@
 // "Waiting to go to your Google profile" and "On your Google profile" (photo-upload action=list), click one to see it
 // bigger with its description. Photos are shrunk on the phone (max 2400px JPEG) before upload so they go fast on mobile data.
 // Clients (anyone with the link + password): upload, and see what's waiting (optimized or not) and what's on Google.
+// A client login with "Optimize photos: View" only gets the upload box (no photo lists).
 // Agency, or a client login given "Optimize photos: Edit" in Settings → Users (signed in to the app in this browser,
 // e.g. review.localocto.com/upload/…): Optimize, select,
 // Delete and Sync from Google; their requests carry the agency's sign-in so the functions can check it.
@@ -157,6 +158,8 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const gallery = useRef<HTMLInputElement>(null)
   // Agency signed in to the app in this browser → Optimize, select, Delete and Sync show; clients never see them
   const [agency, setAgency] = useState(false)
+  // A client login given "Optimize photos: View": upload only, no photo lists
+  const [uploadOnly, setUploadOnly] = useState(false)
   useEffect(() => {
     if (!supabase) return
     let off = false
@@ -172,7 +175,9 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
           supabase.from('user_permissions').select('permissions').eq('user_id', s.user.id).maybeSingle(),
           supabase.from('businesses').select('id').or(`review_slug.eq.${publicKey},public_key.eq.${publicKey}`).maybeSingle(),
         ])
-        allowed = (perm?.permissions as Record<string, string> | null)?.photos === 'edit' && !!biz
+        const level = (perm?.permissions as Record<string, string> | null)?.photos
+        allowed = level === 'edit' && !!biz
+        if (!off && level === 'view' && biz) setUploadOnly(true)
       }
       if (off || !allowed) return
       agencyToken = s.access_token
@@ -425,7 +430,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
             <h1 className="text-[24px] font-bold tracking-tight text-ink">Photos for {info.name}</h1>
             <p className="mt-1 text-[15px] text-ink/70">Add photos here. They're described and added to the Google profile for you, a few each week.</p>
 
-            <div className="mt-6 grid items-start gap-8 lg:grid-cols-[330px_minmax(0,1fr)]">
+            <div className={cn('mt-6 grid items-start gap-8', uploadOnly ? 'mx-auto max-w-[420px]' : 'lg:grid-cols-[330px_minmax(0,1fr)]')}>
               {/* Upload box */}
               <div className="lg:sticky lg:top-6">
                 <div
@@ -468,7 +473,8 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                 <input ref={gallery} type="file" accept="image/*" multiple hidden onChange={(e) => (e.target.files?.length && upload(e.target.files), (e.target.value = ''))} />
               </div>
 
-              {/* The business's photos */}
+              {/* The business's photos (not for "Optimize photos: View" logins: upload only) */}
+              {!uploadOnly && (
               <div className="min-w-0 space-y-9">
                 {!lists ? (
                   <div className="flex h-40 items-center justify-center">
@@ -547,6 +553,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                   </>
                 )}
               </div>
+              )}
             </div>
           </>
         )}

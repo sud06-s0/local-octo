@@ -31,7 +31,7 @@ export const MENU_PERMS: { label: string; ids: ScreenId[]; note?: string }[] = [
   { label: 'Competition', ids: ['competition'] },
   { label: 'Audit', ids: ['audit'] },
   { label: 'Settings', ids: ['integrations'], note: 'Integrations tab only' },
-  { label: 'Optimize photos', ids: ['photos'], note: 'On the photo upload link: optimize, select, delete, sync from Google. Edit = can do it.' },
+  { label: 'Optimize photos', ids: ['photos'], note: 'Photo upload link. Edit: also optimize, select, delete, sync from Google. View: upload only, sees no photos. Hide: upload and see the photos.' },
 ]
 
 /** What a client login gets when no permissions were set (same as before permissions existed). */
