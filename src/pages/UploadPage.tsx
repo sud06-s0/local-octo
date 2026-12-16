@@ -30,6 +30,11 @@ interface Photo {
   at: string
   /** When the photo went on Google; null while waiting, or if Google's date isn't saved yet */
   googleAt?: string | null
+  /** Image SEO: done in the app (Automation → Upload Images) */
+  optimized?: boolean
+  filename?: string
+  lat?: number | null
+  lng?: number | null
 }
 interface Lists {
   queued: Photo[]
@@ -389,15 +394,44 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
             <button type="button" onClick={() => setOpen(null)} aria-label="Close" className="absolute right-3 top-3 rounded-full bg-white/90 p-1.5 text-ink shadow hover:bg-white">
               <X className="size-5" />
             </button>
-            <img src={open.url} referrerPolicy="no-referrer" alt={open.description || 'Business photo'} className="max-h-[70vh] w-full bg-black object-contain" />
+            <img src={open.url} referrerPolicy="no-referrer" alt={open.description || 'Business photo'} className="max-h-[55vh] w-full bg-black object-contain" />
             <div className="p-4">
               {open.googleAt && (
                 <p className="mb-3 text-[15px] text-ink">
                   <span className="font-semibold text-ink/60">Uploaded to Google:</span> {formatDate(open.googleAt)}
                 </p>
               )}
-              <p className="text-sm font-semibold text-ink/60">Description</p>
-              <p className="mt-1 text-[15px] text-ink">{open.description || (open.googleAt ? 'No description on Google.' : 'Written automatically before it goes to Google.')}</p>
+              {open.optimized === false && !open.googleAt && (
+                <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-[15px] font-medium text-amber-900">Not optimized yet. The description, file name and location are added when it is.</p>
+              )}
+              <dl className="space-y-3 text-[15px] text-ink">
+                <div>
+                  <dt className="text-sm font-semibold text-ink/60">Description</dt>
+                  <dd className="mt-0.5">{open.description || (open.googleAt ? 'No description' : 'Not written yet')}</dd>
+                </div>
+                {(open.filename || !open.googleAt) && (
+                  <div>
+                    <dt className="text-sm font-semibold text-ink/60">File name</dt>
+                    <dd className="mt-0.5 break-all">{open.filename || 'Not changed yet'}</dd>
+                  </div>
+                )}
+                {(open.lat != null || !open.googleAt) && (
+                  <div>
+                    <dt className="text-sm font-semibold text-ink/60">Location (geotag)</dt>
+                    <dd className="mt-0.5">
+                      {open.lat != null && open.lng != null ? (
+                        <a href={`https://www.google.com/maps?q=${open.lat},${open.lng}`} target="_blank" rel="noreferrer" className="font-medium text-brand-800 hover:underline">
+                          {open.lat.toFixed(4)}, {open.lng.toFixed(4)}
+                        </a>
+                      ) : open.optimized ? (
+                        'Not added: no map location found for the business, or the photo isn\'t a JPG'
+                      ) : (
+                        'Not added yet'
+                      )}
+                    </dd>
+                  </div>
+                )}
+              </dl>
             </div>
           </div>
         </div>
