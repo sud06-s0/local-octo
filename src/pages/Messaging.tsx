@@ -1,7 +1,8 @@
 // src/pages/Messaging.tsx
-import { forwardRef, useEffect, useRef, useState } from 'react'
-import { Bell, CircleCheck, Eye, EyeOff, Clock, Calendar, ImagePlus, Mail, MessageCircle, MessageSquare, RefreshCw, Reply, Send, Smartphone, Sparkles, TrendingUp, Trash2, CircleStop, Loader2 } from 'lucide-react'
-import { Badge, Button, Card, Input, Label, PageHeader, Segmented, Textarea, Toggle } from '../components/ui/primitives'
+import { forwardRef, useRef, useState } from 'react'
+import { Bell, CircleCheck, Clock, Calendar, ImagePlus, Mail, MessageCircle, MessageSquare, RefreshCw, Reply, Send, Smartphone, Sparkles, TrendingUp, Trash2, CircleStop, Loader2 } from 'lucide-react'
+import { Badge, Button, Card, Checkbox, Input, Label, PageHeader, Segmented, Textarea, Toggle } from '../components/ui/primitives'
+import { invokeFn, isLive } from '../lib/supabase'
 import { IncomingBubble, OutgoingBubble, PhoneMockup } from '../components/ui/PhoneMockup'
 import { Modal } from '../components/ui/Modal'
 import { useStore } from '../store/AppStore'
@@ -9,7 +10,7 @@ import { useAuth } from '../store/AuthProvider'
 import { useToast } from '../components/ui/Toast'
 import { brand } from '../config/brand'
 import { cn, fillTemplate, isEmail, isPhone, timeAgo, toTemplateName } from '../lib/utils'
-import type { Settings, WaButton, WaStandardTemplate, WaTemplate, WaTemplateKind, WaTemplateStatus } from '../types'
+import type { Settings, WaButton, WaTemplate, WaTemplateKind, WaTemplateStatus } from '../types'
 import { gapLabel } from './RequestScheduling'
 import { ACTION_LABEL, ButtonsEditor, buttonsInvalid, cleanButtons, sameButtons } from '../components/messaging/ButtonsEditor'
 
@@ -63,14 +64,6 @@ const KIND_LABEL: Record<WaTemplateKind, string> = {
   followup_image: 'Follow-up with photo',
 }
 
-/** Exact text for the standard templates (Meta rejects bodies that end with a variable, hence "Thank you!") */
-const STANDARD_BODY: Record<WaTemplateKind, string> = {
-  initial: 'Hi {{1}}, thanks for choosing {{2}}! Would you mind taking a moment to leave us a Google review? {{3}} Thank you!',
-  initial_image: 'Hi {{1}}, thanks for choosing {{2}}! Would you mind taking a moment to leave us a Google review? {{3}} Thank you!',
-  followup: 'Hi {{1}}, just a quick reminder from {{2}} — your feedback means a lot to us! {{3}} Thank you!',
-  followup_image: 'Hi {{1}}, just a quick reminder from {{2}} — your feedback means a lot to us! {{3}} Thank you!',
-}
-
 /** Photo with the sample customer's name, as customers receive it */
 function PreviewImage({ src, name }: { src: string; name: string }) {
   return (
@@ -83,187 +76,6 @@ function PreviewImage({ src, name }: { src: string; name: string }) {
   )
 }
 
-/** The 4 standard templates: submitted to Meta from here, with their approval status. */
-function StandardTemplates({ canSubmit }: { canSubmit: boolean }) {
-  const { mode, checkStandardTemplates, submitStandardTemplates, deleteStandardTemplates, waTemplates, setDefaultTemplate } = useStore()
-  const toast = useToast()
-  const [confirmDel, setConfirmDel] = useState(false)
-  // Approved templates from the library (e.g. Utility ones): set as default they replace the standard message for every
-  // business (Standard mode sends the default when there is one — send.ts defaultFollowUp)
-  const approved = (kind: WaTemplateKind) => waTemplates.filter((t) => t.kind === kind && t.status === 'approved')
-  const defaultFor = (kind: WaTemplateKind) => approved(kind).find((t) => t.isDefault) ?? null
-  const [settingDefault, setSettingDefault] = useState(false)
-  const makeDefault = async (t: WaTemplate) => {
-    setSettingDefault(true)
-    try {
-      await setDefaultTemplate(t.id)
-      toast(t.isDefault ? `${t.name} is no longer used for all businesses` : `${t.name} is now sent for all businesses`)
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not change it', 'error')
-    } finally {
-      setSettingDefault(false)
-    }
-  }
-  const [list, setList] = useState<WaStandardTemplate[] | null>(null)
-  const [busy, setBusy] = useState<'' | 'check' | 'submit'>('')
-  const [error, setError] = useState('')
-
-  const run = async (what: 'check' | 'submit' | 'submit_followup' | 'delete_followup') => {
-    setBusy(what === 'check' ? 'check' : 'submit')
-    setError('')
-    try {
-      setList(
-        await (what === 'submit'
-          ? submitStandardTemplates()
-          : what === 'submit_followup'
-            ? submitStandardTemplates(['followup'])
-            : what === 'delete_followup'
-              ? deleteStandardTemplates(['followup'])
-              : checkStandardTemplates()),
-      )
-      setConfirmDel(false)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not reach WhatsApp')
-    } finally {
-      setBusy('')
-    }
-  }
-  const check = () => run('check')
-  // The standard follow-up is optional (the agency's default follow-up is used), so it doesn't count as missing
-  const missing = canSubmit && list?.some((t) => t.kind !== 'followup' && (t.status === 'not_created' || t.status === 'failed'))
-  // Clients only see what's approved
-  const shown = canSubmit ? list : list?.filter((t) => t.status === 'approved')
-
-  useEffect(() => {
-    check()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode])
-
-  return (
-    <Card className="p-5 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="flex items-center gap-2 text-[17px] font-semibold">
-            <MessageCircle className="size-5 text-brand-800" /> WhatsApp templates
-          </p>
-          <p className="mt-0.5 text-sm text-muted">
-            {canSubmit
-              ? 'Standard messages, sent to WhatsApp for approval. Used with Standard Templates, and until a custom template is approved.'
-              : 'Approved WhatsApp messages used for your review requests.'}
-          </p>
-        </div>
-        {canSubmit && (
-        <div className="flex gap-2">
-          {missing && (
-            <Button size="sm" disabled={!!busy} onClick={() => run('submit')}>
-              {busy === 'submit' ? 'Submitting…' : 'Submit to WhatsApp'}
-            </Button>
-          )}
-          <Button size="sm" variant="outline" icon={RefreshCw} disabled={!!busy} onClick={check}>
-            {busy === 'check' ? 'Checking…' : 'Check WhatsApp'}
-          </Button>
-        </div>
-        )}
-      </div>
-      {error && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{error}</p>}
-      {shown && !shown.length && !canSubmit && <p className="mt-3 text-sm text-muted">No approved WhatsApp messages yet. Your agency handles approvals.</p>}
-      {shown && (
-        <ul className="mt-4 space-y-2.5">
-          {shown.map((t) => {
-            const def = defaultFor(t.kind as WaTemplateKind)
-            const options = approved(t.kind as WaTemplateKind).filter((x) => !x.isDefault)
-            return (
-            <li key={t.kind} className={cn('rounded-lg p-3 ring-1', def ? 'ring-emerald-300 bg-emerald-50/40' : 'ring-line')}>
-              {def && (
-                <div className="mb-2.5 border-b border-emerald-200 pb-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-medium">
-                      {KIND_LABEL[t.kind]} <span className="font-mono text-xs text-muted">· {def.name}</span>
-                    </span>
-                    <span className="flex flex-wrap gap-1.5">
-                      <Badge tone="green">Sent for all businesses</Badge>
-                      <CategoryBadge category={def.category} />
-                      <Badge tone="green">Approved</Badge>
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-xs leading-relaxed text-ink/80">
-                    {t.kind.endsWith('_image') && <span className="font-medium text-ink/70">[Photo] </span>}
-                    {templateText(def)}
-                  </p>
-                  {canSubmit && (
-                    <button type="button" disabled={settingDefault} onClick={() => void makeDefault(def)} className="mt-1.5 rounded-md px-1.5 py-1 text-xs font-medium text-muted hover:bg-canvas hover:text-ink disabled:opacity-60">
-                      Stop using it (send the standard one below)
-                    </button>
-                  )}
-                </div>
-              )}
-              <div className={cn('flex flex-wrap items-center justify-between gap-2', def && 'opacity-60')}>
-                <span className="text-sm font-medium">
-                  {def ? 'Standard (not used)' : KIND_LABEL[t.kind]} <span className="font-mono text-xs text-muted">· {t.name}</span>
-                </span>
-                <span className="flex flex-wrap gap-1.5">
-                  {t.kind === 'followup' && <Badge tone="gray">Optional</Badge>}
-                  <CategoryBadge category={t.category} />
-                  <Badge tone={STATUS_STYLE[t.status].tone}>{STATUS_STYLE[t.status].label}</Badge>
-                </span>
-              </div>
-              <p className={cn('mt-1.5 text-xs leading-relaxed text-muted', def && 'opacity-60')}>
-                {t.kind.endsWith('_image') && <span className="font-medium text-ink/70">[Photo] </span>}
-                {STANDARD_BODY[t.kind]}
-              </p>
-              {canSubmit && options.length > 0 && (
-                <label className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
-                  {def ? 'Send another approved template instead:' : 'Send an approved template instead, for all businesses:'}
-                  <select
-                    value=""
-                    disabled={settingDefault}
-                    onChange={(e) => {
-                      const pick = options.find((x) => x.id === e.target.value)
-                      if (pick) void makeDefault(pick)
-                    }}
-                    className="h-8 rounded-md border border-line bg-white px-2 text-xs text-ink"
-                  >
-                    <option value="">Choose…</option>
-                    {options.map((x) => (
-                      <option key={x.id} value={x.id}>
-                        {x.name} · {(x.category ?? 'pending').toLowerCase()}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {t.reason && <p className="mt-1.5 text-xs text-red-600">{t.reason}</p>}
-              {t.kind === 'followup' && canSubmit && (
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs text-muted">Only used when no follow-up is set as default for all businesses.</p>
-                  {t.status === 'not_created' || t.status === 'failed' ? (
-                    <button type="button" disabled={!!busy} onClick={() => run('submit_followup')} className="rounded-md px-2 py-1 text-xs font-medium text-brand-800 hover:bg-brand-50 disabled:opacity-60">
-                      Submit to WhatsApp
-                    </button>
-                  ) : confirmDel ? (
-                    <span className="flex items-center gap-2 text-xs">
-                      <span className="text-red-700">Delete from WhatsApp?</span>
-                      <button type="button" disabled={!!busy} onClick={() => run('delete_followup')} className="rounded-md bg-red-600 px-2 py-1 font-medium text-white hover:bg-red-700 disabled:opacity-60">
-                        {busy ? 'Deleting…' : 'Delete'}
-                      </button>
-                      <button type="button" disabled={!!busy} onClick={() => setConfirmDel(false)} className="rounded-md px-2 py-1 font-medium text-muted hover:bg-canvas">Cancel</button>
-                    </span>
-                  ) : (
-                    <button type="button" onClick={() => setConfirmDel(true)} className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-muted hover:bg-red-50 hover:text-red-700">
-                      <Trash2 className="size-3.5" /> Delete
-                    </button>
-                  )}
-                </div>
-              )}
-            </li>
-            )
-          })}
-        </ul>
-      )}
-      {mode === 'demo' && <p className="mt-3 text-xs text-muted">Demo data. Connect WhatsApp to see the real status.</p>}
-    </Card>
-  )
-}
 /** Marketing / Utility label, as Meta categorised the template (affects the price per message). */
 function CategoryBadge({ category }: { category: string | null }) {
   if (!category) return null
@@ -371,6 +183,7 @@ function WhatsAppApproval({
           <MessageCircle className="size-4 text-brand-800" /> Template library
         </p>
         <div className="flex gap-2">
+          <OldTemplates />
           {list.length > 0 && (
             <Button size="sm" variant="outline" icon={RefreshCw} disabled={busy} onClick={onRefresh}>
               Check WhatsApp
@@ -484,6 +297,85 @@ function WhatsAppApproval({
         </ul>
       )}
     </div>
+  )
+}
+
+/** Old templates: everything in WhatsApp that isn't in the template library (the library ones are in use).
+ *  Ticked ones are deleted from WhatsApp for good. */
+function OldTemplates() {
+  const { activeBusinessId } = useStore()
+  const toast = useToast()
+  const [open, setOpen] = useState(false)
+  const [list, setList] = useState<{ name: string; status: string; category: string | null }[] | null>(null)
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [busy, setBusy] = useState(false)
+  const load = async () => {
+    setOpen(true)
+    setList(null)
+    if (!isLive) return setList([])
+    try {
+      const res = await invokeFn<{ unused: { name: string; status: string; category: string | null }[] }>('wa-template', { businessId: activeBusinessId, action: 'list_unused' })
+      setList(res.unused)
+      setPicked(new Set(res.unused.map((t) => t.name)))
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not load the templates', 'error')
+      setOpen(false)
+    }
+  }
+  const remove = async () => {
+    setBusy(true)
+    try {
+      const res = await invokeFn<{ deleted: string[]; failed: string[] }>('wa-template', { businessId: activeBusinessId, action: 'delete_unused', names: [...picked] })
+      toast(`${res.deleted.length} deleted from WhatsApp${res.failed.length ? ` · not deleted: ${res.failed.join(', ')}` : ''}`, res.failed.length ? 'error' : undefined)
+      setOpen(false)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not delete the templates', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <Button size="sm" variant="outline" icon={Trash2} onClick={load}>
+        Old templates
+      </Button>
+      <Modal
+        open={open}
+        onClose={() => !busy && setOpen(false)}
+        title="Old WhatsApp templates"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="danger" icon={Trash2} disabled={busy || !picked.size} onClick={remove}>
+              {busy ? 'Deleting…' : `Delete ${picked.size} from WhatsApp`}
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-sm text-muted">
+          Templates in your WhatsApp account that aren't in the template library, so the app doesn't send them. Deleting is permanent and a
+          deleted name can't be used again for 30 days. Untick any that another app on this WhatsApp account still uses.
+        </p>
+        {!list ? (
+          <p className="mt-4 flex items-center gap-2 text-sm text-muted"><Loader2 className="size-4 animate-spin" /> Loading from WhatsApp…</p>
+        ) : !list.length ? (
+          <p className="mt-4 text-sm text-muted">No old templates. Only the ones in use are left.</p>
+        ) : (
+          <ul className="mt-4 max-h-[360px] space-y-2 overflow-y-auto">
+            {list.map((t) => (
+              <li key={t.name} className="flex items-center justify-between gap-3 rounded-lg px-3 py-2 ring-1 ring-line">
+                <Checkbox
+                  checked={picked.has(t.name)}
+                  onChange={(v) => setPicked((s) => { const n = new Set(s); if (v) n.add(t.name); else n.delete(t.name); return n })}
+                  label={t.name}
+                />
+                <span className="text-xs text-muted">{[t.category, t.status].filter(Boolean).join(' · ')}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Modal>
+    </>
   )
 }
 
@@ -701,7 +593,6 @@ function MessagingEditor() {
   const [waName, setWaName] = useState(m.waTemplateName ?? '')
   const [waFollowName, setWaFollowName] = useState(m.waFollowUpTemplateName ?? '')
   const [waFor, setWaFor] = useState<'initial' | 'second' | 'followup'>('initial')
-  const [showStd, setShowStd] = useState(false)
   const [waSecond, setWaSecond] = useState(m.waSecondMessage ?? '')
   const [waBtns, setWaBtns] = useState(m.waButtons ?? [])
   const [waSecondBtns, setWaSecondBtns] = useState(m.waSecondButtons ?? [])
@@ -1204,15 +1095,6 @@ function MessagingEditor() {
             )}
           </Card>
 
-          {/* Standard WhatsApp templates: agency only, hidden until opened */}
-          {channel === 'whatsapp' && isAgency && (
-            <div>
-              <Button variant="outline" icon={showStd ? EyeOff : Eye} className="w-full" onClick={() => setShowStd((v) => !v)}>
-                {showStd ? 'Hide WhatsApp templates' : 'Show WhatsApp templates'}
-              </Button>
-              {showStd && <div className="mt-4"><StandardTemplates canSubmit /></div>}
-            </div>
-          )}
         </div>
       </div>
 

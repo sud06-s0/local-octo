@@ -179,6 +179,17 @@ async function deleteTemplate(cfg, name, metaId) {
     if (!/not found|does not exist|nonexisting|could not be found/i.test(e instanceof Error ? e.message : String(e))) throw e;
   }
 }
+async function listAllTemplates(cfg) {
+  const out = [];
+  let path = `${cfg.wabaId}/message_templates?fields=name,status,category&limit=200`;
+  for (let i = 0; path && i < 10; i++) {
+    const res = await graph(cfg, path);
+    for (const t of res.data ?? []) out.push({ name: String(t.name), status: mapStatus(t.status), category: t.category ? String(t.category).toLowerCase() : null });
+    const next = res.paging?.next;
+    path = next ? next.replace(/^https:\/\/graph\.facebook\.com\/v[\d.]+\//, "") : null;
+  }
+  return out;
+}
 async function findTemplateByName(cfg, name) {
   const res = await graph(cfg, `${cfg.wabaId}/message_templates?name=${encodeURIComponent(name)}&fields=id,name,status,rejected_reason,language,category&limit=50`);
   const hit = (res.data ?? []).find((t) => t.name === name && (!cfg.lang || t.language === cfg.lang)) ?? (res.data ?? []).find((t) => t.name === name);
@@ -202,7 +213,7 @@ Deno.serve(async (req) => {
   const admin = adminClient();
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
-  const { businessId, action = "refresh", kinds, templateId, standardKinds } = await req.json().catch(() => ({}));
+  const { businessId, action = "refresh", kinds, templateId, standardKinds, names } = await req.json().catch(() => ({}));
   if (!businessId) return json({ error: "businessId is required" }, 400);
   if (!await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
   const cfg = await metaConfig(admin, businessId);
@@ -210,6 +221,36 @@ Deno.serve(async (req) => {
   if (!cfg.wabaId || !cfg.token) return json({ error: "WhatsApp is not connected yet (WHATSAPP_WABA_ID / WHATSAPP_ACCESS_TOKEN missing)" }, 400);
   const getPhoto = photoHandle(cfg);
   const warnings = [];
+  if (action === "list_unused" || action === "delete_unused") {
+    if (!agency) return json({ error: "Only the agency can remove templates" }, 403);
+    const { data: lib } = await admin.from("whatsapp_templates").select("name");
+    const keep = new Set((lib ?? []).map((t) => String(t.name)));
+    if (action === "list_unused") {
+      try {
+        const all = await listAllTemplates(cfg);
+        const seen = /* @__PURE__ */ new Set();
+        const unused = all.filter((t) => !keep.has(t.name) && !seen.has(t.name) && seen.add(t.name));
+        return json({ unused });
+      } catch (e) {
+        return json({ error: `WhatsApp could not list the templates: ${errText(e)}` }, 400);
+      }
+    }
+    const deleted = [];
+    const failed = [];
+    for (const name of [...new Set((names ?? []).map(String))]) {
+      if (keep.has(name)) {
+        failed.push(`${name} (in use)`);
+        continue;
+      }
+      try {
+        await deleteTemplate(cfg, name);
+        deleted.push(name);
+      } catch (e) {
+        failed.push(`${name}: ${errText(e)}`);
+      }
+    }
+    return json({ deleted, failed });
+  }
   if (action === "delete_standard") {
     if (!agency) return json({ error: "Only the agency can delete templates" }, 403);
     const { data: ch } = await admin.from("business_channels").select("*").eq("business_id", businessId).maybeSingle();

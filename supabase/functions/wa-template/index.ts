@@ -12,6 +12,7 @@
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import {
+  listAllTemplates,
   buildTemplateBody,
   createTemplate,
   deleteTemplate,
@@ -68,10 +69,12 @@ Deno.serve(async (req) => {
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
 
-  const { businessId, action = 'refresh', kinds, templateId, standardKinds } = (await req.json().catch(() => ({}))) as {
+  const { businessId, action = 'refresh', kinds, templateId, standardKinds, names } = (await req.json().catch(() => ({}))) as {
     businessId?: string
+    /** delete_unused: template names to delete from WhatsApp */
+    names?: string[]
     templateId?: string
-    action?: 'submit' | 'refresh' | 'standard' | 'submit_standard' | 'delete' | 'set_default' | 'set_followup_photo' | 'set_resend_photo' | 'delete_standard'
+    action?: 'submit' | 'refresh' | 'standard' | 'submit_standard' | 'delete' | 'set_default' | 'set_followup_photo' | 'set_resend_photo' | 'delete_standard' | 'list_unused' | 'delete_unused'
     /** submit_standard / delete_standard: which standard templates (follow-up is optional, only when asked) */
     standardKinds?: TemplateKind[]
     kinds?: Array<'initial' | 'second' | 'followup'>
@@ -86,6 +89,38 @@ Deno.serve(async (req) => {
 
   const getPhoto = photoHandle(cfg)
   const warnings: string[] = []
+
+  // Old templates: the ones in WhatsApp that aren't in the app's template library (the library ones are in use)
+  if (action === 'list_unused' || action === 'delete_unused') {
+    if (!agency) return json({ error: 'Only the agency can remove templates' }, 403)
+    const { data: lib } = await admin.from('whatsapp_templates').select('name')
+    const keep = new Set((lib ?? []).map((t) => String(t.name)))
+    if (action === 'list_unused') {
+      try {
+        const all = await listAllTemplates(cfg)
+        const seen = new Set<string>()
+        const unused = all.filter((t) => !keep.has(t.name) && !seen.has(t.name) && seen.add(t.name))
+        return json({ unused })
+      } catch (e) {
+        return json({ error: `WhatsApp could not list the templates: ${errText(e)}` }, 400)
+      }
+    }
+    const deleted: string[] = []
+    const failed: string[] = []
+    for (const name of [...new Set((names ?? []).map(String))]) {
+      if (keep.has(name)) {
+        failed.push(`${name} (in use)`)
+        continue
+      }
+      try {
+        await deleteTemplate(cfg, name)
+        deleted.push(name)
+      } catch (e) {
+        failed.push(`${name}: ${errText(e)}`)
+      }
+    }
+    return json({ deleted, failed })
+  }
 
   // Delete a standard template from WhatsApp (agency only) — e.g. the optional marketing follow-up
   if (action === 'delete_standard') {

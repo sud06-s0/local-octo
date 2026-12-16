@@ -189,6 +189,19 @@ export async function deleteTemplate(cfg: MetaConfig, name: string, metaId?: str
   }
 }
 
+/** Every template in the WhatsApp Business Account (name, status, category), all pages. */
+export async function listAllTemplates(cfg: MetaConfig): Promise<Array<{ name: string; status: string; category: string | null }>> {
+  const out: Array<{ name: string; status: string; category: string | null }> = []
+  let path: string | null = `${cfg.wabaId}/message_templates?fields=name,status,category&limit=200`
+  for (let i = 0; path && i < 10; i++) {
+    const res = await graph(cfg, path)
+    for (const t of res.data ?? []) out.push({ name: String(t.name), status: mapStatus(t.status), category: t.category ? String(t.category).toLowerCase() : null })
+    const next: string | undefined = res.paging?.next
+    path = next ? next.replace(/^https:\/\/graph\.facebook\.com\/v[\d.]+\//, '') : null
+  }
+  return out
+}
+
 /** Looks a template up by exact name in the WhatsApp Business Account (works for API- and hand-made ones). */
 export async function findTemplateByName(
   cfg: MetaConfig,

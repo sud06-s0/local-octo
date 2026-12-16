@@ -206,21 +206,28 @@ async function sendWhatsApp(ch, to, template, params, headerImage, lang, buttonP
   buttonPayloads.forEach(
     (payload, i) => components.push({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload }] })
   );
-  const res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${ch.token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      messaging_product: "whatsapp",
-      recipient_type: "individual",
-      to,
-      type: "template",
-      template: {
-        name: template,
-        language: { code: lang || ch.lang },
-        components
-      }
-    })
-  });
+  let res;
+  try {
+    res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
+      signal: AbortSignal.timeout(25e3),
+      method: "POST",
+      headers: { Authorization: `Bearer ${ch.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to,
+        type: "template",
+        template: {
+          name: template,
+          language: { code: lang || ch.lang },
+          components
+        }
+      })
+    });
+  } catch (e) {
+    const timedOut = e instanceof DOMException && (e.name === "TimeoutError" || e.name === "AbortError");
+    return { ok: false, error: timedOut ? `WhatsApp did not answer in 25 s (photo: ${headerImage ?? "none"})` : `WhatsApp request failed: ${e instanceof Error ? e.message : String(e)}` };
+  }
   const body = await readJson(res);
   const id = body.messages?.[0]?.id;
   if (!res.ok || !id) {
@@ -325,10 +332,11 @@ async function deliver(input) {
       params = pick.params.map((p) => values[p] ?? "");
       payloads = pick.buttons.map((b) => `lo|${input.businessId}|${input.contactId ?? "-"}|${b.action === "template" ? `template:${b.templateId}` : b.action}`);
     }
+    const what = photo ? "photo message" : waFollow ? "follow-up" : "first (text) message";
     attempts.push({
       channel: "whatsapp",
       recipient: input.phone,
-      run: () => sendWhatsApp(wa, input.phone, template, params, header, lang, payloads)
+      run: async () => pick ? await sendWhatsApp(wa, input.phone, template, params, header, lang, payloads) : { ok: false, error: `No approved WhatsApp template for the ${what}. Set one in Messaging \u2192 Template library.` }
     });
   }
   if (input.phone && on.sms && ch.sms) {
@@ -422,8 +430,8 @@ function photoVersion(photoUrl) {
   for (const c of `${RENDER_VERSION}|${photoUrl ?? ""}`) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
   return (h >>> 0).toString(36);
 }
-function contactImageUrl(token, photoUrl, gender) {
-  return `${functionsUrl()}/review-image?t=${token}&v=${photoVersion(`${photoUrl ?? ""}|${gender ?? ""}`)}`;
+function contactImageUrl(token, photoUrl, gender, followUp) {
+  return `${functionsUrl()}/review-image?t=${token}${followUp ? `&f=${followUp}` : ""}&v=${photoVersion(`${photoUrl ?? ""}|${gender ?? ""}`)}`;
 }
 async function testImageUrl(businessId, name, photoUrl) {
   const n = labelText(name).replace(/!$/, "");

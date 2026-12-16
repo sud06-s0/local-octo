@@ -373,10 +373,15 @@ export async function deliver(input: DeliverInput): Promise<DeliverResult> {
       payloads = pick.buttons.map((b) => `lo|${input.businessId}|${input.contactId ?? '-'}|${b.action === 'template' ? `template:${b.templateId}` : b.action}`)
     }
 
+    // Only templates from the app's library go out (old standard names are removed from WhatsApp)
+    const what = photo ? 'photo message' : waFollow ? 'follow-up' : 'first (text) message'
     attempts.push({
       channel: 'whatsapp',
       recipient: input.phone,
-      run: () => sendWhatsApp(wa, input.phone, template, params, header, lang, payloads),
+      run: async () =>
+        pick
+          ? await sendWhatsApp(wa, input.phone, template, params, header, lang, payloads)
+          : { ok: false, error: `No approved WhatsApp template for the ${what}. Set one in Messaging → Template library.` },
     })
   }
   if (input.phone && on.sms && ch.sms) {

@@ -212,21 +212,28 @@ async function sendWhatsApp(ch, to, template, params, headerImage, lang, buttonP
   buttonPayloads.forEach(
     (payload, i) => components.push({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload }] })
   );
-  const res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${ch.token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      messaging_product: "whatsapp",
-      recipient_type: "individual",
-      to,
-      type: "template",
-      template: {
-        name: template,
-        language: { code: lang || ch.lang },
-        components
-      }
-    })
-  });
+  let res;
+  try {
+    res = await fetch(`https://graph.facebook.com/${ch.version}/${ch.phoneNumberId}/messages`, {
+      signal: AbortSignal.timeout(25e3),
+      method: "POST",
+      headers: { Authorization: `Bearer ${ch.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to,
+        type: "template",
+        template: {
+          name: template,
+          language: { code: lang || ch.lang },
+          components
+        }
+      })
+    });
+  } catch (e) {
+    const timedOut = e instanceof DOMException && (e.name === "TimeoutError" || e.name === "AbortError");
+    return { ok: false, error: timedOut ? `WhatsApp did not answer in 25 s (photo: ${headerImage ?? "none"})` : `WhatsApp request failed: ${e instanceof Error ? e.message : String(e)}` };
+  }
   const body = await readJson(res);
   const id = body.messages?.[0]?.id;
   if (!res.ok || !id) {
@@ -305,7 +312,8 @@ async function deliver(input) {
   if (input.phone && on.whatsapp && ch.whatsapp) {
     const wa = ch.whatsapp;
     const photo = input.imageUrl;
-    let template = photo ? wa.initialImage : isFollow ? wa.followUp : wa.initial;
+    const waFollow = isFollow && !input.waText;
+    let template = photo ? wa.initialImage : waFollow ? wa.followUp : wa.initial;
     const waName = input.messaging.useTitle === false ? input.firstName : withTitle(input.firstName, input.gender);
     let params = [waName, input.businessName, input.link];
     const header = photo;
@@ -318,21 +326,23 @@ async function deliver(input) {
       owner_name: input.messaging.ownerFirstName || input.businessName,
       reception_name: input.messaging.receptionName || input.messaging.ownerFirstName || input.businessName
     };
-    const pick = input.templateId ? await templateById(input.admin, input.templateId) : input.messaging.waMode === "custom" ? (await approvedTemplates(input.admin, input.businessId, {
+    const chosen = input.templateId ? await templateById(input.admin, input.templateId) : null;
+    const pick = chosen ? chosen : input.messaging.waMode === "custom" ? (await approvedTemplates(input.admin, input.businessId, {
       initial: input.messaging.waTemplateId,
       second: input.messaging.waSecondTemplateId,
       followup: input.messaging.waFollowUpTemplateId
-    }))[photo ? "initial_image" : isFollow ? "followup" : "initial"] : await defaultFollowUp(input.admin, photo ? "initial_image" : isFollow ? "followup" : "initial");
+    }))[photo ? "initial_image" : waFollow ? "followup" : "initial"] : await defaultFollowUp(input.admin, photo ? "initial_image" : waFollow ? "followup" : "initial");
     if (pick) {
       template = pick.name;
       lang = pick.language;
       params = pick.params.map((p) => values[p] ?? "");
       payloads = pick.buttons.map((b) => `lo|${input.businessId}|${input.contactId ?? "-"}|${b.action === "template" ? `template:${b.templateId}` : b.action}`);
     }
+    const what = photo ? "photo message" : waFollow ? "follow-up" : "first (text) message";
     attempts.push({
       channel: "whatsapp",
       recipient: input.phone,
-      run: () => sendWhatsApp(wa, input.phone, template, params, header, lang, payloads)
+      run: async () => pick ? await sendWhatsApp(wa, input.phone, template, params, header, lang, payloads) : { ok: false, error: `No approved WhatsApp template for the ${what}. Set one in Messaging \u2192 Template library.` }
     });
   }
   if (input.phone && on.sms && ch.sms) {
