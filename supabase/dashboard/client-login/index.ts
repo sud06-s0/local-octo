@@ -164,7 +164,7 @@ Deno.serve(async (req) => {
       if (myBiz.length) await admin.from("business_members").delete().eq("user_id", target2).in("business_id", myBiz);
       return json({ ok: true });
     }
-    const SCREENS = ["dashboard", "business", "contacts", "messaging", "automation", "reviews", "reports", "competition", "audit", "integrations"];
+    const SCREENS = ["dashboard", "business", "contacts", "messaging", "automation", "reviews", "reports", "competition", "audit", "integrations", "photos"];
     const permissions = {};
     for (const k of SCREENS) {
       const v = String(body.permissions?.[k] ?? "hide");

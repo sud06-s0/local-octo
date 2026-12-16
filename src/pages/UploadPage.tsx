@@ -4,7 +4,8 @@
 // "Waiting to go to your Google profile" and "On your Google profile" (photo-upload action=list), click one to see it
 // bigger with its description. Photos are shrunk on the phone (max 2400px JPEG) before upload so they go fast on mobile data.
 // Clients (anyone with the link + password): upload, and see what's waiting (optimized or not) and what's on Google.
-// Agency only (signed in to the app as agency in this browser, e.g. review.localocto.com/upload/…): Optimize, select,
+// Agency, or a client login given "Optimize photos: Edit" in Settings → Users (signed in to the app in this browser,
+// e.g. review.localocto.com/upload/…): Optimize, select,
 // Delete and Sync from Google; their requests carry the agency's sign-in so the functions can check it.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -164,7 +165,16 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
       const s = data.session
       if (!s) return
       const { data: prof } = await supabase.from('profiles').select('account_type, is_platform_admin').eq('id', s.user.id).maybeSingle()
-      if (off || !(prof?.account_type === 'agency' || prof?.is_platform_admin)) return
+      let allowed = prof?.account_type === 'agency' || !!prof?.is_platform_admin
+      if (!allowed) {
+        // A client login given "Optimize photos: Edit" (Settings → Users) who can open this business
+        const [{ data: perm }, { data: biz }] = await Promise.all([
+          supabase.from('user_permissions').select('permissions').eq('user_id', s.user.id).maybeSingle(),
+          supabase.from('businesses').select('id').or(`review_slug.eq.${publicKey},public_key.eq.${publicKey}`).maybeSingle(),
+        ])
+        allowed = (perm?.permissions as Record<string, string> | null)?.photos === 'edit' && !!biz
+      }
+      if (off || !allowed) return
       agencyToken = s.access_token
       setAgency(true)
     })().catch(() => null)

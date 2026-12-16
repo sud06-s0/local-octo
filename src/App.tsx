@@ -75,7 +75,7 @@ function Screen({ id, children }: { id: ScreenId; children: React.ReactNode }) {
   if (!roleReady) return <FullPageSpinner />
   const a = access(id)
   if (a === 'hide') {
-    const first = SCREENS.find((s) => access(s.id) !== 'hide')
+    const first = SCREENS.find((s) => s.page !== false && access(s.id) !== 'hide')
     const to = first ? `/${first.id}` : '/no-access'
     return to === `/${id}` ? null : <Navigate to={to} replace />
   }
