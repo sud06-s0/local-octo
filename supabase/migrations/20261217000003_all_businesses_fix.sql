@@ -13,7 +13,7 @@ begin
     return new; -- not an agency login
   end if;
   insert into business_members (business_id, user_id, role)
-  select distinct new.business_id, up.user_id, 'member'
+  select distinct new.business_id, up.user_id, 'member'::public.member_role
   from user_permissions up
   join profiles c on c.id = up.user_id and c.account_type = 'client' and not c.is_platform_admin
   where up.all_businesses
@@ -37,7 +37,7 @@ create trigger business_members_all_clients after insert on public.business_memb
 
 -- Catch up: every business with an agency login gets the "All businesses" clients of that agency
 insert into business_members (business_id, user_id, role)
-select distinct ab.business_id, up.user_id, 'member'
+select distinct ab.business_id, up.user_id, 'member'::public.member_role
 from user_permissions up
 join profiles c on c.id = up.user_id and c.account_type = 'client' and not c.is_platform_admin
 join business_members cm on cm.user_id = up.user_id
