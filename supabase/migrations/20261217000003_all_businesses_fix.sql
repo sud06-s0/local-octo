@@ -1,18 +1,15 @@
 -- supabase/migrations/20261217000003_all_businesses_fix.sql
 -- Settings → Users → "All businesses" didn't reach businesses added later when the business was added by a login that
 -- isn't in any business with that client yet (e.g. a platform admin, or before the earlier trigger existed).
--- Now: when an agency login (or platform admin) joins a business, every "All businesses" client login of the agency
--- gets it — the agency = any agency login sharing a business with the client, or a platform admin.
+-- Now: when an agency login (or platform admin) joins a business, every "All businesses" client login of that agency
+-- gets it — the agency = the agency logins sharing a business with the client and with the login that joined.
+-- (Clients of other agencies never get it.)
 -- Also adds every business that was missed so far. Safe to run more than once.
 
 create or replace function public.add_all_business_clients() returns trigger
 language plpgsql security definer set search_path = public as $$
-declare
-  v_admin boolean;
 begin
-  select (p.is_platform_admin) into v_admin from profiles p
-  where p.id = new.user_id and (p.account_type = 'agency' or p.is_platform_admin);
-  if v_admin is null then
+  if not exists (select 1 from profiles p where p.id = new.user_id and (p.account_type = 'agency' or p.is_platform_admin)) then
     return new; -- not an agency login
   end if;
   insert into business_members (business_id, user_id, role)
@@ -21,8 +18,7 @@ begin
   join profiles c on c.id = up.user_id and c.account_type = 'client' and not c.is_platform_admin
   where up.all_businesses
     and (
-      v_admin
-      or exists (
+      exists (
         -- the client shares a business with any agency login that is in this agency (this login, or one it works with)
         select 1 from business_members m
         join business_members a on a.business_id = m.business_id and a.user_id <> m.user_id
