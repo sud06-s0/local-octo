@@ -6,7 +6,6 @@ import { GoogleG } from '../components/ui/BrandIcons'
 import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
 import { ReviewQrButton } from '../components/ReviewQr'
-import { RecentAutomations } from '../components/RecentAutomations'
 import { MyTasks } from '../components/MyTasks'
 import Calendar from './Calendar'
 import { useToast } from '../components/ui/Toast'
@@ -72,12 +71,10 @@ export default function Dashboard() {
     </div>
     <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
       <div className="min-w-0 space-y-6">
-        {/* Recent work (the business header, performance and Review History are on the Reviews page) */}
-        <RecentAutomations title="Recent work" />
-        {/* What is waiting on you, across all businesses */}
-        <MyTasks />
-        {/* The plan for this business — the same Calendar as Automation → Calendar */}
+        {/* The plan for this business — the same Calendar as Automation → Calendar (in place of Recent work) */}
         <Calendar embedded />
+        {/* What is waiting on you for this business */}
+        <MyTasks />
       </div>
 
       <BusinessDetailsModal open={detailsOpen} onClose={() => setDetailsOpen(false)} />
