@@ -9,6 +9,9 @@
 //   { action: 'save', photoId, description }               -> saves an edited description (and updates Google)
 //   { action: 'scan', businessId }                         -> marks photos that are already optimized (no AI):
 //   Upload link page (no sign-in, the link password): { action: 'link-optimize' | 'link-delete', k, password, photoIds }
+//        photoIds starting with "v-" are videos (business_clips): optimize = AI description from the video's frame + SEO
+//        file name (no geotag for videos), then uploaded to the Google Business Profile as a VIDEO when "Upload to
+//        Google" is on; delete = videos not on Google yet
 //        -> optimizes waiting photos (100 a day) / deletes wrong uploads that aren't on Google yet
 //        Google photos that already have a description on Google, and JPEGs that already carry a geotag + description
 // Cron (cron-job.org, every 15 minutes, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
@@ -322,6 +325,61 @@ async function optimize(admin: SupabaseClient, businessId: string, photoIds?: st
   return { optimized: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results }
 }
 
+/** A video (business_clips): description from its frame, an SEO file name, then up to Google as a VIDEO (when on). */
+async function optimizeClip(admin: SupabaseClient, c: Any, ctx: Ctx, conn: { token: string; base: string } | null) {
+  try {
+    if (!c.thumb_url) throw new Error('This video has no preview frame to describe')
+    const hash = [...String(c.id)].reduce((a, ch) => a + ch.charCodeAt(0), 0)
+    const focus = ctx.keywords.length ? ctx.keywords[hash % ctx.keywords.length] : ''
+    const v = await vision(c.thumb_url, ctx, focus)
+    let description = (v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ''}`).replace(/\bphoto\b/gi, 'video')
+    if (focus && !description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, '')} · ${focus}`.slice(0, 300)
+    const ext = /\.mov$/i.test(c.path) ? 'mov' : 'mp4'
+    const inKw = focus && ctx.city && focus.toLowerCase().includes(ctx.city.toLowerCase())
+    const name = [slug(ctx.name, 40), slug(focus, 40), inKw ? '' : slug(ctx.city, 20), slug(v.keywords, 40)].filter(Boolean).join('-') || 'video'
+    const filename = `${name}-${String(c.id).slice(0, 4)}.${ext}`
+    const bytes = await getFile(admin, c.path)
+    const { path, url } = await putFile(admin, `${c.business_id}/seo/${filename}`, bytes, ext === 'mov' ? 'video/quicktime' : 'video/mp4', { upsert: true })
+    if (c.seo_path && c.seo_path !== path) await removeFiles(admin, [c.seo_path])
+    let media: string | null = c.gbp_media_name ?? null
+    let uploadedAt: string | null = null
+    let note: string | null = null
+    if (ctx.settings.uploadToGoogle && conn && !media) {
+      try {
+        const m = await gbp(conn.token, `${conn.base}/media`, {
+          method: 'POST',
+          body: JSON.stringify({ mediaFormat: 'VIDEO', locationAssociation: { category: 'ADDITIONAL' }, sourceUrl: url, description }),
+        })
+        media = m?.name ?? null
+        if (media) uploadedAt = new Date().toISOString()
+      } catch (e) {
+        note = `Optimized, but the Google upload failed: ${e instanceof Error ? e.message : String(e)}`
+      }
+    }
+    await admin
+      .from('business_clips')
+      .update({ seo_description: description, seo_filename: filename, seo_path: path, seo_url: url, optimized_at: new Date().toISOString(), gbp_media_name: media, ...(uploadedAt ? { gbp_uploaded_at: uploadedAt } : {}), seo_error: note })
+      .eq('id', c.id)
+    return { id: c.id, ok: !note, error: note ?? undefined }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    await admin.from('business_clips').update({ seo_error: msg.slice(0, 400) }).eq('id', c.id)
+    return { id: c.id, ok: false, error: msg }
+  }
+}
+
+async function optimizeClips(admin: SupabaseClient, businessId: string, clipIds?: string[], limit = 2) {
+  let q = admin.from('business_clips').select('*').eq('business_id', businessId).is('gbp_uploaded_at', null)
+  q = clipIds?.length ? q.in('id', clipIds.slice(0, 4)) : q.is('optimized_at', null).is('seo_error', null).order('created_at', { ascending: true }).limit(limit)
+  const { data: clips, error } = await q
+  if (error || !clips?.length) return { optimized: 0, failed: 0, results: [] as Any[] }
+  const ctx = await context(admin, businessId)
+  const conn = ctx.settings.uploadToGoogle ? await googleFor(admin, businessId) : null
+  const results: Any[] = []
+  for (const c of clips) results.push(await optimizeClip(admin, c, ctx, conn)) // one at a time: each is up to 25 MB
+  return { optimized: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results }
+}
+
 /** Scheduled upload: on a photo day (from noon India time), one optimized photo (oldest first) if none went up today. */
 async function dripUpload(admin: SupabaseClient, businessId: string, perWeek?: number) {
   const { data: last } = await admin
@@ -397,8 +455,25 @@ async function fromLink(admin: SupabaseClient, input: Any) {
     await new Promise((r) => setTimeout(r, 800))
     return json({ error: 'Wrong password' }, 401)
   }
-  const asked = (Array.isArray(input.photoIds) ? input.photoIds : []).map(String).filter((id: string) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, BATCH)
-  if (!asked.length) return json({ error: 'Choose a photo first' }, 400)
+  const all = (Array.isArray(input.photoIds) ? input.photoIds : []).map(String)
+  const asked = all.filter((id: string) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, BATCH)
+  // Videos: "v-<id>"
+  const clipIds = all.map((id: string) => id.match(/^v-([0-9a-f-]{36})$/i)?.[1]).filter(Boolean).slice(0, 6) as string[]
+  if (!asked.length && !clipIds.length) return json({ error: 'Choose a photo first' }, 400)
+  if (clipIds.length) {
+    if (input.action === 'link-delete') {
+      const { data: rows } = await admin.from('business_clips').select('id, path, thumb_path, seo_path').eq('business_id', b.id).in('id', clipIds).is('gbp_uploaded_at', null)
+      const list = (rows ?? []) as Any[]
+      if (list.length) {
+        await admin.from('business_clips').delete().in('id', list.map((c) => c.id))
+        await removeFiles(admin, list.flatMap((c) => [c.path, c.thumb_path, c.seo_path]).filter(Boolean))
+      }
+      if (!asked.length) return json({ deleted: list.length, skipped: clipIds.length - list.length })
+    } else {
+      const r = await optimizeClips(admin, b.id, clipIds)
+      if (!asked.length) return json({ optimized: r.optimized, failed: r.failed, error: r.results.find((x: Any) => !x.ok)?.error ?? '' })
+    }
+  }
   // Only photos still waiting (not from Google, not on Google yet)
   const { data } = await admin.from('business_photos').select('id, path, seo_path, source, optimized_at').eq('business_id', b.id).in('id', asked).neq('source', 'gbp').is('gbp_uploaded_at', null).is('gbp_uploaded_media', null)
   const photos = (data ?? []) as Any[]
@@ -451,6 +526,9 @@ Deno.serve(async (req) => {
       if (done >= 15) continue
       const r = await optimize(admin, b.id, undefined, 5, !st.uploadToGoogle)
       done += r.optimized + r.failed
+      // One waiting video per run: optimized and (when on) uploaded to Google straight away
+      const c = await optimizeClips(admin, b.id, undefined, 1).catch(() => ({ optimized: 0, failed: 0 }))
+      done += c.optimized + c.failed
     }
     return json({ processed: done, uploaded })
   }

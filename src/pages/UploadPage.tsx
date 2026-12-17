@@ -10,7 +10,7 @@
 // Delete and Sync from Google; their requests carry the agency's sign-in so the functions can check it.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Camera, Check, ChevronDown, ChevronUp, ImagePlus, Loader2, Lock, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
+import { Camera, Check, ChevronDown, ChevronUp, ImagePlus, Loader2, Lock, Play, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
 import { brand } from '../config/brand'
 import { toJpegWithSize } from '../lib/image'
 import { cn, formatDate } from '../lib/utils'
@@ -44,6 +44,9 @@ interface Photo {
   filename?: string
   lat?: number | null
   lng?: number | null
+  /** A video (MP4 / MOV): url is the video, thumb a frame of it */
+  video?: boolean
+  duration?: number | null
 }
 interface Lists {
   queued: Photo[]
@@ -75,13 +78,47 @@ async function seoCall<T>(body: Record<string, unknown>): Promise<T> {
   return out as T
 }
 
+const MAX_VIDEO_MB = 25
+const MAX_VIDEO_SEC = 30 // Google Business Profile videos: 30 seconds at most
+
+/** Length, size and a JPEG frame of a video, read in the browser (the frame is what the AI describes). */
+async function videoInfo(file: File): Promise<{ thumb: Blob; duration: number; width: number; height: number }> {
+  const url = URL.createObjectURL(file)
+  try {
+    const v = document.createElement('video')
+    v.muted = true
+    v.playsInline = true
+    v.preload = 'auto'
+    v.src = url
+    await new Promise<void>((res, rej) => {
+      v.onloadeddata = () => res()
+      v.onerror = () => rej(new Error('This video could not be read'))
+    })
+    const duration = v.duration
+    await new Promise<void>((res) => {
+      v.onseeked = () => res()
+      v.currentTime = Math.min(1, (duration || 2) / 2)
+      setTimeout(res, 3000) // some phones never fire "seeked"
+    })
+    const scale = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight, 1))
+    const c = document.createElement('canvas')
+    c.width = Math.round(v.videoWidth * scale) || 640
+    c.height = Math.round(v.videoHeight * scale) || 360
+    c.getContext('2d')!.drawImage(v, 0, 0, c.width, c.height)
+    const thumb = await new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Could not make a preview of the video'))), 'image/jpeg', 0.85))
+    return { thumb, duration, width: v.videoWidth, height: v.videoHeight }
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
 interface Picking {
   ids: Set<string>
   toggle: (id: string) => void
   locked: boolean
 }
 
-function Section({ title, hint, photos, count, uploads, action, note, picking, status, onOpen }: { title: string; hint: string; photos: Photo[]; count: number; uploads?: Item[]; action?: ReactNode; note?: ReactNode; picking?: Picking; status?: boolean; onOpen: (p: Photo) => void }) {
+function Section({ title, hint, photos, count, uploads, action, note, picking, pickVideos = true, status, onOpen }: { title: string; hint: string; photos: Photo[]; count: number; uploads?: Item[]; action?: ReactNode; note?: ReactNode; picking?: Picking; pickVideos?: boolean; status?: boolean; onOpen: (p: Photo) => void }) {
   const [all, setAll] = useState(false)
   const extra = uploads?.filter((u) => u.state !== 'done') ?? []
   const shown = all ? photos : photos.slice(0, Math.max(0, FIRST - extra.length))
@@ -101,7 +138,7 @@ function Section({ title, hint, photos, count, uploads, action, note, picking, s
         <div className="mt-3 grid grid-cols-3 items-start gap-2.5 sm:grid-cols-4 lg:grid-cols-5">
           {extra.map((it) => (
             <div key={it.id} className="relative overflow-hidden rounded-xl bg-white ring-1 ring-line">
-              <img src={it.preview} alt="" className="aspect-square w-full object-cover" />
+              {it.preview ? <img src={it.preview} alt="" className="aspect-square w-full object-cover" /> : <span className="block aspect-square w-full bg-ink/10" />}
               <span className="absolute inset-0 flex items-center justify-center bg-black/20">
                 {it.state === 'working' ? (
                   <span className="rounded-full bg-white/95 p-1.5">
@@ -116,11 +153,25 @@ function Section({ title, hint, photos, count, uploads, action, note, picking, s
           {shown.map((p) => (
             <div key={p.id} className={cn('relative overflow-hidden rounded-xl bg-white transition', picking?.ids.has(p.id) ? 'ring-2 ring-brand-600' : 'ring-1 ring-line hover:ring-2 hover:ring-brand-400')}>
               <button type="button" onClick={() => onOpen(p)} className="block w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
-                <img src={p.thumb || p.url} alt={p.description || 'Business photo'} loading="lazy" referrerPolicy="no-referrer" onError={(e) => p.thumb && e.currentTarget.src !== p.url && (e.currentTarget.src = p.url)} className="aspect-square w-full object-cover" />
+                <span className="relative block">
+                  {p.video && !p.thumb ? (
+                    <span className="block aspect-square w-full bg-ink/80" />
+                  ) : (
+                    <img src={p.thumb || p.url} alt={p.description || (p.video ? 'Business video' : 'Business photo')} loading="lazy" referrerPolicy="no-referrer" onError={(e) => !p.video && p.thumb && e.currentTarget.src !== p.url && (e.currentTarget.src = p.url)} className="aspect-square w-full object-cover" />
+                  )}
+                  {p.video && (
+                    <span className="absolute inset-0 flex items-center justify-center">
+                      <span className="flex size-10 items-center justify-center rounded-full bg-black/60 text-white">
+                        <Play className="size-5 fill-white" />
+                      </span>
+                      {p.duration ? <span className="absolute bottom-1.5 left-1.5 rounded bg-black/70 px-1.5 py-0.5 text-xs font-semibold text-white">{Math.round(p.duration)} s</span> : null}
+                    </span>
+                  )}
+                </span>
                 {p.googleAt && <span className="block px-1 py-1.5 text-center text-xs font-medium text-ink/70">{formatDate(p.googleAt)}</span>}
                 {status && <span className={cn('block px-1 py-1.5 text-center text-xs font-semibold', p.optimized ? 'text-emerald-700' : 'text-amber-800')}>{p.optimized ? 'Optimized' : 'Not optimized yet'}</span>}
               </button>
-              {picking && (
+              {picking && (pickVideos || !p.video) && (
                 <label className="absolute right-1.5 top-1.5 flex size-9 cursor-pointer items-center justify-center rounded-lg bg-white/95 shadow">
                   <input type="checkbox" className="size-4 accent-brand-700" aria-label="Select photo" checked={picking.ids.has(p.id)} disabled={picking.locked} onChange={() => picking.toggle(p.id)} />
                 </label>
@@ -317,12 +368,17 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     let failed = 0
     let why = ''
     try {
-      for (let i = 0; i < ids.length; i += CHUNK) {
-        const out = await seoCall<{ optimized: number; failed: number; error: string }>({ action: 'link-optimize', k: publicKey, password: unlocked, photoIds: ids.slice(i, i + CHUNK) })
+      // Photos a few at a time; videos one per request (each is up to 25 MB)
+      const photoIds = ids.filter((id) => !id.startsWith('v-'))
+      const batches = [...Array.from({ length: Math.ceil(photoIds.length / CHUNK) }, (_, i) => photoIds.slice(i * CHUNK, i * CHUNK + CHUNK)), ...ids.filter((id) => id.startsWith('v-')).map((id) => [id])]
+      let sent = 0
+      for (const batch of batches) {
+        const out = await seoCall<{ optimized: number; failed: number; error: string }>({ action: 'link-optimize', k: publicKey, password: unlocked, photoIds: batch })
         ok += out.optimized
         failed += out.failed
         why = why || out.error
-        setProgress({ done: Math.min(i + CHUNK, ids.length), total: ids.length })
+        sent += batch.length
+        setProgress({ done: sent, total: ids.length })
       }
     } catch (e) {
       why = e instanceof Error ? e.message : 'Could not optimize'
@@ -331,7 +387,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     setPicked(new Set())
     await loadLists(unlocked)
     setProgress(null)
-    const did = `${ok} photo${ok === 1 ? '' : 's'} optimized`
+    const did = `${ok} optimized`
     setSeoNote(why ? { ok: false, text: `${did}${failed ? `, ${failed} failed` : ''}. ${why}` } : { ok: true, text: `${did}. Open a photo to see its description, file name and location.` })
   }
 
@@ -373,11 +429,14 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     let skipped = 0
     let why = ''
     try {
-      for (let i = 0; i < list.length; i += CHUNK) {
-        const out = await seoCall<{ deleted: number; skipped: number }>({ action: 'link-delete', k: publicKey, password: unlocked, photoIds: list.slice(i, i + CHUNK).map((p) => p.id) })
-        deleted += out.deleted
-        skipped += out.skipped
-      }
+      // Photos and videos in separate requests
+      const groups = [list.filter((p) => !p.video), list.filter((p) => p.video)]
+      for (const g of groups)
+        for (let i = 0; i < g.length; i += CHUNK) {
+          const out = await seoCall<{ deleted: number; skipped: number }>({ action: 'link-delete', k: publicKey, password: unlocked, photoIds: g.slice(i, i + CHUNK).map((p) => p.id) })
+          deleted += out.deleted
+          skipped += out.skipped
+        }
     } catch (e) {
       why = e instanceof Error ? e.message : 'Could not delete'
     }
@@ -386,7 +445,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     setPicked(new Set())
     await loadLists(unlocked)
     setDeleting(false)
-    setSeoNote({ ok: !why, text: `${deleted} photo${deleted === 1 ? '' : 's'} deleted.${why ? ` ${why}` : ''}` })
+    setSeoNote({ ok: !why, text: `${deleted} deleted.${why ? ` ${why}` : ''}` })
   }
 
   const unlock = async () => {
@@ -412,21 +471,37 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   }
 
   const upload = async (files: FileList | File[]) => {
-    const list = [...files].filter((f) => f.type.startsWith('image/')).slice(0, 30)
+    const list = [...files].filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/')).slice(0, 30)
     if (!list.length) return
     const start = Date.now()
-    const added: Item[] = list.map((f, i) => ({ id: start + i, name: f.name, preview: URL.createObjectURL(f), state: 'working' }))
+    const added: Item[] = list.map((f, i) => ({ id: start + i, name: f.name, preview: f.type.startsWith('video/') ? '' : URL.createObjectURL(f), state: 'working' }))
     setItems((cur) => [...added, ...cur])
     for (let i = 0; i < list.length; i++) {
       const id = added[i].id
       try {
-        const { blob, width, height } = await toJpegWithSize(list[i])
+        const file = list[i]
         const f = new FormData()
         f.set('k', publicKey)
         f.set('password', unlocked)
-        f.set('width', String(width))
-        f.set('height', String(height))
-        f.set('file', new File([blob], 'photo.jpg', { type: 'image/jpeg' }))
+        if (file.type.startsWith('video/')) {
+          // Videos: MP4 / MOV, up to 25 MB and 30 seconds (Google's limit), sent as they are with a frame for the preview
+          if (!/^video\/(mp4|quicktime)$/.test(file.type)) throw new Error('Use an MP4 or MOV video')
+          if (file.size > MAX_VIDEO_MB * 1024 * 1024) throw new Error(`Video is over ${MAX_VIDEO_MB} MB`)
+          const info = await videoInfo(file)
+          const preview = URL.createObjectURL(info.thumb)
+          setItems((cur) => cur.map((it) => (it.id === id ? { ...it, preview } : it)))
+          if (info.duration > MAX_VIDEO_SEC + 0.5) throw new Error(`Google takes videos up to ${MAX_VIDEO_SEC} s (this is ${Math.round(info.duration)} s)`)
+          f.set('duration', String(info.duration))
+          f.set('width', String(info.width))
+          f.set('height', String(info.height))
+          f.set('thumb', new File([info.thumb], 'frame.jpg', { type: 'image/jpeg' }))
+          f.set('file', file)
+        } else {
+          const { blob, width, height } = await toJpegWithSize(file)
+          f.set('width', String(width))
+          f.set('height', String(height))
+          f.set('file', new File([blob], 'photo.jpg', { type: 'image/jpeg' }))
+        }
         await post(f)
         setItems((cur) => cur.map((it) => (it.id === id ? { ...it, state: 'done' } : it)))
       } catch (e) {
@@ -532,7 +607,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                       <Plus className="size-8" strokeWidth={2.5} />
                     </span>
                   </div>
-                  <p className="text-[21px] font-bold text-ink">Upload photos</p>
+                  <p className="text-[21px] font-bold text-ink">Upload photos &amp; videos</p>
                   <p className="mt-2 text-[15px] text-ink/65">Click to choose files, or drag &amp; drop them here.</p>
                   <button type="button" onClick={() => gallery.current?.click()} className="mt-5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand-600 text-[16px] font-semibold text-white shadow-md hover:bg-brand-700">
                     <ImagePlus className="size-5" /> Choose files
@@ -541,15 +616,17 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                     <Camera className="size-5 text-brand-700" /> Take photo
                   </button>
                 </div>
-                <p className="mt-2 text-center text-sm text-ink/60">JPG, PNG or WebP · up to 30 at a time</p>
+                <p className="mt-2 text-center text-sm text-ink/60">
+                  Photos: JPG, PNG or WebP · Videos: MP4 or MOV, up to {MAX_VIDEO_MB} MB and {MAX_VIDEO_SEC} seconds · up to 30 at a time
+                </p>
                 {(working || justDone > 0) && (
                   <p className="mt-3 flex items-center justify-center gap-2 text-[15px] font-medium text-ink">
                     {working ? <Loader2 className="size-4 animate-spin text-brand-700" /> : <Check className="size-4 text-emerald-600" />}
-                    {working ? 'Uploading…' : `${justDone} photo${justDone === 1 ? '' : 's'} added`}
+                    {working ? 'Uploading…' : `${justDone} file${justDone === 1 ? '' : 's'} added`}
                   </p>
                 )}
                 <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => (e.target.files?.length && upload(e.target.files), (e.target.value = ''))} />
-                <input ref={gallery} type="file" accept="image/*" multiple hidden onChange={(e) => (e.target.files?.length && upload(e.target.files), (e.target.value = ''))} />
+                <input ref={gallery} type="file" accept="image/*,video/mp4,video/quicktime" multiple hidden onChange={(e) => (e.target.files?.length && upload(e.target.files), (e.target.value = ''))} />
               </div>
 
               {/* The business's photos (not for "Optimize photos: View" logins: upload only) */}
@@ -617,7 +694,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                         </>
                       }
                     />
-                    <Section title="On your Google profile" hint="The latest 30 photos on the Google Business Profile, with the date each was uploaded. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen}
+                    <Section title="On your Google profile" hint="The latest 30 photos and videos on the Google Business Profile, with the date each was uploaded. Click one to see it bigger." photos={lists.uploaded} count={lists.uploadedCount} onOpen={setOpen} pickVideos={false}
                       picking={
                         agency
                           ? {
@@ -645,11 +722,14 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                                 <input
                                   type="checkbox"
                                   className="size-4 accent-brand-700"
-                                  checked={gPicked.size > 0 && gPicked.size === lists.uploaded.length}
+                                  checked={gPicked.size > 0 && gPicked.size === lists.uploaded.filter((p) => !p.video).length}
                                   disabled={gDeleting}
-                                  onChange={() => setGPicked(gPicked.size === lists.uploaded.length ? new Set() : new Set(lists.uploaded.map((p) => p.id)))}
+                                  onChange={() => {
+                                    const photosOnly = lists.uploaded.filter((p) => !p.video)
+                                    setGPicked(gPicked.size === photosOnly.length ? new Set() : new Set(photosOnly.map((p) => p.id)))
+                                  }}
                                 />
-                                Select all {lists.uploaded.length}
+                                Select all {lists.uploaded.filter((p) => !p.video).length} photos
                               </label>
                               {gPicked.size > 0 && (
                                 <button
@@ -688,14 +768,18 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
             <button type="button" onClick={() => setOpen(null)} aria-label="Close" className="absolute right-3 top-3 rounded-full bg-white/90 p-1.5 text-ink shadow hover:bg-white">
               <X className="size-5" />
             </button>
-            <img src={open.url} referrerPolicy="no-referrer" alt={open.description || 'Business photo'} className="max-h-[55vh] w-full bg-black object-contain" />
+            {open.video ? (
+              <video src={open.url} poster={open.thumb} controls playsInline preload="metadata" className="max-h-[55vh] w-full bg-black object-contain" />
+            ) : (
+              <img src={open.url} referrerPolicy="no-referrer" alt={open.description || 'Business photo'} className="max-h-[55vh] w-full bg-black object-contain" />
+            )}
             <div className="p-4">
               {open.googleAt && (
                 <p className="mb-3 text-[15px] text-ink">
                   <span className="font-semibold text-ink/60">Uploaded to Google:</span> {formatDate(open.googleAt)}
                 </p>
               )}
-              {agency && lists?.uploaded.some((p) => p.id === open.id) && (
+              {agency && !open.video && lists?.uploaded.some((p) => p.id === open.id) && (
                 <button type="button" onClick={() => void removeFromGoogle([open])} disabled={gDeleting} className="mb-4 inline-flex h-11 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-[15px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
                   {gDeleting ? <Loader2 className="size-5 animate-spin" /> : <Trash2 className="size-5" />} Delete from Google
                 </button>
@@ -710,7 +794,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                     <span className="mr-auto text-[15px] font-semibold text-amber-800">Not optimized yet</span>
                   ) : (
                     <button type="button" onClick={() => void optimize([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl bg-brand-700 px-5 text-[15px] font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
-                      {progress ? <Loader2 className="size-5 animate-spin" /> : <Sparkles className="size-5" />} {progress ? 'Optimizing…' : 'Optimize this photo'}
+                      {progress ? <Loader2 className="size-5 animate-spin" /> : <Sparkles className="size-5" />} {progress ? 'Optimizing…' : open.video ? 'Optimize this video' : 'Optimize this photo'}
                     </button>
                   )}
                   {<button type="button" onClick={() => void remove([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-[15px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
@@ -729,7 +813,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                     <dd className="mt-0.5 break-all">{open.filename || 'Not changed yet'}</dd>
                   </div>
                 )}
-                {(open.lat != null || !open.googleAt) && (
+                {!open.video && (open.lat != null || !open.googleAt) && (
                   <div>
                     <dt className="text-sm font-semibold text-ink/60">Location (geotag)</dt>
                     <dd className="mt-0.5">
