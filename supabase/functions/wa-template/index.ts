@@ -7,12 +7,18 @@
 //  - standard:        approval status of the 3 standard templates (review_request, review_request_image, review_followup).
 // Any member of the business (agency or client login) can submit and check templates.
 //  - submit_standard: submits whichever of the 4 standard templates don't exist yet, then returns their status.
+//  - import:          (agency) "Pull from WhatsApp" — every template in the WhatsApp account that isn't in the library is
+//                     added to it, shared by all businesses (photo header → photo message; text → first message or follow-up).
+//  - set_params:      (agency) what fills each {{n}} of a library template (first name, business name, review link…).
 // Only the WABA ID + access token are needed. The app ID for the sample-photo upload is read from the token.
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import {
   listAllTemplates,
+  listTemplatesFull,
+  guessParams,
+  type ParamKey,
   buildTemplateBody,
   createTemplate,
   deleteTemplate,
@@ -69,12 +75,14 @@ Deno.serve(async (req) => {
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
 
-  const { businessId, action = 'refresh', kinds, templateId, standardKinds, names } = (await req.json().catch(() => ({}))) as {
+  const { businessId, action = 'refresh', kinds, templateId, standardKinds, names, params: newParams } = (await req.json().catch(() => ({}))) as {
     businessId?: string
+    /** set_params: one entry per {{n}} */
+    params?: string[]
     /** delete_unused: template names to delete from WhatsApp */
     names?: string[]
     templateId?: string
-    action?: 'submit' | 'refresh' | 'standard' | 'submit_standard' | 'delete' | 'set_default' | 'set_followup_photo' | 'set_resend_photo' | 'delete_standard' | 'list_unused' | 'delete_unused'
+    action?: 'submit' | 'refresh' | 'standard' | 'submit_standard' | 'delete' | 'set_default' | 'set_followup_photo' | 'set_resend_photo' | 'delete_standard' | 'list_unused' | 'delete_unused' | 'import' | 'set_params'
     /** submit_standard / delete_standard: which standard templates (follow-up is optional, only when asked) */
     standardKinds?: TemplateKind[]
     kinds?: Array<'initial' | 'second' | 'followup'>
@@ -239,6 +247,58 @@ Deno.serve(async (req) => {
     if (t.kind !== 'initial_image') return json({ error: 'Only a photo template can be used for old contacts' }, 400)
     await admin.from('whatsapp_templates').update({ resend_photo: false }).neq('id', t.id).eq('resend_photo', true)
     await admin.from('whatsapp_templates').update({ resend_photo: !t.resend_photo }).eq('id', t.id)
+  }
+
+  // Pull from WhatsApp: everything in the WhatsApp account that isn't in the library yet, shared by every business
+  if (action === 'import') {
+    if (!agency) return json({ error: 'Only the agency can pull templates from WhatsApp' }, 403)
+    let all: Awaited<ReturnType<typeof listTemplatesFull>>
+    try {
+      all = await listTemplatesFull(cfg)
+    } catch (e) {
+      return json({ error: `WhatsApp could not list the templates: ${errText(e)}` }, 400)
+    }
+    const { data: lib } = await admin.from('whatsapp_templates').select('name')
+    const have = new Set((lib ?? []).map((t) => String(t.name)))
+    const rows: Record<string, unknown>[] = []
+    for (const t of all) {
+      if (have.has(t.name) || !t.body || t.name === 'hello_world') continue
+      have.add(t.name)
+      const kind = t.imageHeader ? 'initial_image' : /fol|remind/i.test(t.name) || /follow|remind/i.test(t.body) ? 'followup' : 'initial'
+      rows.push({
+        business_id: null,
+        kind,
+        name: t.name,
+        language: t.language,
+        body: t.body,
+        params: guessParams(t.body, kind !== 'initial'),
+        status: t.status,
+        reason: t.reason,
+        meta_template_id: t.id,
+        category: t.category,
+        buttons: [],
+      })
+    }
+    if (rows.length) {
+      const { error } = await admin.from('whatsapp_templates').insert(rows)
+      if (error) {
+        const hint = /business_id/.test(error.message) ? ' Run supabase/migrations/20261217000002_shared_template_library.sql first.' : ''
+        return json({ error: `Could not add the templates: ${error.message}.${hint}` }, 400)
+      }
+    }
+    warnings.push(rows.length ? `${rows.length} template${rows.length === 1 ? '' : 's'} pulled from WhatsApp` : 'Nothing new in WhatsApp — every template is already in the library')
+  }
+
+  // What fills each {{n}} of a template (agency)
+  if (action === 'set_params') {
+    if (!agency) return json({ error: 'Only the agency can change a template' }, 403)
+    const { data: t } = await admin.from('whatsapp_templates').select('id, body').eq('id', templateId ?? '').maybeSingle()
+    if (!t) return json({ error: 'Template not found' }, 404)
+    const n = [...String(t.body).matchAll(/\{\{(\d+)\}\}/g)].reduce((m, v) => Math.max(m, Number(v[1])), 0)
+    const ok: ParamKey[] = ['first_name', 'review_link', 'business_name', 'owner_name', 'reception_name']
+    const list = (newParams ?? []).map(String)
+    if (list.length !== n || list.some((p) => !ok.includes(p as ParamKey))) return json({ error: `This template has ${n} value${n === 1 ? '' : 's'} to fill` }, 400)
+    await admin.from('whatsapp_templates').update({ params: list }).eq('id', t.id)
   }
 
   // Check every template that isn't final yet (also runs right after submit)

@@ -153,7 +153,30 @@ function WhatsAppApproval({
       setDeleting(false)
     }
   }
-  const { state, activeBusinessId, updateSettings, setDefaultTemplate, setFollowUpPhotoTemplate, setResendPhotoTemplate } = useStore()
+  const { state, activeBusinessId, updateSettings, setDefaultTemplate, setFollowUpPhotoTemplate, setResendPhotoTemplate, importWhatsAppTemplates, setTemplateParams } = useStore()
+  const [pulling, setPulling] = useState(false)
+  // Pull from WhatsApp: every template in the WhatsApp account goes into the library, shared by all businesses
+  const pull = async () => {
+    setPulling(true)
+    try {
+      const msgs = await importWhatsAppTemplates()
+      toast(msgs.join(' · ') || 'Templates pulled from WhatsApp')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not pull the templates', 'error')
+    } finally {
+      setPulling(false)
+    }
+  }
+  const changeParam = async (t: WaTemplate, i: number, v: string) => {
+    const next = [...(t.params ?? [])]
+    next[i] = v
+    try {
+      await setTemplateParams(t.id, next)
+      toast(`{{${i + 1}}} of ${t.name} is now ${PARAM_LABEL[v] ?? v}`)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not change the template', 'error')
+    }
+  }
   const m = state.settings.messaging
   // Shared library: every custom template the agency made, in any business
   const list = templates.filter((t) => kinds.includes(t.kind))
@@ -183,6 +206,9 @@ function WhatsAppApproval({
           <MessageCircle className="size-4 text-brand-800" /> Template library
         </p>
         <div className="flex gap-2">
+          <Button size="sm" variant="outline" icon={RefreshCw} disabled={pulling} onClick={pull}>
+            {pulling ? 'Pulling…' : 'Pull from WhatsApp'}
+          </Button>
           <OldTemplates />
           {list.length > 0 && (
             <Button size="sm" variant="outline" icon={RefreshCw} disabled={busy} onClick={onRefresh}>
@@ -217,6 +243,27 @@ function WhatsAppApproval({
                   </span>
                 </div>
                 <p className="mt-1.5 whitespace-pre-line text-xs leading-relaxed text-muted">{t.body}</p>
+                {/* What fills each {{n}} when it's sent */}
+                {!!t.params?.length && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {t.params.map((p, i) => (
+                      <label key={i} className="flex items-center gap-1 text-xs text-ink">
+                        <span className="font-mono text-brand-800">{`{{${i + 1}}}`}</span>
+                        <select
+                          value={p}
+                          onChange={(e) => changeParam(t, i, e.target.value)}
+                          className="rounded-md border border-line bg-white px-1.5 py-1 text-xs"
+                        >
+                          {Object.entries(PARAM_LABEL).map(([k, l]) => (
+                            <option key={k} value={k}>
+                              {l}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ))}
+                  </div>
+                )}
                 {!!t.buttons?.length && (
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {t.buttons.map((b) => (
@@ -229,7 +276,7 @@ function WhatsAppApproval({
                 {t.reason && <p className={cn('mt-1.5 text-xs', t.status === 'approved' ? 'text-muted' : 'text-red-600')}>{t.reason}</p>}
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-muted">
-                    {t.name} · made in {t.businessId === activeBusinessId ? 'this business' : t.businessName || 'another business'} · {timeAgo(t.createdAt)}
+                    {t.name} · {!t.businessId ? 'from WhatsApp, all businesses' : `made in ${t.businessId === activeBusinessId ? 'this business' : t.businessName || 'another business'}`} · {timeAgo(t.createdAt)}
                   </p>
                   <span className="flex flex-wrap items-center gap-1">
                     {t.status === 'approved' && (
@@ -478,6 +525,15 @@ type Channel = 'whatsapp' | 'sms' | 'email'
  * The approved template a business actually sends for one message: its own pick → the agency's default for all
  * businesses → its own latest approved. In Standard mode only the default applies. null = the standard message.
  */
+/** What can fill a template's {{n}} */
+const PARAM_LABEL: Record<string, string> = {
+  first_name: 'Customer first name',
+  business_name: 'Business name',
+  reception_name: 'Front desk name',
+  owner_name: 'Owner name',
+  review_link: 'Review link',
+}
+
 function templateInUse(templates: WaTemplate[], m: Settings['messaging'], businessId: string | null, kind: WaTemplateKind): WaTemplate | null {
   const ok = templates.filter((t) => t.kind === kind && t.status === 'approved')
   const def = ok.find((t) => t.isDefault)

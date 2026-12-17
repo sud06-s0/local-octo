@@ -66,6 +66,10 @@ interface AppStore {
   setFollowUpPhotoTemplate: (templateId: string) => Promise<void>
   /** Use a photo template for every business's old contacts (again on the same one = turn off) */
   setResendPhotoTemplate: (templateId: string) => Promise<void>
+  /** Pull from WhatsApp: adds every template in the WhatsApp account that isn't in the library (returns the message) */
+  importWhatsAppTemplates: () => Promise<string[]>
+  /** What fills each {{n}} of a library template */
+  setTemplateParams: (templateId: string, params: string[]) => Promise<void>
   switchBusiness: (id: string) => void
   createBusiness: (input: { name: string; address?: string; reviewLink?: string; mapsUrl?: string }) => Promise<void>
   importFromGoogle: (placeId: string) => Promise<{ added: number; imported: number }>
@@ -715,6 +719,22 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setWaTemplates(res.templates.map(toWaTemplate))
   }, [activeId])
 
+  const importWhatsAppTemplates = useCallback(async () => {
+    if (!isLive) return []
+    const res = await invokeFn<{ templates: Row[]; warnings: string[] }>('wa-template', { businessId: activeId, action: 'import' })
+    setWaTemplates(res.templates.map(toWaTemplate))
+    return res.warnings ?? []
+  }, [activeId])
+
+  const setTemplateParams = useCallback(async (templateId: string, params: string[]) => {
+    if (!isLive) {
+      setWaTemplates((list) => list.map((x) => (x.id === templateId ? { ...x, params } : x)))
+      return
+    }
+    const res = await invokeFn<{ templates: Row[] }>('wa-template', { businessId: activeId, action: 'set_params', templateId, params })
+    setWaTemplates(res.templates.map(toWaTemplate))
+  }, [activeId])
+
   /* ---------- Google Business Profile (OAuth) ---------- */
   const [google, setGoogle] = useState<GoogleConnection | null>(null)
   const demoGoogle = useRef<GoogleConnection>({ connected: false, email: '', locationTitle: '', needsLocation: false, lastSyncAt: null })
@@ -846,6 +866,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setDefaultTemplate,
       setFollowUpPhotoTemplate,
       setResendPhotoTemplate,
+      importWhatsAppTemplates,
+      setTemplateParams,
       switchBusiness,
       createBusiness,
       importFromGoogle,
@@ -879,7 +901,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       refresh,
       resetDemo,
     }),
-    [loading, state, businesses, activeId, keys, feedback, waTemplates, submitWhatsAppTemplates, refreshWhatsAppTemplates, checkStandardTemplates, submitStandardTemplates, deleteStandardTemplates, setDefaultTemplate, setFollowUpPhotoTemplate, setResendPhotoTemplate, switchBusiness, createBusiness, importFromGoogle, google, refreshGoogle, connectGoogle, googleLocations, selectGoogleLocation, syncGoogleReviews, disconnectGoogle, postReviewReply, deleteReviewReply, addContacts, updateContact, editContact, requestsThisMonth, deleteWhatsAppTemplate, deleteContacts, refreshContacts, loadBusinesses, deleteContact, updateSettings, setShortCode, setReviewReply, markNotificationRead, markAllNotificationsRead, sendTest, draftReply, uploadMessageImage, uploadBusinessAsset, refresh, resetDemo],
+    [loading, state, businesses, activeId, keys, feedback, waTemplates, submitWhatsAppTemplates, refreshWhatsAppTemplates, checkStandardTemplates, submitStandardTemplates, deleteStandardTemplates, setDefaultTemplate, setFollowUpPhotoTemplate, setResendPhotoTemplate, importWhatsAppTemplates, setTemplateParams, switchBusiness, createBusiness, importFromGoogle, google, refreshGoogle, connectGoogle, googleLocations, selectGoogleLocation, syncGoogleReviews, disconnectGoogle, postReviewReply, deleteReviewReply, addContacts, updateContact, editContact, requestsThisMonth, deleteWhatsAppTemplate, deleteContacts, refreshContacts, loadBusinesses, deleteContact, updateSettings, setShortCode, setReviewReply, markNotificationRead, markAllNotificationsRead, sendTest, draftReply, uploadMessageImage, uploadBusinessAsset, refresh, resetDemo],
   )
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>

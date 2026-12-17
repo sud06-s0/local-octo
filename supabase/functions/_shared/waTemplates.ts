@@ -279,3 +279,62 @@ export async function templateById(admin: SupabaseClient, id: string): Promise<A
   const { data } = await admin.from('whatsapp_templates').select('name, language, params, buttons').eq('id', id).eq('status', 'approved').maybeSingle()
   return data ? { name: data.name, language: data.language, params: (data.params ?? []) as ParamKey[], buttons: cleanButtons(data.buttons) } : null
 }
+
+/** Every template in the WhatsApp Business Account with its text and header (for "Pull from WhatsApp"). */
+export async function listTemplatesFull(cfg: MetaConfig): Promise<
+  Array<{ id: string; name: string; status: string; reason: string | null; category: string | null; language: string; body: string; imageHeader: boolean }>
+> {
+  const out: Array<{ id: string; name: string; status: string; reason: string | null; category: string | null; language: string; body: string; imageHeader: boolean }> = []
+  let path: string | null = `${cfg.wabaId}/message_templates?fields=id,name,status,rejected_reason,category,language,components&limit=100`
+  for (let i = 0; path && i < 20; i++) {
+    const res = await graph(cfg, path)
+    for (const t of res.data ?? []) {
+      const comps = (t.components ?? []) as Array<{ type?: string; format?: string; text?: string }>
+      const body = comps.find((c) => String(c.type).toUpperCase() === 'BODY')?.text ?? ''
+      const header = comps.find((c) => String(c.type).toUpperCase() === 'HEADER')
+      out.push({
+        id: String(t.id),
+        name: String(t.name),
+        status: mapStatus(t.status),
+        reason: t.rejected_reason && t.rejected_reason !== 'NONE' ? String(t.rejected_reason) : null,
+        category: t.category ? String(t.category).toLowerCase() : null,
+        language: String(t.language ?? 'en'),
+        body: String(body),
+        imageHeader: String(header?.format ?? '').toUpperCase() === 'IMAGE',
+      })
+    }
+    const next: string | undefined = res.paging?.next
+    path = next ? next.replace(/^https:\/\/graph\.facebook\.com\/v[\d.]+\//, '') : null
+  }
+  return out
+}
+
+/**
+ * What fills each {{n}} of a template pulled from WhatsApp, read from the words before it
+ * ("Hi {{1}}" → first name, "this is {{2}}" → front desk name, "from {{3}}" → business name, "review: {{4}}" → review link).
+ * The agency can change any of them in the Template library.
+ */
+export function guessParams(body: string, needsLink: boolean): ParamKey[] {
+  const vars = [...body.matchAll(/\{\{(\d+)\}\}/g)]
+  const n = vars.reduce((m, v) => Math.max(m, Number(v[1])), 0)
+  const out: (ParamKey | null)[] = Array.from({ length: n }, () => null)
+  for (const v of vars) {
+    const i = Number(v[1]) - 1
+    if (out[i]) continue
+    const before = body.slice(Math.max(0, (v.index ?? 0) - 40), v.index).toLowerCase()
+    out[i] = /(hi|hello|hey|dear|namaste)[\s,]*$/.test(before)
+      ? 'first_name'
+      : /(this is|i am|i'm|regards,?|from the desk of)[\s,]*$/.test(before)
+        ? 'reception_name'
+        : /(link|here|below|click|review|feedback)[\s:\-–—]*$/.test(before) || /https?:\/\/\S*$/.test(before)
+          ? 'review_link'
+          : /(from|at|choosing|chose|visiting|visited|with|of|to|team)[\s,]*$/.test(before)
+            ? 'business_name'
+            : null
+  }
+  if (needsLink && n && !out.includes('review_link')) {
+    const last = out.lastIndexOf(null)
+    out[last >= 0 ? last : n - 1] = 'review_link'
+  }
+  return out.map((p, i) => p ?? (i === 0 ? 'first_name' : 'business_name'))
+}
