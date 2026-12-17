@@ -11,6 +11,7 @@ import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
 import { removeFiles } from '../lib/storage'
+import { DEFAULT_LOGIC, useLogic } from '../lib/logic'
 
 interface Photo {
   id: string
@@ -163,6 +164,8 @@ function Viewer({ businessId, photos, index, onIndex, onClose, onChange, onDelet
 
 export default function ImageSeo() {
   const { mode, activeBusinessId } = useStore()
+  const { logic } = useLogic(activeBusinessId)
+  const L = logic?.merged ?? DEFAULT_LOGIC
   const toast = useToast()
   const [photos, setPhotos] = useState<Photo[]>([])
   const [settings, setSettings] = useState<Settings>({})
@@ -269,20 +272,10 @@ export default function ImageSeo() {
           <div className="flex flex-col gap-2 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="font-medium text-ink">How often a photo goes up to Google</p>
-              <p className="text-sm text-ink/70">Automatic uploads go out on the plan's photo days (3 a week: Tue, Thu, Sun), oldest optimized first, and show on the Calendar. Optimizing by hand still uploads straight away.</p>
+              <p className="text-sm text-ink/70">
+                {L.photos.weekMix === 'random' ? `${L.photos.minPerWeek}–${L.photos.maxPerWeek} a week, a different number each week` : `${L.photos.perWeek} a week`}, oldest optimized first, from {L.photos.hour % 12 || 12} {L.photos.hour < 12 ? 'AM' : 'PM'}. A missed day is made up later that week. Set for all businesses in Settings → Rules → Photos. Optimizing by hand still uploads straight away.
+              </p>
             </div>
-            <select
-              value={settings.perWeek ?? 3}
-              onChange={(e) => setSetting('perWeek', Number(e.target.value))}
-              className="h-10 rounded-lg border border-line bg-white px-3 text-sm text-ink"
-              aria-label="Photos uploaded to Google per week"
-            >
-              {[1, 2, 3, 4, 5, 6, 7].map((n) => (
-                <option key={n} value={n}>
-                  {n} photo{n === 1 ? '' : 's'} a week{n === 3 ? ' (recommended)' : ''}
-                </option>
-              ))}
-            </select>
           </div>
         )}
         <div className="flex flex-col gap-3 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">

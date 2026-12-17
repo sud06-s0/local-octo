@@ -11,6 +11,7 @@ import { db } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { uploadFile } from '../../lib/storage'
 import { SocialControls, useSocialStatus } from '../SocialConnect'
+import { DEFAULT_LOGIC, useLogic } from '../../lib/logic'
 
 export interface PostSettingsValue {
   /** Automatic posting: posts are written ahead and published on schedule; off = nothing goes out by itself */
@@ -78,6 +79,8 @@ function Section({ title, question, children }: { title: string; question: strin
 
 export function PostSettings({ businessId, website = '', title = 'Google post settings', subtitle }: { businessId: string; website?: string; title?: string; subtitle?: string }) {
   const toast = useToast()
+  const { logic } = useLogic(businessId)
+  const L = logic?.merged ?? DEFAULT_LOGIC
   const [v, setV] = useState<PostSettingsValue>(POST_DEFAULTS)
   const [saved, setSaved] = useState(JSON.stringify(POST_DEFAULTS))
   const [loading, setLoading] = useState(true)
@@ -205,26 +208,11 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
             <p className="flex items-center gap-2 font-medium">
               <Sparkles className="size-5" /> How often should a new post go on the profile?
             </p>
-            <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-[15px]">
-              <input type="radio" name="freq" checked={v.frequency === 'trust'} onChange={() => set('frequency', 'trust')} className="mt-1 size-4 accent-white" />
-              <span>
-                Recommended — 3 posts a week (Mon, Wed, Sat)
-                <span className="block text-sm text-white/85">A steady rhythm Google likes, without repeating photos too fast.</span>
-              </span>
-            </label>
-            <label className="mt-2 flex cursor-pointer items-center gap-2.5 text-[15px]">
-              <input type="radio" name="freq" checked={v.frequency === 'custom'} onChange={() => set('frequency', 'custom')} className="size-4 accent-white" />
-              Custom
-              {v.frequency === 'custom' && (
-                <select value={v.perWeek} onChange={(e) => set('perWeek', Number(e.target.value))} className="ml-1 rounded-md bg-white px-2 py-1 text-sm text-ink">
-                  {[1, 2, 3, 4, 5, 6, 7].map((n) => (
-                    <option key={n} value={n}>
-                      {n} post{n === 1 ? '' : 's'} a week
-                    </option>
-                  ))}
-                </select>
-              )}
-            </label>
+            {/* Rules & Logic → Google posts decides this for every business (same plan as the Calendar) */}
+            <p className="mt-3 text-[15px]">
+              {L.posts.weekMix === 'random' ? `${L.posts.minPerWeek}–${L.posts.maxPerWeek} posts a week, a different number each week` : `${L.posts.perWeek} posts a week`}, on Google and every connected social account.
+              <span className="block text-sm text-white/85">Set for all businesses in Settings → Rules → Google posts.</span>
+            </p>
           </div>
 
           <Section title="Post button" question="Which button should each post show?">

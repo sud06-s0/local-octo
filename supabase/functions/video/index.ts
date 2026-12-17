@@ -5,14 +5,15 @@
 //                                          title and description with Groq, saves a 'draft' video
 //   { action: 'render', videoId }       -> sends the video to the video-render service on Google Cloud Run
 // Cron (cron-job.org, hourly, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
-//   -> automatic videos (video_settings.auto): on the plan's video days (the 5th and 20th, India time, from 10 AM)
+//   -> automatic videos (video_settings.auto): Rules → Videos a month (default 3), on the plan's days for each business
+//      (_shared/plan.ts videoDays, India time, from 10 AM); a missed day is made up the next run, never more than the month's number
 //      plans and renders one video if none was made in the last 7 days. Approval (video_settings.approval) still
 //      applies after rendering. See _shared/plan.ts.
 // Secrets: GROQ_API_KEY, VIDEO_RENDER_URL, VIDEO_RENDER_SECRET, CRON_SECRET (optional: GROQ_MODEL, GROQ_VISION_MODEL)
 
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
-import { istDate } from '../_shared/plan.ts'
+import { istDate, istMonthStart, videoDays } from '../_shared/plan.ts'
 import { extraRules, loadLogic } from '../_shared/logic.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
@@ -318,21 +319,27 @@ Deno.serve(async (req) => {
   const admin = adminClient()
   const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; videoId?: string; music?: string }
 
-  // Automatic videos on the plan's video days (5th, 20th): one video per business, at most one per 7 days
+  // Automatic videos: Rules → Videos a month, on each business's plan days; made up later in the month when missed
   if (input.action === 'cron') {
     const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
     const secret = Deno.env.get('CRON_SECRET') ?? ''
     if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
-    // Video days, hour and gap come from Rules & Logic (default the 5th and 20th from 10 AM, 7 days apart)
-    const today = istDate(new Date())
+    // Videos a month and the hour come from Rules & Logic (default 3 a month from 10 AM)
+    const now = new Date()
+    const today = istDate(now)
     const { data: biz } = await admin.from('businesses').select('id').eq('video_settings->>auto', 'true').limit(200)
     let made = 0
     for (const b of biz ?? []) {
       if (made >= 2) break // a couple per run; the next hourly run picks up the rest
       const V = (await loadLogic(admin, b.id)).videos
-      if (![V.day1, V.day2].includes(today.d) || today.hour < V.hour) continue
-      const { count } = await admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', new Date(Date.now() - V.minGapDays * 86_400_000).toISOString())
-      if (count) continue
+      // Plan days up to now (today counts from the hour); videos made this month (any) must not pass that
+      const dueSoFar = videoDays(b.id, today.y, today.m, V.perMonth).filter((d) => d < today.d || (d === today.d && today.hour >= V.hour)).length
+      if (!dueSoFar) continue
+      const { count } = await admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', new Date(istMonthStart(now)).toISOString())
+      if ((count ?? 0) >= dueSoFar) continue
+      // At most one a day per business
+      const { count: todayCount } = await admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', new Date(Date.now() - 20 * 3_600_000).toISOString())
+      if (todayCount) continue
       try {
         const v = await planVideo(admin, b.id, null)
         if (Deno.env.get('VIDEO_RENDER_URL') && Deno.env.get('VIDEO_RENDER_SECRET')) await startRender(admin, v.id)

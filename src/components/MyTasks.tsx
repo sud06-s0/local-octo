@@ -4,6 +4,7 @@
 //   Approve Post         business_posts draft (waiting for approval)  — due its scheduled time
 //   Approve Review Replies  AI reply drafts on Reviews                 — due today
 //   Fix Website          failed rows in the last Website & AI SEO check — due today
+//   Write Offer          this month's offer (Rules → Offer day) while Automate Posting is on and none is written yet
 // Review switches to that business and opens the page where it's done.
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -12,6 +13,7 @@ import { Card } from './ui/primitives'
 import { useStore } from '../store/AppStore'
 import { db, isLive } from '../lib/supabase'
 import { mergeLogic, type LogicPatch } from '../lib/logic'
+import { videoDays } from '../lib/plan'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 interface Task {
@@ -33,13 +35,15 @@ function dueText(d: Date) {
   return n > 0 ? `in ${n} days` : `${-n} days ago`
 }
 
-/** The next video day (day1 / day2 of the month) from today. */
-function nextVideoDay(day1: number, day2: number) {
+/** The business's next video day (shared plan, Rules → Videos a month) from today. */
+function nextVideoDay(businessId: string, perMonth: number) {
   const now = startOfDay(new Date())
   for (let m = 0; m < 3; m++) {
-    const days = [day1, day2].sort((a, b) => a - b)
-    for (const d of days) {
-      const t = new Date(now.getFullYear(), now.getMonth() + m, d)
+    const y = now.getFullYear()
+    const mo = now.getMonth() + m
+    const first = new Date(y, mo, 1)
+    for (const d of videoDays(businessId, first.getFullYear(), first.getMonth(), perMonth).sort((a, b) => a - b)) {
+      const t = new Date(first.getFullYear(), first.getMonth(), d)
       if (t >= now) return t
     }
   }
@@ -71,12 +75,13 @@ export function MyTasks() {
     if (!isLive || !ids.length) return setTasks([])
     let off = false
     ;(async () => {
-      const [videos, posts, drafts, biz, global] = await Promise.all([
+      const [videos, posts, drafts, biz, global, offers] = await Promise.all([
         db().from('business_videos').select('id, business_id, created_at').in('business_id', ids).eq('status', 'ready').limit(200),
         db().from('business_posts').select('id, business_id, scheduled_for, created_at').in('business_id', ids).eq('status', 'draft').limit(200),
         db().from('reviews').select('business_id').in('business_id', ids).eq('reply_source', 'draft').limit(2000),
         db().from('businesses').select('id, post_settings, video_settings, site_check, logic').in('id', ids),
         db().from('logic_settings').select('value').eq('id', 'global').maybeSingle(),
+        db().from('business_posts').select('business_id').in('business_id', ids).eq('kind', 'offer').gte('scheduled_for', new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString()).limit(50),
       ])
       const out: Task[] = []
       const bizRows = (biz.data ?? []) as Any[]
@@ -84,12 +89,21 @@ export function MyTasks() {
 
       for (const v of (videos.data ?? []) as Any[]) {
         const L = mergeLogic((global.data?.value ?? null) as LogicPatch | null, (byId.get(v.business_id)?.logic ?? null) as LogicPatch | null)
-        out.push({ id: `v${v.id}`, due: nextVideoDay(L.videos.day1, L.videos.day2), businessId: v.business_id, task: 'Approve Video', to: '/automation/videos' })
+        out.push({ id: `v${v.id}`, due: nextVideoDay(v.business_id, L.videos.perMonth), businessId: v.business_id, task: 'Approve Video', to: '/automation/videos' })
       }
       for (const p of (posts.data ?? []) as Any[]) out.push({ id: `p${p.id}`, due: new Date(p.scheduled_for ?? p.created_at), businessId: p.business_id, task: 'Approve Post', to: '/automation/posting' })
       const draftCount = new Map<string, number>()
       for (const r of (drafts.data ?? []) as Any[]) draftCount.set(r.business_id, (draftCount.get(r.business_id) ?? 0) + 1)
       for (const [bid, n] of draftCount) out.push({ id: `r${bid}`, due: new Date(), businessId: bid, task: `Approve Review Replies (${n})`, to: '/reviews' })
+      // This month's offer (1 a month, written by the agency) — from the Offer day, while Automate Posting is on
+      const offered = new Set(((offers.data ?? []) as Any[]).map((o) => String(o.business_id)))
+      for (const b of bizRows) {
+        if (b.post_settings?.auto !== true || offered.has(String(b.id))) continue
+        const L = mergeLogic((global.data?.value ?? null) as LogicPatch | null, (b.logic ?? null) as LogicPatch | null)
+        const now = new Date()
+        const due = new Date(now.getFullYear(), now.getMonth(), L.offer.day)
+        out.push({ id: `o${b.id}`, due, businessId: b.id, task: 'Write this month’s Offer', to: '/automation/posting?offer=1' })
+      }
       for (const b of bizRows) {
         const rows = ((b.site_check?.report?.rows ?? []) as Any[]).filter((r) => r.status === 'fail')
         if (rows.length) out.push({ id: `w${b.id}`, due: new Date(), businessId: b.id, task: `Fix Website (${rows.length} issue${rows.length === 1 ? '' : 's'})`, to: '/automation/website' })

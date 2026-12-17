@@ -9,11 +9,11 @@ import { Pencil, X } from 'lucide-react'
 import { GroupEditor, ScopeBar, type Scope } from '../components/logic/LogicEditor'
 import { activeStyles, GROUPS, STYLES, useLogic, type GroupId, type Logic, type LogicState } from '../lib/logic'
 import { Link } from 'react-router'
-import { CalendarClock, FileText, Sparkles, Film, Image as ImageIcon, Loader2, Mail, Map as MapIcon, MessageSquareReply, Newspaper, Share2, ShieldCheck } from 'lucide-react'
+import { BadgePercent, CalendarClock, FileText, Globe, Sparkles, Film, Image as ImageIcon, Loader2, Mail, Map as MapIcon, MessageSquareReply, Newspaper, Share2, ShieldCheck } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { db } from '../lib/supabase'
-import { REPORT_EVERY_DAYS, weekdays } from '../lib/plan'
+import { weekdays } from '../lib/plan'
 import { cn } from '../lib/utils'
 
 type J = Record<string, unknown>
@@ -159,8 +159,9 @@ export default function ContentRules() {
     )
 
   const L: Logic = logic.merged
-  const p = { ...live.posts, perWeek: live.posts.perWeek || L.posts.perWeek }
-  const photoWeek = live.photos.perWeek || L.photos.perWeek
+  // Rules apply to every business (one plan: _shared/plan.ts)
+  const p = { ...live.posts, perWeek: L.posts.perWeek }
+  const photoWeek = L.photos.perWeek
   const edit: EditCtx = { state: logic, scope, businessId: activeBusinessId!, onSaved: reload }
   const bizName = businesses.find((b) => b.id === activeBusinessId)?.name ?? ''
   const approvalText = p.approval === 'yes' ? 'Every post waits for your approval before it goes out.' : p.approval === 'branded' ? 'Posts with a branded image wait for approval; the rest go out by themselves.' : 'Posts go out by themselves (no approval).'
@@ -202,7 +203,7 @@ export default function ContentRules() {
         to="/automation/posting"
         when={
           <>
-            {!live.posts.perWeek && L.posts.weekMix === 'random'
+            {L.posts.weekMix === 'random'
               ? `Random ${L.posts.minPerWeek}–${L.posts.maxPerWeek} a week (a different number each week), on Google and every connected social account, ${at(L.posts.hour)}.`
               : `${p.perWeek} a week — ${days(weekdays(p.perWeek))}, ${at(L.posts.hour)}.`}
             <br />
@@ -240,9 +241,9 @@ export default function ContentRules() {
           <>
             New photos are optimized within about 15 minutes.
             <br />
-            {!live.photos.perWeek && L.photos.weekMix === 'random'
+            {L.photos.weekMix === 'random'
               ? `Uploads: random ${L.photos.minPerWeek}–${L.photos.maxPerWeek} a week (a different number each week), one a day from ${at(L.photos.hour)}.`
-              : `Uploads: ${photoWeek} a week — ${days(weekdays(photoWeek, 1))}, one a day from ${at(L.photos.hour)}.`}
+              : `Uploads: ${photoWeek} a week — ${days(weekdays(photoWeek, 1))}, from ${at(L.photos.hour)}; a missed day is made up later that week.`}
           </>
         }
         uses="Your photo library (uploads, the upload link, Google photos) and the business location."
@@ -262,7 +263,7 @@ export default function ContentRules() {
         title="Videos"
         status={<Status on={live.videos.on} />}
         to="/automation/videos"
-        when={`2 a month — the ${[L.videos.day1, L.videos.day2].map(nth).join(' and ')}, from ${at(L.videos.hour)}, if no video was made in the last ${L.videos.minGapDays} days.`}
+        when={`${L.videos.perMonth} a month, spread over the month (the days differ per business), from ${at(L.videos.hour)}. A missed day is made up the next day, so the month always gets ${L.videos.perMonth}.`}
         uses="Photos on one theme, least used first, with notes on what each shows."
         rules={[
           'AI writes a voiceover line per photo, a title and a description.',
@@ -308,7 +309,7 @@ export default function ContentRules() {
         title="Review replies"
         status={<Status on={live.replies} />}
         to="/reviews"
-        when="Checked every hour — each new review is answered within about an hour (the plan says 24 hours)."
+        when="Straight away — Google is checked every hour, so each new review is answered within about an hour."
         uses="The review, the matching Content Map keyword and your reply settings."
         rules={[
           `Every review without a reply from the last ${L.replies.lookbackDays} days gets an AI reply, whatever the rating.`,
@@ -347,13 +348,39 @@ export default function ContentRules() {
       />
 
       <Rule
+        icon={BadgePercent}
+        title="Offer"
+        status={<Status on={p.on} />}
+        to="/automation/posting"
+        when={`1 a month — due the ${nth(L.offer.day)} (My Tasks and the Calendar show it until it is written), while Automate Posting is on.`}
+        uses="What the agency writes: title, text, start and end dates, and an optional coupon, link and terms."
+        rules={['Posted to Google as an Offer post, and copied to the connected social accounts.', 'Never written by the AI — no made-up discounts.', 'A photo from the library is added (the least used one).']}
+        edit={edit}
+        groups={['offer']}
+      />
+
+      <Rule
         icon={Mail}
-        title="Reports & account manager emails"
+        title="Monthly report & account manager emails"
         status={<Status on={live.report} />}
         to="/automation/account-manager"
-        when={`Report email every ${REPORT_EVERY_DAYS} days; update requests and alerts as set in Account Manager.`}
+        when={`Report email 1 a month, on the ${nth(L.report.day)} (sent on the next run if that day is missed); update requests and alerts as set in Account Manager.`}
         uses="Google performance, reviews, work done and ranking from the latest audit."
         rules={['Only the sections switched on are included.', 'Switching Account Manager off in the menu stops all its emails.']}
+        edit={edit}
+        groups={['report']}
+      />
+
+      <Rule
+        icon={Globe}
+        title="Website report"
+        status={<Status on={live.faq || live.blog} />}
+        to="/automation/website"
+        when={`2 a month — the ${nth(L.website.day1)} and the ${nth(L.website.day2)}, while Website & AI SEO is on.`}
+        uses="The Website & AI SEO check of the business website (the Google profile’s website link)."
+        rules={['The check runs automatically and its result is emailed to the Monthly report people.', 'Issues to fix also show in My Tasks.']}
+        edit={edit}
+        groups={['website']}
       />
 
       <Card className="flex items-start gap-3 p-5">

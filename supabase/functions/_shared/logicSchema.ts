@@ -28,8 +28,11 @@ const styleDefaults = {
 
 export const DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: 'random', minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: '' },
-  photos: { perWeek: 3, weekMix: 'random', minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: '' },
-  videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: '' },
+  photos: { perWeek: 1, weekMix: 'fixed', minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: '' },
+  videos: { perMonth: 3, hour: 10, instructions: '' },
+  offer: { day: 5, hour: 10 },
+  report: { day: 1, hour: 10 },
+  website: { day1: 1, day2: 15, hour: 9 },
   faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: '' },
   blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1000, instructions: '' },
   replies: { lookbackDays: 30, instructions: '' },
@@ -132,7 +135,7 @@ export const GROUPS: Group[] = [
       {
         key: 'weekMix',
         label: 'Posts each week',
-        help: 'Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. A business that picked its own number in Automate Posting keeps it.',
+        help: 'Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. Applies to every business.',
         type: 'select',
         options: [['random', 'Random each week'], ['fixed', 'Same number every week']],
       },
@@ -156,7 +159,7 @@ export const GROUPS: Group[] = [
       {
         key: 'weekMix',
         label: 'Uploads each week',
-        help: 'Random: every week a different number between the two below (e.g. 2, then 3, then 1). A business that picked its own number keeps it.',
+        help: 'Random: every week a different number between the two below. Same number: exactly that many every week (a missed day is made up later that week). Applies to every business.',
         type: 'select',
         options: [['random', 'Random each week'], ['fixed', 'Same number every week']],
       },
@@ -172,7 +175,32 @@ export const GROUPS: Group[] = [
     page: 'rules',
     title: 'Videos',
     about: 'When automatic videos are made and how the voiceover is written.',
-    fields: [day('day1', 'First video day'), day('day2', 'Second video day'), hour('hour', 'From'), { key: 'minGapDays', label: 'At least', type: 'number', min: 1, max: 30, unit: 'days apart' }, notes('Added to the voiceover script instructions.')],
+    fields: [
+      { key: 'perMonth', label: 'Videos a month', help: 'The engine spreads them over the month (a different day pattern for each business). A missed day is made up the next day, so the month always gets this many.', type: 'number', min: 1, max: 8 },
+      hour('hour', 'From'),
+      notes('Added to the voiceover script instructions.'),
+    ],
+  },
+  {
+    id: 'offer',
+    page: 'rules',
+    title: 'Offer',
+    about: 'One offer post a month on Google (and the connected social accounts). The agency writes it — the app never makes up a discount. Until it is written, My Tasks and the Calendar show "Write this month’s offer" from this day.',
+    fields: [day('day', 'Offer due on'), hour('hour', 'From')],
+  },
+  {
+    id: 'report',
+    page: 'rules',
+    title: 'Monthly report',
+    about: 'One report email a month (Account Manager → Monthly report), to the people set there.',
+    fields: [day('day', 'Sent on'), hour('hour', 'From')],
+  },
+  {
+    id: 'website',
+    page: 'rules',
+    title: 'Website report',
+    about: 'Twice a month: the Website & AI SEO check runs and the result is emailed to the business (the Monthly report people). When Website & AI SEO is on.',
+    fields: [day('day1', 'First check day'), day('day2', 'Second check day'), hour('hour', 'From')],
   },
   {
     id: 'faq',

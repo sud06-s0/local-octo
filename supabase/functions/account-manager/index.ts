@@ -9,7 +9,7 @@
 //  needImages     no photos uploaded in the last 30 days                        (at most weekly)
 //  profileChange  the Google profile's name, phone, website, description, hours or categories changed (daily check)
 //  weeklySummary  what was done in the last 7 days                              (weekly)
-//  report         the monthly report, every 30 days (the plan): you choose the subject, the opening lines and which
+//  report         the monthly report, once a month from Rules → Monthly report day (default the 1st): you choose the subject, the opening lines and which
 //                 sections go in — Google performance (calls, website clicks, directions, views), reviews,
 //                 work done, ranking. Settings in account_manager.report.
 // Email: Gmail SMTP (GMAIL_USER + GMAIL_APP_PASSWORD, optional GMAIL_FROM). Links use APP_URL (default review.localocto.com).
@@ -19,6 +19,9 @@ import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
+import { functionsUrl } from '../_shared/supabase.ts'
+import { loadLogic } from '../_shared/logic.ts'
+import { istDate, istMonthKey } from '../_shared/plan.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const DAY = 86_400_000
@@ -248,10 +251,12 @@ async function runBusiness(admin: SupabaseClient, b: Any, force: boolean) {
     done.push('weeklySummary')
   }
 
-  // Monthly report (every 30 days)
+  // Monthly report: once each month (India time), from Rules → Monthly report day; a missed day goes the next run
   const rc = am.report
   const rTo = uniq(rc?.to === 'people' ? rc.emails ?? [] : [am.me ?? ''])
-  if (rc?.on && rTo.length && due('report', 30 * DAY)) {
+  const R = (await loadLogic(admin, b.id)).report
+  const reportDue = force || ((!sent.report || istMonthKey(new Date(sent.report)) !== istMonthKey(new Date())) && istDate(new Date()).d >= R.day)
+  if (rc?.on && rTo.length && reportDue) {
     const sec = { performance: true, reviews: true, work: true, ranking: true, ...(rc.sections ?? {}) }
     const m = since(30 * DAY)
     const lines: string[] = []
@@ -290,6 +295,60 @@ async function runBusiness(admin: SupabaseClient, b: Any, force: boolean) {
   return done
 }
 
+/** Website report, twice a month (Rules → Website report days, default the 1st and 15th), for businesses with
+ *  Website & AI SEO on: runs the Website & AI SEO check (audit function) and emails the result to the Monthly report
+ *  people (or the account manager's own address). A missed day goes on the next run. At most 2 checks per run (each takes a while). */
+async function websiteReports(admin: SupabaseClient): Promise<number> {
+  const { data: rows } = await admin.from('businesses').select('id, name, widget_settings, site_check, account_manager')
+  const now = new Date()
+  const t = istDate(now)
+  let done = 0
+  for (const b of rows ?? []) {
+    if (done >= 2) break
+    const w = (b.widget_settings ?? {}) as Any
+    if (w.autoFaq !== true && w.autoBlog !== true) continue
+    const W = (await loadLogic(admin, b.id)).website
+    // The latest check day this month that has come
+    const slot = [W.day1, W.day2].filter((d) => d <= t.d).sort((x, y) => y - x)[0]
+    if (!slot) continue
+    const slotStart = Date.UTC(t.y, t.m, slot) - 5.5 * 3_600_000
+    const last = (b.site_check as Any)?.checkedAt ? Date.parse((b.site_check as Any).checkedAt) : 0
+    if (last >= slotStart) continue
+    done++
+    try {
+      const res = await fetch(`${functionsUrl()}/audit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-cron-secret': Deno.env.get('CRON_SECRET') ?? '' },
+        body: JSON.stringify({ action: 'site-cron', businessId: b.id }),
+      })
+      const saved = (await res.json().catch(() => ({}))) as Any
+      if (!res.ok || !saved?.report) {
+        console.error('website report check', b.id, saved?.error ?? res.status)
+        continue
+      }
+      const r = saved.report as Any
+      const am = (b.account_manager ?? {}) as AM
+      const to = uniq(am.report?.to === 'people' ? am.report.emails ?? [] : [am.me ?? ''])
+      if (!to.length) continue
+      const rowsAll = (r.rows ?? []) as Any[]
+      const fails = rowsAll.filter((x) => x.status === 'fail')
+      const warns = rowsAll.filter((x) => x.status === 'warn')
+      const lines = r.reachable
+        ? [
+            `Website score: ${Math.round(Number(r.score) || 0)}/100 (${r.finalUrl || r.url}).`,
+            `${rowsAll.length - fails.length - warns.length} checks passed · ${warns.length} to improve · ${fails.length} to fix.`,
+            ...fails.slice(0, 6).map((x) => `To fix — ${x.label}: ${String(x.recommended ?? '').slice(0, 160)}`),
+            ...warns.slice(0, Math.max(0, 6 - fails.length)).map((x) => `To improve — ${x.label}: ${String(x.recommended ?? '').slice(0, 160)}`),
+          ]
+        : [`We could not open the website (${r.url}): ${r.error || 'no answer'}. Please check it is online.`]
+      await mail(to, String(b.name ?? 'Your business'), 'Your website report', `Website report for ${b.name}`, lines, { label: 'Open the website report', url: `${APP()}/automation/website` })
+    } catch (e) {
+      console.error('website report', b.id, String(e))
+    }
+  }
+  return done
+}
+
 Deno.serve(async (req) => {
   const pre = preflight(req)
   if (pre) return pre
@@ -312,6 +371,10 @@ Deno.serve(async (req) => {
   }
 
   // Daily run
+  const websites = await websiteReports(admin).catch((e) => {
+    console.error('website reports', String(e))
+    return 0
+  })
   const { data: rows } = await admin.from('businesses').select('id, name, public_key, account_manager').neq('account_manager', '{}')
   const results: Record<string, string[] | string> = {}
   for (const b of rows ?? []) {
@@ -322,5 +385,5 @@ Deno.serve(async (req) => {
       results[b.id] = e instanceof Error ? e.message : 'failed'
     }
   }
-  return json({ ok: true, businesses: (rows ?? []).length, results })
+  return json({ ok: true, businesses: (rows ?? []).length, websiteReports: websites, results })
 })

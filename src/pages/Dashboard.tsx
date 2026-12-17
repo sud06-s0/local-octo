@@ -8,6 +8,7 @@ import { useAuth } from '../store/AuthProvider'
 import { ReviewQrButton } from '../components/ReviewQr'
 import { RecentAutomations } from '../components/RecentAutomations'
 import { MyTasks } from '../components/MyTasks'
+import Calendar from './Calendar'
 import { useToast } from '../components/ui/Toast'
 import { copyText } from '../lib/utils'
 import { db, isLive } from '../lib/supabase'
@@ -126,6 +127,10 @@ export default function Dashboard() {
           <ReviewQrButton link={shareLink} onNeedShortLink={() => setDetailsOpen(true)} />
         </div>
       </Card>
+    </div>
+    {/* The plan for this business — the same Calendar as Automation → Calendar */}
+    <div className="mt-6">
+      <Calendar embedded />
     </div>
     </>
   )

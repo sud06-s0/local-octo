@@ -10,7 +10,7 @@
 //                                                     written ahead (every 6 h at most). Off = nothing goes out by itself.
 // Secrets: GROQ_API_KEY (optional GROQ_MODEL), CRON_SECRET. Uses the existing Google connection.
 
-import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
+import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
@@ -71,9 +71,10 @@ function parseJson(text: string): Any {
 /** Next posting slots after `after`: the plan's weekdays (3 a week → Mon, Wed, Sat), 11 AM IST. See _shared/plan.ts. */
 export const slots = (after: Date, perWeek: number, count: number, hour?: number): Date[] => postSlots(after, perWeek, count, hour)
 /** Posts a week: the business's own number, else the plan's (Rules & Logic → Google posts). */
-const perWeekOf = (s: Any, L: Logic) => (s.frequency === 'custom' ? Math.min(7, Math.max(1, Number(s.perWeek) || L.posts.perWeek)) : L.posts.perWeek)
-/** Rules & Logic → Google posts → Random each week (businesses that didn't pick their own number) */
-const mixedOf = (s: Any, L: Logic) => s.frequency !== 'custom' && L.posts.weekMix === 'random'
+// Rules & Logic → Google posts apply to every business (a business's own old pick is ignored)
+const perWeekOf = (_s: Any, L: Logic) => L.posts.perWeek
+/** Rules & Logic → Google posts → Random each week */
+const mixedOf = (_s: Any, L: Logic) => L.posts.weekMix === 'random'
 /** The plan's post times: random 1–3 a week (steady per business and week), or the same number every week. */
 const planSlots = (businessId: string, s: Any, L: Logic, after: Date, count: number) =>
   mixedOf(s, L) ? postSlotsMixed(after, count, L.posts.hour, businessId, L.posts.minPerWeek, L.posts.maxPerWeek) : slots(after, perWeekOf(s, L), count, L.posts.hour)
@@ -227,6 +228,7 @@ Reply with JSON only: {"posts": ["...", "..."]}`
     .from('business_posts')
     .select('scheduled_for')
     .eq('business_id', businessId)
+    .neq('kind', 'offer')
     .in('status', ['draft', 'scheduled'])
     .order('scheduled_for', { ascending: false })
     .limit(1)
@@ -283,7 +285,21 @@ async function publish(admin: SupabaseClient, postId: string) {
     const { token, conn } = await accessTokenFor(admin, claimed.business_id)
     if (!conn.account_name || !conn.location_name) throw new Error('Choose which Google business to use in Integrations first.')
     const body: Any = { languageCode: 'en', summary: claimed.summary, topicType: 'STANDARD' }
-    if (claimed.cta_type === 'CALL') body.callToAction = { actionType: 'CALL' }
+    const o = claimed.kind === 'offer' ? ((claimed.offer ?? {}) as Any) : null
+    if (o) {
+      // Google Offer post: title + dates, coupon / link / terms when given
+      const ymd = (s: string) => {
+        const [y, m, d] = String(s).split('-').map(Number)
+        return { year: y, month: m, day: d }
+      }
+      body.topicType = 'OFFER'
+      body.event = { title: String(o.title ?? '').slice(0, 58), schedule: { startDate: ymd(o.start), endDate: ymd(o.end) } }
+      body.offer = {
+        ...(o.coupon ? { couponCode: String(o.coupon).slice(0, 58) } : {}),
+        ...(o.url ? { redeemOnlineUrl: String(o.url) } : {}),
+        ...(o.terms ? { termsConditions: String(o.terms).slice(0, 5000) } : {}),
+      }
+    } else if (claimed.cta_type === 'CALL') body.callToAction = { actionType: 'CALL' }
     else if (claimed.cta_url) body.callToAction = { actionType: claimed.cta_type || 'LEARN_MORE', url: claimed.cta_url }
     if (claimed.image_url) body.media = [{ mediaFormat: 'PHOTO', sourceUrl: claimed.image_url }]
     const res = await gbp(token, `https://mybusiness.googleapis.com/v4/${conn.account_name}/${conn.location_name}/localPosts`, {
@@ -313,7 +329,7 @@ Deno.serve(async (req) => {
   if (pre) return pre
   if (req.method !== 'POST') return json({ error: 'Use POST' }, 405)
   const admin = adminClient()
-  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; postId?: string; count?: number }
+  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; postId?: string; count?: number; offer?: Any }
 
   if (input.action === 'cron') {
     const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
@@ -341,7 +357,7 @@ Deno.serve(async (req) => {
       if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 3600_000) continue
       const L = await loadLogic(admin, b.id)
       const perWeek = perWeekOf(ps, L)
-      const { count } = await admin.from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).in('status', ['draft', 'scheduled']).gte('scheduled_for', new Date().toISOString())
+      const { count } = await admin.from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).neq('kind', 'offer').in('status', ['draft', 'scheduled']).gte('scheduled_for', new Date().toISOString())
       // Posts the plan has in the next aheadWeeks weeks (random 1–3 a week, or the same number every week)
       const horizon = Date.now() + L.posts.aheadWeeks * 7 * 86_400_000
       const planned = mixedOf(ps, L) ? planSlots(b.id, ps, L, new Date(), 7 * L.posts.aheadWeeks).filter((t) => t.getTime() <= horizon).length : perWeek * L.posts.aheadWeeks
@@ -388,6 +404,44 @@ Deno.serve(async (req) => {
       return json({ connected: !!conn?.location_name, locationTitle: conn?.location_title ?? '', website: b?.website ?? '' })
     }
     if (input.action === 'generate') return json(await generate(admin, businessId, user.id, input.count))
+    // This month's offer, written by the agency: { title, text, start, end (YYYY-MM-DD), coupon?, url?, terms?, at? }
+    if (input.action === 'offer') {
+      if (!(await isAgency(admin, user.id))) return json({ error: 'Only the agency writes offers' }, 403)
+      const o = (input.offer ?? {}) as Any
+      const title = String(o.title ?? '').trim().slice(0, 58)
+      const text = String(o.text ?? '').trim().slice(0, 1450)
+      const okDate = (d: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(d ?? ''))
+      if (!title || !text) return json({ error: 'Write the offer title and text' }, 400)
+      if (!okDate(o.start) || !okDate(o.end) || String(o.end) < String(o.start)) return json({ error: 'Pick the start and end dates' }, 400)
+      const at = o.at && !Number.isNaN(Date.parse(o.at)) ? new Date(o.at) : new Date()
+      // A photo for the offer: the least used one from the library (optional)
+      const { data: ph } = await admin.from('business_photos').select('id, url').eq('business_id', businessId).neq('source', 'gbp').order('last_used_at', { ascending: true, nullsFirst: true }).limit(1).maybeSingle()
+      const { data: row, error } = await admin
+        .from('business_posts')
+        .insert({
+          business_id: businessId,
+          status: 'scheduled',
+          kind: 'offer',
+          summary: text,
+          offer: { title, start: o.start, end: o.end, coupon: String(o.coupon ?? '').trim(), url: String(o.url ?? '').trim(), terms: String(o.terms ?? '').trim() },
+          cta_type: 'LEARN_MORE',
+          cta_url: '',
+          photo_id: ph?.id ?? null,
+          image_url: ph?.url ?? '',
+          scheduled_for: at.toISOString(),
+          created_by: user.id,
+        })
+        .select('*')
+        .single()
+      if (error) return json({ error: error.message.includes('offer') ? 'Run the SQL for offers first (20261217000001_offers.sql)' : error.message }, 500)
+      if (ph) await admin.from('business_photos').update({ last_used_at: new Date().toISOString() }).eq('id', ph.id)
+      // Due now → straight to Google
+      if (at.getTime() <= Date.now() + 60_000) {
+        const r = await publish(admin, row.id)
+        return r.ok ? json({ post: row, published: true, url: r.url }) : json({ error: r.error }, 400)
+      }
+      return json({ post: row, published: false })
+    }
     return json({ error: 'Unknown action' }, 400)
   } catch (e) {
     console.error(e)

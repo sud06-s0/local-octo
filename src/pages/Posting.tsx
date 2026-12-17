@@ -4,8 +4,10 @@
 // Create posts (Groq writes them from library photos), edit, approve, publish now, or let them go out on schedule.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router'
-import { Check, ExternalLink, Loader2, Send, Sparkles, Trash2 } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router'
+import { BadgePercent, Check, ExternalLink, Loader2, Send, Sparkles, Trash2 } from 'lucide-react'
+import { Modal } from '../components/ui/Modal'
+import { useAuth } from '../store/AuthProvider'
 import { Badge, Button, Card, Input, PageHeader, Textarea } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
@@ -17,7 +19,7 @@ import { removeFiles, uploadFile } from '../lib/storage'
 interface Post {
   id: string
   status: 'draft' | 'scheduled' | 'publishing' | 'published' | 'failed' | 'rejected'
-  kind: 'photo' | 'review'
+  kind: 'photo' | 'review' | 'offer'
   summary: string
   cta_type: PostSettingsValue['ctaType']
   cta_url: string
@@ -274,6 +276,8 @@ export default function Posting() {
         <PostSettings key={activeBusinessId} businessId={activeBusinessId} website={info?.website ?? ''} title="Preference settings" subtitle="The recommended options are selected. Change anything and save." />
       )}
 
+      {activeBusinessId && <OfferCard businessId={activeBusinessId} onAdded={(p) => setPosts((cur) => [p, ...cur])} />}
+
       <Card className="mb-6 flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="font-medium text-ink">Create posts</p>
@@ -303,5 +307,137 @@ export default function Posting() {
         <Card className="p-10 text-center text-muted">No posts yet. Click Create posts.</Card>
       )}
     </div>
+  )
+}
+
+/** Offer — 1 a month (Rules → Offer), written by the agency and posted to Google as an Offer post (and the
+ *  connected social accounts). Opens by itself from My Tasks (?offer=1). */
+function OfferCard({ businessId, onAdded }: { businessId: string; onAdded: (p: Post) => void }) {
+  const { isAgency } = useAuth()
+  const toast = useToast()
+  const [params, setParams] = useSearchParams()
+  const [open, setOpen] = useState(params.get('offer') === '1')
+  const [busy, setBusy] = useState(false)
+  const [thisMonth, setThisMonth] = useState<boolean | null>(null)
+  const today = new Date()
+  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const endOfMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0)
+  const empty = { title: '', text: '', start: iso(today), end: iso(endOfMonth), coupon: '', url: '', terms: '', when: 'now' as 'now' | 'date', at: iso(today) }
+  const [f, setF] = useState(empty)
+  const set = (k: keyof typeof empty, v: string) => setF((cur) => ({ ...cur, [k]: v }))
+
+  useEffect(() => {
+    void db()
+      .from('business_posts')
+      .select('id', { count: 'exact', head: true })
+      .eq('business_id', businessId)
+      .eq('kind', 'offer')
+      .gte('scheduled_for', new Date(today.getFullYear(), today.getMonth(), 1).toISOString())
+      .then(({ count }) => setThisMonth((count ?? 0) > 0))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [businessId])
+
+  if (!isAgency) return null
+  const close = () => {
+    setOpen(false)
+    if (params.get('offer')) {
+      params.delete('offer')
+      setParams(params, { replace: true })
+    }
+  }
+  const save = async () => {
+    if (!f.title.trim() || !f.text.trim()) return toast('Write the offer title and text', 'error')
+    setBusy(true)
+    try {
+      const at = f.when === 'now' ? undefined : new Date(`${f.at}T10:00:00`).toISOString()
+      const r = await invokeFn<{ post: Post; published: boolean; url?: string }>('posts', { action: 'offer', businessId, offer: { ...f, at } })
+      onAdded(r.post)
+      setThisMonth(true)
+      toast(r.published ? 'Offer posted on Google' : `Offer scheduled for ${new Date(f.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}`)
+      setF(empty)
+      close()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not save the offer', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <Card className={`mb-6 flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between ${thisMonth === false ? 'border-fuchsia-300 bg-fuchsia-50' : ''}`}>
+        <div>
+          <p className="flex items-center gap-2 font-medium text-ink">
+            <BadgePercent className="size-5 text-fuchsia-700" /> Offer — 1 a month
+          </p>
+          <p className="text-sm text-muted">
+            {thisMonth ? 'This month’s offer is written.' : 'This month’s offer isn’t written yet. It goes to Google as an Offer post and to the connected social accounts.'}
+          </p>
+        </div>
+        <Button className="shrink-0 whitespace-nowrap" icon={BadgePercent} onClick={() => setOpen(true)}>
+          Write this month’s offer
+        </Button>
+      </Card>
+      <Modal
+        open={open}
+        onClose={() => !busy && close()}
+        title="This month’s offer"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" disabled={busy} onClick={close}>
+              Cancel
+            </Button>
+            <Button icon={busy ? Loader2 : Send} disabled={busy} onClick={save}>
+              {busy ? 'Saving…' : f.when === 'now' ? 'Post now' : 'Schedule'}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <label className="block text-[15px] font-medium text-ink">
+            Offer title <span className="text-sm font-normal text-muted">({f.title.length}/58)</span>
+            <Input className="mt-1" maxLength={58} value={f.title} onChange={(e) => set('title', e.target.value)} placeholder="e.g. 10% off admission this month" />
+          </label>
+          <label className="block text-[15px] font-medium text-ink">
+            Offer text
+            <Textarea className="mt-1" rows={4} value={f.text} onChange={(e) => set('text', e.target.value)} placeholder="What the offer is, who it’s for and how to claim it." />
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-[15px] font-medium text-ink">
+              Starts
+              <Input className="mt-1" type="date" value={f.start} onChange={(e) => set('start', e.target.value)} />
+            </label>
+            <label className="block text-[15px] font-medium text-ink">
+              Ends
+              <Input className="mt-1" type="date" value={f.end} onChange={(e) => set('end', e.target.value)} />
+            </label>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-[15px] font-medium text-ink">
+              Coupon code <span className="text-sm font-normal text-muted">(optional)</span>
+              <Input className="mt-1" value={f.coupon} onChange={(e) => set('coupon', e.target.value)} />
+            </label>
+            <label className="block text-[15px] font-medium text-ink">
+              Link to claim <span className="text-sm font-normal text-muted">(optional)</span>
+              <Input className="mt-1" value={f.url} onChange={(e) => set('url', e.target.value)} placeholder="https://" />
+            </label>
+          </div>
+          <label className="block text-[15px] font-medium text-ink">
+            Terms <span className="text-sm font-normal text-muted">(optional)</span>
+            <Textarea className="mt-1" rows={2} value={f.terms} onChange={(e) => set('terms', e.target.value)} />
+          </label>
+          <div className="flex flex-wrap items-center gap-4 text-[15px]">
+            <label className="flex items-center gap-2">
+              <input type="radio" checked={f.when === 'now'} onChange={() => set('when', 'now')} className="size-4 accent-brand-700" /> Post now
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="radio" checked={f.when === 'date'} onChange={() => set('when', 'date')} className="size-4 accent-brand-700" /> On
+              <Input type="date" className="h-9 w-40" value={f.at} disabled={f.when !== 'date'} onChange={(e) => set('at', e.target.value)} />
+            </label>
+          </div>
+          <p className="text-sm text-muted">A photo from the library is added automatically (the least used one).</p>
+        </div>
+      </Modal>
+    </>
   )
 }

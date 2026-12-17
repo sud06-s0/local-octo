@@ -1,14 +1,18 @@
 // supabase/functions/_shared/plan.ts
-// The content plan: which days each automation goes out (same rules in src/lib/plan.ts for the Calendar).
-//   Google post      3 a week (post_settings.perWeek)  — Mon, Wed, Sat at 11 AM India time
-//   Photo upload     3 a week (image_seo.perWeek)      — the day after each post day: Tue, Thu, Sun
-//   FAQ on website   1 a week                          — Thursday
-//   Video            2 a month                         — the 5th and the 20th
-//   Blog article     2 a month                         — the 10th and the 25th (website Blog widget)
-//   Report email     every 30 days                     — from the last one sent
-//   Review reply     within 24 hours of each review (when automatic replies are on)
-// Days are India time (IST, UTC+5:30). These are the defaults; the live values come from Rules & Logic
-// (_shared/logicSchema.ts), which the functions pass in.
+// The content plan — ONE place for which days each automation goes out. The automations (posts, image-seo, video,
+// account-manager, planner) and the Calendar / My Tasks / Rules pages all use these functions with the live values
+// from Rules & Logic (_shared/logicSchema.ts), so changing a rule changes everything at once.
+//   Google post (+ social copies)  random 1–3 a week (Rules → Google posts)   — spread over the week, 11 AM
+//   Photo upload                   1 a week (Rules → Photos)                  — the day after a post day, from noon
+//   FAQ on website                 1 a week (Rules → Website FAQ)             — Thursday
+//   Video                          3 a month (Rules → Videos)                 — spread over the month per business
+//   Blog article                   2 a month (Rules → Website blog)           — the 10th and the 25th
+//   Offer                          1 a month (Rules → Offer)                  — written by the agency, due the 5th
+//   Monthly report email           1 a month (Rules → Monthly report)         — the 1st
+//   Website report                 2 a month (Rules → Website report)         — check + email, the 1st and the 15th
+//   Review reply / review request  straight away (replies within the hour; requests when sent)
+// A day missed (an error, nothing ready) is made up later in the same week / month, so the totals always match.
+// Days are India time (IST, UTC+5:30). Rules apply to every business.
 
 export const IST_MS = 5.5 * 3600_000
 export const POST_HOUR_IST = 11
@@ -87,4 +91,42 @@ export function isPhotoDayMixed(now: Date, seed: string, min: number, max: numbe
 /** Is today (India time) a photo-upload day? */
 export function isPhotoDay(now: Date, perWeek: number) {
   return weekdays(perWeek, 1).includes(istDate(now).dow)
+}
+
+/** Days of the month (1-31) for n videos in that month, spread over it: one in each equal part, the exact day picked
+ *  per business so they don't all match. Same business + month → same days. */
+export function videoDays(seed: string, y: number, m: number, n: number): number[] {
+  const len = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+  const k = Math.min(len, Math.max(1, Math.round(n) || 1))
+  const out: number[] = []
+  for (let i = 0; i < k; i++) {
+    const from = Math.floor((i * len) / k) + 1
+    const to = Math.floor(((i + 1) * len) / k)
+    let h = 2166136261
+    for (const ch of `${seed}|video|${y}-${m}|${i}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619)
+    out.push(from + ((h >>> 0) % Math.max(1, to - from + 1)))
+  }
+  return out
+}
+
+/** Weekdays (0 = Sunday) the posts go out in the week starting `weekStartUtcMs` (random or fixed, from Rules). */
+export function postWeekdays(seed: string, weekStartUtcMs: number, P: { weekMix: string; perWeek: number; minPerWeek: number; maxPerWeek: number }): number[] {
+  return weekdays(P.weekMix === 'random' ? postsThisWeek(seed, weekStartUtcMs, P.minPerWeek, P.maxPerWeek) : P.perWeek)
+}
+
+/** Weekdays photo uploads are planned in that week (the day after post days). */
+export function photoWeekdays(seed: string, weekStartUtcMs: number, P: { weekMix: string; perWeek: number; minPerWeek: number; maxPerWeek: number }): number[] {
+  return weekdays(P.weekMix === 'random' ? postsThisWeek(`${seed}|photos`, weekStartUtcMs, P.minPerWeek, P.maxPerWeek) : P.perWeek, 1)
+}
+
+/** India-time month key "2026-12" of an instant. */
+export function istMonthKey(t: Date): string {
+  const s = istDate(t)
+  return `${s.y}-${String(s.m + 1).padStart(2, '0')}`
+}
+
+/** UTC ms of the 1st of the India-time month an instant falls in (00:00 IST). */
+export function istMonthStart(t: Date): number {
+  const s = istDate(t)
+  return istAt(s.y, s.m, 1, 0).getTime()
 }

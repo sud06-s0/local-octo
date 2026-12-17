@@ -13,7 +13,7 @@
 // IDs-only Text Search is free and unlimited in India; Text Search Enterprise has 7,000 free a month.
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
-import { json, preflight } from '../_shared/http.ts'
+import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import { loadProfile as loadBizProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
 import { checkSite, pagespeed, withSpeed, type SiteReport, type SpeedReport } from '../_shared/siteCheck.ts'
@@ -697,12 +697,61 @@ async function earlierSpeed(admin: ReturnType<typeof adminClient>, businessId: s
   return speed && Array.isArray(speed.metrics) && host(speed.url || '') === host(url) ? speed : null
 }
 
+/** Website & AI SEO check for one business (Website page, and the twice-a-month website report), saved in businesses.site_check. */
+async function runSiteCheck(admin: SupabaseClient, businessId: string, agency: boolean, inUrl?: string, inKeywords?: string[]): Promise<{ checkedAt: string; keywords: string[]; report: SiteReport } | { error: string }> {
+  const { profile } = await loadProfile(admin, businessId)
+  const url = String(inUrl ?? '').trim().slice(0, 300) || profile.websiteUrl
+  if (!url) return { error: 'Add the website link first.' }
+  let keywords = (inKeywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean).slice(0, MAX_KEYWORDS)
+  if (!keywords.length) {
+    // Business page keywords first, then the latest audit's
+    const { data: last } = await admin.from('business_audits').select('keywords').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle()
+    keywords = pickKeywords(await loadBizProfile(admin, businessId), (last?.keywords as string[] | undefined) ?? [], MAX_KEYWORDS).map((k) => k.toLowerCase())
+  }
+  if (!keywords.length) keywordsFromCategories(profile).filter((k) => !k.startsWith('best ')).slice(0, MAX_KEYWORDS).forEach((k) => keywords.push(k))
+  const report = await checkSite(
+    {
+      url,
+      name: profile.name,
+      address: profile.address,
+      city: profile.city,
+      phone: profile.phoneNumber,
+      category: profile.primaryCategory,
+      keywords,
+      lat: profile.lat,
+      lng: profile.lng,
+      rating: profile.rating,
+      reviewCount: profile.reviewCount,
+      hours: profile.hoursList,
+      description: profile.description ?? '',
+    },
+    (prompt) => groq(prompt, 1500, 0.5),
+    { speed: await earlierSpeed(admin, businessId, url) },
+  )
+  const saved = { checkedAt: new Date().toISOString(), keywords, report }
+  await admin.from('businesses').update({ site_check: saved, ...(agency ? {} : { last_client_site_check_at: saved.checkedAt }) }).eq('id', businessId)
+  return saved
+}
+
 Deno.serve(async (req) => {
   const pre = preflight(req)
   if (pre) return pre
   if (req.method !== 'POST') return json({ error: 'Use POST' }, 405)
 
   const admin = adminClient()
+  // Twice-a-month website report (account-manager's daily run): { action: 'site-cron', businessId } + x-cron-secret
+  const cronSecret = Deno.env.get('CRON_SECRET') ?? ''
+  const cronGiven = req.headers.get('x-cron-secret') ?? ''
+  if (cronSecret && cronGiven && safeEqual(cronGiven, cronSecret)) {
+    const body = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string }
+    if (body.action !== 'site-cron' || !body.businessId) return json({ error: 'Unknown action' }, 400)
+    try {
+      const saved = await runSiteCheck(admin, body.businessId, true)
+      return 'error' in saved ? json(saved, 400) : json(saved)
+    } catch (e) {
+      return json({ error: e instanceof Error ? e.message : String(e) }, 500)
+    }
+  }
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in required' }, 401)
 
@@ -784,37 +833,8 @@ Deno.serve(async (req) => {
         if (b?.last_client_site_check_at && month(new Date(b.last_client_site_check_at)) === month(new Date()))
           return json({ error: 'You have used this month’s website check. The next one is available on the 1st of next month.' }, 429)
       }
-      const { profile } = await loadProfile(admin, businessId)
-      const url = String(input.url ?? '').trim().slice(0, 300) || profile.websiteUrl
-      if (!url) return json({ error: 'Add the website link first.' }, 400)
-      let keywords = (input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean).slice(0, MAX_KEYWORDS)
-      if (!keywords.length) {
-        // Business page keywords first, then the latest audit's
-        const { data: last } = await admin.from('business_audits').select('keywords').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle()
-        keywords = pickKeywords(await loadBizProfile(admin, businessId), (last?.keywords as string[] | undefined) ?? [], MAX_KEYWORDS).map((k) => k.toLowerCase())
-      }
-      if (!keywords.length) keywordsFromCategories(profile).filter((k) => !k.startsWith('best ')).slice(0, MAX_KEYWORDS).forEach((k) => keywords.push(k))
-      const report = await checkSite(
-        {
-          url,
-          name: profile.name,
-          address: profile.address,
-          city: profile.city,
-          phone: profile.phoneNumber,
-          category: profile.primaryCategory,
-          keywords,
-          lat: profile.lat,
-          lng: profile.lng,
-          rating: profile.rating,
-          reviewCount: profile.reviewCount,
-          hours: profile.hoursList,
-          description: profile.description ?? '',
-        },
-        (prompt) => groq(prompt, 1500, 0.5),
-        { speed: await earlierSpeed(admin, businessId, url) },
-      )
-      const saved = { checkedAt: new Date().toISOString(), keywords, report }
-      await admin.from('businesses').update({ site_check: saved, ...(agency ? {} : { last_client_site_check_at: saved.checkedAt }) }).eq('id', businessId)
+      const saved = await runSiteCheck(admin, businessId, agency, input.url, input.keywords)
+      if ('error' in saved) return json({ error: saved.error }, 400)
       return json(saved)
     }
 

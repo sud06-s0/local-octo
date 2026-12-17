@@ -13,8 +13,8 @@
 //        Google photos that already have a description on Google, and JPEGs that already carry a geotag + description
 // Cron (cron-job.org, every 15 minutes, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
 //   -> for businesses with automatic Image SEO on, optimizes new photos. With "Upload to Google" on too, photos go up
-//      on the plan's photo days (image_seo.perWeek, default 3 a week: Tue, Thu, Sun — see _shared/plan.ts), one per
-//      day from noon India time, oldest optimized first. (Optimizing by hand still uploads straight away.)
+//      on the plan's photo days (Rules → Photos, default 1 a week — see _shared/plan.ts), one per day from noon India
+//      time, oldest optimized first; a missed day is made up later that week. (Optimizing by hand still uploads straight away.)
 // Secrets: GROQ_API_KEY (optional GROQ_VISION_MODEL), CRON_SECRET. Uses the existing Google connection.
 
 import piexif from 'npm:piexifjs@1.0.6'
@@ -25,7 +25,7 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { getFile, putFile, removeFiles } from '../_shared/storage.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
 import { loadMap } from '../_shared/contentMap.ts'
-import { isPhotoDay, isPhotoDayMixed, istDate } from '../_shared/plan.ts'
+import { istDate, istWeekStart, photoWeekdays } from '../_shared/plan.ts'
 import { extraRules, loadLogic } from '../_shared/logic.ts'
 
 // deno-lint-ignore no-explicit-any
@@ -333,11 +333,27 @@ async function dripUpload(admin: SupabaseClient, businessId: string, perWeek?: n
     .order('gbp_uploaded_at', { ascending: false })
     .limit(1)
     .maybeSingle()
+  void perWeek // Rules apply to every business (a business's own old pick is ignored)
   const now = new Date()
   const L = (await loadLogic(admin, businessId)).photos
-  // Business's own number → that many every week; otherwise Rules → Photos: random each week (1–3) or the same number
-  const photoDay = Number(perWeek) ? isPhotoDay(now, Number(perWeek)) : L.weekMix === 'random' ? isPhotoDayMixed(now, businessId, L.minPerWeek, L.maxPerWeek) : isPhotoDay(now, L.perWeek)
-  if (!photoDay || istDate(now).hour < L.hour) return false
+  // Rules → Photos (shared plan): this week's upload days. Due so far = plan days up to today (after the upload hour
+  // today); a missed day is made up on the next run, so the week always gets its number — never more.
+  const t = istDate(now)
+  const week = istWeekStart(now)
+  const days = photoWeekdays(businessId, week, L)
+  const todayIdx = (t.dow + 6) % 7 // days since Monday
+  const dueSoFar = days.filter((d) => {
+    const idx = (d + 6) % 7
+    return idx < todayIdx || (idx === todayIdx && t.hour >= L.hour)
+  }).length
+  if (!dueSoFar) return false
+  const { count: doneThisWeek } = await admin
+    .from('business_photos')
+    .select('id', { count: 'exact', head: true })
+    .eq('business_id', businessId)
+    .neq('source', 'gbp')
+    .gte('gbp_uploaded_at', new Date(week).toISOString())
+  if ((doneThisWeek ?? 0) >= dueSoFar) return false
   if (last?.gbp_uploaded_at) {
     const a = istDate(new Date(last.gbp_uploaded_at))
     const b = istDate(now)
