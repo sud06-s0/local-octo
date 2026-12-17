@@ -7,8 +7,8 @@
 //  - standard:        approval status of the 3 standard templates (review_request, review_request_image, review_followup).
 // Any member of the business (agency or client login) can submit and check templates.
 //  - submit_standard: submits whichever of the 4 standard templates don't exist yet, then returns their status.
-//  - import:          (agency) "Pull from WhatsApp" — every template in the WhatsApp account that isn't in the library is
-//                     added to it, shared by all businesses (photo header → photo message; text → first message or follow-up).
+//  - import:          (agency) "Pull from WhatsApp" — the 3 templates in use, the same for every business:
+//                     review_secs_op_s (new contacts), review_secs_op (old contacts), review_fol_of (follow-ups).
 //  - set_params:      (agency) what fills each {{n}} of a library template (first name, business name, review link…).
 // Only the WABA ID + access token are needed. The app ID for the sample-photo upload is read from the token.
 
@@ -258,14 +258,21 @@ Deno.serve(async (req) => {
     } catch (e) {
       return json({ error: `WhatsApp could not list the templates: ${errText(e)}` }, 400)
     }
+    // The 3 templates every business uses, and what each is for
+    const ROLE: Record<string, { is_default?: boolean; resend_photo?: boolean; followup_photo?: boolean }> = {
+      review_secs_op_s: { is_default: true },
+      review_secs_op: { resend_photo: true },
+      review_fol_of: { followup_photo: true },
+    }
     const { data: lib } = await admin.from('whatsapp_templates').select('name')
     const have = new Set((lib ?? []).map((t) => String(t.name)))
     const rows: Record<string, unknown>[] = []
     for (const t of all) {
-      if (have.has(t.name) || !t.body || t.name === 'hello_world') continue
+      if (!ROLE[t.name] || have.has(t.name) || !t.body) continue
       have.add(t.name)
       const kind = t.imageHeader ? 'initial_image' : /fol|remind/i.test(t.name) || /follow|remind/i.test(t.body) ? 'followup' : 'initial'
       rows.push({
+        ...ROLE[t.name],
         business_id: null,
         kind,
         name: t.name,
@@ -280,13 +287,15 @@ Deno.serve(async (req) => {
       })
     }
     if (rows.length) {
+      // only one template per role
+      for (const r of rows) for (const f of ['is_default', 'resend_photo', 'followup_photo']) if (r[f]) await admin.from('whatsapp_templates').update({ [f]: false }).eq(f, true).eq('kind', String(r.kind))
       const { error } = await admin.from('whatsapp_templates').insert(rows)
       if (error) {
         const hint = /business_id/.test(error.message) ? ' Run supabase/migrations/20261217000002_shared_template_library.sql first.' : ''
         return json({ error: `Could not add the templates: ${error.message}.${hint}` }, 400)
       }
     }
-    warnings.push(rows.length ? `${rows.length} template${rows.length === 1 ? '' : 's'} pulled from WhatsApp` : 'Nothing new in WhatsApp — every template is already in the library')
+    warnings.push(rows.length ? `Pulled ${rows.map((r) => r.name).join(', ')}` : 'review_secs_op_s, review_secs_op and review_fol_of are already in the library')
   }
 
   // What fills each {{n}} of a template (agency)
