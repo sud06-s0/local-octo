@@ -15,7 +15,7 @@ import { invokeFn, isLive } from '../lib/supabase'
 import { cn } from '../lib/utils'
 import { LINK_ORIGIN } from '../lib/links'
 
-export type Platform = 'meta' | 'linkedin'
+export type Platform = 'meta' | 'linkedin' | 'youtube'
 export interface SocialAccount {
   connected: boolean
   accountName?: string
@@ -64,7 +64,9 @@ export function useSocialStatus() {
   return { status, error, reload: load }
 }
 
-const NAME: Record<Platform, string> = { meta: 'Facebook', linkedin: 'LinkedIn' }
+const NAME: Record<Platform, string> = { meta: 'Facebook', linkedin: 'LinkedIn', youtube: 'YouTube' }
+const FULL: Record<Platform, string> = { meta: 'Facebook & Instagram', linkedin: 'LinkedIn', youtube: 'YouTube' }
+const WHAT: Record<Platform, string> = { meta: 'Page', linkedin: 'profile or page', youtube: 'channel' }
 
 /** "Invite link": a link for the business owner to connect their own Facebook & Instagram or LinkedIn (valid 7 days). */
 export function SocialInviteButton({ platform, className }: { platform: Platform; className?: string }) {
@@ -94,10 +96,10 @@ export function SocialInviteButton({ platform, className }: { platform: Platform
       <Modal
         open={!!link}
         onClose={() => (setLink(''), setCopied(false))}
-        title={`${platform === 'meta' ? 'Facebook & Instagram' : 'LinkedIn'} invite link`}
+        title={`${FULL[platform]} invite link`}
         footer={<Button onClick={() => (setLink(''), setCopied(false))}>Done</Button>}
       >
-        <p className="text-[15px] text-ink/80">Send this to the business owner. They open it, sign in to {NAME[platform]} and pick the {platform === 'meta' ? 'Page' : 'profile or page'} — no Local Octo login needed. It works for 7 days, once.</p>
+        <p className="text-[15px] text-ink/80">Send this to the business owner. They open it, sign in to {platform === 'youtube' ? 'Google' : NAME[platform]} and pick the {WHAT[platform]} — no Local Octo login needed. It works for 7 days, once.</p>
         <div className="mt-4 flex gap-2">
           <input readOnly value={link} onFocus={(e) => e.target.select()} className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-sm text-ink" />
           <Button
@@ -148,7 +150,7 @@ function Picker({ platform, open, onClose, onDone }: { platform: Platform; open:
     <Modal
       open={open}
       onClose={onClose}
-      title={platform === 'meta' ? 'Which Facebook Page?' : 'Post on LinkedIn as'}
+      title={platform === 'meta' ? 'Which Facebook Page?' : platform === 'youtube' ? 'Which YouTube channel?' : 'Post on LinkedIn as'}
       footer={
         <>
           <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
@@ -167,7 +169,7 @@ function Picker({ platform, open, onClose, onDone }: { platform: Platform; open:
               <span className="min-w-0">
                 <span className="block font-medium text-ink">{c.name}</span>
                 <span className="block text-sm text-muted">
-                  {platform === 'meta' ? (c.igUsername ? `Instagram: @${c.igUsername}` : 'No Instagram account linked to this Page') : c.kind === 'profile' ? 'Personal profile' : 'Company page'}
+                  {platform === 'meta' ? (c.igUsername ? `Instagram: @${c.igUsername}` : 'No Instagram account linked to this Page') : platform === 'youtube' ? 'YouTube channel' : c.kind === 'profile' ? 'Personal profile' : 'Company page'}
                 </span>
               </span>
             </label>
@@ -215,7 +217,7 @@ export function SocialControls({ platform, acc, onChange, handleReturn = false, 
     }
   }
   const disconnect = async () => {
-    if (!window.confirm(`Disconnect ${platform === 'meta' ? 'Facebook & Instagram' : 'LinkedIn'} from this business?`)) return
+    if (!window.confirm(`Disconnect ${FULL[platform]} from this business?`)) return
     setBusy('disconnect')
     try {
       await invokeFn('social', { action: 'disconnect', businessId: activeBusinessId, platform })
@@ -249,7 +251,7 @@ export function SocialControls({ platform, acc, onChange, handleReturn = false, 
         ) : (
           <>
             <Button size="sm" variant={acc.needsChoice ? 'primary' : 'outline'} disabled={!!busy} onClick={() => setPicking(true)}>
-              {acc.needsChoice ? 'Choose page' : 'Change page'}
+              {platform === 'youtube' ? (acc.needsChoice ? 'Choose channel' : 'Change channel') : acc.needsChoice ? 'Choose page' : 'Change page'}
             </Button>
             {!via && (
               <Button size="sm" variant="outline" disabled={!!busy} onClick={disconnect} className="text-red-700">

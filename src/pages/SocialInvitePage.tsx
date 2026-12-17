@@ -4,7 +4,7 @@
 // function's invite-* actions; Facebook / LinkedIn send them back here after signing in.
 
 import { useEffect, useState } from 'react'
-import { Camera, Check, Loader2 } from 'lucide-react'
+import { Camera, Check, Loader2, Play } from 'lucide-react'
 import { brand } from '../config/brand'
 
 const API = `${((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim()}/functions/v1/social`
@@ -29,16 +29,16 @@ async function call<T>(body: Record<string, unknown>): Promise<T> {
 export default function SocialInvitePage({ id }: { id: string }) {
   const [status, setStatus] = useState<Status>('loading')
   const [business, setBusiness] = useState('')
-  const [platform, setPlatform] = useState<'meta' | 'linkedin'>('meta')
+  const [platform, setPlatform] = useState<'meta' | 'linkedin' | 'youtube'>('meta')
   const [done, setDone] = useState({ pageName: '', igUsername: '' })
   const [choices, setChoices] = useState<Choice[] | null>(null)
   const [chosen, setChosen] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const name = platform === 'meta' ? 'Facebook' : 'LinkedIn'
+  const name = platform === 'meta' ? 'Facebook' : platform === 'youtube' ? 'Google' : 'LinkedIn'
 
   const load = () =>
-    call<{ business: string; platform: 'meta' | 'linkedin'; status: Status; pageName: string; igUsername: string }>({ action: 'invite-info', id })
+    call<{ business: string; platform: 'meta' | 'linkedin' | 'youtube'; status: Status; pageName: string; igUsername: string }>({ action: 'invite-info', id })
       .then((r) => {
         setBusiness(r.business)
         setPlatform(r.platform)
@@ -96,6 +96,10 @@ export default function SocialInvitePage({ id }: { id: string }) {
           <Camera className="size-6" />
         </span>
       </span>
+    ) : platform === 'youtube' ? (
+      <span className="flex size-12 items-center justify-center rounded-xl bg-[#e62117] text-white">
+        <Play className="size-6 fill-white" />
+      </span>
     ) : (
       <span className="flex size-12 items-center justify-center rounded-xl bg-[#0a66c2] text-xl font-bold text-white">in</span>
     )
@@ -123,7 +127,7 @@ export default function SocialInvitePage({ id }: { id: string }) {
           </>
         ) : status === 'choose' ? (
           <>
-            <h1 className="text-2xl font-bold text-ink">{platform === 'meta' ? 'Which Facebook Page?' : 'Post on LinkedIn as'}</h1>
+            <h1 className="text-2xl font-bold text-ink">{platform === 'meta' ? 'Which Facebook Page?' : platform === 'youtube' ? 'Which YouTube channel?' : 'Post on LinkedIn as'}</h1>
             <p className="mt-2 text-sm text-muted">Pick where posts for {business} should go.</p>
             {!choices ? (
               <Loader2 className="mx-auto mt-6 size-6 animate-spin text-brand-700" />
@@ -135,7 +139,7 @@ export default function SocialInvitePage({ id }: { id: string }) {
                       {c.picture ? <img src={c.picture} alt="" className="size-9 rounded-full object-cover" referrerPolicy="no-referrer" /> : <span className="size-9 rounded-full bg-canvas ring-1 ring-line" />}
                       <span className="min-w-0">
                         <span className="block font-medium text-ink">{c.name}</span>
-                        <span className="block text-sm text-muted">{platform === 'meta' ? (c.igUsername ? `Instagram: @${c.igUsername}` : 'No Instagram linked to this Page') : c.kind === 'profile' ? 'Personal profile' : 'Company page'}</span>
+                        <span className="block text-sm text-muted">{platform === 'meta' ? (c.igUsername ? `Instagram: @${c.igUsername}` : 'No Instagram linked to this Page') : platform === 'youtube' ? 'YouTube channel' : c.kind === 'profile' ? 'Personal profile' : 'Company page'}</span>
                       </span>
                     </button>
                   </li>
@@ -149,9 +153,9 @@ export default function SocialInvitePage({ id }: { id: string }) {
         ) : (
           <>
             <div className="flex justify-center">{mark}</div>
-            <h1 className="mt-5 text-2xl font-bold text-ink">Connect {platform === 'meta' ? 'Facebook & Instagram' : 'LinkedIn'}</h1>
+            <h1 className="mt-5 text-2xl font-bold text-ink">Connect {platform === 'meta' ? 'Facebook & Instagram' : platform === 'youtube' ? 'YouTube' : 'LinkedIn'}</h1>
             <p className="mt-2 text-muted">
-              So {business || 'your business'}'s posts can also go to your {platform === 'meta' ? 'Facebook Page and the Instagram account linked to it' : 'LinkedIn'}. You'll sign in on {name} and choose which {platform === 'meta' ? 'Page' : 'profile or page'} to use.
+              So {business || 'your business'}'s {platform === 'youtube' ? 'videos' : 'posts'} can also go to your {platform === 'meta' ? 'Facebook Page and the Instagram account linked to it' : platform === 'youtube' ? 'YouTube channel' : 'LinkedIn'}. You'll sign in on {name} and choose which {platform === 'meta' ? 'Page' : platform === 'youtube' ? 'channel' : 'profile or page'} to use.
             </p>
             <button onClick={start} disabled={busy} className="mt-6 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand-700 font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
               {busy && <Loader2 className="size-4 animate-spin" />} Continue with {name}

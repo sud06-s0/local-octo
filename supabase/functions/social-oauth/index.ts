@@ -25,9 +25,9 @@ function back(returnUrl: string, platform: string, status: string, message = '')
 Deno.serve(async (req) => {
   const q = new URL(req.url).searchParams
   const state = await verifyState(q.get('state') ?? '')
-  if (!state || (state.p !== 'meta' && state.p !== 'linkedin')) return new Response('This sign-in link has expired. Go back to the app and click Connect again.', { status: 400 })
+  if (!state || !['meta', 'linkedin', 'youtube'].includes(String(state.p))) return new Response('This sign-in link has expired. Go back to the app and click Connect again.', { status: 400 })
   const p = state.p as Platform
-  const name = p === 'meta' ? 'Facebook' : 'LinkedIn'
+  const name = p === 'meta' ? 'Facebook' : p === 'youtube' ? 'YouTube' : 'LinkedIn'
   if (q.get('error')) return back(state.r, p, 'error', /denied|cancel/i.test(q.get('error')! + (q.get('error_reason') ?? '')) ? `${name} access was not allowed` : q.get('error_description') || q.get('error')!)
   const code = q.get('code')
   if (!code) return back(state.r, p, 'error', `${name} did not return a code`)
@@ -36,7 +36,11 @@ Deno.serve(async (req) => {
   try {
     const got = await exchangeSocialCode(p, code)
     if (!got.choices.length)
-      return back(state.r, p, 'error', p === 'meta' ? 'No Facebook Page found on this login. Sign in with an account that manages the business Page and tick the Page when Facebook asks.' : 'Nothing on this LinkedIn login can be posted to')
+      return back(state.r, p, 'error', p === 'meta'
+          ? 'No Facebook Page found on this login. Sign in with an account that manages the business Page and tick the Page when Facebook asks.'
+          : p === 'youtube'
+            ? 'This Google account has no YouTube channel. Sign in again and pick the account (or brand account) that owns the channel.'
+            : 'Nothing on this LinkedIn login can be posted to')
     const { error } = await admin.from('social_connections').upsert(
       {
         business_id: state.b,

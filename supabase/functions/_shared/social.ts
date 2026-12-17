@@ -1,6 +1,9 @@
 // supabase/functions/_shared/social.ts
-// Facebook Pages + Instagram (through Meta / Facebook Login) and LinkedIn (personal profile or company page):
-// sign-in links, token exchange, the pages / profiles a login can post to, and posting.
+// Facebook Pages + Instagram (through Meta / Facebook Login), LinkedIn (personal profile or company page) and
+// YouTube (the business's channel; approved videos are uploaded there): sign-in links, token exchange, the pages /
+// profiles / channels a login can post to, and posting.
+// YouTube uses the Google OAuth client (GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET, YouTube Data API v3
+// enabled in the same Google Cloud project) with the same SOCIAL_REDIRECT_URI registered there.
 // Secrets: META_APP_ID, META_APP_SECRET, LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET,
 //          LINKEDIN_SCOPES (optional; default "openid profile w_member_social" = personal profile only;
 //          once LinkedIn approves Community Management API use "w_member_social w_organization_social r_organization_admin"),
@@ -13,7 +16,7 @@ import { functionsUrl } from './supabase.ts'
 // deno-lint-ignore no-explicit-any
 type Any = any
 
-export type Platform = 'meta' | 'linkedin'
+export type Platform = 'meta' | 'linkedin' | 'youtube'
 export type Channel = 'facebook' | 'instagram' | 'linkedin'
 export const CHANNELS: Channel[] = ['facebook', 'instagram', 'linkedin']
 export const platformOf = (c: Channel): Platform => (c === 'linkedin' ? 'linkedin' : 'meta')
@@ -25,12 +28,19 @@ const META_SCOPES = 'pages_show_list,pages_read_engagement,pages_manage_posts,in
 
 export const socialRedirectUri = () => Deno.env.get('SOCIAL_REDIRECT_URI')?.trim() || `${functionsUrl()}/social-oauth`
 
+const ENV: Record<Platform, [string, string]> = {
+  meta: ['META_APP_ID', 'META_APP_SECRET'],
+  linkedin: ['LINKEDIN_CLIENT_ID', 'LINKEDIN_CLIENT_SECRET'],
+  youtube: ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'],
+}
 function cfg(p: Platform) {
-  const id = Deno.env.get(p === 'meta' ? 'META_APP_ID' : 'LINKEDIN_CLIENT_ID') ?? ''
-  const secret = Deno.env.get(p === 'meta' ? 'META_APP_SECRET' : 'LINKEDIN_CLIENT_SECRET') ?? ''
-  if (!id || !secret) throw new Error(p === 'meta' ? 'META_APP_ID / META_APP_SECRET are not set in Supabase secrets' : 'LINKEDIN_CLIENT_ID / LINKEDIN_CLIENT_SECRET are not set in Supabase secrets')
+  const [a, b] = ENV[p]
+  const id = Deno.env.get(a) ?? ''
+  const secret = Deno.env.get(b) ?? ''
+  if (!id || !secret) throw new Error(`${a} / ${b} are not set in Supabase secrets`)
   return { id, secret }
 }
+const YT_SCOPES = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly'
 const liScopes = () => Deno.env.get('LINKEDIN_SCOPES')?.trim() || 'openid profile w_member_social'
 
 export function socialAuthUrl(p: Platform, state: string): string {
@@ -38,6 +48,10 @@ export function socialAuthUrl(p: Platform, state: string): string {
   if (p === 'meta') {
     const q = new URLSearchParams({ client_id: id, redirect_uri: socialRedirectUri(), state, scope: META_SCOPES, response_type: 'code' })
     return `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth?${q}`
+  }
+  if (p === 'youtube') {
+    const q = new URLSearchParams({ client_id: id, redirect_uri: socialRedirectUri(), state, scope: YT_SCOPES, response_type: 'code', access_type: 'offline', prompt: 'consent select_account' })
+    return `https://accounts.google.com/o/oauth2/v2/auth?${q}`
   }
   const q = new URLSearchParams({ response_type: 'code', client_id: id, redirect_uri: socialRedirectUri(), state, scope: liScopes() })
   return `https://www.linkedin.com/oauth/v2/authorization?${q}`
@@ -109,6 +123,32 @@ export async function exchangeSocialCode(p: Platform, code: string) {
       token,
       expiresAt: long.expires_in ? new Date(Date.now() + Number(long.expires_in) * 1000).toISOString() : null,
       refreshToken: null as string | null,
+      refreshExpiresAt: null as string | null,
+      choices,
+    }
+  }
+
+  if (p === 'youtube') {
+    const r = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code, client_id: id, client_secret: secret, redirect_uri: socialRedirectUri() }),
+    })
+    const t = await r.json().catch(() => ({}))
+    if (!r.ok || !t.access_token) throw new Error(`Google: ${t.error_description || t.error || `sign-in failed (${r.status})`}`)
+    const token = String(t.access_token)
+    const ch = await yt('/channels?part=snippet&mine=true', token)
+    const choices: Choice[] = ((ch.items ?? []) as Any[]).map((c) => ({
+      id: String(c.id),
+      name: String(c.snippet?.title ?? 'YouTube channel'),
+      picture: c.snippet?.thumbnails?.default?.url ?? '',
+      kind: 'page',
+    }))
+    return {
+      accountName: choices[0]?.name ?? '',
+      token,
+      expiresAt: t.expires_in ? new Date(Date.now() + Number(t.expires_in) * 1000).toISOString() : null,
+      refreshToken: t.refresh_token ? String(t.refresh_token) : null,
       refreshExpiresAt: null as string | null,
       choices,
     }
@@ -333,4 +373,74 @@ export async function publishDueSocial(admin: SupabaseClient) {
   let ok = 0
   for (const p of due ?? []) if ((await publishSocial(admin, p.id)).ok) ok++
   return { due: (due ?? []).length, ok }
+}
+
+/* ---------------- YouTube ---------------- */
+
+async function yt(path: string, token: string, init: RequestInit = {}): Promise<Any> {
+  const res = await fetch(`https://www.googleapis.com/youtube/v3${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) } })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(`YouTube: ${body?.error?.message || `error ${res.status}`}`)
+  return body
+}
+
+/** Google access tokens last an hour; refreshed with the refresh token. */
+async function youtubeToken(admin: SupabaseClient, conn: Any): Promise<string> {
+  const exp = conn.user_token_expires_at ? new Date(conn.user_token_expires_at).getTime() : 0
+  if (exp - Date.now() > 5 * 60_000) return conn.user_token
+  if (!conn.refresh_token) throw new Error('YouTube sign-in has expired. Connect YouTube again in Video settings.')
+  const { id, secret } = cfg('youtube')
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: conn.refresh_token, client_id: id, client_secret: secret }),
+  })
+  const t = await r.json().catch(() => ({}))
+  if (!r.ok || !t.access_token) throw new Error('YouTube sign-in has expired. Connect YouTube again in Video settings.')
+  await admin
+    .from('social_connections')
+    .update({ user_token: t.access_token, user_token_expires_at: new Date(Date.now() + Number(t.expires_in ?? 3600) * 1000).toISOString() })
+    .eq('id', conn.id)
+  return String(t.access_token)
+}
+
+/**
+ * Uploads a rendered video to the business's YouTube channel as a normal public video (resumable upload).
+ * Returns the watch URL.
+ */
+export async function uploadYoutube(admin: SupabaseClient, businessId: string, v: { title: string; description: string; videoUrl: string }): Promise<string> {
+  const { data: conn } = await admin.from('social_connections').select('*').eq('business_id', businessId).eq('platform', 'youtube').maybeSingle()
+  if (!conn?.page_id) throw new Error('YouTube is not connected. Connect it in Videos → Video settings.')
+  const token = await youtubeToken(admin, conn)
+  const file = await fetch(v.videoUrl)
+  if (!file.ok) throw new Error(`Could not read the video file (${file.status})`)
+  const bytes = await file.arrayBuffer()
+  const meta = {
+    snippet: {
+      title: (v.title || 'Video').replace(/[<>]/g, '').slice(0, 100),
+      description: (v.description || '').replace(/[<>]/g, '').slice(0, 4900),
+      categoryId: '22',
+    },
+    status: { privacyStatus: 'public', selfDeclaredMadeForKids: false },
+  }
+  const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': 'video/mp4',
+      'X-Upload-Content-Length': String(bytes.byteLength),
+    },
+    body: JSON.stringify(meta),
+  })
+  if (!init.ok) {
+    const b = await init.json().catch(() => ({}))
+    throw new Error(`YouTube: ${b?.error?.message || `upload could not start (${init.status})`}`)
+  }
+  const at = init.headers.get('location')
+  if (!at) throw new Error('YouTube did not give an upload address')
+  const up = await fetch(at, { method: 'PUT', headers: { 'Content-Type': 'video/mp4' }, body: bytes })
+  const done = await up.json().catch(() => ({}))
+  if (!up.ok || !done.id) throw new Error(`YouTube: ${done?.error?.message || `upload failed (${up.status})`}`)
+  return `https://www.youtube.com/watch?v=${done.id}`
 }

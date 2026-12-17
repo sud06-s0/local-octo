@@ -1,6 +1,6 @@
 // supabase/functions/social/index.ts
 // Social accounts and posting. POST:
-//   { action: 'status', businessId }                       → { meta, linkedin } (no tokens)
+//   { action: 'status', businessId }                       → { meta, linkedin, youtube } (no tokens)
 //   { action: 'connect', businessId, platform, returnUrl } → { url } sign-in link (Facebook / LinkedIn)
 //   { action: 'choices', businessId, platform }            → pages / profiles this login can post to
 //   { action: 'choose', businessId, platform, id }
@@ -24,7 +24,7 @@ import { chooseSocial } from './choose.ts'
 // deno-lint-ignore no-explicit-any
 type Any = any
 
-const PLATFORMS: Platform[] = ['meta', 'linkedin']
+const PLATFORMS: Platform[] = ['meta', 'linkedin', 'youtube']
 
 function view(c: Any | undefined) {
   if (!c) return { connected: false }
@@ -111,11 +111,11 @@ Deno.serve(async (req) => {
     if (input.action === 'status') {
       const { data } = await admin.from('social_connections').select('*').eq('business_id', businessId)
       const by = new Map(((data ?? []) as Any[]).map((c) => [c.platform, c]))
-      return json({ meta: view(by.get('meta')), linkedin: view(by.get('linkedin')) })
+      return json({ meta: view(by.get('meta')), linkedin: view(by.get('linkedin')), youtube: view(by.get('youtube')) })
     }
 
     const p = input.platform as Platform
-    if (!PLATFORMS.includes(p)) return json({ error: 'platform must be meta or linkedin' }, 400)
+    if (!PLATFORMS.includes(p)) return json({ error: 'platform must be meta, linkedin or youtube' }, 400)
 
     if (input.action === 'connect') {
       if (!input.returnUrl) return json({ error: 'returnUrl is required' }, 400)

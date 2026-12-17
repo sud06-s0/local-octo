@@ -29,11 +29,13 @@ interface Video {
   video_url: string | null
   duration_sec: number | null
   error: string | null
+  /** YouTube upload result (after approval) */
+  youtube?: { ok: boolean; url?: string; error?: string; at: string } | null
   created_at: string
   updated_at: string
 }
 
-const COLS = 'id, status, theme, title, description, scenes, video_url, duration_sec, error, created_at, updated_at'
+const COLS = '*' // includes youtube (20261217000004_youtube.sql)
 const STUCK_MS = 16 * 60_000 // Cloud Run time limit is 15 min
 const fmt = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
 const STATUS: Record<Video['status'], { label: string; tone: 'green' | 'gray' | 'amber' | 'red' | 'blue' }> = {
@@ -90,11 +92,38 @@ function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: 
 
   const setStatus = async (status: 'approved' | 'rejected') => {
     setBusy(status)
+    // Approve → the video function, which also uploads it to YouTube when that's switched on and connected
+    if (status === 'approved') {
+      try {
+        const r = await invokeFn<{ video: Video }>('video', { action: 'approve', videoId: video.id })
+        onChange(r.video)
+        const yt = r.video.youtube
+        toast(yt?.ok ? 'Approved and uploaded to YouTube' : yt && !yt.ok ? `Approved — YouTube upload failed: ${yt.error}` : 'Approved', yt && !yt.ok ? 'error' : undefined)
+      } catch (e) {
+        toast(e instanceof Error ? e.message : 'Could not approve', 'error')
+      } finally {
+        setBusy('')
+      }
+      return
+    }
     const { data, error } = await db().from('business_videos').update({ status, updated_at: new Date().toISOString() }).eq('id', video.id).select(COLS).single()
     setBusy('')
     if (error) return toast(error.message, 'error')
     onChange(data as Video)
-    toast(status === 'approved' ? 'Approved — it will be posted once posting is switched on' : 'Rejected')
+    toast('Rejected')
+  }
+
+  const retryYoutube = async () => {
+    setBusy('youtube')
+    try {
+      const r = await invokeFn<{ video: Video }>('video', { action: 'youtube', videoId: video.id })
+      onChange(r.video)
+      toast(r.video.youtube?.ok ? 'Uploaded to YouTube' : `YouTube upload failed: ${r.video.youtube?.error ?? ''}`, r.video.youtube?.ok ? undefined : 'error')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not upload', 'error')
+    } finally {
+      setBusy('')
+    }
   }
 
   const remove = async () => {
@@ -195,6 +224,21 @@ function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: 
             <>
               <p className="font-medium text-ink">{video.title}</p>
               <p className="whitespace-pre-line text-sm text-muted">{video.description}</p>
+              {video.youtube?.ok && video.youtube.url && (
+                <a href={video.youtube.url} target="_blank" rel="noreferrer" className="inline-block text-sm font-medium text-red-700 hover:underline">
+                  On YouTube →
+                </a>
+              )}
+              {video.youtube && !video.youtube.ok && (
+                <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">
+                  YouTube upload failed: {video.youtube.error}
+                  {video.status === 'approved' && (
+                    <Button size="sm" variant="outline" icon={busy === 'youtube' ? Loader2 : RefreshCw} onClick={retryYoutube} disabled={!!busy} className="ml-2">
+                      Try again
+                    </Button>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap gap-2 pt-1">
                 {video.status === 'ready' && (
                   <>

@@ -11,6 +11,7 @@ import { db } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { uploadFile } from '../../lib/storage'
 import { MusicLibrary, MusicPicker, useTracks } from './Music'
+import { SocialControls, useSocialStatus } from '../SocialConnect'
 
 export interface VideoSettingsValue {
   publishTo: Record<'gbp' | 'youtube' | 'facebook' | 'instagram' | 'linkedin', boolean>
@@ -55,7 +56,7 @@ const VOICES = [
 
 const CHANNELS = [
   ['gbp', 'Google Business Profile', "Video goes to the profile's photos & videos section"],
-  ['youtube', 'YouTube', 'Channel upload'],
+  ['youtube', 'YouTube', 'Normal public video on the business channel, uploaded when the video is approved'],
   ['facebook', 'Facebook', 'Page video'],
   ['instagram', 'Instagram', 'Reel'],
   ['linkedin', 'LinkedIn', 'Page video'],
@@ -77,6 +78,7 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
 
 export function VideoSettings({ businessId }: { businessId: string }) {
   const { tracks, reload: reloadTracks } = useTracks()
+  const { status: social, reload: reloadSocial } = useSocialStatus()
   const toast = useToast()
   const { user, isAgency } = useAuth()
   const [v, setV] = useState<VideoSettingsValue>(VIDEO_DEFAULTS)
@@ -171,12 +173,16 @@ export function VideoSettings({ businessId }: { businessId: string }) {
               <p className="mb-3 text-xs text-muted">Saved for when posting is switched on. Google uses the business's existing Google connection.</p>
               <div className="grid gap-2 sm:grid-cols-2">
                 {CHANNELS.map(([k, label, hint]) => (
-                  <div key={k} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2.5 ring-1 ring-line">
-                    <span>
-                      <span className="block text-sm font-medium text-ink">{label}</span>
-                      <span className="block text-xs text-muted">{hint}</span>
-                    </span>
-                    <Toggle checked={v.publishTo[k]} onChange={(on) => set('publishTo', { ...v.publishTo, [k]: on })} label={label} />
+                  <div key={k} className="rounded-lg bg-white px-3 py-2.5 ring-1 ring-line">
+                    <div className="flex items-center justify-between gap-3">
+                      <span>
+                        <span className="block text-sm font-medium text-ink">{label}</span>
+                        <span className="block text-xs text-muted">{hint}</span>
+                      </span>
+                      <Toggle checked={v.publishTo[k]} onChange={(on) => set('publishTo', { ...v.publishTo, [k]: on })} label={label} />
+                    </div>
+                    {/* YouTube: the business's channel (its own Google sign-in, separate from Google Business) */}
+                    {k === 'youtube' && <SocialControls platform="youtube" acc={social?.youtube} onChange={reloadSocial} handleReturn />}
                   </div>
                 ))}
               </div>

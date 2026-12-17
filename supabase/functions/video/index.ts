@@ -4,6 +4,9 @@
 //   { action: 'plan', businessId }      -> picks photos (one theme, least used first), writes the script,
 //                                          title and description with Groq, saves a 'draft' video
 //   { action: 'render', videoId }       -> sends the video to the video-render service on Google Cloud Run
+//   { action: 'approve', videoId }      -> approves it; when Video settings → Post to → YouTube is on and YouTube is
+//                                          connected, uploads it to the business's channel (normal public video)
+//   { action: 'youtube', videoId }      -> uploads an approved video to YouTube again (after a failed upload)
 // Cron (cron-job.org, hourly, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
 //   -> automatic videos (video_settings.auto): Rules → Videos a month (default 3), on the plan's days for each business
 //      (_shared/plan.ts videoDays, India time, from 10 AM); a missed day is made up the next run, never more than the month's number
@@ -14,6 +17,7 @@
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { istDate, istMonthStart, videoDays } from '../_shared/plan.ts'
+import { uploadYoutube } from '../_shared/social.ts'
 import { extraRules, loadLogic } from '../_shared/logic.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
@@ -366,6 +370,33 @@ Deno.serve(async (req) => {
       if (!Deno.env.get('VIDEO_RENDER_URL') || !Deno.env.get('VIDEO_RENDER_SECRET')) return json({ error: 'VIDEO_RENDER_URL / VIDEO_RENDER_SECRET are not set in Supabase secrets' }, 500)
       await startRender(admin, v.id, input.music)
       return json({ ok: true, status: 'rendering' })
+    }
+
+    // Approve → YouTube (when switched on and connected); 'youtube' uploads again after a failure
+    if (input.action === 'approve' || input.action === 'youtube') {
+      const { data: v } = await admin.from('business_videos').select('id, business_id, status, title, description, video_url').eq('id', input.videoId ?? '').maybeSingle()
+      if (!v) return json({ error: 'Video not found' }, 404)
+      if (!(await isMember(admin, user.id, v.business_id))) return json({ error: 'Not allowed' }, 403)
+      if (input.action === 'approve' && v.status !== 'ready') return json({ error: `This video is ${v.status}` }, 409)
+      if (input.action === 'youtube' && v.status !== 'approved') return json({ error: 'Only an approved video can be uploaded' }, 409)
+      if (input.action === 'approve') await admin.from('business_videos').update({ status: 'approved', updated_at: new Date().toISOString() }).eq('id', v.id)
+      const { data: b } = await admin.from('businesses').select('video_settings').eq('id', v.business_id).maybeSingle()
+      const toYoutube = (b?.video_settings as Any)?.publishTo?.youtube === true
+      if (toYoutube || input.action === 'youtube') {
+        const at = new Date().toISOString()
+        try {
+          if (!v.video_url) throw new Error('This video has no file yet')
+          const url = await uploadYoutube(admin, v.business_id, { title: v.title ?? '', description: v.description ?? '', videoUrl: v.video_url })
+          await admin.from('business_videos').update({ status: 'posted', youtube: { ok: true, url, at }, updated_at: at }).eq('id', v.id)
+        } catch (e) {
+          const error = (e instanceof Error ? e.message : String(e)).slice(0, 300)
+          console.error('youtube', v.id, error)
+          const { error: dbErr } = await admin.from('business_videos').update({ youtube: { ok: false, error, at } }).eq('id', v.id)
+          if (dbErr) return json({ error: 'Run supabase/migrations/20261217000004_youtube.sql first' }, 500)
+        }
+      }
+      const { data: after } = await admin.from('business_videos').select('*').eq('id', v.id).single()
+      return json({ video: after })
     }
 
     const businessId = input.businessId ?? ''
