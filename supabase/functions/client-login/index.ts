@@ -153,7 +153,9 @@ Deno.serve(async (req) => {
     }
     // All businesses: every business of this agency now (and later ones via the SQL trigger, 20261216000002)
     const all = body.allBusinesses === true
-    const wanted = all ? myBiz : [...new Set((body.businessIds ?? []).map(String))].filter((id) => myBiz.includes(id))
+    // All businesses = every business in the app (new ones are added by the SQL trigger, 20261217000003)
+    const { data: everyOne } = all ? await admin.from('businesses').select('id') : { data: null }
+    const wanted = all ? (everyOne ?? []).map((b) => b.id as string) : [...new Set((body.businessIds ?? []).map(String))].filter((id) => myBiz.includes(id))
     if (!wanted.length) return json({ error: 'Pick at least one business' }, 400)
     const fullName = `${String(body.firstName ?? '').trim()} ${String(body.lastName ?? '').trim()}`.trim().slice(0, 120)
     let target = String(body.userId ?? '')
@@ -182,7 +184,9 @@ Deno.serve(async (req) => {
     }
 
     // Access: exactly the picked businesses among this agency's
-    const { data: current } = await admin.from('business_members').select('business_id').eq('user_id', target).in('business_id', myBiz)
+    const { data: current } = all
+      ? await admin.from('business_members').select('business_id').eq('user_id', target)
+      : await admin.from('business_members').select('business_id').eq('user_id', target).in('business_id', myBiz)
     const have = (current ?? []).map((m) => m.business_id as string)
     const add = wanted.filter((id) => !have.includes(id))
     const drop = have.filter((id) => !wanted.includes(id))

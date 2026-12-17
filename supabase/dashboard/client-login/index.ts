@@ -176,7 +176,8 @@ Deno.serve(async (req) => {
       permissions[k] = ["edit", "view", "hide"].includes(v) ? v : "hide";
     }
     const all = body.allBusinesses === true;
-    const wanted = all ? myBiz : [...new Set((body.businessIds ?? []).map(String))].filter((id) => myBiz.includes(id));
+    const { data: everyOne } = all ? await admin.from("businesses").select("id") : { data: null };
+    const wanted = all ? (everyOne ?? []).map((b) => b.id) : [...new Set((body.businessIds ?? []).map(String))].filter((id) => myBiz.includes(id));
     if (!wanted.length) return json({ error: "Pick at least one business" }, 400);
     const fullName = `${String(body.firstName ?? "").trim()} ${String(body.lastName ?? "").trim()}`.trim().slice(0, 120);
     let target = String(body.userId ?? "");
@@ -202,7 +203,7 @@ Deno.serve(async (req) => {
         await admin.from("profiles").upsert({ id: target, email: email2, full_name: fullName, account_type: "client" }, { onConflict: "id" });
       }
     }
-    const { data: current } = await admin.from("business_members").select("business_id").eq("user_id", target).in("business_id", myBiz);
+    const { data: current } = all ? await admin.from("business_members").select("business_id").eq("user_id", target) : await admin.from("business_members").select("business_id").eq("user_id", target).in("business_id", myBiz);
     const have = (current ?? []).map((m) => m.business_id);
     const add = wanted.filter((id) => !have.includes(id));
     const drop = have.filter((id) => !wanted.includes(id));
