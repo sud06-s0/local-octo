@@ -28,7 +28,6 @@ export function AppLayout() {
     const titles: [string, string][] = [
       ['/automation/images', 'Upload Images'],
       ['/automation/posting', 'Automate Posting'],
-      ['/automation/social', 'Social Posts'],
       ['/settings/rules', 'Rules'],
       ['/settings/logic', 'Logic'],
       ['/automation/videos', 'Automate Videos'],

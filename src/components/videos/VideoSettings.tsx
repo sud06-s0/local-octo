@@ -181,8 +181,18 @@ export function VideoSettings({ businessId }: { businessId: string }) {
                       </span>
                       <Toggle checked={v.publishTo[k]} onChange={(on) => set('publishTo', { ...v.publishTo, [k]: on })} label={label} />
                     </div>
-                    {/* YouTube: the business's channel (its own Google sign-in, separate from Google Business) */}
+                    {/* Same connections as Automate Posting → Social media (one per business, so connected there = connected here).
+                        YouTube: the business's channel (its own Google sign-in, separate from Google Business). */}
                     {k === 'youtube' && <SocialControls platform="youtube" acc={social?.youtube} onChange={reloadSocial} handleReturn />}
+                    {(k === 'facebook' || k === 'instagram' || k === 'linkedin') && (
+                      <SocialControls
+                        platform={k === 'linkedin' ? 'linkedin' : 'meta'}
+                        acc={k === 'linkedin' ? social?.linkedin : social?.meta}
+                        onChange={reloadSocial}
+                        handleReturn={k !== 'instagram'}
+                        via={k === 'instagram'}
+                      />
+                    )}
                   </div>
                 ))}
               </div>

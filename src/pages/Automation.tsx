@@ -2,7 +2,7 @@
 // Automation hub (agency only while in testing): settings list on the left with an on/off switch per automation,
 // the chosen automation on the right. Switches save straight away into the same settings the pages use:
 //   Upload Images (with Image SEO & Geotags) → image_seo.auto + uploadToGoogle · Automate Posting → post_settings.auto
-//   Social Posts → post_settings.publishTo (Facebook / Instagram / LinkedIn copies, connected accounts only)
+//   (Social posting is part of Automate Posting → Social media; the separate Social Posts page was removed)
 //   Automate Videos → video_settings.auto · Website & AI SEO → widget_settings.autoFaq + autoBlog
 //   Account Manager → account_manager.paused (off = no emails) · Calendar has no switch. (Rules and Logic are their own sidebar items.)
 
@@ -17,7 +17,6 @@ type Key = 'images' | 'posting' | 'social' | 'videos' | 'website' | 'account-man
 const ITEMS: [Key, string][] = [
   ['images', 'Upload Images'],
   ['posting', 'Automate Posting'],
-  ['social', 'Social Posts'],
   ['videos', 'Automate Videos'],
   ['website', 'Website & AI SEO'],
   ['account-manager', 'Account Manager'],

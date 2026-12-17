@@ -4,7 +4,7 @@
 // (cron, every 15 minutes), and bulk actions: optimize selected / all waiting / failed, download, delete.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CheckCircle2, ChevronLeft, ChevronRight, CloudUpload, Download, FileImage, Loader2, MapPin, Pencil, RefreshCw, Sparkles, Trash2, X, AlertCircle } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, CloudUpload, Download, FileImage, Loader2, MapPin, Pencil, RefreshCw, Save, Sparkles, Trash2, X, AlertCircle } from 'lucide-react'
 import { Button, Card, Textarea, Toggle } from '../ui/primitives'
 import { useStore } from '../../store/AppStore'
 import { useToast } from '../ui/Toast'
@@ -195,6 +195,9 @@ export function PhotoLibrary({ refresh }: { refresh: number }) {
   const toast = useToast()
   const [photos, setPhotos] = useState<Photo[]>([])
   const [settings, setSettings] = useState<Settings>({})
+  // What is saved now (the Save button is on when the choices differ from it)
+  const [savedSettings, setSavedSettings] = useState<Settings>({})
+  const [savingSettings, setSavingSettings] = useState(false)
   const [loading, setLoading] = useState(true)
   const [openId, setOpenId] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
@@ -215,6 +218,7 @@ export function PhotoLibrary({ refresh }: { refresh: number }) {
     if (p.error) toast(/seo_|gbp_uploaded/.test(p.error.message) ? 'Run the SQL for Image SEO first' : p.error.message, 'error')
     setPhotos((p.data ?? []) as Photo[])
     setSettings((b.data?.image_seo ?? {}) as Settings)
+    setSavedSettings((b.data?.image_seo ?? {}) as Settings)
     setLoading(false)
   }, [activeBusinessId]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -244,18 +248,23 @@ export function PhotoLibrary({ refresh }: { refresh: number }) {
     if (refresh && mode === 'live') void load()
   }, [refresh]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const setSetting = async (k: keyof Settings, on: boolean | number) => {
+  // Choices change here; Save writes both (automatic + upload to Google) together
+  const setSetting = (k: keyof Settings, on: boolean | number) => setSettings((cur) => ({ ...cur, [k]: on }))
+  const settingsDirty = !!settings.auto !== !!savedSettings.auto || !!settings.uploadToGoogle !== !!savedSettings.uploadToGoogle
+
+  const saveSettings = async () => {
     if (!activeBusinessId) return
-    setSettings({ ...settings, [k]: on })
-    // Read the saved settings again and change only this one, so a switch flipped elsewhere (the Automation list,
-    // another browser) isn't overwritten with this page's older copy
+    setSavingSettings(true)
+    // Read the saved settings again and change only these two, so other image settings aren't overwritten
     const { data: cur, error: readErr } = await db().from('businesses').select('image_seo').eq('id', activeBusinessId).maybeSingle()
-    const next = { ...((cur?.image_seo ?? {}) as Settings), [k]: on }
-    const { data: saved, error } = readErr ? { data: null, error: readErr } : await db().from('businesses').update({ image_seo: next }).eq('id', activeBusinessId).select('id')
-    if (error || !saved?.length) {
-      toast(error?.message ?? "Not saved — this login can't change this business's settings", 'error')
-      setSettings(settings)
-    } else setSettings(next)
+    const next = { ...((cur?.image_seo ?? {}) as Settings), auto: !!settings.auto, uploadToGoogle: !!settings.uploadToGoogle }
+    const { data: saved, error } = readErr ? { data: null, error: readErr } : await db().from('businesses').update({ image_seo: next }).eq('id', activeBusinessId).select('image_seo')
+    setSavingSettings(false)
+    if (error || !saved?.length) return toast(error?.message ?? "Not saved — this login can't change this business's settings", 'error')
+    const stored = (saved[0].image_seo ?? {}) as Settings
+    setSettings(stored)
+    setSavedSettings(stored)
+    toast('Saved')
   }
 
   /** Optimizes these photos a few at a time, showing progress. */
@@ -386,6 +395,12 @@ export function PhotoLibrary({ refresh }: { refresh: number }) {
             </div>
           </div>
         )}
+        <div className="flex items-center justify-end gap-3 px-6 py-4">
+          {settingsDirty && <span className="text-sm text-amber-700">Changes not saved</span>}
+          <Button icon={savingSettings ? Loader2 : Save} onClick={saveSettings} disabled={!settingsDirty || savingSettings}>
+            {savingSettings ? 'Saving…' : settingsDirty ? 'Save' : 'Saved'}
+          </Button>
+        </div>
         <div className="flex flex-col gap-3 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
           {progress ? (
             <div className="min-w-0 flex-1" role="status">

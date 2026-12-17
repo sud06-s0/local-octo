@@ -341,10 +341,10 @@ export default function ContentRules() {
         icon={Share2}
         title="Social posts (Facebook, Instagram, LinkedIn)"
         status={<Status on={p.social.length > 0}>{p.social.length ? `Copies to ${p.social.join(', ')}` : 'Off'}</Status>}
-        to="/automation/social"
+        to="/automation/posting"
         when="Right after each Google post goes out. Posts you schedule yourself go out within the hour after their time."
         uses="The Google post’s text, photo and button link."
-        rules={['Same text and photo as the Google post; the link is added on Facebook and LinkedIn.', 'Instagram only gets posts with a photo (links aren’t clickable there).', 'A failed channel shows the error on Social Posts with a Retry button.']}
+        rules={['Same text and photo as the Google post; the link is added on Facebook and LinkedIn.', 'Instagram only gets posts with a photo (links aren’t clickable there).', 'Only connected accounts that are switched on in Automate Posting → Social media get the copy.']}
       />
 
       <Rule

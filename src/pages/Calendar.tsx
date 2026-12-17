@@ -182,7 +182,7 @@ export default function Calendar({ embedded = false }: { embedded?: boolean }) {
       for (const s of social.data ?? []) {
         const done = (s.status === 'published' || s.status === 'partial') && s.published_at
         if (!done && !['scheduled', 'draft', 'publishing'].includes(s.status)) continue
-        out.push({ id: `s${s.id}`, kind: 'social', at: new Date(done ? s.published_at : s.scheduled_for), state: done ? 'done' : s.status === 'draft' ? 'approval' : 'scheduled', title: `${done ? 'Posted' : 'Going out'} on ${(s.channels ?? []).join(', ')}`, to: '/automation/social' })
+        out.push({ id: `s${s.id}`, kind: 'social', at: new Date(done ? s.published_at : s.scheduled_for), state: done ? 'done' : s.status === 'draft' ? 'approval' : 'scheduled', title: `${done ? 'Posted' : 'Going out'} on ${(s.channels ?? []).join(', ')}`, to: '/automation/posting' })
       }
       for (const v of videos.data ?? []) {
         if (!['ready', 'approved', 'posted', 'rendering', 'draft'].includes(v.status)) continue
@@ -262,7 +262,7 @@ export default function Calendar({ embedded = false }: { embedded?: boolean }) {
     if (setup.social) {
       // (an Offer not written yet has nothing to copy)
       for (const p of list.filter((it) => (it.kind === 'post' || (it.kind === 'offer' && it.state === 'scheduled')) && it.state !== 'done' && it.at >= today)) {
-        if (!has('social', p.at)) add('social', startOfDay(p.at), p.state === 'planned' ? 'planned' : 'scheduled', 'Copy of the Google post on the connected social accounts', '/automation/social', L.posts.hour)
+        if (!has('social', p.at)) add('social', startOfDay(p.at), p.state === 'planned' ? 'planned' : 'scheduled', 'Copy of the Google post on the connected social accounts', '/automation/posting', L.posts.hour)
       }
     }
     if (setup.images) {

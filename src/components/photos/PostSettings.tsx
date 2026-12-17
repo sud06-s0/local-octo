@@ -361,7 +361,6 @@ export function PostSettings({ businessId, website = '', title = 'Google post se
                   ['facebook', 'Facebook', socialHint('facebook')],
                   ['instagram', 'Instagram', socialHint('instagram')],
                   ['linkedin', 'LinkedIn', socialHint('linkedin')],
-                  ['youtube', 'YouTube', 'Community post · connection coming soon'],
                 ] as const
               ).map(([k, label, hint]) => (
                 <div key={k} className="rounded-lg bg-white px-3 py-2.5 ring-1 ring-line">

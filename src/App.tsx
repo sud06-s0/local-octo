@@ -26,7 +26,6 @@ const AuditPublic = lazyPage(() => import('./pages/AuditPublic'))
 const Photos = lazyPage(() => import('./pages/Photos'))
 const Automation = lazyPage(() => import('./pages/Automation'))
 const Posting = lazyPage(() => import('./pages/Posting'))
-const SocialPosts = lazyPage(() => import('./pages/SocialPosts'))
 const ContentRules = lazyPage(() => import('./pages/ContentRules'))
 const Logic = lazyPage(() => import('./pages/Logic'))
 const Videos = lazyPage(() => import('./pages/Videos'))
@@ -133,7 +132,7 @@ function Gate() {
           <Route path="images" element={<Photos />} />
           <Route path="image-seo" element={<Navigate to="/automation/images" replace />} />
           <Route path="posting" element={<Posting />} />
-          <Route path="social" element={<SocialPosts />} />
+          <Route path="social" element={<Navigate to="/automation/posting" replace />} />
           {/* Old addresses: Rules and Logic are now tabs in Settings */}
           <Route path="rules" element={<Navigate to="/settings/rules" replace />} />
           <Route path="logic" element={<Navigate to="/settings/logic" replace />} />
