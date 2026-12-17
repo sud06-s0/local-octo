@@ -76,6 +76,8 @@ export default function Dashboard() {
         <RecentAutomations title="Recent work" />
         {/* What is waiting on you, across all businesses */}
         <MyTasks />
+        {/* The plan for this business — the same Calendar as Automation → Calendar */}
+        <Calendar embedded />
       </div>
 
       <BusinessDetailsModal open={detailsOpen} onClose={() => setDetailsOpen(false)} />
@@ -127,10 +129,6 @@ export default function Dashboard() {
           <ReviewQrButton link={shareLink} onNeedShortLink={() => setDetailsOpen(true)} />
         </div>
       </Card>
-    </div>
-    {/* The plan for this business — the same Calendar as Automation → Calendar */}
-    <div className="mt-6">
-      <Calendar embedded />
     </div>
     </>
   )
