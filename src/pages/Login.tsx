@@ -19,7 +19,7 @@ export default function Login() {
     if (!why) return
     setNotice(
       /signup|not allowed|not found|user/i.test(why)
-        ? 'There is no login for that Google account. Ask your agency to add your Gmail in Settings → Users, then try again.'
+        ? 'Contact your agency to add your email.'
         : `Google sign-in didn't work: ${why.replace(/\+/g, ' ')}`,
     )
     history.replaceState(null, '', window.location.pathname)
