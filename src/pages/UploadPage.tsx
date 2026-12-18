@@ -21,7 +21,7 @@ const KEY = ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefine
 const SEO_API = API.replace(/photo-upload$/, 'image-seo')
 const DELETE_API = API.replace(/photo-upload$/, 'gbp-photo-delete')
 const CHUNK = 6 // photos per request while deleting
-const OPTIMIZE_MAX = 5 // AI work: at most 5 photos / videos per Optimize click
+const OPTIMIZE_MAX = 3 // AI work: at most 3 photos / videos per Optimize click
 const FIRST = 10 // photos shown per section before "Show all"
 
 interface Item {
@@ -361,7 +361,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
 
   // Image SEO for waiting photos: description, file name and geotag, a few at a time
   const optimize = async (list: Photo[]) => {
-    // One click = at most 5 (oldest first in the list order); the rest wait for the next click
+    // One click = at most 3 (oldest first in the list order); the rest wait for the next click
     const ids = list.filter((p) => !p.optimized).slice(0, OPTIMIZE_MAX).map((p) => p.id)
     if (!ids.length || progress) return
     setSeoNote(null)
