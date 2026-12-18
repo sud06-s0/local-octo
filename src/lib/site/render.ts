@@ -239,6 +239,8 @@ export const PAGE_SLUG: Record<Exclude<SectionId, 'hero'>, string> = {
   news: 'news',
   contact: 'contact',
 }
+/** Before any change in Menu & footer: everything shows, except the service pages in the footer (as before) */
+export const NAV_DEFAULT = { hideHeader: [] as string[], hideFooter: ['svc-pages'] }
 /** Addresses a page added in the editor can't use */
 export const RESERVED_SLUGS = ['blog', 'services', 'robots-txt', 'sitemap-xml', 'enquiry', 'index', ...Object.values(PAGE_SLUG)]
 /** A free address for a new page from its title */
@@ -396,17 +398,20 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
 
   const dd = (href: string, label: string, links: { href: string; label: string }[]) =>
     links.length ? `<div class="dd"><a href="${href}">${esc(label)}</a><div class="dd-m">${links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}</div></div>` : `<a href="${href}">${esc(label)}</a>`
+  // Which links the header menu and the footer show (the pages exist either way)
+  const inHeader = (k: string) => !(c.nav?.hideHeader ?? []).includes(k)
+  const inFooter = (k: string) => !(c.nav?.hideFooter ?? NAV_DEFAULT.hideFooter).includes(k)
   const nav =
     shown
-      .filter((id) => id !== 'hero')
+      .filter((id) => id !== 'hero' && inHeader(id))
       .map((id) =>
         id === 'services'
-          ? dd(to(id), SECTION_LABELS[id], c.services.items.map((i, k) => ({ href: svcHref(k), label: i.title })))
+          ? dd(to(id), SECTION_LABELS[id], inHeader('svc-pages') ? c.services.items.map((i, k) => ({ href: svcHref(k), label: i.title })) : [])
           : `<a href="${to(id)}">${esc(id === 'news' ? 'News' : SECTION_LABELS[id])}</a>`,
       )
       .join('') +
     (c.customPages ?? []).filter((p) => p.inMenu).map((p) => `<a href="/${esc(p.slug)}">${esc(p.title)}</a>`).join('') +
-    (opts.hasBlog
+    (opts.hasBlog && inHeader('blog')
       ? dd('/blog', 'Blog', [...(opts.posts ?? []).slice(0, 6).map((p) => ({ href: `/blog/${p.slug}`, label: p.title })), ...((opts.posts ?? []).length ? [{ href: '/blog', label: 'All articles →' }] : [])])
       : '')
 
@@ -696,8 +701,8 @@ ${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title
   ].filter(([, u]) => u)
   const footer = `<footer data-section="footer">${editBtn('footer')}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ''}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ''}${b.address ? `<li>${esc(b.address)}</li>` : ''}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join('')}</ul></div>
-${(opts.services ?? []).length ? `<div><b>Services</b><ul style="margin-top:10px">${(opts.services ?? []).map((x) => `<li><a href="/${esc(x.slug)}">${esc(x.title)}</a></li>`).join('')}</ul></div>` : ''}
-<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero').map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}${(c.customPages ?? []).map((p) => `<li><a href="/${esc(p.slug)}">${esc(p.title)}</a></li>`).join('')}${opts.hasBlog ? '<li><a href="/blog">Blog</a></li>' : ''}</ul></div></div>
+${(opts.services ?? []).length && inFooter('svc-col') ? `<div><b>Services</b><ul style="margin-top:10px">${(opts.services ?? []).map((x) => `<li><a href="/${esc(x.slug)}">${esc(x.title)}</a></li>`).join('')}</ul></div>` : ''}
+<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero' && inFooter(id)).map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}${inFooter('svc-pages') ? c.services.items.map((i, k) => `<li><a href="${svcHref(k)}">${esc(i.title)}</a></li>`).join('') : ''}${(c.customPages ?? []).filter((p) => inFooter(`page:${p.slug}`)).map((p) => `<li><a href="/${esc(p.slug)}">${esc(p.title)}</a></li>`).join('')}${opts.hasBlog && inFooter('blog') ? '<li><a href="/blog">Blog</a></li>' : ''}</ul></div></div>
 <div class="copy">© ${new Date().getFullYear()} ${esc(b.name)}. All rights reserved.</div></div></footer>`
 
   const schema = {

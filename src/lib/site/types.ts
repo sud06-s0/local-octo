@@ -61,6 +61,10 @@ export interface SiteContent {
   pages?: { intro: Partial<Record<SectionId, string>>; aboutMore: string[] }
   /** Pages added one at a time in the editor, with the agency's own text, at /<slug>. */
   customPages?: CustomPage[]
+  /** Links left out of the header menu / the footer (the pages still exist). Keys: a section id ('about' …),
+   *  'svc-pages' (the service pages under Services), 'blog', 'page:<slug>' (footer only; the header uses inMenu),
+   *  'svc-col' (the footer's Services column). */
+  nav?: { hideHeader: string[]; hideFooter: string[] }
 }
 
 export interface CustomPage {

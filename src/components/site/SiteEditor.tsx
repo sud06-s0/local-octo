@@ -13,7 +13,7 @@ import { Button, Checkbox, Input, Label, Textarea } from '../ui/primitives'
 import { Modal } from '../ui/Modal'
 import { useToast } from '../ui/Toast'
 import { db, invokeFn, isLive } from '../../lib/supabase'
-import { PAGE_SLUG, customSlug, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type SitePage } from '../../lib/site/render'
+import { NAV_DEFAULT, PAGE_SLUG, customSlug, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type SitePage } from '../../lib/site/render'
 import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
 import { SECTION_LABELS, mergePages, needsPages, type Img, type CustomPage, type PagesText, type SectionId, type SiteContent, type TemplateId } from '../../lib/site/types'
 import { FieldEditor, ImagePicker } from './FieldEditor'
@@ -301,6 +301,62 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     setPageForm(null)
     setView(`page:${page.slug}`)
   }
+  // Menu & footer: which links the header and the footer show (pages stay either way)
+  const navCfg = content.nav ?? NAV_DEFAULT
+  const setNav = (where: 'hideHeader' | 'hideFooter', key: string, show: boolean) => {
+    const list = navCfg[where].filter((k) => k !== key)
+    change({ ...content, nav: { ...navCfg, [where]: show ? list : [...list, key] } })
+  }
+  const menuRows: { key: string; label: string; header: boolean | null; footer: boolean | null; setHeader?: (v: boolean) => void }[] = [
+    ...content.order
+      .filter((id) => id !== 'hero' && !content.hidden.includes(id))
+      .map((id) => ({ key: id, label: SECTION_LABELS[id], header: !navCfg.hideHeader.includes(id), footer: !navCfg.hideFooter.includes(id) })),
+    ...(!content.hidden.includes('services') && content.services.items.length
+      ? [{ key: 'svc-pages', label: `Service pages (${content.services.items.length})`, header: !navCfg.hideHeader.includes('svc-pages'), footer: !navCfg.hideFooter.includes('svc-pages') }]
+      : []),
+    ...(content.customPages ?? []).map((p) => ({
+      key: `page:${p.slug}`,
+      label: p.title,
+      header: p.inMenu,
+      footer: !navCfg.hideFooter.includes(`page:${p.slug}`),
+      setHeader: (v: boolean) => change({ ...content, customPages: (content.customPages ?? []).map((x) => (x.slug === p.slug ? { ...x, inMenu: v } : x)) }),
+    })),
+    ...(posts.length ? [{ key: 'blog', label: 'Blog', header: !navCfg.hideHeader.includes('blog'), footer: !navCfg.hideFooter.includes('blog') }] : []),
+    ...(mapSlugs.length ? [{ key: 'svc-col', label: 'Content Map pages (Services column)', header: null, footer: !navCfg.hideFooter.includes('svc-col') }] : []),
+  ]
+  const menuBlock = (
+    <div>
+      <p className="mb-1 text-sm font-medium text-ink">Menu &amp; footer</p>
+      <p className="mb-2 text-xs text-muted">Untick to take a link out of the header menu or the footer. The page itself stays.</p>
+      <div className="divide-y divide-line rounded-lg ring-1 ring-line">
+        <div className="flex items-center gap-2 bg-canvas px-3 py-1.5 text-xs font-semibold text-muted">
+          <span className="flex-1">Page</span>
+          <span className="w-14 text-center">Header</span>
+          <span className="w-14 text-center">Footer</span>
+        </div>
+        {menuRows.map((r) => (
+          <div key={r.key} className="flex items-center gap-2 px-3 py-2 text-sm">
+            <span className="min-w-0 flex-1 truncate text-ink">{r.label}</span>
+            {(['header', 'footer'] as const).map((w) => (
+              <span key={w} className="flex w-14 justify-center">
+                {r[w] === null ? (
+                  <span className="text-xs text-muted">—</span>
+                ) : (
+                  <input
+                    type="checkbox"
+                    aria-label={`${r.label} in the ${w}`}
+                    checked={!!r[w]}
+                    onChange={(e) => (w === 'header' && r.setHeader ? r.setHeader(e.target.checked) : setNav(w === 'header' ? 'hideHeader' : 'hideFooter', r.key, e.target.checked))}
+                    className="size-4 accent-brand-700"
+                  />
+                )}
+              </span>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
   const deletePage = (slug: string) => {
     if (!window.confirm('Delete this page? Undo brings it back.')) return
     change({ ...content, customPages: (content.customPages ?? []).filter((p) => p.slug !== slug) })
@@ -462,6 +518,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
             {selected && tab === 'edit' && (
               <>
                 <FieldEditor value={partOf(content, selected)} library={allImages} onChange={(v) => change(withPart(content, selected, v))} />
+                {(selected === 'header' || selected === 'footer') && menuBlock}
                 {selected !== 'header' && selected !== 'footer' && (
                   <button onClick={() => toggleSection(selected)} className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-ink">
                     {content.hidden.includes(selected) ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
@@ -528,6 +585,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
                     ))}
                   </div>
                 </div>
+                {menuBlock}
                 <div>
                   <p className="mb-2 text-sm font-medium text-ink">Google search result</p>
                   <FieldEditor value={content.seo} library={allImages} onChange={(v) => change({ ...content, seo: v })} />
