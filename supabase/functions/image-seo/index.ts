@@ -14,8 +14,9 @@
 //        Google" is on; delete = videos not on Google yet
 //        -> optimizes waiting photos (100 a day) / deletes wrong uploads that aren't on Google yet
 //        Google photos that already have a description on Google, and JPEGs that already carry a geotag + description
-// Cron (cron-job.org, every 15 minutes, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
-//   -> for businesses with automatic Image SEO on, optimizes new photos. With "Upload to Google" on too, photos go up
+// Cron (cron-job.org, EVERY MINUTE, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
+//   -> for businesses with automatic Image SEO on, optimizes new photos: Rules → Photos "photos at a time" (default 3,
+//      across all businesses, oldest first) every "every (seconds)" (default 30 → 2 batches in each run). With "Upload to Google" on too, photos go up
 //      on the plan's photo days (Rules → Photos, default 1 a week — see _shared/plan.ts), one per day from noon India
 //      time, oldest optimized first; a missed day is made up later that week. (Optimizing by hand still uploads straight away.)
 // Secrets: GROQ_API_KEY (optional GROQ_VISION_MODEL), CRON_SECRET. Uses the existing Google connection.
@@ -516,21 +517,49 @@ Deno.serve(async (req) => {
     const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
     const secret = Deno.env.get('CRON_SECRET') ?? ''
     if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
-    const { data: businesses } = await admin.from('businesses').select('id, image_seo').eq('image_seo->>auto', 'true').limit(200)
-    let done = 0
+    const started = Date.now()
+    const { data: businesses } = await admin.from('businesses').select('id, image_seo').eq('image_seo->>auto', 'true').limit(500)
+    const list = (businesses ?? []) as Any[]
+    const byId = new Map(list.map((b) => [b.id as string, (b.image_seo ?? {}) as { uploadToGoogle?: boolean; perWeek?: number }]))
     let uploaded = 0
-    for (const b of businesses ?? []) {
-      const st = ((b.image_seo ?? {}) as { uploadToGoogle?: boolean; perWeek?: number })
-      // Scheduled upload first (cheap), then optimize new photos without uploading them
-      if (st.uploadToGoogle && (await dripUpload(admin, b.id, st.perWeek))) uploaded++
-      if (done >= 15) continue
-      const r = await optimize(admin, b.id, undefined, 5, !st.uploadToGoogle)
-      done += r.optimized + r.failed
-      // One waiting video per run: optimized and (when on) uploaded to Google straight away
+    // Scheduled uploads (cheap; at most one a day per business on its photo days)
+    for (const b of list) if (byId.get(b.id)?.uploadToGoogle && (await dripUpload(admin, b.id, byId.get(b.id)?.perWeek))) uploaded++
+    // Every 15 minutes: mark photos that are already optimized (Google descriptions / geotagged JPEGs) so the AI skips them
+    if (new Date().getUTCMinutes() % 15 === 0) for (const b of list) await scan(admin, b.id).catch(() => null)
+    // Rules → Photos: N photos at a time (all businesses together, oldest first), every S seconds within this minute
+    const L = (await loadLogic(admin, null)).photos as Any
+    const size = Math.min(5, Math.max(1, Number(L.optimizeBatch) || 3))
+    const every = Math.min(60, Math.max(15, Number(L.optimizeEverySec) || 30)) * 1000
+    let done = 0
+    const tried = new Set<string>()
+    for (let round = 0; round * every < 60_000 && list.length; round++) {
+      const wait = started + round * every - Date.now()
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+      const { data: next } = await admin
+        .from('business_photos')
+        .select('id, business_id')
+        .in('business_id', [...byId.keys()])
+        .is('optimized_at', null)
+        .is('seo_error', null)
+        .order('created_at', { ascending: true })
+        .limit(size + tried.size)
+      const batch = ((next ?? []) as Any[]).filter((p) => !tried.has(p.id)).slice(0, size)
+      if (!batch.length) break
+      batch.forEach((p) => tried.add(p.id))
+      const groups = new Map<string, string[]>()
+      for (const p of batch) groups.set(p.business_id, [...(groups.get(p.business_id) ?? []), p.id])
+      const rs = await Promise.all(
+        [...groups].map(([bid, ids]) => optimize(admin, bid, ids, ids.length, !byId.get(bid)?.uploadToGoogle).catch(() => ({ optimized: 0, failed: ids.length }))),
+      )
+      done += rs.reduce((a, r) => a + r.optimized + r.failed, 0)
+    }
+    // Videos: one waiting video per run in all (each is up to 25 MB), optimized and (when on) uploaded straight away
+    for (const b of list) {
       const c = await optimizeClips(admin, b.id, undefined, 1).catch(() => ({ optimized: 0, failed: 0 }))
       done += c.optimized + c.failed
+      if (c.optimized + c.failed) break
     }
-    return json({ processed: done, uploaded })
+    return json({ processed: done, uploaded, batch: size, everySec: every / 1000 })
   }
 
   const user = await getUser(req, admin)

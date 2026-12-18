@@ -1,6 +1,6 @@
 // src/pages/ImageSeo.tsx
 // Image SEO & geotagging (agency only while in testing): AI description, SEO file name and geotag for each
-// library photo, optional upload to the Google Business Profile, and an automatic mode (cron, every 15 minutes).
+// library photo, optional upload to the Google Business Profile, and an automatic mode (cron every minute; batch size and gap from Rules → Photos).
 
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
@@ -262,7 +262,7 @@ export default function ImageSeo() {
             <input type="radio" name="seo-auto" checked={!!settings.auto} onChange={() => setSetting('auto', true)} className="mt-1 size-4 accent-white" />
             <span>
               Yes, optimize them for me
-              <span className="block text-sm text-white/85">A few new photos are described, renamed and geotagged every 15 minutes.</span>
+              <span className="block text-sm text-white/85">New photos are described, renamed and geotagged 3 at a time every 30 seconds (Settings → Rules → Photos).</span>
             </span>
           </label>
           <label className="mt-2 flex cursor-pointer items-center gap-2.5 text-[15px]">

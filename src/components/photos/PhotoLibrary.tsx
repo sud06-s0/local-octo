@@ -1,7 +1,7 @@
 // src/components/photos/PhotoLibrary.tsx
 // Photo library with Image SEO & geotagging, shown on Automation → Upload Images (agency only while in testing).
 // AI description, SEO file name and geotag per photo, optional upload to the Google Business Profile, automatic mode
-// (cron, every 15 minutes), and bulk actions: optimize selected / all waiting / failed, download, delete.
+// (cron every minute; batch size and gap from Rules → Photos), and bulk actions: optimize selected / all waiting / failed, download, delete.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CheckCircle2, ChevronLeft, ChevronRight, CloudUpload, Download, FileImage, Loader2, MapPin, Pencil, RefreshCw, Save, Sparkles, Trash2, X, AlertCircle } from 'lucide-react'
@@ -370,7 +370,7 @@ export function PhotoLibrary({ refresh }: { refresh: number }) {
             <input type="radio" name="seo-auto" checked={!!settings.auto} onChange={() => setSetting('auto', true)} className="mt-1 size-4 accent-white" />
             <span>
               Yes, optimize them for me
-              <span className="block text-sm text-white/85">A few new photos are described, renamed and geotagged every 15 minutes.</span>
+              <span className="block text-sm text-white/85">New photos are described, renamed and geotagged 3 at a time every 30 seconds (Settings → Rules → Photos).</span>
             </span>
           </label>
           <label className="mt-2 flex cursor-pointer items-center gap-2.5 text-[15px]">

@@ -28,7 +28,7 @@ const styleDefaults = {
 
 export const DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: 'random', minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: '' },
-  photos: { perWeek: 1, weekMix: 'fixed', minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: '' },
+  photos: { perWeek: 1, weekMix: 'fixed', minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: '' },
   videos: { perMonth: 3, hour: 10, instructions: '' },
   offer: { day: 5, hour: 10 },
   report: { day: 1, hour: 10 },
@@ -167,6 +167,22 @@ export const GROUPS: Group[] = [
       { key: 'maxPerWeek', label: 'Random: most a week', type: 'number', min: 1, max: 7 },
       { key: 'perWeek', label: 'Same number: uploads a week', help: 'When "Same number every week" is picked.', type: 'number', min: 1, max: 7 },
       hour('hour', 'Upload from'),
+      {
+        key: 'optimizeBatch',
+        label: 'Automatic optimizing: photos at a time',
+        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
+        type: 'number',
+        min: 1,
+        max: 5,
+      },
+      {
+        key: 'optimizeEverySec',
+        label: 'Automatic optimizing: every (seconds)',
+        help: 'Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 → 2 batches a minute).',
+        type: 'number',
+        min: 15,
+        max: 60,
+      },
       notes('Added when the AI describes a photo, e.g. “Name the treatment if you can see it”.'),
     ],
   },
