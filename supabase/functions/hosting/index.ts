@@ -6,7 +6,8 @@
 //     <slug>.localoctosites.com  = preview: noindex (meta + X-Robots-Tag + robots.txt Disallow). Once the client's domain is
 //                                  active it 301-redirects there, so the site opens only on the client's domain.
 //     client domain (e.g. www.x.com) = the live site; the bare domain (x.com) 301-redirects to it.
-//     Pages: /  /<service-slug> (one per Content Map keyword, site_pages)  /blog  /blog/<slug>  /robots.txt  /sitemap.xml
+//     Pages: /  /about /services /gallery /service-areas /reviews /faqs /news /contact (each menu item, shown sections only)
+//            /<service-slug> (one per Content Map keyword, site_pages)  /blog  /blog/<slug>  /robots.txt  /sitemap.xml
 //     (anything else → 404 page in the site's template). Photos go through Cloudflare image resizing when the
 //     secret SITES_IMAGE_RESIZING=on (Images → Transformations enabled for localoctosites.com).
 //   POST { action: 'enquiry', host, name, phone, email, message, page, company } — the contact form (Worker path /__enquiry):
@@ -30,7 +31,7 @@
 import { adminClient, functionsUrl, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { sendGmail } from '../_shared/email.ts'
-import { renderSite, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
+import { PAGE_SLUG, renderSite, sectionForPath, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
 import { checkDraft } from '../_shared/contentMap.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
@@ -222,9 +223,11 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
   const pages = (pageRows ?? []) as { slug: string; row_id: string; content: Any }[]
   const services = pages.map((p) => ({ slug: p.slug, title: String(p.content?.nav || p.content?.service || p.slug), service: String(p.content?.service ?? '') }))
 
+  // Each menu item's own page (only sections that are shown)
+  const sectionPages = content.order.filter((id) => id !== 'hero' && !content.hidden.includes(id)).map((id) => PAGE_SLUG[id as keyof typeof PAGE_SLUG])
   if (path === '/sitemap.xml') {
-    const urls = [`${origin}/`, ...services.map((x) => `${origin}/${x.slug}`), ...(hasBlog ? [`${origin}/blog`] : []), ...posts.map((p) => `${origin}/blog/${p.slug}`)]
-    const first = 1 + services.length + (hasBlog ? 1 : 0)
+    const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...services.map((x) => `${origin}/${x.slug}`), ...(hasBlog ? [`${origin}/blog`] : []), ...posts.map((p) => `${origin}/blog/${p.slug}`)]
+    const first = 1 + sectionPages.length + services.length + (hasBlog ? 1 : 0)
     const lastmod = (i: number) => (i >= first ? `<lastmod>${posts[i - first]?.published_at?.slice(0, 10) ?? ''}</lastmod>` : '')
     return text(
       `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((u, i) => `<url><loc>${xmlEsc(u)}</loc>${lastmod(i)}</url>`).join('')}</urlset>\n`,
@@ -234,6 +237,9 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
   }
 
   const opts = { hasBlog, noindex: preview, services, resize: Deno.env.get('SITES_IMAGE_RESIZING') === 'on' }
+  const secId = sectionForPath(path)
+  if (secId && !content.hidden.includes(secId))
+    return html(renderSite(content, { ...opts, page: { kind: 'section', id: secId }, canonical: `${origin}/${PAGE_SLUG[secId]}` }), 200, robotsHeader)
   const sp = pages.find((p) => path === `/${p.slug}` || path === `/${p.slug}/`)
   if (sp) return html(renderSite(content, { ...opts, page: { kind: 'service', page: await servicePage(admin, site.business_id, sp) }, canonical: `${origin}/${sp.slug}` }), 200, robotsHeader)
   if (path === '/' || path === '/index.html') return html(renderSite(content, { ...opts, canonical: `${origin}/` }), 200, robotsHeader)
@@ -342,7 +348,7 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
     }
   })()
   let slug = slugify(fromUrl || service).slice(0, 60) || 'service'
-  if (['blog', 'robots-txt', 'sitemap-xml', 'enquiry'].includes(slug)) slug = `${slug}-service`
+  if (['blog', 'robots-txt', 'sitemap-xml', 'enquiry', ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`
   for (let n = 2; taken.has(slug); n++) slug = `${slugify(fromUrl || service).slice(0, 55)}-${n}`
   taken.add(slug)
   const content = {

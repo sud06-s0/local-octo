@@ -2,13 +2,15 @@
 // Full-screen website editor: live preview (desktop / mobile), click "Edit …" on any section, then change it with AI
 // ("describe the change", this section or the whole site) or directly (text, lists, photos from the library).
 // Undo / Redo, template + colour, section order and visibility, SEO title and description. Saves automatically.
+// Page picker: the home page, each menu item's own page (/about, /services …) and the blog (articles from blog_posts).
+// Links clicked in the preview open the matching page here.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, Download, Eye, EyeOff, Loader2, Monitor, Redo2, Smartphone, Sparkles, Undo2, X } from 'lucide-react'
 import { Button } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { db, invokeFn, isLive } from '../../lib/supabase'
-import { renderSite } from '../../lib/site/render'
+import { PAGE_SLUG, renderSite, sectionForPath, type BlogArticle, type BlogCard, type SitePage } from '../../lib/site/render'
 import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
 import { SECTION_LABELS, type Img, type SectionId, type SiteContent, type TemplateId } from '../../lib/site/types'
 import { FieldEditor } from './FieldEditor'
@@ -54,6 +56,31 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
   const frame = useRef<HTMLIFrameElement>(null)
   const scrollY = useRef(0)
   const saveTimer = useRef<number | undefined>(undefined)
+  // Which page the preview shows: 'home', a section id (its own page), 'blog' or 'post:<slug>'
+  const [view, setView] = useState<string>('home')
+  const [posts, setPosts] = useState<(BlogArticle & BlogCard)[]>([])
+  useEffect(() => {
+    if (!isLive) return
+    db()
+      .from('blog_posts')
+      .select('slug, title, meta_description, excerpt, body, image_url, published_at')
+      .eq('business_id', businessId)
+      .order('published_at', { ascending: false })
+      .limit(30)
+      .then(({ data }) => setPosts((data ?? []) as (BlogArticle & BlogCard)[]))
+  }, [businessId, view]) // fresh list when a page is opened (service articles are written in the background)
+  const pageFor = useCallback(
+    (v: string): SitePage => {
+      if (v === 'blog') return { kind: 'blog', posts }
+      if (v.startsWith('post:')) {
+        const p = posts.find((x) => x.slug === v.slice(5))
+        return p ? { kind: 'post', post: p } : { kind: 'blog', posts }
+      }
+      if (v !== 'home' && v in PAGE_SLUG) return { kind: 'section', id: v as SectionId }
+      return { kind: 'home' }
+    },
+    [posts],
+  )
 
   // Photo library for the image picker
   useEffect(() => {
@@ -118,20 +145,36 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
   // Preview HTML (debounced while typing)
   const [html, setHtml] = useState(() => renderSite(initial, { editable: true }))
   useEffect(() => {
-    const t = window.setTimeout(() => setHtml(renderSite(content, { editable: true })), 250)
+    const t = window.setTimeout(() => setHtml(renderSite(content, { editable: true, page: pageFor(view), hasBlog: posts.length > 0 })), 250)
     return () => window.clearTimeout(t)
-  }, [content])
+  }, [content, view, posts, pageFor])
+  // A new page opens at the top
+  useEffect(() => {
+    scrollY.current = 0
+  }, [view])
 
   // Messages from the preview: a section's "Edit" button was clicked
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
-      if (e.source !== frame.current?.contentWindow || e.data?.lo !== 'select') return
+      if (e.source !== frame.current?.contentWindow) return
+      // A link in the preview: open that page
+      if (e.data?.lo === 'nav') {
+        const h = String(e.data.href ?? '').split('#')[0]
+        const sec = sectionForPath(h)
+        if (h === '/' || h === '') setView('home')
+        else if (h.replace(/\/$/, '') === '/blog') setView('blog')
+        else if (h.startsWith('/blog/')) setView(`post:${h.slice(6).replace(/\/$/, '')}`)
+        else if (sec) setView(sec)
+        else toast('Service pages open on the live site (Hosting)')
+        return
+      }
+      if (e.data?.lo !== 'select') return
       setSelected(e.data.section as Target)
       setScope('section')
     }
     window.addEventListener('message', onMsg)
     return () => window.removeEventListener('message', onMsg)
-  }, [])
+  }, [toast])
   const highlight = useCallback((section: Target | null, scroll: boolean) => {
     frame.current?.contentWindow?.postMessage({ lo: 'highlight', section, scroll }, '*')
   }, [])
@@ -204,6 +247,23 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         </span>
         <span className="min-w-0 max-w-[260px] truncate rounded-lg bg-canvas px-3 py-1.5 text-sm font-medium text-ink">{content.brand.name}</span>
         <span className="rounded-md bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700 ring-1 ring-amber-200">Draft · not published</span>
+        {/* Page picker */}
+        <select
+          value={view.startsWith('post:') ? 'blog' : view}
+          onChange={(e) => setView(e.target.value)}
+          aria-label="Page"
+          className="h-9 rounded-lg border border-line bg-white px-2.5 text-sm font-medium text-ink"
+        >
+          <option value="home">Page: Home</option>
+          {content.order
+            .filter((id) => id !== 'hero' && !content.hidden.includes(id))
+            .map((id) => (
+              <option key={id} value={id}>
+                Page: {SECTION_LABELS[id]} (/{PAGE_SLUG[id as keyof typeof PAGE_SLUG]})
+              </option>
+            ))}
+          {posts.length > 0 && <option value="blog">Page: Blog ({posts.length})</option>}
+        </select>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           <div className="flex rounded-lg bg-canvas p-0.5 ring-1 ring-line">
             <button onClick={() => setDevice('desktop')} aria-label="Desktop" className={cn('rounded-md p-1.5', device === 'desktop' ? 'bg-white text-brand-700 shadow-sm' : 'text-muted')}>

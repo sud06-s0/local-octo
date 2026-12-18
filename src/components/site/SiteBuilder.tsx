@@ -2,11 +2,11 @@
 // "AI website" card on Website & AI SEO: pick one of 5 templates, build the site from the Google Business Profile,
 // then open the editor. Rebuild replaces the content with a fresh build. Publish & the client's domain: HostingPanel.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check, Download, LayoutTemplate, Loader2, PencilRuler, RefreshCw, Sparkles } from 'lucide-react'
 import { Button, Card } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
-import { db, invokeFn } from '../../lib/supabase'
+import { db, invokeFn, isLive } from '../../lib/supabase'
 import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
 import { renderSite } from '../../lib/site/render'
 import type { SiteContent, TemplateId } from '../../lib/site/types'
@@ -74,6 +74,29 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
     setSite(null)
     void load()
   }, [businessId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Up to 4 service articles (one per website service), written once in the background after the site is built
+  // (or the first time the editor opens for a site built before this existed). The function skips done ones.
+  const blogsRunning = useRef(false)
+  const writeServiceBlogs = async () => {
+    if (blogsRunning.current || !isLive) return
+    blogsRunning.current = true
+    try {
+      for (let i = 0; i < 4; i++) {
+        const r = await invokeFn<{ done?: boolean; post?: { title: string }; left?: number }>('site', { action: 'service-blog', businessId })
+        if (r.done || !r.post) break
+        toast(`Blog article written: ${r.post.title}`)
+        if (!r.left) break
+      }
+    } catch (e) {
+      toast(e instanceof Error ? `Service articles: ${e.message}` : 'Could not write the service articles', 'error')
+    } finally {
+      blogsRunning.current = false
+    }
+  }
+  useEffect(() => {
+    if (editing) void writeServiceBlogs()
+  }, [editing]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const build = async () => {
     if (site && !window.confirm('Build again from Google? This replaces the current website content (your edits will be lost).')) return

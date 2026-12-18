@@ -103,7 +103,8 @@ export interface WrittenPost {
 }
 
 /** Writes, saves and returns one article. */
-export async function writeBlogPost(admin: SupabaseClient, businessId: string, auto: boolean): Promise<WrittenPost> {
+/** opts.service: write about this service (the website's service articles, site → 'service-blog'). */
+export async function writeBlogPost(admin: SupabaseClient, businessId: string, auto: boolean, opts: { service?: string } = {}): Promise<WrittenPost> {
   const [{ data: biz }, profile, { data: auditRow }, { data: posts }, { data: reviews }, { data: photos }] = await Promise.all([
     admin.from('businesses').select('name, address, website, google_rating, google_review_count').eq('id', businessId).maybeSingle(),
     loadProfile(admin, businessId),
@@ -122,12 +123,23 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
   for (const p of existing) used.set(String(p.keyword).toLowerCase(), (used.get(String(p.keyword).toLowerCase()) ?? 0) + 1)
   // Content Map: the article is about the next row in rotation — its service, areas, facts, answered customer
   // questions, proof and page link. No map → the least-used chosen keyword, as before.
-  const map = await loadMap(admin, businessId).catch(() => null)
+  const service = String(opts.service ?? '').trim()
+  const map = service ? null : await loadMap(admin, businessId).catch(() => null)
   const brief = map ? ((await pickBriefs(admin, businessId, 'blog', 1, map).catch(() => []))[0] ?? null) : null
   const rowItems = brief ? map!.items.filter((i) => i.row_id === brief.row.id) : []
-  const focus = brief ? brief.keyword : keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : ''
+  // A service article: its focus is the chosen keyword that names the service (else the service itself)
+  const svcWords = service.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4)
+  const focus = service
+    ? keywords.find((k) => svcWords.some((w) => k.toLowerCase().includes(w.replace(/(ing|es|s)$/, '')))) ?? service
+    : brief
+      ? brief.keyword
+      : keywords.length
+        ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0]
+        : ''
   const related = brief ? [] : keywords.filter((k) => k !== focus).slice(0, 6)
-  const mapLines = brief
+  const mapLines = service
+    ? `This article is about the business's service "${service}": what it is, who it is for, what to expect and why choose this business for it.`
+    : brief
     ? [
         `This article is about the service "${brief.service}" for people in ${(brief.row.target_areas ?? []).join(', ') || 'the area'}. Use the main area in the title if it fits.`,
         rowItems.some((i) => i.kind === 'fact') ? `True facts about this service (use them; never invent others): ${rowItems.filter((i) => i.kind === 'fact').map((i) => i.text).join(' | ')}` : 'No facts about prices or timings are given: do not state any.',
@@ -190,7 +202,7 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
 
   // A photo of the business, a different one each time (one showing the map row's service when there is one)
   const pics = (photos ?? []) as { id: string; url: string; notes?: { caption?: string } }[]
-  const ws = brief ? `${brief.service}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, '')) : []
+  const ws = brief || service ? `${brief ? brief.service : service}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, '')) : []
   const match = (brief ? pics.find((p) => brief.photoIds.includes(p.id)) : undefined) ?? (ws.length ? pics.find((p) => ws.some((w) => String(p.notes?.caption ?? '').toLowerCase().includes(w))) : undefined)
   const image_url = match ? match.url : pics.length ? String(pics[existing.length % pics.length].url) : null
 

@@ -152,7 +152,7 @@ const EDIT_CSS = `
 .callbar{display:none!important}
 `
 const EDIT_JS = `
-document.addEventListener('click',function(e){var b=e.target.closest('.lo-edit');var a=e.target.closest('a');if(a&&!b){var h=a.getAttribute('href')||'';if(h.charAt(0)!=='#'){e.preventDefault()}}
+document.addEventListener('click',function(e){var b=e.target.closest('.lo-edit');var a=e.target.closest('a');if(a&&!b){var h=a.getAttribute('href')||'';e.preventDefault();if(h.charAt(0)==='#'){var t=document.getElementById(h.slice(1));if(t)t.scrollIntoView({behavior:'smooth',block:'start'})}else if(h.charAt(0)==='/'){parent.postMessage({lo:'nav',href:h},'*')}}
 if(b){e.preventDefault();e.stopPropagation();parent.postMessage({lo:'select',section:b.getAttribute('data-s')},'*')}});
 window.addEventListener('message',function(e){if(!e.data||e.data.lo!=='highlight')return;document.querySelectorAll('.lo-sel').forEach(function(x){x.classList.remove('lo-sel')});var el=document.querySelector('[data-section="'+e.data.section+'"]');if(el){el.classList.add('lo-sel');if(e.data.scroll)el.scrollIntoView({behavior:'smooth',block:'start'})}});
 document.querySelectorAll('form').forEach(function(f){f.addEventListener('submit',function(e){e.preventDefault()})});
@@ -166,6 +166,8 @@ const BLOG_CSS = `
 .map-tap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:180px;border:0;background:var(--alt);color:var(--text);font:inherit;cursor:pointer}.map-tap span{font-weight:700;font-size:1.1rem;color:var(--p)}
 section.svc-sec{padding:56px 0}.svc-sec .article{max-width:780px}
 @media(max-width:860px){.svc-grid{grid-template-columns:1fr;gap:22px}.svc-hero{padding:14px 0 28px}.svc-hero .hero-img img{aspect-ratio:16/10}section.svc-sec{padding:32px 0}.svc-sec .head{margin-bottom:18px}.svc-btns .btn{flex:1;text-align:center}}
+.pagehead{padding:34px 0 6px}.pagehead h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.8rem,4vw,2.6rem);line-height:1.15;margin:0}
+.seeall{margin-top:22px;text-align:center}.cta-band{padding:48px 0;text-align:center}.cta-band h2{font-family:var(--hf);font-weight:var(--hw);margin:0 0 8px}.cta-band .svc-btns{justify-content:center;margin-top:16px}
 .blogpage{padding:56px 0 72px}.post-card{display:block;color:inherit;text-decoration:none}.post-card .more{color:var(--p);font-weight:700}
 .article{max-width:780px}.article h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.2;margin:14px 0 6px}
 .article h2{font-family:var(--hf);font-weight:var(--hw);font-size:1.45rem;margin:30px 0 8px}.article p,.article li{font-size:1.07rem;line-height:1.75}.article ul{padding-left:22px}
@@ -209,7 +211,30 @@ export interface ServicePage {
   photos: Img[]
   cta: { label: string; url: string } | null
 }
-export type SitePage = { kind: 'home' } | { kind: 'blog'; posts: BlogCard[] } | { kind: 'post'; post: BlogArticle } | { kind: 'service'; page: ServicePage } | { kind: 'notfound' }
+export type SitePage =
+  | { kind: 'home' }
+  | { kind: 'section'; id: SectionId }
+  | { kind: 'blog'; posts: BlogCard[] }
+  | { kind: 'post'; post: BlogArticle }
+  | { kind: 'service'; page: ServicePage }
+  | { kind: 'notfound' }
+
+/** Each menu item has its own page (the home page shows a short version of each with "See all"). */
+export const PAGE_SLUG: Record<Exclude<SectionId, 'hero'>, string> = {
+  about: 'about',
+  services: 'services',
+  gallery: 'gallery',
+  areas: 'service-areas',
+  reviews: 'reviews',
+  faqs: 'faqs',
+  news: 'news',
+  contact: 'contact',
+}
+/** '/services' → 'services' (the section), else null */
+export const sectionForPath = (path: string): Exclude<SectionId, 'hero'> | null => {
+  const slug = path.replace(/^\/+|\/+$/g, '').toLowerCase()
+  return ((Object.keys(PAGE_SLUG) as Exclude<SectionId, 'hero'>[]).find((k) => PAGE_SLUG[k] === slug) ?? null)
+}
 
 export interface RenderOpts {
   editable?: boolean
@@ -267,7 +292,11 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
   const page: SitePage = opts.page ?? { kind: 'home' }
   RESIZE = !!opts.resize && !opts.editable
   const home = page.kind === 'home'
-  const to = (id: string) => (home ? `#${id}` : `/#${id}`) // section links from a blog page go back to the home page
+  // Menu items open their own page (/about, /services …); the home page has a short version of each
+  const to = (id: string) => (id === 'hero' ? '/' : `/${PAGE_SLUG[id as Exclude<SectionId, 'hero'>] ?? id}`)
+  const short = home // home page: first few items + "See all" to the full page
+  const seeAll = (id: SectionId, label: string, more: boolean) =>
+    short && more ? `<p class="seeall"><a class="btn ghost" href="${to(id)}">${esc(label)} →</a></p>` : ''
   const t = THEMES[c.template] ?? THEMES.warm
   const primary = /^#[0-9a-f]{6}$/i.test(c.brand.primary) ? c.brand.primary : t.primary
   const b = c.brand
@@ -303,7 +332,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       const a = c.about
       return sec(
         'about',
-        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(a.image, '', 'lazy', 700)}</div>` : ''}</div><div>${a.paragraphs.map((p) => `<p>${esc(p)}</p>`).join('')}</div></div>`,
+        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(a.image, '', 'lazy', 700)}</div>` : ''}</div><div>${(short ? a.paragraphs.slice(0, 2) : a.paragraphs).map((p) => `<p>${esc(p)}</p>`).join('')}${seeAll('about', 'More about us', a.paragraphs.length > 2)}</div></div>`,
       )
     },
     services: () => {
@@ -311,32 +340,33 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       if (!s.items.length) return ''
       return sec(
         'services',
-        `<div class="wrap">${head(s)}<div class="grid3">${s.items
+        `<div class="wrap">${head(s)}<div class="grid3">${(short ? s.items.slice(0, 6) : s.items)
           .map((i) => {
           // A service page for this service → the card links to it
           const pg = (opts.services ?? []).find((x) => x.title.toLowerCase().includes(i.title.toLowerCase()) || i.title.toLowerCase().includes(x.service.toLowerCase()))
           return `<article class="card svc">${img(i.image, '', 'lazy', 600)}<div class="body"><h3>${pg ? `<a href="/${esc(pg.slug)}">${esc(i.title)}</a>` : esc(i.title)}</h3><p>${esc(i.text)}</p>${pg ? `<a class="more" href="/${esc(pg.slug)}">Learn more →</a>` : ''}</div></article>`
         })
-          .join('')}</div></div>`,
+          .join('')}</div>${seeAll('services', 'See all services', s.items.length > 6)}</div>`,
       )
     },
     gallery: () => {
       const g = c.gallery
       if (!g.images.length) return ''
       const per = 8
-      const pages = Math.ceil(g.images.length / per)
+      const pics = short ? g.images.slice(0, 8) : g.images
+      const pages = Math.ceil(pics.length / per)
       const grid = [...Array(pages).keys()]
-        .map((p) => `<div data-page="${p + 1}"${p ? ' hidden' : ''}>${g.images.slice(p * per, p * per + per).map((i) => img(i, '', 'lazy', 400)).join('')}</div>`)
+        .map((p) => `<div data-page="${p + 1}"${p ? ' hidden' : ''}>${pics.slice(p * per, p * per + per).map((i) => img(i, '', 'lazy', 400)).join('')}</div>`)
         .join('')
       const pager = pages > 1 ? `<div class="pager">${[...Array(pages).keys()].map((p) => `<button type="button" data-go="${p + 1}"${p ? '' : ' class="on"'}>${p + 1}</button>`).join('')}</div>` : ''
-      return sec('gallery', `<div class="wrap">${head(g)}<div class="gal">${grid}</div>${pager}</div>`)
+      return sec('gallery', `<div class="wrap">${head(g)}<div class="gal">${grid}</div>${pager}${seeAll('gallery', 'See all photos', g.images.length > 8)}</div>`)
     },
     areas: () => {
       const a = c.areas
       if (!a.places.length) return ''
       return sec(
         'areas',
-        `<div class="wrap two">${a.image ? `<div class="pic">${img(a.image)}</div>` : '<div></div>'}<div>${head(a)}<ul class="chips">${a.places.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div></div>`,
+        `<div class="wrap two">${a.image ? `<div class="pic">${img(a.image)}</div>` : '<div></div>'}<div>${head(a)}<ul class="chips">${(short ? a.places.slice(0, 12) : a.places).map((p) => `<li>${esc(p)}</li>`).join('')}</ul>${seeAll('areas', 'All areas we serve', a.places.length > 12)}</div></div>`,
       )
     },
     reviews: () => {
@@ -345,30 +375,36 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       const score = r.rating ? `<div class="score"><b>${esc(r.rating.toFixed(1))}</b><div><div style="color:#f5a524;letter-spacing:2px">${stars(r.rating)}</div><small class="muted">${r.count ? `${esc(r.count)} Google reviews` : 'Google reviews'}</small></div></div>` : ''
       return sec(
         'reviews',
-        `<div class="wrap">${head(r)}${score}<div class="rv">${r.items
+        `<div class="wrap">${head(r)}${score}<div class="rv">${(short ? r.items.slice(0, 3) : r.items)
           .map(
             (i) =>
               `<article class="card"><div class="who">${i.photo ? `<img class="av" src="${url(i.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="av">${initial(i.author)}</span>`}<div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`,
           )
-          .join('')}</div>${b.reviewUrl ? `<p style="margin-top:22px"><a class="btn ghost" href="${url(b.reviewUrl)}" target="_blank" rel="noopener">See all reviews</a></p>` : ''}</div>`,
+          .join('')}</div>${
+          short && r.items.length > 3
+            ? seeAll('reviews', 'Read more reviews', true)
+            : b.reviewUrl
+              ? `<p style="margin-top:22px"><a class="btn ghost" href="${url(b.reviewUrl)}" target="_blank" rel="noopener">See all reviews on Google</a></p>`
+              : ''
+        }</div>`,
       )
     },
     faqs: () => {
       const f = c.faqs
       if (!f.items.length) return ''
-      return sec('faqs', `<div class="wrap">${head(f)}<div class="faq">${f.items.map((i) => `<details><summary>${esc(i.q)}</summary><p>${esc(i.a)}</p></details>`).join('')}</div></div>`)
+      return sec('faqs', `<div class="wrap">${head(f)}<div class="faq">${(short ? f.items.slice(0, 5) : f.items).map((i) => `<details><summary>${esc(i.q)}</summary><p>${esc(i.a)}</p></details>`).join('')}</div>${seeAll('faqs', 'All questions', f.items.length > 5)}</div>`)
     },
     news: () => {
       const n = c.news
       if (!n.items.length) return ''
       return sec(
         'news',
-        `<div class="wrap">${head(n)}<div class="grid3">${n.items
+        `<div class="wrap">${head(n)}<div class="grid3">${(short ? n.items.slice(0, 3) : n.items)
           .map(
             (i) =>
               `<article class="card news">${img(i.image)}<div class="body">${i.date ? `<small>${esc(i.date)}</small>` : ''}<h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>${i.url ? `<a class="more" href="${url(i.url)}" target="_blank" rel="noopener">Learn more →</a>` : ''}</div></article>`,
           )
-          .join('')}</div></div>`,
+          .join('')}</div>${seeAll('news', 'All news', n.items.length > 3)}</div>`,
       )
     },
     contact: () => {
@@ -395,7 +431,30 @@ ${
   let ogImage = c.hero.image?.url ?? ''
   const extraLd: unknown[] = []
   if (page.kind === 'home') body = c.order.filter(visible).map((id) => parts[id]?.() ?? '').join('\n')
-  else if (page.kind === 'blog') {
+  else if (page.kind === 'section') {
+    // One menu item's own page: a heading with the way back home, the full section, then a call / enquiry block
+    const id = page.id
+    const s = (c[id] ?? {}) as { title?: string; subtitle?: string }
+    const label = SECTION_LABELS[id]
+    title = `${s.title || label} | ${b.name}${b.city ? `, ${b.city}` : ''}`
+    description = s.subtitle || c.seo.description
+    body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${esc(label)}</span></nav><h1>${esc(label)}</h1></div></section>
+${parts[id]?.() || `<section><div class="wrap"><p class="muted">Nothing here yet.</p></div></section>`}
+${
+  id === 'contact'
+    ? ''
+    : `<section class="cta-band"><div class="wrap"><h2>${esc(c.contact.title || `Get in touch with ${b.name}`)}</h2>${c.contact.subtitle ? `<p class="muted">${esc(c.contact.subtitle)}</p>` : ''}<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">📞 Call now</a>` : ''}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div></section>`
+}`
+    extraLd.push({
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'Home', item: opts.canonical ? new URL('/', opts.canonical).href : undefined },
+        { '@type': 'ListItem', position: 2, name: label, item: opts.canonical || undefined },
+      ],
+    })
+    if (id === 'faqs' && c.faqs.items.length) extraLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) })
+  } else if (page.kind === 'blog') {
     title = `Blog | ${b.name}`
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ''}.`
     body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: 'Blog' })}${

@@ -5,6 +5,9 @@
 //        saves it to business_sites and returns { content }
 //   { action: 'edit', businessId, target, instruction, content }     -> AI change to one section ('hero', 'about', … 'header',
 //        'footer') or the whole site ('all'); returns { content } (the app saves it and keeps Undo/Redo)
+//   { action: 'service-blog', businessId }                          -> writes the next of the up-to-4 service articles (one per
+//        website service, first 4, written once — businesses.widget_settings.serviceBlogs lists the done ones);
+//        returns { post, left } or { done: true }. The app calls it after building the site.
 // Secrets: GROQ_API_KEY (optional GROQ_MODEL). Uses the existing Google connection when there is one.
 
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
@@ -13,6 +16,7 @@ import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import { DEFAULT_ORDER, type Img, type SectionId, type SiteContent, type TemplateId } from '../../../src/lib/site/types.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
+import { writeBlogPost } from '../_shared/blog.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -380,6 +384,27 @@ Deno.serve(async (req) => {
       if (!instruction) return json({ error: 'Describe the change' }, 400)
       if (!input.content?.brand) return json({ error: 'content is required' }, 400)
       return json({ content: await edit(input.content, String(input.target ?? 'all'), instruction) })
+    }
+    // Up to 4 service articles (one per website service, first 4), written once each
+    if (input.action === 'service-blog') {
+      const [{ data: site }, { data: biz }] = await Promise.all([
+        admin.from('business_sites').select('content').eq('business_id', businessId).maybeSingle(),
+        admin.from('businesses').select('widget_settings').eq('id', businessId).maybeSingle(),
+      ])
+      const services = (((site?.content as SiteContent | null)?.services?.items ?? []) as { title: string }[])
+        .map((i) => String(i.title ?? '').trim())
+        .filter(Boolean)
+        .slice(0, 4)
+      const ws = (biz?.widget_settings ?? {}) as { serviceBlogs?: string[] }
+      const done = (ws.serviceBlogs ?? []).map((s) => s.toLowerCase())
+      const next = services.find((s) => !done.includes(s.toLowerCase()))
+      if (!next) return json({ done: true })
+      const post = await writeBlogPost(admin, businessId, true, { service: next })
+      // Fresh read so other widget settings aren't overwritten
+      const { data: cur } = await admin.from('businesses').select('widget_settings').eq('id', businessId).maybeSingle()
+      const w = (cur?.widget_settings ?? {}) as { serviceBlogs?: string[] }
+      await admin.from('businesses').update({ widget_settings: { ...w, serviceBlogs: [...(w.serviceBlogs ?? []), next] } }).eq('id', businessId)
+      return json({ post: { slug: post.slug, title: post.title }, left: services.filter((s) => s !== next && !done.includes(s.toLowerCase())).length })
     }
     return json({ error: 'Unknown action' }, 400)
   } catch (e) {
