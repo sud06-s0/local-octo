@@ -2,7 +2,7 @@
 // Dashboard → "Image Upload Link": shows the business's photo upload link (give-review.com/upload/<name>) and its
 // password, with copy buttons. Disabled until both are set (Automation → Upload Images → link password).
 import { useEffect, useState } from 'react'
-import { Copy, ExternalLink, ImageUp, Lock } from 'lucide-react'
+import { Copy, ExternalLink, ImageUp } from 'lucide-react'
 import { useStore } from '../store/AppStore'
 import { useToast } from './ui/Toast'
 import { Modal } from './ui/Modal'
@@ -55,25 +55,18 @@ export function UploadLinkButton() {
         <Modal open onClose={() => setOpen(false)} title="Image upload link">
           <div className="space-y-5">
             <p className="text-[15px] text-ink/75">Share these with the person who takes the photos. They open the link, enter the password and upload photos or videos.</p>
+            {/* One block, copied in one go (e.g. into WhatsApp) */}
             <section>
-              <p className="text-sm font-semibold text-ink">Link</p>
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="min-w-0 flex-1 break-all rounded-lg border border-line bg-canvas px-3 py-2.5 text-[15px] font-medium text-ink">{link}</span>
-                <Button variant="outline" icon={Copy} onClick={() => copy(link, 'Link')}>
-                  Copy
-                </Button>
+              <div className="whitespace-pre-line break-all rounded-lg border border-line bg-canvas px-4 py-3 text-[15px] leading-relaxed text-ink">
+                <span className="font-semibold">Photo upload link:</span> {link}
+                {'\n'}
+                <span className="font-semibold">Password:</span> <span className="font-mono font-semibold">{password}</span>
               </div>
-              <a href={link} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-sm font-medium text-brand-800 hover:underline">
-                Open the page <ExternalLink className="size-3.5" />
-              </a>
-            </section>
-            <section>
-              <p className="text-sm font-semibold text-ink">Password</p>
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-line bg-canvas px-3 py-2.5 font-mono text-[16px] font-semibold text-ink">
-                  <Lock className="size-4 shrink-0 text-ink/50" /> {password}
-                </span>
-                <Button variant="outline" icon={Copy} onClick={() => copy(password, 'Password')}>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                <a href={link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-medium text-brand-800 hover:underline">
+                  Open the page <ExternalLink className="size-3.5" />
+                </a>
+                <Button icon={Copy} onClick={() => copy(`Photo upload link: ${link}\nPassword: ${password}`, 'Link and password')}>
                   Copy
                 </Button>
               </div>
