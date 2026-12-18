@@ -303,18 +303,23 @@ const dayLabel = (iso: string) => {
  *  keepLines (pages added in the editor): a single line break stays a line break, as typed. */
 function articleBody(text: string, keepLines = false) {
   let out = ''
-  for (const block of String(text ?? '').split(/\n{2,}/)) {
+  const clean = String(text ?? '')
+    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/\u00a0/g, ' ')
+  for (const block of clean.split(/\n\s*\n/)) {
     const lines = block.split('\n').map((l) => l.trim()).filter(Boolean)
     let para: string[] = []
     let list: string[] = []
     let ol: string[] = []
+    let olStart = 1
     const flushPara = () => {
       if (para.length) out += `<p>${para.map(esc).join(keepLines ? '<br>' : ' ')}</p>`
       para = []
     }
     const flushLists = () => {
-      if (list.length) out += `<ul>${list.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`
-      if (ol.length) out += `<ol>${ol.map((l) => `<li>${esc(l)}</li>`).join('')}</ol>`
+      if (list.length) out += `<ul>${list.map((l) => `<li>${esc(l).replace(/\n/g, '<br>')}</li>`).join('')}</ul>`
+      if (ol.length) out += `<ol${olStart !== 1 ? ` start="${olStart}"` : ''}>${ol.map((l) => `<li>${esc(l).replace(/\n/g, '<br>')}</li>`).join('')}</ol>`
       list = []
       ol = []
     }
@@ -330,9 +335,13 @@ function articleBody(text: string, keepLines = false) {
       } else if (/^\d{1,3}[.)]\s+/.test(l)) {
         flushPara()
         if (list.length) flushLists()
+        if (!ol.length) olStart = parseInt(l, 10) || 1
         ol.push(l.replace(/^\d{1,3}[.)]\s+/, ''))
+      } else if (ol.length || list.length) {
+        // A line right under a point continues that point
+        const cur = ol.length ? ol : list
+        cur[cur.length - 1] += keepLines ? `\n${l}` : ` ${l}`
       } else {
-        flushLists()
         para.push(l)
       }
     }
