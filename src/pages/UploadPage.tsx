@@ -20,7 +20,8 @@ const API = `${((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '')
 const KEY = ((import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? '').trim()
 const SEO_API = API.replace(/photo-upload$/, 'image-seo')
 const DELETE_API = API.replace(/photo-upload$/, 'gbp-photo-delete')
-const CHUNK = 6 // photos per request while optimizing
+const CHUNK = 6 // photos per request while deleting
+const OPTIMIZE_MAX = 5 // AI work: at most 5 photos / videos per Optimize click
 const FIRST = 10 // photos shown per section before "Show all"
 
 interface Item {
@@ -360,7 +361,8 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
 
   // Image SEO for waiting photos: description, file name and geotag, a few at a time
   const optimize = async (list: Photo[]) => {
-    const ids = list.filter((p) => !p.optimized).map((p) => p.id)
+    // One click = at most 5 (oldest first in the list order); the rest wait for the next click
+    const ids = list.filter((p) => !p.optimized).slice(0, OPTIMIZE_MAX).map((p) => p.id)
     if (!ids.length || progress) return
     setSeoNote(null)
     setProgress({ done: 0, total: ids.length })
@@ -370,7 +372,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     try {
       // Photos a few at a time; videos one per request (each is up to 25 MB)
       const photoIds = ids.filter((id) => !id.startsWith('v-'))
-      const batches = [...Array.from({ length: Math.ceil(photoIds.length / CHUNK) }, (_, i) => photoIds.slice(i * CHUNK, i * CHUNK + CHUNK)), ...ids.filter((id) => id.startsWith('v-')).map((id) => [id])]
+      const batches = [...(photoIds.length ? [photoIds] : []), ...ids.filter((id) => id.startsWith('v-')).map((id) => [id])]
       let sent = 0
       for (const batch of batches) {
         const out = await seoCall<{ optimized: number; failed: number; error: string }>({ action: 'link-optimize', k: publicKey, password: unlocked, photoIds: batch })
@@ -388,7 +390,9 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     await loadLists(unlocked)
     setProgress(null)
     const did = `${ok} optimized`
-    setSeoNote(why ? { ok: false, text: `${did}${failed ? `, ${failed} failed` : ''}. ${why}` } : { ok: true, text: `${did}. Open a photo to see its description, file name and location.` })
+    const left = list.filter((p) => !p.optimized).length - ids.length
+    const more = left > 0 ? ` ${left} still to do — click Optimize again for the next ${Math.min(OPTIMIZE_MAX, left)}.` : ''
+    setSeoNote(why ? { ok: false, text: `${did}${failed ? `, ${failed} failed` : ''}. ${why}${more}` } : { ok: true, text: `${did}.${more} Open a photo to see its description, file name and location.` })
   }
 
   // Delete from the Google Business Profile (gbp-photo-delete; agency / "Optimize photos: Edit" only)
@@ -660,7 +664,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                         agency && queued.length > 0 && (
                           <button type="button" onClick={() => void optimize(todo)} disabled={locked || !todo.length} className="inline-flex h-10 items-center gap-2 rounded-full bg-brand-700 px-4 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
                             {progress ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-                            {progress ? `Optimizing ${progress.done} of ${progress.total}…` : todo.length ? `Optimize all (${todo.length})` : 'All optimized'}
+                            {progress ? `Optimizing ${progress.done} of ${progress.total}…` : todo.length ? `Optimize ${Math.min(OPTIMIZE_MAX, todo.length)}${todo.length > OPTIMIZE_MAX ? ` of ${todo.length}` : ''}` : 'All optimized'}
                           </button>
                         )
                       }
@@ -681,7 +685,8 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                                 <div className="ml-auto flex flex-wrap gap-2">
                                   {agency && (
                                     <button type="button" onClick={() => void optimize(selectedTodo)} disabled={locked || !selectedTodo.length} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand-700 px-3 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
-                                      <Sparkles className="size-4" /> Optimize {selectedTodo.length}
+                                      <Sparkles className="size-4" /> Optimize {Math.min(OPTIMIZE_MAX, selectedTodo.length)}
+                                      {selectedTodo.length > OPTIMIZE_MAX && <span className="font-normal opacity-80">(max {OPTIMIZE_MAX} at a time)</span>}
                                     </button>
                                   )}
                                   <button type="button" onClick={() => void remove(selected)} disabled={locked} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
