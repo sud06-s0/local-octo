@@ -59,6 +59,17 @@ export interface SiteContent {
   footer: { about: string }
   /** Extra text for the menu pages (/about, /services …), so they say more than the home page. Written by AI. */
   pages?: { intro: Partial<Record<SectionId, string>>; aboutMore: string[] }
+  /** Pages added one at a time in the editor, with the agency's own text, at /<slug>. */
+  customPages?: CustomPage[]
+}
+
+export interface CustomPage {
+  slug: string
+  title: string
+  /** Text as given: paragraphs (blank line), "## " subheadings, "- " bullets */
+  body: string
+  image: Img | null
+  inMenu: boolean
 }
 
 /** A service card; it also has its own page at /services/<slug> with the details. */

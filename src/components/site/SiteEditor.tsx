@@ -3,18 +3,20 @@
 // ("describe the change", this section or the whole site) or directly (text, lists, photos from the library).
 // Undo / Redo, template + colour, section order and visibility, SEO title and description. Saves automatically.
 // Page picker: the home page, each menu item's own page (/about, /services …), each service's page (/services/<slug>)
+// pages added here one at a time ("Add page": title, your own text, a photo, in the menu or not — /<slug>)
 // and the blog (articles from blog_posts). When the menu pages' extra text is missing, it is written on open (site 'pages').
 // Links clicked in the preview open the matching page here.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Check, Download, Eye, EyeOff, Loader2, Monitor, Redo2, Smartphone, Sparkles, Undo2, X } from 'lucide-react'
-import { Button } from '../ui/primitives'
+import { ArrowDown, ArrowUp, Check, Download, Eye, EyeOff, FilePlus2, Loader2, Monitor, Pencil, Redo2, Smartphone, Sparkles, Trash2, Undo2, X } from 'lucide-react'
+import { Button, Checkbox, Input, Label, Textarea } from '../ui/primitives'
+import { Modal } from '../ui/Modal'
 import { useToast } from '../ui/Toast'
 import { db, invokeFn, isLive } from '../../lib/supabase'
-import { PAGE_SLUG, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type SitePage } from '../../lib/site/render'
+import { PAGE_SLUG, customSlug, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type SitePage } from '../../lib/site/render'
 import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
-import { SECTION_LABELS, mergePages, needsPages, type Img, type PagesText, type SectionId, type SiteContent, type TemplateId } from '../../lib/site/types'
-import { FieldEditor } from './FieldEditor'
+import { SECTION_LABELS, mergePages, needsPages, type Img, type CustomPage, type PagesText, type SectionId, type SiteContent, type TemplateId } from '../../lib/site/types'
+import { FieldEditor, ImagePicker } from './FieldEditor'
 import { cn } from '../../lib/utils'
 
 type Target = SectionId | 'header' | 'footer'
@@ -77,6 +79,10 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         const p = posts.find((x) => x.slug === v.slice(5))
         return p ? { kind: 'post', post: p } : { kind: 'blog', posts }
       }
+      if (v.startsWith('page:')) {
+        const slug = v.slice(5)
+        return (content.customPages ?? []).some((p) => p.slug === slug) ? { kind: 'custom', slug } : { kind: 'home' }
+      }
       if (v.startsWith('svc:')) {
         const i = Number(v.slice(4))
         return content.services.items[i] ? { kind: 'svcitem', index: i } : { kind: 'section', id: 'services' }
@@ -84,7 +90,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
       if (v !== 'home' && v in PAGE_SLUG) return { kind: 'section', id: v as SectionId }
       return { kind: 'home' }
     },
-    [posts, content.services.items],
+    [posts, content.services.items, content.customPages],
   )
 
   // Photo library for the image picker
@@ -141,6 +147,18 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
       .finally(() => setWritingPages(false))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Pages added here: the Content Map pages' addresses are taken too
+  const [mapSlugs, setMapSlugs] = useState<string[]>([])
+  useEffect(() => {
+    if (!isLive) return
+    db()
+      .from('site_pages')
+      .select('slug')
+      .eq('business_id', businessId)
+      .then(({ data }) => setMapSlugs((data ?? []).map((r: Any) => String(r.slug))))
+  }, [businessId])
+  const [pageForm, setPageForm] = useState<(Omit<CustomPage, 'slug'> & { slug: string | null }) | null>(null)
+
   const change = useCallback(
     (next: SiteContent) => {
       setPast((p) => [...p.slice(-39), content])
@@ -189,6 +207,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         if (h === '/' || h === '') setView('home')
         else if (h.replace(/\/$/, '') === '/blog') setView('blog')
         else if (h.startsWith('/blog/')) setView(`post:${h.slice(6).replace(/\/$/, '')}`)
+        else if ((contentRef.current.customPages ?? []).some((p) => `/${p.slug}` === h.replace(/\/$/, ''))) setView(`page:${h.replace(/^\/|\/$/g, '')}`)
         else if (serviceIndexForPath(contentRef.current, h) >= 0) setView(`svc:${serviceIndexForPath(contentRef.current, h)}`)
         else if (sec) setView(sec)
         else toast('Service pages open on the live site (Hosting)')
@@ -262,6 +281,32 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
 
   const sectionName = selected ? SECTION_LABELS[selected] : ''
 
+  // Pages added here
+  const currentCustom = view.startsWith('page:') ? (content.customPages ?? []).find((p) => p.slug === view.slice(5)) : undefined
+  const savePage = () => {
+    if (!pageForm) return
+    const title = pageForm.title.trim()
+    if (!title) return toast('Give the page a title', 'error')
+    const list = content.customPages ?? []
+    const page: CustomPage = { slug: '', title, body: pageForm.body.trim(), image: pageForm.image, inMenu: pageForm.inMenu }
+    if (pageForm.slug) {
+      // Same address after an edit, so links keep working
+      page.slug = pageForm.slug
+      change({ ...content, customPages: list.map((p) => (p.slug === pageForm.slug ? page : p)) })
+    } else {
+      page.slug = customSlug(title, [...list.map((p) => p.slug), ...mapSlugs])
+      change({ ...content, customPages: [...list, page] })
+      toast(`Page added: /${page.slug}`)
+    }
+    setPageForm(null)
+    setView(`page:${page.slug}`)
+  }
+  const deletePage = (slug: string) => {
+    if (!window.confirm('Delete this page? Undo brings it back.')) return
+    change({ ...content, customPages: (content.customPages ?? []).filter((p) => p.slug !== slug) })
+    setView('home')
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#1d1d27]/70 backdrop-blur-sm">
       {/* Top bar */}
@@ -294,6 +339,11 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
                 Service: {content.services.items[i].title} (/services/{slug})
               </option>
             ))}
+          {(content.customPages ?? []).map((p) => (
+            <option key={`page:${p.slug}`} value={`page:${p.slug}`}>
+              Page: {p.title} (/{p.slug})
+            </option>
+          ))}
           {posts.length > 0 && <option value="blog">Page: Blog ({posts.length})</option>}
           {posts.map((p) => (
             <option key={p.slug} value={`post:${p.slug}`}>
@@ -301,6 +351,19 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
             </option>
           ))}
         </select>
+        <Button variant="outline" size="sm" icon={FilePlus2} onClick={() => setPageForm({ slug: null, title: '', body: '', image: null, inMenu: true })}>
+          Add page
+        </Button>
+        {currentCustom && (
+          <>
+            <Button variant="outline" size="sm" icon={Pencil} onClick={() => setPageForm({ ...currentCustom })}>
+              Edit page
+            </Button>
+            <Button variant="outline" size="sm" icon={Trash2} onClick={() => deletePage(currentCustom.slug)}>
+              Delete
+            </Button>
+          </>
+        )}
         {writingPages && (
           <span className="flex items-center gap-1.5 text-xs font-medium text-muted">
             <Loader2 className="size-3.5 animate-spin" /> Writing page text…
@@ -475,6 +538,48 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
           </div>
         </aside>
       </div>
+
+      {/* Add / edit a page with your own text */}
+      <Modal
+        open={!!pageForm}
+        onClose={() => setPageForm(null)}
+        title={pageForm?.slug ? 'Edit page' : 'Add a page'}
+        size="lg"
+        top
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setPageForm(null)}>
+              Cancel
+            </Button>
+            <Button onClick={savePage}>{pageForm?.slug ? 'Save page' : 'Add page'}</Button>
+          </>
+        }
+      >
+        {pageForm && (
+          <div className="space-y-4">
+            <div>
+              <Label htmlFor="pg-title" required>
+                Page title
+              </Label>
+              <Input id="pg-title" value={pageForm.title} onChange={(e) => setPageForm({ ...pageForm, title: e.target.value })} placeholder="e.g. Admissions 2027" />
+              <p className="mt-1 text-xs text-muted">
+                Address: /{pageForm.slug ?? (pageForm.title.trim() ? customSlug(pageForm.title, [...(content.customPages ?? []).map((p) => p.slug), ...mapSlugs]) : '…')}
+                {pageForm.slug ? ' (stays the same)' : ''}
+              </p>
+            </div>
+            <div>
+              <Label htmlFor="pg-body">Page text</Label>
+              <Textarea id="pg-body" rows={12} value={pageForm.body} onChange={(e) => setPageForm({ ...pageForm, body: e.target.value })} placeholder={'Paste your text.\n\nA blank line starts a new paragraph.\n## A line like this becomes a heading\n- A line like this becomes a bullet point'} />
+              <p className="mt-1 text-xs text-muted">Shown exactly as you write it. Blank line = new paragraph, "## " = heading, "- " = bullet.</p>
+            </div>
+            <div>
+              <Label>Photo (optional)</Label>
+              <ImagePicker value={pageForm.image} library={allImages} onChange={(v) => setPageForm({ ...pageForm, image: v ? { ...v, alt: v.alt || pageForm.title } : null })} />
+            </div>
+            <Checkbox checked={pageForm.inMenu} onChange={(v) => setPageForm({ ...pageForm, inMenu: v })} label="Show in the top menu (it's always in the footer links)" />
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }

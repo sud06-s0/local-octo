@@ -8,6 +8,7 @@
 //     client domain (e.g. www.x.com) = the live site; the bare domain (x.com) 301-redirects to it.
 //     Pages: /  /about /services /gallery /service-areas /reviews /faqs /news /contact (each menu item, shown sections only)
 //            /services/<slug> (one per website service, from content.services.items)
+//            /<slug> (pages added in the editor, content.customPages)
 //            /<service-slug> (one per Content Map keyword, site_pages)  /blog  /blog/<slug>  /robots.txt  /sitemap.xml
 //     (anything else → 404 page in the site's template). Photos go through Cloudflare image resizing when the
 //     secret SITES_IMAGE_RESIZING=on (Images → Transformations enabled for localoctosites.com).
@@ -227,7 +228,7 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
   // Each menu item's own page (only sections that are shown)
   const sectionPages = content.order.filter((id) => id !== 'hero' && !content.hidden.includes(id)).map((id) => PAGE_SLUG[id as keyof typeof PAGE_SLUG])
   // Each website service's own page: /services/<slug>
-  const svcItemPages = content.hidden.includes('services') ? [] : serviceSlugs(content).map((s) => `services/${s}`)
+  const svcItemPages = [...(content.hidden.includes('services') ? [] : serviceSlugs(content).map((s) => `services/${s}`)), ...(content.customPages ?? []).map((p) => p.slug)]
   if (path === '/sitemap.xml') {
     const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...svcItemPages.map((s) => `${origin}/${s}`), ...services.map((x) => `${origin}/${x.slug}`), ...(hasBlog ? [`${origin}/blog`] : []), ...posts.map((p) => `${origin}/blog/${p.slug}`)]
     const first = 1 + sectionPages.length + svcItemPages.length + services.length + (hasBlog ? 1 : 0)
@@ -243,6 +244,8 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
   const secId = sectionForPath(path)
   if (secId && !content.hidden.includes(secId))
     return html(renderSite(content, { ...opts, page: { kind: 'section', id: secId }, canonical: `${origin}/${PAGE_SLUG[secId]}` }), 200, robotsHeader)
+  const cp = (content.customPages ?? []).find((p) => path === `/${p.slug}` || path === `/${p.slug}/`)
+  if (cp) return html(renderSite(content, { ...opts, page: { kind: 'custom', slug: cp.slug }, canonical: `${origin}/${cp.slug}` }), 200, robotsHeader)
   const si = content.hidden.includes('services') ? -1 : serviceIndexForPath(content, path)
   if (si >= 0) return html(renderSite(content, { ...opts, page: { kind: 'svcitem', index: si }, canonical: `${origin}/services/${serviceSlugs(content)[si]}` }), 200, robotsHeader)
   const sp = pages.find((p) => path === `/${p.slug}` || path === `/${p.slug}/`)

@@ -402,6 +402,7 @@ var PAGE_SLUG = {
   news: "news",
   contact: "contact"
 };
+var RESERVED_SLUGS = ["blog", "services", "robots-txt", "sitemap-xml", "enquiry", "index", ...Object.values(PAGE_SLUG)];
 var slugify = (t) => String(t ?? "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "service";
 var serviceSlugs = (c) => {
   const seen = /* @__PURE__ */ new Map();
@@ -512,7 +513,7 @@ function renderSite(c, opts = {}) {
   const dd = (href, label, links) => links.length ? `<div class="dd"><a href="${href}">${esc(label)}</a><div class="dd-m">${links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join("")}</div></div>` : `<a href="${href}">${esc(label)}</a>`;
   const nav = shown.filter((id) => id !== "hero").map(
     (id) => id === "services" ? dd(to(id), SECTION_LABELS[id], c.services.items.map((i, k) => ({ href: svcHref(k), label: i.title }))) : `<a href="${to(id)}">${esc(id === "news" ? "News" : SECTION_LABELS[id])}</a>`
-  ).join("") + (opts.hasBlog ? dd("/blog", "Blog", [...(opts.posts ?? []).slice(0, 6).map((p) => ({ href: `/blog/${p.slug}`, label: p.title })), ...(opts.posts ?? []).length ? [{ href: "/blog", label: "All articles \u2192" }] : []]) : "");
+  ).join("") + (c.customPages ?? []).filter((p) => p.inMenu).map((p) => `<a href="/${esc(p.slug)}">${esc(p.title)}</a>`).join("") + (opts.hasBlog ? dd("/blog", "Blog", [...(opts.posts ?? []).slice(0, 6).map((p) => ({ href: `/blog/${p.slug}`, label: p.title })), ...(opts.posts ?? []).length ? [{ href: "/blog", label: "All articles \u2192" }] : []]) : "");
   const parts = {
     hero: () => {
       const h = c.hero;
@@ -619,6 +620,24 @@ ${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc
       ]
     });
     if (id === "faqs" && c.faqs.items.length) extraLd.push({ "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) });
+  } else if (page.kind === "custom") {
+    const cp = (c.customPages ?? []).find((p) => p.slug === page.slug);
+    if (cp) {
+      title = `${cp.title} | ${b.name}`;
+      description = cp.body.replace(/^#+\s*/gm, "").replace(/\s+/g, " ").trim().slice(0, 155);
+      if (cp.image) ogImage = cp.image.url;
+      body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A <span>${esc(cp.title)}</span></nav><h1>${esc(cp.title)}</h1></div></section>
+<section class="svc-sec" style="padding-top:24px"><div class="wrap article">${cp.image ? img(cp.image, "hero-pic", "eager", 1200) : ""}${articleBody(cp.body) || '<p class="muted">Nothing here yet.</p>'}</div></section>
+<section class="cta-band alt"><div class="wrap"><h2>${esc(c.contact.title || `Get in touch with ${b.name}`)}</h2><div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">\u{1F4DE} Call now</a>` : ""}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div></section>`;
+      extraLd.push({
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        itemListElement: [
+          { "@type": "ListItem", position: 1, name: "Home", item: opts.canonical ? new URL("/", opts.canonical).href : void 0 },
+          { "@type": "ListItem", position: 2, name: cp.title, item: opts.canonical || void 0 }
+        ]
+      });
+    } else body = `<section class="blogpage"><div class="wrap"><p class="muted">This page was deleted.</p></div></section>`;
   } else if (page.kind === "svcitem") {
     const it = c.services.items[page.index];
     const d = it.details;
@@ -729,7 +748,7 @@ ${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title
   const footer = `<footer data-section="footer">${editBtn("footer")}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ""}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ""}${b.address ? `<li>${esc(b.address)}</li>` : ""}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join("")}</ul></div>
 ${(opts.services ?? []).length ? `<div><b>Services</b><ul style="margin-top:10px">${(opts.services ?? []).map((x) => `<li><a href="/${esc(x.slug)}">${esc(x.title)}</a></li>`).join("")}</ul></div>` : ""}
-<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== "hero").map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join("")}${opts.hasBlog ? '<li><a href="/blog">Blog</a></li>' : ""}</ul></div></div>
+<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== "hero").map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join("")}${(c.customPages ?? []).map((p) => `<li><a href="/${esc(p.slug)}">${esc(p.title)}</a></li>`).join("")}${opts.hasBlog ? '<li><a href="/blog">Blog</a></li>' : ""}</ul></div></div>
 <div class="copy">\xA9 ${(/* @__PURE__ */ new Date()).getFullYear()} ${esc(b.name)}. All rights reserved.</div></div></footer>`;
   const schema = {
     "@context": "https://schema.org",
@@ -748,7 +767,7 @@ ${(opts.services ?? []).length ? `<div><b>Services</b><ul style="margin-top:10px
     sameAs: socials.map(([, u]) => u).filter(Boolean)
   };
   const faqSchema = home && c.faqs.items.length && visible("faqs") ? { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) } : null;
-  const firstPic = page.kind === "home" ? visible("hero") ? c.hero.image?.url : "" : page.kind === "service" ? page.page.photos[0]?.url : page.kind === "svcitem" ? ogImage : page.kind === "post" ? page.post.image_url : "";
+  const firstPic = page.kind === "home" ? visible("hero") ? c.hero.image?.url : "" : page.kind === "service" ? page.page.photos[0]?.url : page.kind === "svcitem" || page.kind === "custom" ? ogImage : page.kind === "post" ? page.post.image_url : "";
   const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(", ")}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : "";
   const ld = (o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, "\\u003c")}</script>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1179,7 +1198,7 @@ Sitemap: ${origin}/sitemap.xml
   const pages = pageRows ?? [];
   const services = pages.map((p) => ({ slug: p.slug, title: String(p.content?.nav || p.content?.service || p.slug), service: String(p.content?.service ?? "") }));
   const sectionPages = content.order.filter((id) => id !== "hero" && !content.hidden.includes(id)).map((id) => PAGE_SLUG[id]);
-  const svcItemPages = content.hidden.includes("services") ? [] : serviceSlugs(content).map((s) => `services/${s}`);
+  const svcItemPages = [...content.hidden.includes("services") ? [] : serviceSlugs(content).map((s) => `services/${s}`), ...(content.customPages ?? []).map((p) => p.slug)];
   if (path === "/sitemap.xml") {
     const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...svcItemPages.map((s) => `${origin}/${s}`), ...services.map((x) => `${origin}/${x.slug}`), ...hasBlog ? [`${origin}/blog`] : [], ...posts.map((p) => `${origin}/blog/${p.slug}`)];
     const first = 1 + sectionPages.length + svcItemPages.length + services.length + (hasBlog ? 1 : 0);
@@ -1196,6 +1215,8 @@ Sitemap: ${origin}/sitemap.xml
   const secId = sectionForPath(path);
   if (secId && !content.hidden.includes(secId))
     return html(renderSite(content, { ...opts, page: { kind: "section", id: secId }, canonical: `${origin}/${PAGE_SLUG[secId]}` }), 200, robotsHeader);
+  const cp = (content.customPages ?? []).find((p) => path === `/${p.slug}` || path === `/${p.slug}/`);
+  if (cp) return html(renderSite(content, { ...opts, page: { kind: "custom", slug: cp.slug }, canonical: `${origin}/${cp.slug}` }), 200, robotsHeader);
   const si = content.hidden.includes("services") ? -1 : serviceIndexForPath(content, path);
   if (si >= 0) return html(renderSite(content, { ...opts, page: { kind: "svcitem", index: si }, canonical: `${origin}/services/${serviceSlugs(content)[si]}` }), 200, robotsHeader);
   const sp = pages.find((p) => path === `/${p.slug}` || path === `/${p.slug}/`);

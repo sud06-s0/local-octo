@@ -27,7 +27,7 @@ const label = (k: string) => LABELS[k] ?? k.replace(/([A-Z])/g, ' $1').replace(/
 const isImg = (v: Any) => v === null || (v && typeof v === 'object' && 'url' in v && 'alt' in v)
 const LONG = ['subtitle', 'text', 'a', 'about', 'note', 'description']
 
-function ImagePicker({ value, library, onChange }: { value: Img | null; library: Img[]; onChange: (v: Img | null) => void }) {
+export function ImagePicker({ value, library, onChange }: { value: Img | null; library: Img[]; onChange: (v: Img | null) => void }) {
   const [open, setOpen] = useState(false)
   const [link, setLink] = useState('')
   return (

@@ -222,6 +222,8 @@ export type SitePage =
   | { kind: 'blog'; posts: BlogCard[] }
   | { kind: 'post'; post: BlogArticle }
   | { kind: 'service'; page: ServicePage }
+  /** A page added in the editor: /<slug> */
+  | { kind: 'custom'; slug: string }
   /** One website service's own page: /services/<slug> */
   | { kind: 'svcitem'; index: number }
   | { kind: 'notfound' }
@@ -237,7 +239,16 @@ export const PAGE_SLUG: Record<Exclude<SectionId, 'hero'>, string> = {
   news: 'news',
   contact: 'contact',
 }
-const slugify = (t: string) =>
+/** Addresses a page added in the editor can't use */
+export const RESERVED_SLUGS = ['blog', 'services', 'robots-txt', 'sitemap-xml', 'enquiry', 'index', ...Object.values(PAGE_SLUG)]
+/** A free address for a new page from its title */
+export const customSlug = (title: string, taken: string[]) => {
+  const base = slugify(title)
+  let s = RESERVED_SLUGS.includes(base) ? `${base}-page` : base
+  for (let n = 2; taken.includes(s); n++) s = `${base}-${n}`
+  return s
+}
+export const slugify = (t: string) =>
   String(t ?? '')
     .toLowerCase()
     .replace(/&/g, ' and ')
@@ -394,6 +405,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
           : `<a href="${to(id)}">${esc(id === 'news' ? 'News' : SECTION_LABELS[id])}</a>`,
       )
       .join('') +
+    (c.customPages ?? []).filter((p) => p.inMenu).map((p) => `<a href="/${esc(p.slug)}">${esc(p.title)}</a>`).join('') +
     (opts.hasBlog
       ? dd('/blog', 'Blog', [...(opts.posts ?? []).slice(0, 6).map((p) => ({ href: `/blog/${p.slug}`, label: p.title })), ...((opts.posts ?? []).length ? [{ href: '/blog', label: 'All articles →' }] : [])])
       : '')
@@ -533,6 +545,25 @@ ${
       ],
     })
     if (id === 'faqs' && c.faqs.items.length) extraLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) })
+  } else if (page.kind === 'custom') {
+    // A page added in the editor, with the text as given
+    const cp = (c.customPages ?? []).find((p) => p.slug === page.slug)
+    if (cp) {
+      title = `${cp.title} | ${b.name}`
+      description = cp.body.replace(/^#+\s*/gm, '').replace(/\s+/g, ' ').trim().slice(0, 155)
+      if (cp.image) ogImage = cp.image.url
+      body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${esc(cp.title)}</span></nav><h1>${esc(cp.title)}</h1></div></section>
+<section class="svc-sec" style="padding-top:24px"><div class="wrap article">${cp.image ? img(cp.image, 'hero-pic', 'eager', 1200) : ''}${articleBody(cp.body) || '<p class="muted">Nothing here yet.</p>'}</div></section>
+<section class="cta-band alt"><div class="wrap"><h2>${esc(c.contact.title || `Get in touch with ${b.name}`)}</h2><div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">📞 Call now</a>` : ''}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div></section>`
+      extraLd.push({
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: opts.canonical ? new URL('/', opts.canonical).href : undefined },
+          { '@type': 'ListItem', position: 2, name: cp.title, item: opts.canonical || undefined },
+        ],
+      })
+    } else body = `<section class="blogpage"><div class="wrap"><p class="muted">This page was deleted.</p></div></section>`
   } else if (page.kind === 'svcitem') {
     // One website service's own page
     const it = c.services.items[page.index]
@@ -666,7 +697,7 @@ ${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title
   const footer = `<footer data-section="footer">${editBtn('footer')}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ''}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ''}${b.address ? `<li>${esc(b.address)}</li>` : ''}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join('')}</ul></div>
 ${(opts.services ?? []).length ? `<div><b>Services</b><ul style="margin-top:10px">${(opts.services ?? []).map((x) => `<li><a href="/${esc(x.slug)}">${esc(x.title)}</a></li>`).join('')}</ul></div>` : ''}
-<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero').map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}${opts.hasBlog ? '<li><a href="/blog">Blog</a></li>' : ''}</ul></div></div>
+<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero').map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}${(c.customPages ?? []).map((p) => `<li><a href="/${esc(p.slug)}">${esc(p.title)}</a></li>`).join('')}${opts.hasBlog ? '<li><a href="/blog">Blog</a></li>' : ''}</ul></div></div>
 <div class="copy">© ${new Date().getFullYear()} ${esc(b.name)}. All rights reserved.</div></div></footer>`
 
   const schema = {
@@ -689,7 +720,7 @@ ${(opts.services ?? []).length ? `<div><b>Services</b><ul style="margin-top:10px
     ? { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) }
     : null
   // The first big photo starts downloading straight away (largest paint on phones)
-  const firstPic = page.kind === 'home' ? (visible('hero') ? c.hero.image?.url : '') : page.kind === 'service' ? page.page.photos[0]?.url : page.kind === 'svcitem' ? ogImage : page.kind === 'post' ? page.post.image_url : ''
+  const firstPic = page.kind === 'home' ? (visible('hero') ? c.hero.image?.url : '') : page.kind === 'service' ? page.page.photos[0]?.url : page.kind === 'svcitem' || page.kind === 'custom' ? ogImage : page.kind === 'post' ? page.post.image_url : ''
   const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(', ')}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : ''
   const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, '\\u003c')}</script>`
 
