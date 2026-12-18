@@ -1,5 +1,5 @@
 // src/pages/Login.tsx
-// Sign in: Continue with Google (no code needed), or email + password; logins added from 18 Dec 2026 also enter a
+// Sign in: Continue with Google (no code needed), or email + password; logins added after 19 Dec 2026 also enter a
 // Google Authenticator code (pages/TwoStep.tsx). No public sign-up: logins are added by the agency (Settings → Users).
 import { useEffect, useState, type FormEvent } from 'react'
 import { CircleCheck, Mail, Star } from 'lucide-react'
