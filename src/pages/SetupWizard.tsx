@@ -123,7 +123,7 @@ export default function SetupWizard() {
   const MAX_KW = kw?.pick?.max ?? MAX_KW_DEFAULT
   const [kwBusy, setKwBusy] = useState<'' | 'more' | 'city' | 'recheck'>('')
   const [openKw, setOpenKw] = useState<string | null>(null)
-  const { isAgency } = useAuth()
+  const { canOnboard: isAgency } = useAuth() // agency and "All businesses" logins
   const [newCity, setNewCity] = useState('')
   // Keyword step: 'review' (choose what goes to DataForSEO) → 'results' (volume / difficulty table)
   const [kwStage, setKwStage] = useState<'review' | 'results' | null>(null)

@@ -55,7 +55,8 @@ export function AppLayout() {
     document.title = `${brand.appName} | ${hit ? hit[1] : 'Dashboard'}`
   }, [pathname])
 
-  const { isAgency } = useAuth()
+  // Onboarding: the agency, and client logins with "All businesses"
+  const { canOnboard } = useAuth()
   // Is onboarding pending for the business that's open?
   useEffect(() => {
     if (!isLive || !activeBusinessId) return setPending(null)
@@ -69,7 +70,7 @@ export function AppLayout() {
         if (off) return
         const on = (data?.profile_settings as { setupPending?: boolean } | null)?.setupPending === true
         setPending({ id: activeBusinessId, on })
-        if (on && isAgency) navigate('/setup') // choosing a new business goes straight into its onboarding
+        if (on && canOnboard) navigate('/setup') // choosing a new business goes straight into its onboarding
         // Switched (from a business being onboarded) to one that's already onboarded: leave the Setup screen
         else if (!on && window.location.pathname.startsWith('/setup')) navigate('/dashboard')
       })
@@ -85,8 +86,8 @@ export function AppLayout() {
     return () => window.removeEventListener('lo:setup-done', done)
   }, [])
 
-  // Onboarding is the agency's job: client logins (who can't open Setup) are never locked out of their screens
-  const locked = isAgency && !!pending?.on && pending.id === activeBusinessId
+  // Onboarding is done by the agency and "All businesses" logins; other client logins are never locked out of their screens
+  const locked = canOnboard && !!pending?.on && pending.id === activeBusinessId
 
   useEffect(() => {
     setDrawer(false)

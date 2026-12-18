@@ -17,7 +17,7 @@
 //    keyword_city { city } (volume for another city), keyword_recheck { city? } (agency: new Maps scans) — see _shared/keywordResearch.ts; categories (current + recommended), save_categories { categories }
 // Google calls use the business's Google connection (business.manage). Replies are approved with google-business → reply.
 
-import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
+import { adminClient, canOnboard, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import { loadProfile, pickKeywords, profileLines, TRAINING_AREAS } from '../_shared/profile.ts'
@@ -853,8 +853,8 @@ Deno.serve(async (req) => {
       case 'keyword_more':
         return json(await keywordMore(admin, businessId, input.city ? String(input.city) : undefined))
       case 'keyword_recheck':
-        // New Maps scans (no cache) for the scored keywords — agency only, as it costs 9 Maps searches each
-        if (!(await isAgency(admin, user.id))) return json({ error: 'Only the agency can recalculate difficulty' }, 403)
+        // New Maps scans (no cache) for the scored keywords — agency and "All businesses" logins only (onboarding), as it costs 9 Maps searches each
+        if (!(await canOnboard(admin, user.id))) return json({ error: 'Only the agency can recalculate difficulty' }, 403)
         return json(await keywordRecheck(admin, businessId, input.city ? String(input.city) : undefined))
       case 'keyword_city':
         return json(await keywordCity(admin, businessId, String(input.city ?? '')))

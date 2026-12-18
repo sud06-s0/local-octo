@@ -49,6 +49,13 @@ export async function isAgency(admin: SupabaseClient, userId: string): Promise<b
   return data?.account_type === 'agency' || !!data?.is_platform_admin
 }
 
+/** Can onboard businesses (Setup): agency logins, and client logins given "All businesses" (Settings → Users). */
+export async function canOnboard(admin: SupabaseClient, userId: string): Promise<boolean> {
+  if (await isAgency(admin, userId)) return true
+  const { data } = await admin.from('user_permissions').select('all_businesses').eq('user_id', userId).maybeSingle()
+  return data?.all_businesses === true
+}
+
 export function functionsUrl(): string {
   return `${Deno.env.get('SUPABASE_URL')}/functions/v1`
 }

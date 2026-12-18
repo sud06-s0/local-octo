@@ -12,6 +12,8 @@ interface AuthState {
   recovering: boolean // user opened a password-reset link
   /** Agency accounts add businesses and submit WhatsApp templates; clients only use what they're given. */
   isAgency: boolean
+  /** Can onboard businesses (Setup): the agency, and client logins given "All businesses" (Settings → Users) */
+  canOnboard: boolean
   /** true once the account type (agency / client) has loaded */
   roleReady: boolean
   /** Edit / view / hide for each screen (agencies: always edit). */
@@ -31,6 +33,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Which user the loaded role belongs to, so a page refresh never acts on a stale "not agency" before it loads
   const [roleFor, setRoleFor] = useState<string | null>(null)
   const [perms, setPerms] = useState<Record<ScreenId, Access>>(withDefaults(null))
+  const [allBusinesses, setAllBusinesses] = useState(false)
 
   // Account type from the profile (agency / client)
   const userId = session?.user?.id
@@ -42,10 +45,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     Promise.all([
       supabase.from('profiles').select('account_type, is_platform_admin').eq('id', userId).maybeSingle(),
-      supabase.from('user_permissions').select('permissions').eq('user_id', userId).maybeSingle(),
+      supabase.from('user_permissions').select('permissions, all_businesses').eq('user_id', userId).maybeSingle(),
     ]).then(([{ data }, { data: p }]) => {
       setIsAgency(data?.account_type === 'agency' || !!data?.is_platform_admin)
       setPerms(withDefaults(p?.permissions as Record<string, string> | null))
+      setAllBusinesses(p?.all_businesses === true)
       setRoleFor(userId)
     })
   }, [userId])
@@ -75,6 +79,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         : DEMO_USER,
       recovering,
       isAgency,
+      canOnboard: isAgency || allBusinesses,
       roleReady,
       access: (screen) => (isAgency ? 'edit' : perms[screen]),
       clearRecovering: () => setRecovering(false),
@@ -82,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await supabase?.auth.signOut({ scope: 'local' }) // this device only, other PCs stay signed in
       },
     }
-  }, [ready, session, recovering, isAgency, roleReady, perms])
+  }, [ready, session, recovering, isAgency, allBusinesses, roleReady, perms])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
