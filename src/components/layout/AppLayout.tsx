@@ -70,6 +70,8 @@ export function AppLayout() {
         const on = (data?.profile_settings as { setupPending?: boolean } | null)?.setupPending === true
         setPending({ id: activeBusinessId, on })
         if (on && isAgency) navigate('/setup') // choosing a new business goes straight into its onboarding
+        // Switched (from a business being onboarded) to one that's already onboarded: leave the Setup screen
+        else if (!on && window.location.pathname.startsWith('/setup')) navigate('/dashboard')
       })
     return () => {
       off = true
