@@ -7,6 +7,7 @@
 //                                  active it 301-redirects there, so the site opens only on the client's domain.
 //     client domain (e.g. www.x.com) = the live site; the bare domain (x.com) 301-redirects to it.
 //     Pages: /  /about /services /gallery /service-areas /reviews /faqs /news /contact (each menu item, shown sections only)
+//            /services/<slug> (one per website service, from content.services.items)
 //            /<service-slug> (one per Content Map keyword, site_pages)  /blog  /blog/<slug>  /robots.txt  /sitemap.xml
 //     (anything else → 404 page in the site's template). Photos go through Cloudflare image resizing when the
 //     secret SITES_IMAGE_RESIZING=on (Images → Transformations enabled for localoctosites.com).
@@ -31,7 +32,7 @@
 import { adminClient, functionsUrl, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { sendGmail } from '../_shared/email.ts'
-import { PAGE_SLUG, renderSite, sectionForPath, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
+import { PAGE_SLUG, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
 import { checkDraft } from '../_shared/contentMap.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
@@ -225,9 +226,11 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
 
   // Each menu item's own page (only sections that are shown)
   const sectionPages = content.order.filter((id) => id !== 'hero' && !content.hidden.includes(id)).map((id) => PAGE_SLUG[id as keyof typeof PAGE_SLUG])
+  // Each website service's own page: /services/<slug>
+  const svcItemPages = content.hidden.includes('services') ? [] : serviceSlugs(content).map((s) => `services/${s}`)
   if (path === '/sitemap.xml') {
-    const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...services.map((x) => `${origin}/${x.slug}`), ...(hasBlog ? [`${origin}/blog`] : []), ...posts.map((p) => `${origin}/blog/${p.slug}`)]
-    const first = 1 + sectionPages.length + services.length + (hasBlog ? 1 : 0)
+    const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...svcItemPages.map((s) => `${origin}/${s}`), ...services.map((x) => `${origin}/${x.slug}`), ...(hasBlog ? [`${origin}/blog`] : []), ...posts.map((p) => `${origin}/blog/${p.slug}`)]
+    const first = 1 + sectionPages.length + svcItemPages.length + services.length + (hasBlog ? 1 : 0)
     const lastmod = (i: number) => (i >= first ? `<lastmod>${posts[i - first]?.published_at?.slice(0, 10) ?? ''}</lastmod>` : '')
     return text(
       `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((u, i) => `<url><loc>${xmlEsc(u)}</loc>${lastmod(i)}</url>`).join('')}</urlset>\n`,
@@ -236,10 +239,12 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
     )
   }
 
-  const opts = { hasBlog, noindex: preview, services, resize: Deno.env.get('SITES_IMAGE_RESIZING') === 'on' }
+  const opts = { hasBlog, posts: posts.map((p) => ({ slug: p.slug, title: p.title })), noindex: preview, services, resize: Deno.env.get('SITES_IMAGE_RESIZING') === 'on' }
   const secId = sectionForPath(path)
   if (secId && !content.hidden.includes(secId))
     return html(renderSite(content, { ...opts, page: { kind: 'section', id: secId }, canonical: `${origin}/${PAGE_SLUG[secId]}` }), 200, robotsHeader)
+  const si = content.hidden.includes('services') ? -1 : serviceIndexForPath(content, path)
+  if (si >= 0) return html(renderSite(content, { ...opts, page: { kind: 'svcitem', index: si }, canonical: `${origin}/services/${serviceSlugs(content)[si]}` }), 200, robotsHeader)
   const sp = pages.find((p) => path === `/${p.slug}` || path === `/${p.slug}/`)
   if (sp) return html(renderSite(content, { ...opts, page: { kind: 'service', page: await servicePage(admin, site.business_id, sp) }, canonical: `${origin}/${sp.slug}` }), 200, robotsHeader)
   if (path === '/' || path === '/index.html') return html(renderSite(content, { ...opts, canonical: `${origin}/` }), 200, robotsHeader)

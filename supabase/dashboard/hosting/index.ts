@@ -26,6 +26,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -352,7 +360,7 @@ var EDIT_CSS = `
 .callbar{display:none!important}
 `;
 var EDIT_JS = `
-document.addEventListener('click',function(e){var b=e.target.closest('.lo-edit');var a=e.target.closest('a');if(a&&!b){var h=a.getAttribute('href')||'';if(h.charAt(0)!=='#'){e.preventDefault()}}
+document.addEventListener('click',function(e){var b=e.target.closest('.lo-edit');var a=e.target.closest('a');if(a&&!b){var h=a.getAttribute('href')||'';e.preventDefault();if(h.charAt(0)==='#'){var t=document.getElementById(h.slice(1));if(t)t.scrollIntoView({behavior:'smooth',block:'start'})}else if(h.charAt(0)==='/'){parent.postMessage({lo:'nav',href:h},'*')}}
 if(b){e.preventDefault();e.stopPropagation();parent.postMessage({lo:'select',section:b.getAttribute('data-s')},'*')}});
 window.addEventListener('message',function(e){if(!e.data||e.data.lo!=='highlight')return;document.querySelectorAll('.lo-sel').forEach(function(x){x.classList.remove('lo-sel')});var el=document.querySelector('[data-section="'+e.data.section+'"]');if(el){el.classList.add('lo-sel');if(e.data.scroll)el.scrollIntoView({behavior:'smooth',block:'start'})}});
 document.querySelectorAll('form').forEach(function(f){f.addEventListener('submit',function(e){e.preventDefault()})});
@@ -366,6 +374,13 @@ var BLOG_CSS = `
 .map-tap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:180px;border:0;background:var(--alt);color:var(--text);font:inherit;cursor:pointer}.map-tap span{font-weight:700;font-size:1.1rem;color:var(--p)}
 section.svc-sec{padding:56px 0}.svc-sec .article{max-width:780px}
 @media(max-width:860px){.svc-grid{grid-template-columns:1fr;gap:22px}.svc-hero{padding:14px 0 28px}.svc-hero .hero-img img{aspect-ratio:16/10}section.svc-sec{padding:32px 0}.svc-sec .head{margin-bottom:18px}.svc-btns .btn{flex:1;text-align:center}}
+.dd{position:relative}.dd>a::after{content:' \u25BE';font-size:.8em}
+.dd-m{display:none;position:absolute;top:100%;left:-14px;min-width:250px;max-width:320px;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 34px rgba(0,0,0,.14);padding:8px;z-index:60}
+.dd:hover .dd-m,.dd:focus-within .dd-m{display:block}.nav .dd-m a{display:block;padding:9px 12px;border-radius:8px;white-space:normal;opacity:1;line-height:1.35}.nav .dd-m a:hover{background:var(--alt)}
+@media(max-width:1120px){.dd-m{display:block;position:static;border:0;box-shadow:none;padding:0 0 0 16px;min-width:0;max-width:none;background:none}.dd>a{display:block}.dd>a::after{content:''}.nav .dd-m a{padding:10px 0;border-radius:0;font-size:.94rem}}
+.pagehead .lead{max-width:760px;font-size:1.1rem;color:var(--muted);margin:12px 0 0}.svc-more{margin-top:28px}
+.pagehead{padding:34px 0 6px}.pagehead h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.8rem,4vw,2.6rem);line-height:1.15;margin:0}
+.seeall{margin-top:22px;text-align:center}.cta-band{padding:48px 0;text-align:center}.cta-band h2{font-family:var(--hf);font-weight:var(--hw);margin:0 0 8px}.cta-band .svc-btns{justify-content:center;margin-top:16px}
 .blogpage{padding:56px 0 72px}.post-card{display:block;color:inherit;text-decoration:none}.post-card .more{color:var(--p);font-weight:700}
 .article{max-width:780px}.article h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.2;margin:14px 0 6px}
 .article h2{font-family:var(--hf);font-weight:var(--hw);font-size:1.45rem;margin:30px 0 8px}.article p,.article li{font-size:1.07rem;line-height:1.75}.article ul{padding-left:22px}
@@ -377,6 +392,34 @@ document.querySelectorAll('form[data-lo-form]').forEach(function(f){f.addEventLi
 var bg=document.querySelector('.burger'),nv=document.querySelector('.nav');if(bg&&nv){bg.addEventListener('click',function(){nv.classList.toggle('open')});nv.querySelectorAll('a').forEach(function(a){a.addEventListener('click',function(){nv.classList.remove('open')})})}
 document.querySelectorAll('.pager').forEach(function(p){var g=p.previousElementSibling;p.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var n=b.getAttribute('data-go');g.querySelectorAll('[data-page]').forEach(function(x){x.hidden=x.getAttribute('data-page')!==n});p.querySelectorAll('button').forEach(function(x){x.classList.toggle('on',x===b)})})});
 `;
+var PAGE_SLUG = {
+  about: "about",
+  services: "services",
+  gallery: "gallery",
+  areas: "service-areas",
+  reviews: "reviews",
+  faqs: "faqs",
+  news: "news",
+  contact: "contact"
+};
+var slugify = (t) => String(t ?? "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "service";
+var serviceSlugs = (c) => {
+  const seen = /* @__PURE__ */ new Map();
+  return (c.services?.items ?? []).map((i) => {
+    const base = slugify(i.title);
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    return n > 1 ? `${base}-${n}` : base;
+  });
+};
+var serviceIndexForPath = (c, path) => {
+  const m = path.replace(/\/+$/, "").toLowerCase().match(/^\/services\/([a-z0-9-]+)$/);
+  return m ? serviceSlugs(c).indexOf(m[1]) : -1;
+};
+var sectionForPath = (path) => {
+  const slug = path.replace(/^\/+|\/+$/g, "").toLowerCase();
+  return Object.keys(PAGE_SLUG).find((k) => PAGE_SLUG[k] === slug) ?? null;
+};
 var dayLabel = (iso) => {
   const d = new Date(iso);
   return isNaN(+d) ? "" : d.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
@@ -416,7 +459,9 @@ function renderSite(c, opts = {}) {
   const page = opts.page ?? { kind: "home" };
   RESIZE = !!opts.resize && !opts.editable;
   const home = page.kind === "home";
-  const to = (id) => home ? `#${id}` : `/#${id}`;
+  const to = (id) => id === "hero" ? "/" : `/${PAGE_SLUG[id] ?? id}`;
+  const short = home;
+  const seeAll = (id, label, more) => short && more ? `<p class="seeall"><a class="btn ghost" href="${to(id)}">${esc(label)} \u2192</a></p>` : "";
   const t = THEMES[c.template] ?? THEMES.warm;
   const primary = /^#[0-9a-f]{6}$/i.test(c.brand.primary) ? c.brand.primary : t.primary;
   const b = c.brand;
@@ -432,7 +477,42 @@ function renderSite(c, opts = {}) {
   };
   const head = (s) => `<div class="head">${s.eyebrow ? `<div class="eyebrow">${esc(s.eyebrow)}</div>` : ""}${s.title ? `<h2>${esc(s.title)}</h2>` : ""}${s.subtitle ? `<p class="muted">${esc(s.subtitle)}</p>` : ""}</div>`;
   const callHref = b.phone ? `tel:${tel(b.phone)}` : to("contact");
-  const nav = shown.filter((id) => id !== "hero").map((id) => `<a href="${to(id)}">${esc(id === "news" ? "News" : SECTION_LABELS[id])}</a>`).join("") + (opts.hasBlog ? `<a href="/blog">Blog</a>` : "");
+  const slugs = serviceSlugs(c);
+  const svcHref = (k) => `/services/${slugs[k]}`;
+  const homeUsed = new Set(
+    [c.hero.image, c.about.image, ...c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...c.news.items.slice(0, 3).map((i) => i.image)].filter((i) => !!i?.url).map((i) => i.url)
+  );
+  const allPics = [];
+  for (const i of [...c.gallery.images, ...c.services.items.map((x) => x.image), c.about.image, c.areas.image, c.hero.image, ...c.news.items.map((x) => x.image)])
+    if (i?.url && !allPics.some((x) => x.url === i.url)) allPics.push(i);
+  let spare = allPics.filter((i) => !homeUsed.has(i.url));
+  if (page.kind === "svcitem") {
+    const words = String(c.services.items[page.index]?.title ?? "").toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 3);
+    const hit = (i) => words.some((w) => i.alt.toLowerCase().includes(w));
+    const rest = spare.filter((i) => !hit(i));
+    const k = rest.length ? page.index * 3 % rest.length : 0;
+    spare = [...spare.filter(hit), ...rest.slice(k), ...rest.slice(0, k)];
+  }
+  const usedHere = /* @__PURE__ */ new Set();
+  let spareAt = 0;
+  const pic = (orig) => {
+    if (home || !orig) return orig ?? null;
+    for (let n = 0; n < spare.length; n++) {
+      const x2 = spare[(spareAt + n) % spare.length];
+      if (!usedHere.has(x2.url)) {
+        spareAt += n + 1;
+        usedHere.add(x2.url);
+        return x2;
+      }
+    }
+    const x = allPics.find((i) => i.url !== orig.url && !usedHere.has(i.url)) ?? orig;
+    usedHere.add(x.url);
+    return x;
+  };
+  const dd = (href, label, links) => links.length ? `<div class="dd"><a href="${href}">${esc(label)}</a><div class="dd-m">${links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join("")}</div></div>` : `<a href="${href}">${esc(label)}</a>`;
+  const nav = shown.filter((id) => id !== "hero").map(
+    (id) => id === "services" ? dd(to(id), SECTION_LABELS[id], c.services.items.map((i, k) => ({ href: svcHref(k), label: i.title }))) : `<a href="${to(id)}">${esc(id === "news" ? "News" : SECTION_LABELS[id])}</a>`
+  ).join("") + (opts.hasBlog ? dd("/blog", "Blog", [...(opts.posts ?? []).slice(0, 6).map((p) => ({ href: `/blog/${p.slug}`, label: p.title })), ...(opts.posts ?? []).length ? [{ href: "/blog", label: "All articles \u2192" }] : []]) : "");
   const parts = {
     hero: () => {
       const h = c.hero;
@@ -446,7 +526,7 @@ function renderSite(c, opts = {}) {
       const a = c.about;
       return sec(
         "about",
-        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(a.image, "", "lazy", 700)}</div>` : ""}</div><div>${a.paragraphs.map((p) => `<p>${esc(p)}</p>`).join("")}</div></div>`
+        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(pic(a.image), "", "lazy", 700)}</div>` : ""}</div><div>${(short ? a.paragraphs.slice(0, 2) : [...a.paragraphs, ...c.pages?.aboutMore ?? []]).map((p) => `<p>${esc(p)}</p>`).join("")}${seeAll("about", "More about us", a.paragraphs.length > 2 || !!c.pages?.aboutMore?.length)}</div></div>`
       );
     },
     services: () => {
@@ -454,27 +534,28 @@ function renderSite(c, opts = {}) {
       if (!s.items.length) return "";
       return sec(
         "services",
-        `<div class="wrap">${head(s)}<div class="grid3">${s.items.map((i) => {
-          const pg = (opts.services ?? []).find((x) => x.title.toLowerCase().includes(i.title.toLowerCase()) || i.title.toLowerCase().includes(x.service.toLowerCase()));
-          return `<article class="card svc">${img(i.image, "", "lazy", 600)}<div class="body"><h3>${pg ? `<a href="/${esc(pg.slug)}">${esc(i.title)}</a>` : esc(i.title)}</h3><p>${esc(i.text)}</p>${pg ? `<a class="more" href="/${esc(pg.slug)}">Learn more \u2192</a>` : ""}</div></article>`;
-        }).join("")}</div></div>`
+        `<div class="wrap">${head(s)}<div class="grid3">${(short ? s.items.slice(0, 6) : s.items).map((i, k) => {
+          const h = svcHref(k);
+          return `<article class="card svc">${img(pic(i.image), "", "lazy", 600)}<div class="body"><h3><a href="${h}">${esc(i.title)}</a></h3><p>${esc(i.text)}</p><a class="more" href="${h}">Learn more \u2192</a></div></article>`;
+        }).join("")}</div>${seeAll("services", "See all services", s.items.length > 6)}</div>`
       );
     },
     gallery: () => {
       const g = c.gallery;
       if (!g.images.length) return "";
       const per = 8;
-      const pages = Math.ceil(g.images.length / per);
-      const grid = [...Array(pages).keys()].map((p) => `<div data-page="${p + 1}"${p ? " hidden" : ""}>${g.images.slice(p * per, p * per + per).map((i) => img(i, "", "lazy", 400)).join("")}</div>`).join("");
+      const pics = short ? g.images.slice(0, 8) : [...g.images.filter((i) => !homeUsed.has(i.url)), ...g.images.filter((i) => homeUsed.has(i.url))];
+      const pages = Math.ceil(pics.length / per);
+      const grid = [...Array(pages).keys()].map((p) => `<div data-page="${p + 1}"${p ? " hidden" : ""}>${pics.slice(p * per, p * per + per).map((i) => img(i, "", "lazy", 400)).join("")}</div>`).join("");
       const pager = pages > 1 ? `<div class="pager">${[...Array(pages).keys()].map((p) => `<button type="button" data-go="${p + 1}"${p ? "" : ' class="on"'}>${p + 1}</button>`).join("")}</div>` : "";
-      return sec("gallery", `<div class="wrap">${head(g)}<div class="gal">${grid}</div>${pager}</div>`);
+      return sec("gallery", `<div class="wrap">${head(g)}<div class="gal">${grid}</div>${pager}${seeAll("gallery", "See all photos", g.images.length > 8)}</div>`);
     },
     areas: () => {
       const a = c.areas;
       if (!a.places.length) return "";
       return sec(
         "areas",
-        `<div class="wrap two">${a.image ? `<div class="pic">${img(a.image)}</div>` : "<div></div>"}<div>${head(a)}<ul class="chips">${a.places.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></div></div>`
+        `<div class="wrap two">${a.image ? `<div class="pic">${img(pic(a.image))}</div>` : "<div></div>"}<div>${head(a)}<ul class="chips">${(short ? a.places.slice(0, 12) : a.places).map((p) => `<li>${esc(p)}</li>`).join("")}</ul>${seeAll("areas", "All areas we serve", a.places.length > 12)}</div></div>`
       );
     },
     reviews: () => {
@@ -483,24 +564,24 @@ function renderSite(c, opts = {}) {
       const score = r.rating ? `<div class="score"><b>${esc(r.rating.toFixed(1))}</b><div><div style="color:#f5a524;letter-spacing:2px">${stars(r.rating)}</div><small class="muted">${r.count ? `${esc(r.count)} Google reviews` : "Google reviews"}</small></div></div>` : "";
       return sec(
         "reviews",
-        `<div class="wrap">${head(r)}${score}<div class="rv">${r.items.map(
+        `<div class="wrap">${head(r)}${score}<div class="rv">${(short ? r.items.slice(0, 3) : r.items).map(
           (i) => `<article class="card"><div class="who">${i.photo ? `<img class="av" src="${url(i.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="av">${initial(i.author)}</span>`}<div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`
-        ).join("")}</div>${b.reviewUrl ? `<p style="margin-top:22px"><a class="btn ghost" href="${url(b.reviewUrl)}" target="_blank" rel="noopener">See all reviews</a></p>` : ""}</div>`
+        ).join("")}</div>${short && r.items.length > 3 ? seeAll("reviews", "Read more reviews", true) : b.reviewUrl ? `<p style="margin-top:22px"><a class="btn ghost" href="${url(b.reviewUrl)}" target="_blank" rel="noopener">See all reviews on Google</a></p>` : ""}</div>`
       );
     },
     faqs: () => {
       const f = c.faqs;
       if (!f.items.length) return "";
-      return sec("faqs", `<div class="wrap">${head(f)}<div class="faq">${f.items.map((i) => `<details><summary>${esc(i.q)}</summary><p>${esc(i.a)}</p></details>`).join("")}</div></div>`);
+      return sec("faqs", `<div class="wrap">${head(f)}<div class="faq">${(short ? f.items.slice(0, 5) : f.items).map((i) => `<details><summary>${esc(i.q)}</summary><p>${esc(i.a)}</p></details>`).join("")}</div>${seeAll("faqs", "All questions", f.items.length > 5)}</div>`);
     },
     news: () => {
       const n = c.news;
       if (!n.items.length) return "";
       return sec(
         "news",
-        `<div class="wrap">${head(n)}<div class="grid3">${n.items.map(
-          (i) => `<article class="card news">${img(i.image)}<div class="body">${i.date ? `<small>${esc(i.date)}</small>` : ""}<h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>${i.url ? `<a class="more" href="${url(i.url)}" target="_blank" rel="noopener">Learn more \u2192</a>` : ""}</div></article>`
-        ).join("")}</div></div>`
+        `<div class="wrap">${head(n)}<div class="grid3">${(short ? n.items.slice(0, 3) : n.items).map(
+          (i) => `<article class="card news">${img(pic(i.image))}<div class="body">${i.date ? `<small>${esc(i.date)}</small>` : ""}<h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>${i.url ? `<a class="more" href="${url(i.url)}" target="_blank" rel="noopener">Learn more \u2192</a>` : ""}</div></article>`
+        ).join("")}</div>${seeAll("news", "All news", n.items.length > 3)}</div>`
       );
     },
     contact: () => {
@@ -520,7 +601,60 @@ ${mapSrc ? ed ? `<div class="map"><iframe src="${esc(mapSrc)}" loading="lazy" re
   let ogImage = c.hero.image?.url ?? "";
   const extraLd = [];
   if (page.kind === "home") body = c.order.filter(visible).map((id) => parts[id]?.() ?? "").join("\n");
-  else if (page.kind === "blog") {
+  else if (page.kind === "section") {
+    const id = page.id;
+    const s = c[id] ?? {};
+    const label = SECTION_LABELS[id];
+    title = `${s.title || label} | ${b.name}${b.city ? `, ${b.city}` : ""}`;
+    description = s.subtitle || c.seo.description;
+    body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A <span>${esc(label)}</span></nav><h1>${esc(label)}</h1>${c.pages?.intro?.[id] ? `<p class="lead">${esc(c.pages.intro[id])}</p>` : ""}</div></section>
+${parts[id]?.() || `<section><div class="wrap"><p class="muted">Nothing here yet.</p></div></section>`}
+${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc(c.contact.title || `Get in touch with ${b.name}`)}</h2>${c.contact.subtitle ? `<p class="muted">${esc(c.contact.subtitle)}</p>` : ""}<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">\u{1F4DE} Call now</a>` : ""}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div></section>`}`;
+    extraLd.push({
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Home", item: opts.canonical ? new URL("/", opts.canonical).href : void 0 },
+        { "@type": "ListItem", position: 2, name: label, item: opts.canonical || void 0 }
+      ]
+    });
+    if (id === "faqs" && c.faqs.items.length) extraLd.push({ "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) });
+  } else if (page.kind === "svcitem") {
+    const it = c.services.items[page.index];
+    const d = it.details;
+    title = `${it.title}${b.city ? ` in ${b.city}` : ""} | ${b.name}`;
+    description = (d?.intro || it.text).slice(0, 155);
+    const main = pic(it.image);
+    const more = [pic(it.image), pic(it.image), pic(it.image)].filter((x) => !!x && x.url !== main?.url);
+    ogImage = main?.url ?? ogImage;
+    const seo = (opts.services ?? []).find((x) => x.title.toLowerCase().includes(it.title.toLowerCase()) || it.title.toLowerCase().includes(x.service.toLowerCase()));
+    const others = c.services.items.map((x, k) => ({ x, k })).filter(({ k }) => k !== page.index);
+    const revs = c.reviews.items.slice(0, 3);
+    body = `<section class="svc-hero"><div class="wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A <a href="/services">Services</a> \u203A <span>${esc(it.title)}</span></nav>
+<div class="svc-grid"><div><h1>${esc(it.title)}</h1><p class="lead">${esc(d?.intro || it.text)}</p>
+<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">\u{1F4DE} Call now</a>` : ""}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div>
+${main ? `<div class="hero-img">${img(main, "", "eager", 900)}</div>` : ""}</div></div></section>
+${d?.sections.length ? `<section class="svc-sec alt"><div class="wrap article">${d.sections.map((x) => `<h2>${esc(x.heading)}</h2>${x.body.split(/\n{2,}/).map((p) => `<p>${esc(p)}</p>`).join("")}`).join("")}${seo ? `<p class="svc-more"><a class="more" href="/${esc(seo.slug)}">More about ${esc(seo.title)} \u2192</a></p>` : ""}</div></section>` : seo ? `<section class="svc-sec"><div class="wrap"><a class="more" href="/${esc(seo.slug)}">More about ${esc(seo.title)} \u2192</a></div></section>` : ""}
+${more.length ? `<section class="svc-sec"><div class="wrap">${head({ title: `${it.title} \u2014 photos` })}<div class="gal">${more.map((p) => img(p, "", "lazy", 400)).join("")}</div></div></section>` : ""}
+${d?.faqs.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: `${it.title} \u2014 questions` })}<div class="faq">${d.faqs.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join("")}</div></div></section>` : ""}
+${revs.length ? `<section class="svc-sec"><div class="wrap">${head({ title: "What our customers say" })}<div class="rv">${revs.map((i) => `<article class="card"><div class="who"><span class="av">${initial(i.author)}</span><div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`).join("")}</div></div></section>` : ""}
+${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: "Our other services" })}<ul class="chips">${others.map(({ x, k }) => `<li><a href="${svcHref(k)}">${esc(x.title)}</a></li>`).join("")}</ul></div></section>` : ""}
+<section class="cta-band"><div class="wrap"><h2>${esc(c.contact.title || `Get in touch with ${b.name}`)}</h2><div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">\u{1F4DE} Call now</a>` : ""}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div></section>`;
+    extraLd.push(
+      { "@context": "https://schema.org", "@type": "Service", name: it.title, serviceType: it.title, description: d?.intro || it.text, provider: { "@type": "LocalBusiness", name: b.name, telephone: b.phone || void 0 }, areaServed: c.areas.places.length ? c.areas.places : b.city || void 0 },
+      {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        itemListElement: [
+          { "@type": "ListItem", position: 1, name: "Home", item: opts.canonical ? new URL("/", opts.canonical).href : void 0 },
+          { "@type": "ListItem", position: 2, name: "Services", item: opts.canonical ? new URL("/services", opts.canonical).href : void 0 },
+          { "@type": "ListItem", position: 3, name: it.title, item: opts.canonical || void 0 }
+        ]
+      }
+    );
+    if (d?.faqs.length) extraLd.push({ "@context": "https://schema.org", "@type": "FAQPage", mainEntity: d.faqs.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) });
+  } else if (page.kind === "blog") {
     title = `Blog | ${b.name}`;
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ""}.`;
     body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: "Blog" })}${page.posts.length ? `<div class="grid3">${page.posts.map(
@@ -614,7 +748,7 @@ ${(opts.services ?? []).length ? `<div><b>Services</b><ul style="margin-top:10px
     sameAs: socials.map(([, u]) => u).filter(Boolean)
   };
   const faqSchema = home && c.faqs.items.length && visible("faqs") ? { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) } : null;
-  const firstPic = page.kind === "home" ? visible("hero") ? c.hero.image?.url : "" : page.kind === "service" ? page.page.photos[0]?.url : page.kind === "post" ? page.post.image_url : "";
+  const firstPic = page.kind === "home" ? visible("hero") ? c.hero.image?.url : "" : page.kind === "service" ? page.page.photos[0]?.url : page.kind === "svcitem" ? ogImage : page.kind === "post" ? page.post.image_url : "";
   const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(", ")}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : "";
   const ld = (o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, "\\u003c")}</script>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -625,6 +759,238 @@ ${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ""}<link rel="preco
 <body${ed ? " data-lo-edit" : ""}>${header}<main>${body}</main>${footer}${b.phone ? `<a class="btn callbar" href="${callHref}">\u{1F4DE} Call Now</a>` : ""}
 <script>${SITE_JS}${ed ? EDIT_JS : ""}</script></body></html>`;
 }
+
+// supabase/functions/_shared/logicSchema.ts
+var STYLES = [
+  { id: "short", name: "Short & simple", text: "1 or 2 short sentences. Plain, everyday words." },
+  { id: "warm", name: "Warm & friendly", text: "Friendly and warm, 2 or 3 sentences, like talking to a friend." },
+  { id: "detailed", name: "Detailed", text: "3 or 4 sentences that go through each thing mentioned, one by one." },
+  { id: "direct", name: "Straight to the point", text: "What was good, in 2 sentences. No fluff, no filler words." },
+  { id: "enthusiastic", name: "Enthusiastic", text: "Upbeat and excited, 2 or 3 sentences, at most one exclamation mark." },
+  { id: "formal", name: "Calm & formal", text: "Calm and polite, slightly formal, 2 or 3 sentences." },
+  { id: "grateful", name: "Grateful", text: "Mostly about thanks and appreciation, 2 or 3 sentences." },
+  { id: "practical", name: "Practical", text: "Matter-of-fact: what worked well and why that mattered, 2 or 3 sentences." },
+  { id: "relaxed", name: "Relaxed everyday", text: "Casual and relaxed, short sentences, simple Indian English." },
+  { id: "leadin", name: "Leads with the best part", text: "Opens with the thing liked most, then one line about the whole experience. 2 or 3 sentences." }
+];
+var styleDefaults = {
+  ...Object.fromEntries(STYLES.flatMap((x) => [[x.id, "on"], [`${x.id}Text`, x.text]])),
+  // Typing slips in review drafts on the review page (see _shared/slips.ts)
+  slipsMin: 1,
+  slipsMax: 3
+};
+var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ length: 16 }, (_, i) => [i + 6, `${(i + 6) % 12 || 12} ${i + 6 < 12 ? "AM" : "PM"}`]) });
+var day = (key, label) => ({ key, label, type: "number", min: 1, max: 28, unit: "of the month" });
+var notes = (help) => ({ key: "instructions", label: "Extra rules for the AI", help, type: "text" });
+var GROUPS = [
+  {
+    id: "styles",
+    page: "rules",
+    title: "Review & reply styles",
+    about: "Review drafts on the review page and replies to reviews take turns through these styles, so they don\u2019t read alike. Tone and length only \u2014 never invented people or experiences.",
+    fields: [
+      { key: "slipsMin", label: "Review drafts: typing slips, at least", help: "Small spelling or punctuation slips so drafts read like a person typed them. Never in the business name or the ticked words. 0 = none.", type: "number", min: 0, max: 5 },
+      { key: "slipsMax", label: "Review drafts: typing slips, at most", type: "number", min: 0, max: 5 },
+      ...STYLES.flatMap((x) => [
+        { key: x.id, label: x.name, type: "select", options: [["on", "On"], ["off", "Off"]] },
+        { key: `${x.id}Text`, label: `${x.name} \u2014 how it sounds`, type: "text" }
+      ])
+    ]
+  },
+  {
+    id: "posts",
+    page: "rules",
+    title: "Google posts",
+    about: "How often posts go out and how they are written.",
+    fields: [
+      {
+        key: "weekMix",
+        label: "Posts each week",
+        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: posts a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
+      hour("hour", "Posting time"),
+      { key: "minWords", label: "Shortest post", type: "number", min: 40, max: 300, unit: "words" },
+      { key: "maxWords", label: "Longest post", type: "number", min: 60, max: 300, unit: "words" },
+      { key: "aheadWeeks", label: "Write ahead", type: "number", min: 1, max: 4, unit: "weeks" },
+      { key: "reviewEvery", label: "One review post in every", help: "When review posts are on.", type: "number", min: 2, max: 10, unit: "posts" },
+      notes("Added to every post\u2019s instructions, e.g. \u201CAlways mention free parking\u201D.")
+    ]
+  },
+  {
+    id: "photos",
+    page: "rules",
+    title: "Photos (Image SEO & upload)",
+    about: "Photo uploads to Google and how photo descriptions are written.",
+    fields: [
+      {
+        key: "weekMix",
+        label: "Uploads each week",
+        help: "Random: every week a different number between the two below. Same number: exactly that many every week (a missed day is made up later that week). Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
+      hour("hour", "Upload from"),
+      {
+        key: "optimizeBatch",
+        label: "Automatic optimizing: photos at a time",
+        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
+        type: "number",
+        min: 1,
+        max: 5
+      },
+      {
+        key: "optimizeEverySec",
+        label: "Automatic optimizing: every (seconds)",
+        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
+        type: "number",
+        min: 15,
+        max: 60
+      },
+      notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
+    ]
+  },
+  {
+    id: "videos",
+    page: "rules",
+    title: "Videos",
+    about: "When automatic videos are made and how the voiceover is written.",
+    fields: [
+      { key: "perMonth", label: "Videos a month", help: "The engine spreads them over the month (a different day pattern for each business). A missed day is made up the next day, so the month always gets this many.", type: "number", min: 1, max: 8 },
+      hour("hour", "From"),
+      notes("Added to the voiceover script instructions.")
+    ]
+  },
+  {
+    id: "offer",
+    page: "rules",
+    title: "Offer",
+    about: 'One offer post a month on Google (and the connected social accounts). The agency writes it \u2014 the app never makes up a discount. Until it is written, My Tasks and the Calendar show "Write this month\u2019s offer" from this day.',
+    fields: [day("day", "Offer due on"), hour("hour", "From")]
+  },
+  {
+    id: "report",
+    page: "rules",
+    title: "Monthly report",
+    about: "One report email a month (Account Manager \u2192 Monthly report), to the people set there.",
+    fields: [day("day", "Sent on"), hour("hour", "From")]
+  },
+  {
+    id: "website",
+    page: "rules",
+    title: "Website report",
+    about: "Twice a month: the Website & AI SEO check runs and the result is emailed to the business (the Monthly report people). When Website & AI SEO is on.",
+    fields: [day("day1", "First check day"), day("day2", "Second check day"), hour("hour", "From")]
+  },
+  {
+    id: "faq",
+    page: "rules",
+    title: "Website FAQ",
+    about: "The weekly FAQ added to the website.",
+    fields: [{ key: "weekday", label: "Day", type: "weekday" }, hour("hour", "From"), { key: "minGapDays", label: "Skip if one was added in the last", type: "number", min: 1, max: 30, unit: "days" }, notes("Added when a new FAQ is written.")]
+  },
+  {
+    id: "blog",
+    page: "rules",
+    title: "Website blog",
+    about: "The two blog articles a month.",
+    fields: [day("day1", "First article day"), day("day2", "Second article day"), hour("hour", "From"), { key: "minWords", label: "Shortest article", type: "number", min: 300, max: 2500, unit: "words" }, { key: "maxWords", label: "Longest article", type: "number", min: 400, max: 3e3, unit: "words" }, notes("Added to every article\u2019s instructions.")]
+  },
+  {
+    id: "replies",
+    page: "rules",
+    title: "Review replies",
+    about: "Automatic replies to Google reviews.",
+    fields: [{ key: "lookbackDays", label: "Reply to reviews from the last", type: "number", min: 1, max: 365, unit: "days" }, notes("Added to every reply\u2019s instructions, e.g. \u201CInvite them back for the monsoon offer\u201D.")]
+  },
+  {
+    id: "contentMap",
+    page: "logic",
+    title: "Content Map",
+    about: "How keywords, areas, angles and facts take turns, and when a draft is rewritten.",
+    fields: [
+      { key: "windowDays", label: "Count pieces over the last", help: "The keyword with the fewest pieces in this window goes next.", type: "number", min: 7, max: 90, unit: "days" },
+      { key: "highWeight", label: "High-priority keywords get", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7 the content" },
+      { key: "angleMemory", label: "Don\u2019t repeat an angle within the last", type: "number", min: 1, max: 7, unit: "pieces" },
+      { key: "overlapPct", label: "Rewrite a draft more than", help: "the same as recent content.", type: "number", min: 30, max: 95, unit: "% the same" },
+      notes("Added to every piece written from the Content Map (posts, FAQs, videos, blog, pages, replies).")
+    ]
+  },
+  {
+    id: "audit",
+    page: "logic",
+    title: "Ranking audit",
+    about: "The rank map grid. More points = a finer map, but more Google searches per keyword.",
+    fields: [
+      { key: "circleGrid", label: "Circle grid", type: "select", options: [[7, "7 \xD7 7 (29 points)"], [9, "9 \xD7 9 (49 points)"], [11, "11 \xD7 11 (81 points)"], [13, "13 \xD7 13 (113 points)"]] },
+      { key: "squareGrid", label: "Square grid", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"], [11, "11 \xD7 11 (121 points)"], [13, "13 \xD7 13 (169 points)"]] },
+      { key: "shape", label: "Default shape", type: "select", options: [["circle", "Circle"], ["square", "Square"]] },
+      { key: "areaKm", label: "Default area", type: "number", min: 1, max: 100, step: 0.5, unit: "km across" },
+      { key: "maxKeywords", label: "Keywords per audit (most)", type: "number", min: 3, max: 15 }
+    ]
+  },
+  {
+    id: "competition",
+    page: "logic",
+    title: "Competition",
+    about: "Competitors are ranked by their average position across all keywords and map points of the latest audit.",
+    fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
+  },
+  {
+    id: "keywords",
+    page: "logic",
+    title: "Keyword research",
+    about: "Local Maps difficulty: a 3\xD73 Google Maps scan per keyword compares the business with the 3 businesses that hold the top 3 most often. Review gap + rating gap + competition + where it ranks now = points; the points decide Easy / Average / Hard.",
+    fields: [
+      { key: "minPick", label: "Pick at least", type: "number", min: 1, max: 10, unit: "keywords" },
+      { key: "maxPick", label: "Pick at most", type: "number", min: 3, max: 20, unit: "keywords" },
+      { key: "recommendEasy", label: "Recommend Easy / Average", type: "number", min: 0, max: 10 },
+      { key: "recommendHard", label: "Recommend Hard", type: "number", min: 0, max: 10 },
+      { key: "quickWinFrom", label: "Quick win from rank", type: "number", min: 1, max: 20 },
+      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 },
+      { key: "scanRadiusKm", label: "Scan radius", help: "3\xD73 grid of Maps searches over this distance from the business.", type: "number", min: 1, max: 30, unit: "km" },
+      { key: "shortlist", label: "Score at most", help: "Highest search volume first; the rest wait for \u201CShow more\u201D. Each costs 9 Maps searches.", type: "number", min: 1, max: 50, unit: "keywords" },
+      { key: "cacheDays", label: "Reuse a scan for", help: "Same keyword, city and area (any business).", type: "number", min: 0, max: 30, unit: "days" },
+      { key: "reviewCut1", label: "Review gap: no points under", help: "Top 3\u2019s average reviews \xF7 this business\u2019s reviews.", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut2", label: "Review gap: 2nd step up to", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut3", label: "Review gap: 3rd step up to", type: "number", min: 0, max: 100, step: 0.1, unit: "\xD7" },
+      { key: "reviewPts0", label: "Review gap points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "reviewPts1", label: "Review gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts2", label: "Review gap points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts3", label: "Review gap points: above the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "ratingCut1", label: "Rating gap: no points at or under", help: "Top 3\u2019s average rating \u2212 this business\u2019s rating.", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingCut2", label: "Rating gap: 2nd step up to", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingPts0", label: "Rating gap points: at or under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "ratingPts1", label: "Rating gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "ratingPts2", label: "Rating gap points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "bestMultiplier", label: "Rating gap points for \u201Cbest\u201D searches", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7" },
+      { key: "bestWords", label: "\u201CBest\u201D searches contain", help: "Comma-separated words or phrases.", type: "text" },
+      { key: "compCut1", label: "Competition: no points under", help: "Businesses in the top 3\u2019s category found anywhere in the scan.", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compCut2", label: "Competition: 2nd step up to", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compPts0", label: "Competition points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "compPts1", label: "Competition points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "compPts2", label: "Competition points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "rankCut1", label: "Rank now: best step at or better than", help: "Average rank over the 9 points (not in the top 20 = 21).", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut2", label: "Rank now: 2nd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut3", label: "Rank now: 3rd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankPts0", label: "Rank points: best step", type: "number", min: -100, max: 100 },
+      { key: "rankPts1", label: "Rank points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts2", label: "Rank points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts3", label: "Rank points: worse than the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "averageFrom", label: "Average from", help: "Points are kept between 0 and 100. Below this = Easy.", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "hardFrom", label: "Hard from", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "winningPoints", label: "\u201CAlready winning\u201D when top 3 at", type: "number", min: 1, max: 9, unit: "of 9 points" },
+      { key: "minBusinesses", label: "\u201CNothing to beat\u201D when fewer than", type: "number", min: 1, max: 20, unit: "businesses found" }
+    ]
+  }
+];
 
 // supabase/functions/_shared/contentMap.ts
 var BRIEF_RULES = [
@@ -642,8 +1008,8 @@ function overlap(a, b) {
   return same / A.size;
 }
 var numbers = (s) => [...s.matchAll(/(?:₹|rs\.?\s?)?\d[\d,.]*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, "").toLowerCase());
-function checkDraft(text2, allowed, recent) {
-  if (recent.some((r) => overlap(text2, r) > 0.6)) return "similar";
+function checkDraft(text2, allowed, recent, limit = 0.6) {
+  if (recent.some((r) => overlap(text2, r) > limit)) return "similar";
   const y = (/* @__PURE__ */ new Date()).getFullYear();
   const ok = /* @__PURE__ */ new Set([...numbers(allowed), String(y), String(y + 1)]);
   const bare = (n) => n.replace(/[^\d.]/g, "");
@@ -812,9 +1178,11 @@ Sitemap: ${origin}/sitemap.xml
   const { data: pageRows } = await admin.from("site_pages").select("slug, row_id, content").eq("business_id", site.business_id);
   const pages = pageRows ?? [];
   const services = pages.map((p) => ({ slug: p.slug, title: String(p.content?.nav || p.content?.service || p.slug), service: String(p.content?.service ?? "") }));
+  const sectionPages = content.order.filter((id) => id !== "hero" && !content.hidden.includes(id)).map((id) => PAGE_SLUG[id]);
+  const svcItemPages = content.hidden.includes("services") ? [] : serviceSlugs(content).map((s) => `services/${s}`);
   if (path === "/sitemap.xml") {
-    const urls = [`${origin}/`, ...services.map((x) => `${origin}/${x.slug}`), ...hasBlog ? [`${origin}/blog`] : [], ...posts.map((p) => `${origin}/blog/${p.slug}`)];
-    const first = 1 + services.length + (hasBlog ? 1 : 0);
+    const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...svcItemPages.map((s) => `${origin}/${s}`), ...services.map((x) => `${origin}/${x.slug}`), ...hasBlog ? [`${origin}/blog`] : [], ...posts.map((p) => `${origin}/blog/${p.slug}`)];
+    const first = 1 + sectionPages.length + svcItemPages.length + services.length + (hasBlog ? 1 : 0);
     const lastmod = (i) => i >= first ? `<lastmod>${posts[i - first]?.published_at?.slice(0, 10) ?? ""}</lastmod>` : "";
     return text(
       `<?xml version="1.0" encoding="UTF-8"?>
@@ -824,7 +1192,12 @@ Sitemap: ${origin}/sitemap.xml
       robotsHeader
     );
   }
-  const opts = { hasBlog, noindex: preview, services, resize: Deno.env.get("SITES_IMAGE_RESIZING") === "on" };
+  const opts = { hasBlog, posts: posts.map((p) => ({ slug: p.slug, title: p.title })), noindex: preview, services, resize: Deno.env.get("SITES_IMAGE_RESIZING") === "on" };
+  const secId = sectionForPath(path);
+  if (secId && !content.hidden.includes(secId))
+    return html(renderSite(content, { ...opts, page: { kind: "section", id: secId }, canonical: `${origin}/${PAGE_SLUG[secId]}` }), 200, robotsHeader);
+  const si = content.hidden.includes("services") ? -1 : serviceIndexForPath(content, path);
+  if (si >= 0) return html(renderSite(content, { ...opts, page: { kind: "svcitem", index: si }, canonical: `${origin}/services/${serviceSlugs(content)[si]}` }), 200, robotsHeader);
   const sp = pages.find((p) => path === `/${p.slug}` || path === `/${p.slug}/`);
   if (sp) return html(renderSite(content, { ...opts, page: { kind: "service", page: await servicePage(admin, site.business_id, sp) }, canonical: `${origin}/${sp.slug}` }), 200, robotsHeader);
   if (path === "/" || path === "/index.html") return html(renderSite(content, { ...opts, canonical: `${origin}/` }), 200, robotsHeader);
@@ -920,9 +1293,9 @@ async function writePage(admin, businessId, row, site, taken) {
       return String(row.page_url ?? "").split("/").filter(Boolean).pop() ?? "";
     }
   })();
-  let slug = slugify(fromUrl || service).slice(0, 60) || "service";
-  if (["blog", "robots-txt", "sitemap-xml", "enquiry"].includes(slug)) slug = `${slug}-service`;
-  for (let n = 2; taken.has(slug); n++) slug = `${slugify(fromUrl || service).slice(0, 55)}-${n}`;
+  let slug = slugify2(fromUrl || service).slice(0, 60) || "service";
+  if (["blog", "robots-txt", "sitemap-xml", "enquiry", ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`;
+  for (let n = 2; taken.has(slug); n++) slug = `${slugify2(fromUrl || service).slice(0, 55)}-${n}`;
   taken.add(slug);
   const content = {
     service,
@@ -944,7 +1317,7 @@ async function linkRows(admin, businessId, domain) {
     await admin.from("content_map_rows").update({ page_url: url2, cta_url: `${url2}#contact`, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", p.row_id);
   }
 }
-var slugify = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "site";
+var slugify2 = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "site";
 async function uniqueSlug(admin, base, businessId) {
   let slug = RESERVED.has(base) ? `${base}-site` : base;
   for (let n = 2; n < 200; n++) {
@@ -1031,7 +1404,7 @@ Deno.serve(async (req) => {
     const { data: site } = await admin.from("business_sites").select("business_id, content, slug, published, domain, apex, cf_hostnames, domain_status").eq("business_id", businessId).maybeSingle();
     if (!site) return json({ error: "Build the website first" }, 400);
     if (input.action === "publish") {
-      const slug = site.slug || await uniqueSlug(admin, slugify(String(site.content?.brand?.name ?? "site")), businessId);
+      const slug = site.slug || await uniqueSlug(admin, slugify2(String(site.content?.brand?.name ?? "site")), businessId);
       await admin.from("business_sites").update({ slug, published: true, published_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("business_id", businessId);
       return json({ slug, previewUrl: `https://${slug}.${BASE}`, domain: site.domain, domainStatus: site.domain_status });
     }

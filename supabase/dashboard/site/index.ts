@@ -26,6 +26,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -99,6 +107,20 @@ async function gbp(token, url, init = {}) {
 
 // src/lib/site/types.ts
 var DEFAULT_ORDER = ["hero", "about", "services", "gallery", "areas", "reviews", "faqs", "news", "contact"];
+function mergePages(c, p) {
+  const key = (t) => t.trim().toLowerCase();
+  return {
+    ...c,
+    services: {
+      ...c.services,
+      items: c.services.items.map((i) => i.details?.intro ? i : { ...i, details: p.services.find((x) => key(x.title) === key(i.title))?.details })
+    },
+    pages: {
+      intro: { ...p.pages.intro, ...c.pages?.intro ?? {} },
+      aboutMore: c.pages?.aboutMore?.length ? c.pages.aboutMore : p.pages.aboutMore
+    }
+  };
+}
 
 // supabase/functions/_shared/profile.ts
 var TRAINING_AREAS = {
@@ -141,11 +163,11 @@ function trainingLines(profile, areas = []) {
     const strong = v <= 2 || v >= 8;
     return `${x.label}: ${strong ? "very " : "somewhat "}${v < 5 ? x.low : x.high}`;
   }).filter(Boolean);
-  const notes = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
+  const notes2 = t.notes.filter((n) => n.area === "general" || areas.includes(n.area));
   return [
     t.website ? `About the business (summary of its website and profile \u2014 use these facts, never invent others): ${t.website.slice(0, 1800)}` : "",
     tone.length ? `Tone of voice: ${tone.join("; ")}.` : "",
-    ...notes.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
+    ...notes2.map((n) => `Owner's instruction for ${TRAINING_AREAS[n.area] ?? n.area} (follow it unless it breaks the rules above): ${n.text}`)
   ].filter(Boolean).join("\n");
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
@@ -161,16 +183,561 @@ function profileLines(profile, ...areas) {
   ].filter(Boolean).join("\n");
 }
 
+// supabase/functions/_shared/logicSchema.ts
+var STYLES = [
+  { id: "short", name: "Short & simple", text: "1 or 2 short sentences. Plain, everyday words." },
+  { id: "warm", name: "Warm & friendly", text: "Friendly and warm, 2 or 3 sentences, like talking to a friend." },
+  { id: "detailed", name: "Detailed", text: "3 or 4 sentences that go through each thing mentioned, one by one." },
+  { id: "direct", name: "Straight to the point", text: "What was good, in 2 sentences. No fluff, no filler words." },
+  { id: "enthusiastic", name: "Enthusiastic", text: "Upbeat and excited, 2 or 3 sentences, at most one exclamation mark." },
+  { id: "formal", name: "Calm & formal", text: "Calm and polite, slightly formal, 2 or 3 sentences." },
+  { id: "grateful", name: "Grateful", text: "Mostly about thanks and appreciation, 2 or 3 sentences." },
+  { id: "practical", name: "Practical", text: "Matter-of-fact: what worked well and why that mattered, 2 or 3 sentences." },
+  { id: "relaxed", name: "Relaxed everyday", text: "Casual and relaxed, short sentences, simple Indian English." },
+  { id: "leadin", name: "Leads with the best part", text: "Opens with the thing liked most, then one line about the whole experience. 2 or 3 sentences." }
+];
+var styleDefaults = {
+  ...Object.fromEntries(STYLES.flatMap((x) => [[x.id, "on"], [`${x.id}Text`, x.text]])),
+  // Typing slips in review drafts on the review page (see _shared/slips.ts)
+  slipsMin: 1,
+  slipsMax: 3
+};
+var DEFAULT_LOGIC = {
+  posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  videos: { perMonth: 3, hour: 10, instructions: "" },
+  offer: { day: 5, hour: 10 },
+  report: { day: 1, hour: 10 },
+  website: { day1: 1, day2: 15, hour: 9 },
+  faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
+  blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1e3, instructions: "" },
+  replies: { lookbackDays: 30, instructions: "" },
+  contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
+  audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
+  competition: { top: 10 },
+  styles: styleDefaults,
+  keywords: {
+    minPick: 3,
+    maxPick: 8,
+    recommendHard: 3,
+    recommendEasy: 5,
+    quickWinFrom: 4,
+    quickWinTo: 10,
+    // Local Maps difficulty (see _shared/difficultyScore.ts): a 3×3 Maps scan per keyword, 4 factors added up
+    scanRadiusKm: 5,
+    shortlist: 15,
+    cacheDays: 7,
+    reviewCut1: 1,
+    reviewCut2: 2,
+    reviewCut3: 4,
+    reviewPts0: 0,
+    reviewPts1: 15,
+    reviewPts2: 30,
+    reviewPts3: 40,
+    ratingCut1: 0,
+    ratingCut2: 0.3,
+    ratingPts0: 0,
+    ratingPts1: 10,
+    ratingPts2: 20,
+    bestMultiplier: 2,
+    bestWords: "best, top, top rated, good",
+    compCut1: 5,
+    compCut2: 15,
+    compPts0: 0,
+    compPts1: 10,
+    compPts2: 20,
+    rankCut1: 3,
+    rankCut2: 10,
+    rankCut3: 20,
+    rankPts0: -20,
+    rankPts1: -10,
+    rankPts2: 0,
+    rankPts3: 20,
+    averageFrom: 30,
+    hardFrom: 60,
+    winningPoints: 7,
+    minBusinesses: 3
+  }
+};
+var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ length: 16 }, (_, i) => [i + 6, `${(i + 6) % 12 || 12} ${i + 6 < 12 ? "AM" : "PM"}`]) });
+var day = (key, label) => ({ key, label, type: "number", min: 1, max: 28, unit: "of the month" });
+var notes = (help) => ({ key: "instructions", label: "Extra rules for the AI", help, type: "text" });
+var GROUPS = [
+  {
+    id: "styles",
+    page: "rules",
+    title: "Review & reply styles",
+    about: "Review drafts on the review page and replies to reviews take turns through these styles, so they don\u2019t read alike. Tone and length only \u2014 never invented people or experiences.",
+    fields: [
+      { key: "slipsMin", label: "Review drafts: typing slips, at least", help: "Small spelling or punctuation slips so drafts read like a person typed them. Never in the business name or the ticked words. 0 = none.", type: "number", min: 0, max: 5 },
+      { key: "slipsMax", label: "Review drafts: typing slips, at most", type: "number", min: 0, max: 5 },
+      ...STYLES.flatMap((x) => [
+        { key: x.id, label: x.name, type: "select", options: [["on", "On"], ["off", "Off"]] },
+        { key: `${x.id}Text`, label: `${x.name} \u2014 how it sounds`, type: "text" }
+      ])
+    ]
+  },
+  {
+    id: "posts",
+    page: "rules",
+    title: "Google posts",
+    about: "How often posts go out and how they are written.",
+    fields: [
+      {
+        key: "weekMix",
+        label: "Posts each week",
+        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: posts a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
+      hour("hour", "Posting time"),
+      { key: "minWords", label: "Shortest post", type: "number", min: 40, max: 300, unit: "words" },
+      { key: "maxWords", label: "Longest post", type: "number", min: 60, max: 300, unit: "words" },
+      { key: "aheadWeeks", label: "Write ahead", type: "number", min: 1, max: 4, unit: "weeks" },
+      { key: "reviewEvery", label: "One review post in every", help: "When review posts are on.", type: "number", min: 2, max: 10, unit: "posts" },
+      notes("Added to every post\u2019s instructions, e.g. \u201CAlways mention free parking\u201D.")
+    ]
+  },
+  {
+    id: "photos",
+    page: "rules",
+    title: "Photos (Image SEO & upload)",
+    about: "Photo uploads to Google and how photo descriptions are written.",
+    fields: [
+      {
+        key: "weekMix",
+        label: "Uploads each week",
+        help: "Random: every week a different number between the two below. Same number: exactly that many every week (a missed day is made up later that week). Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
+      hour("hour", "Upload from"),
+      {
+        key: "optimizeBatch",
+        label: "Automatic optimizing: photos at a time",
+        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
+        type: "number",
+        min: 1,
+        max: 5
+      },
+      {
+        key: "optimizeEverySec",
+        label: "Automatic optimizing: every (seconds)",
+        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
+        type: "number",
+        min: 15,
+        max: 60
+      },
+      notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
+    ]
+  },
+  {
+    id: "videos",
+    page: "rules",
+    title: "Videos",
+    about: "When automatic videos are made and how the voiceover is written.",
+    fields: [
+      { key: "perMonth", label: "Videos a month", help: "The engine spreads them over the month (a different day pattern for each business). A missed day is made up the next day, so the month always gets this many.", type: "number", min: 1, max: 8 },
+      hour("hour", "From"),
+      notes("Added to the voiceover script instructions.")
+    ]
+  },
+  {
+    id: "offer",
+    page: "rules",
+    title: "Offer",
+    about: 'One offer post a month on Google (and the connected social accounts). The agency writes it \u2014 the app never makes up a discount. Until it is written, My Tasks and the Calendar show "Write this month\u2019s offer" from this day.',
+    fields: [day("day", "Offer due on"), hour("hour", "From")]
+  },
+  {
+    id: "report",
+    page: "rules",
+    title: "Monthly report",
+    about: "One report email a month (Account Manager \u2192 Monthly report), to the people set there.",
+    fields: [day("day", "Sent on"), hour("hour", "From")]
+  },
+  {
+    id: "website",
+    page: "rules",
+    title: "Website report",
+    about: "Twice a month: the Website & AI SEO check runs and the result is emailed to the business (the Monthly report people). When Website & AI SEO is on.",
+    fields: [day("day1", "First check day"), day("day2", "Second check day"), hour("hour", "From")]
+  },
+  {
+    id: "faq",
+    page: "rules",
+    title: "Website FAQ",
+    about: "The weekly FAQ added to the website.",
+    fields: [{ key: "weekday", label: "Day", type: "weekday" }, hour("hour", "From"), { key: "minGapDays", label: "Skip if one was added in the last", type: "number", min: 1, max: 30, unit: "days" }, notes("Added when a new FAQ is written.")]
+  },
+  {
+    id: "blog",
+    page: "rules",
+    title: "Website blog",
+    about: "The two blog articles a month.",
+    fields: [day("day1", "First article day"), day("day2", "Second article day"), hour("hour", "From"), { key: "minWords", label: "Shortest article", type: "number", min: 300, max: 2500, unit: "words" }, { key: "maxWords", label: "Longest article", type: "number", min: 400, max: 3e3, unit: "words" }, notes("Added to every article\u2019s instructions.")]
+  },
+  {
+    id: "replies",
+    page: "rules",
+    title: "Review replies",
+    about: "Automatic replies to Google reviews.",
+    fields: [{ key: "lookbackDays", label: "Reply to reviews from the last", type: "number", min: 1, max: 365, unit: "days" }, notes("Added to every reply\u2019s instructions, e.g. \u201CInvite them back for the monsoon offer\u201D.")]
+  },
+  {
+    id: "contentMap",
+    page: "logic",
+    title: "Content Map",
+    about: "How keywords, areas, angles and facts take turns, and when a draft is rewritten.",
+    fields: [
+      { key: "windowDays", label: "Count pieces over the last", help: "The keyword with the fewest pieces in this window goes next.", type: "number", min: 7, max: 90, unit: "days" },
+      { key: "highWeight", label: "High-priority keywords get", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7 the content" },
+      { key: "angleMemory", label: "Don\u2019t repeat an angle within the last", type: "number", min: 1, max: 7, unit: "pieces" },
+      { key: "overlapPct", label: "Rewrite a draft more than", help: "the same as recent content.", type: "number", min: 30, max: 95, unit: "% the same" },
+      notes("Added to every piece written from the Content Map (posts, FAQs, videos, blog, pages, replies).")
+    ]
+  },
+  {
+    id: "audit",
+    page: "logic",
+    title: "Ranking audit",
+    about: "The rank map grid. More points = a finer map, but more Google searches per keyword.",
+    fields: [
+      { key: "circleGrid", label: "Circle grid", type: "select", options: [[7, "7 \xD7 7 (29 points)"], [9, "9 \xD7 9 (49 points)"], [11, "11 \xD7 11 (81 points)"], [13, "13 \xD7 13 (113 points)"]] },
+      { key: "squareGrid", label: "Square grid", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"], [11, "11 \xD7 11 (121 points)"], [13, "13 \xD7 13 (169 points)"]] },
+      { key: "shape", label: "Default shape", type: "select", options: [["circle", "Circle"], ["square", "Square"]] },
+      { key: "areaKm", label: "Default area", type: "number", min: 1, max: 100, step: 0.5, unit: "km across" },
+      { key: "maxKeywords", label: "Keywords per audit (most)", type: "number", min: 3, max: 15 }
+    ]
+  },
+  {
+    id: "competition",
+    page: "logic",
+    title: "Competition",
+    about: "Competitors are ranked by their average position across all keywords and map points of the latest audit.",
+    fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
+  },
+  {
+    id: "keywords",
+    page: "logic",
+    title: "Keyword research",
+    about: "Local Maps difficulty: a 3\xD73 Google Maps scan per keyword compares the business with the 3 businesses that hold the top 3 most often. Review gap + rating gap + competition + where it ranks now = points; the points decide Easy / Average / Hard.",
+    fields: [
+      { key: "minPick", label: "Pick at least", type: "number", min: 1, max: 10, unit: "keywords" },
+      { key: "maxPick", label: "Pick at most", type: "number", min: 3, max: 20, unit: "keywords" },
+      { key: "recommendEasy", label: "Recommend Easy / Average", type: "number", min: 0, max: 10 },
+      { key: "recommendHard", label: "Recommend Hard", type: "number", min: 0, max: 10 },
+      { key: "quickWinFrom", label: "Quick win from rank", type: "number", min: 1, max: 20 },
+      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 },
+      { key: "scanRadiusKm", label: "Scan radius", help: "3\xD73 grid of Maps searches over this distance from the business.", type: "number", min: 1, max: 30, unit: "km" },
+      { key: "shortlist", label: "Score at most", help: "Highest search volume first; the rest wait for \u201CShow more\u201D. Each costs 9 Maps searches.", type: "number", min: 1, max: 50, unit: "keywords" },
+      { key: "cacheDays", label: "Reuse a scan for", help: "Same keyword, city and area (any business).", type: "number", min: 0, max: 30, unit: "days" },
+      { key: "reviewCut1", label: "Review gap: no points under", help: "Top 3\u2019s average reviews \xF7 this business\u2019s reviews.", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut2", label: "Review gap: 2nd step up to", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut3", label: "Review gap: 3rd step up to", type: "number", min: 0, max: 100, step: 0.1, unit: "\xD7" },
+      { key: "reviewPts0", label: "Review gap points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "reviewPts1", label: "Review gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts2", label: "Review gap points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts3", label: "Review gap points: above the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "ratingCut1", label: "Rating gap: no points at or under", help: "Top 3\u2019s average rating \u2212 this business\u2019s rating.", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingCut2", label: "Rating gap: 2nd step up to", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingPts0", label: "Rating gap points: at or under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "ratingPts1", label: "Rating gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "ratingPts2", label: "Rating gap points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "bestMultiplier", label: "Rating gap points for \u201Cbest\u201D searches", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7" },
+      { key: "bestWords", label: "\u201CBest\u201D searches contain", help: "Comma-separated words or phrases.", type: "text" },
+      { key: "compCut1", label: "Competition: no points under", help: "Businesses in the top 3\u2019s category found anywhere in the scan.", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compCut2", label: "Competition: 2nd step up to", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compPts0", label: "Competition points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "compPts1", label: "Competition points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "compPts2", label: "Competition points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "rankCut1", label: "Rank now: best step at or better than", help: "Average rank over the 9 points (not in the top 20 = 21).", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut2", label: "Rank now: 2nd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut3", label: "Rank now: 3rd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankPts0", label: "Rank points: best step", type: "number", min: -100, max: 100 },
+      { key: "rankPts1", label: "Rank points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts2", label: "Rank points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts3", label: "Rank points: worse than the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "averageFrom", label: "Average from", help: "Points are kept between 0 and 100. Below this = Easy.", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "hardFrom", label: "Hard from", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "winningPoints", label: "\u201CAlready winning\u201D when top 3 at", type: "number", min: 1, max: 9, unit: "of 9 points" },
+      { key: "minBusinesses", label: "\u201CNothing to beat\u201D when fewer than", type: "number", min: 1, max: 20, unit: "businesses found" }
+    ]
+  }
+];
+function mergeLogic(global, business) {
+  const out = JSON.parse(JSON.stringify(DEFAULT_LOGIC));
+  for (const g of GROUPS) {
+    const target = out[g.id];
+    for (const src of [global?.[g.id], business?.[g.id]]) {
+      if (!src) continue;
+      for (const f of g.fields) {
+        if (!(f.key in src)) continue;
+        const v = src[f.key];
+        if (f.type === "text") target[f.key] = String(v ?? "").slice(0, 1500);
+        else if (f.type === "select" && f.options && !f.options.some(([o]) => o === v)) continue;
+        else if (typeof DEFAULT_LOGIC[g.id][f.key] === "number") {
+          const n = Number(v);
+          if (!Number.isFinite(n)) continue;
+          target[f.key] = Math.min(f.max ?? n, Math.max(f.min ?? n, n));
+        } else target[f.key] = v;
+      }
+    }
+  }
+  return out;
+}
+function extraRules(...texts) {
+  const t = texts.map((x) => String(x ?? "").trim()).filter(Boolean);
+  return t.length ? `
+Also follow these rules from the agency:
+- ${t.join("\n- ")}` : "";
+}
+
+// supabase/functions/_shared/logic.ts
+var cached = null;
+async function globalLogic(admin) {
+  if (cached && Date.now() - cached.at < 6e4) return cached.value;
+  const { data, error } = await admin.from("logic_settings").select("value").eq("id", "global").maybeSingle();
+  const value = error ? {} : data?.value ?? {};
+  cached = { at: Date.now(), value };
+  return value;
+}
+async function loadLogic(admin, businessId) {
+  const g = await globalLogic(admin);
+  if (!businessId) return mergeLogic(g, null);
+  const { data, error } = await admin.from("businesses").select("logic").eq("id", businessId).maybeSingle();
+  return mergeLogic(g, error ? null : data?.logic ?? null);
+}
+
+// supabase/functions/_shared/contentMap.ts
+var DAY = 864e5;
+var ANGLES = ["customer question", "customer result", "how it works", "behind the scenes", "who it is for", "local", "offer or season"];
+async function loadMap(admin, businessId) {
+  const [{ data: rows }, { data: items }] = await Promise.all([
+    admin.from("content_map_rows").select("id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url").eq("business_id", businessId).order("position"),
+    admin.from("content_map_items").select("id, row_id, kind, text, answer, photo_id, last_used_at").eq("business_id", businessId)
+  ]);
+  const list = (rows ?? []).filter((r) => r.keyword?.trim());
+  return list.length ? { rows: list, items: items ?? [] } : null;
+}
+var leastUsed = (xs) => [...xs].sort((a, b) => String(a.last_used_at ?? "").localeCompare(String(b.last_used_at ?? "")))[0] ?? null;
+async function pickBriefs(admin, businessId, kind, n, map) {
+  const m = map === void 0 ? await loadMap(admin, businessId) : map;
+  if (!m || n <= 0) return [];
+  const L = (await loadLogic(admin, businessId)).contentMap;
+  const { data: usesRaw } = await admin.from("content_map_uses").select("row_id, area, angle, created_at").eq("business_id", businessId).neq("kind", "reply").gte("created_at", new Date(Date.now() - 90 * DAY).toISOString()).order("created_at", { ascending: false }).limit(1e3);
+  const uses = usesRaw ?? [];
+  const out = [];
+  const factTaken = /* @__PURE__ */ new Set();
+  const proofTaken = /* @__PURE__ */ new Set();
+  for (let k = 0; k < n; k++) {
+    const since = Date.now() - L.windowDays * DAY;
+    const score = (r) => uses.filter((u) => u.row_id === r.id && new Date(u.created_at).getTime() >= since).length * (r.priority === "high" ? 1 / L.highWeight : 1);
+    const lastAt = (r) => uses.find((u) => u.row_id === r.id)?.created_at ?? "";
+    const row = [...m.rows].sort((a, b) => score(a) - score(b) || lastAt(a).localeCompare(lastAt(b)))[0];
+    const its = m.items.filter((i) => i.row_id === row.id);
+    const rowUses = uses.filter((u) => u.row_id === row.id);
+    const areas = row.target_areas ?? [];
+    const area = [...areas].sort((a, b) => (rowUses.find((u) => u.area === a)?.created_at ?? "").localeCompare(rowUses.find((u) => u.area === b)?.created_at ?? ""))[0] ?? "";
+    const facts = its.filter((i) => i.kind === "fact" && !factTaken.has(i.id));
+    const proofs = its.filter((i) => i.kind === "proof" && !i.photo_id && !proofTaken.has(i.id));
+    const photoIds = its.filter((i) => i.kind === "proof" && i.photo_id).map((i) => String(i.photo_id));
+    const answered = its.filter((i) => i.kind === "question" && i.answer?.trim());
+    const can = (a) => a === "customer question" ? answered.length > 0 : a === "customer result" ? proofs.length > 0 : a === "local" ? !!area : a === "offer or season" ? facts.some((f) => /offer|discount|free|festival|season|%/i.test(f.text)) : true;
+    const recent = rowUses.slice(0, L.angleMemory).map((u) => u.angle);
+    const angle = ANGLES.find((a) => can(a) && !recent.includes(a)) ?? ANGLES.find(can) ?? "how it works";
+    const fact = leastUsed(facts);
+    const proof = angle === "customer result" || kind !== "reply" ? leastUsed(proofs) : null;
+    const question = angle === "customer question" || kind === "faq" ? leastUsed(answered) : null;
+    if (fact) factTaken.add(fact.id);
+    if (proof) proofTaken.add(proof.id);
+    out.push({
+      row,
+      keyword: row.keyword,
+      service: row.gbp_service || row.keyword,
+      area,
+      angle,
+      fact,
+      proof,
+      question,
+      cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null,
+      photoIds,
+      rules: L.instructions.trim(),
+      overlap: L.overlapPct / 100
+    });
+    uses.unshift({ row_id: row.id, area, angle, created_at: (/* @__PURE__ */ new Date()).toISOString() });
+  }
+  return out;
+}
+var BRIEF_RULES = [
+  "Use only the facts and proof given. Never invent prices, results, names, numbers or offers.",
+  "Mention the SERVICE once and the AREA once, where they read naturally. Do not repeat the search keyword phrase again and again.",
+  "Write for a customer in that area deciding whether to choose this business, not for Google.",
+  "Follow the ANGLE."
+].join("\n- ");
+async function recordUses(admin, businessId, kind, briefs, refs = []) {
+  const rows = briefs.map((b, i) => b ? { business_id: businessId, row_id: b.row.id, kind, area: b.area, angle: b.angle, fact_id: b.fact?.id ?? null, proof_id: b.proof?.id ?? null, ref_id: refs[i] ?? null } : null).filter(Boolean);
+  if (!rows.length) return;
+  await admin.from("content_map_uses").insert(rows);
+  const used = [...new Set(briefs.flatMap((b) => b ? [b.fact?.id, b.proof?.id, b.question?.id] : []).filter(Boolean))];
+  if (used.length) await admin.from("content_map_items").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", used);
+}
+
+// supabase/functions/_shared/blog.ts
+var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
+var DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+async function groq(prompt, maxTokens) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set");
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model,
+      temperature: 0.7,
+      max_completion_tokens: maxTokens,
+      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+      response_format: { type: "json_object" },
+      messages: [{ role: "user", content: prompt }]
+    }),
+    signal: AbortSignal.timeout(9e4)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
+  return String(body?.choices?.[0]?.message?.content ?? "").trim();
+}
+var slugify = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").slice(0, 80).replace(/-+$/, "") || "article";
+async function gbpFacts(admin, businessId, audit) {
+  const lines = [];
+  try {
+    const { token, conn } = await accessTokenFor(admin, businessId);
+    if (conn.location_name) {
+      const l = await gbp(token, `${INFO}/${conn.location_name}?readMask=title,categories,serviceItems,profile,phoneNumbers,regularHours,serviceArea,websiteUri,storefrontAddress`);
+      const cats = [l.categories?.primaryCategory, ...l.categories?.additionalCategories ?? []].filter(Boolean);
+      const typeNames = /* @__PURE__ */ new Map();
+      for (const c of cats) for (const t of c?.serviceTypes ?? []) if (t.serviceTypeId) typeNames.set(t.serviceTypeId, t.displayName);
+      const services = (l.serviceItems ?? []).map((s) => s.freeFormServiceItem ? String(s.freeFormServiceItem.label?.displayName ?? "") : String(typeNames.get(s.structuredServiceItem?.serviceTypeId ?? "") ?? "")).filter(Boolean);
+      if (cats.length) lines.push(`Google categories: ${cats.map((c) => c.displayName).filter(Boolean).join(", ")}`);
+      if (services.length) lines.push(`Services: ${[...new Set(services)].slice(0, 30).join(", ")}`);
+      if (l.profile?.description) lines.push(`Business description: ${String(l.profile.description).slice(0, 750)}`);
+      const a = l.storefrontAddress;
+      if (a) lines.push(`Address: ${[...a.addressLines ?? [], a.locality, a.administrativeArea, a.postalCode].filter(Boolean).join(", ")}`);
+      const areas = (l.serviceArea?.places?.placeInfos ?? []).map((p) => String(p.placeName ?? "")).filter(Boolean);
+      if (areas.length) lines.push(`Service areas: ${areas.slice(0, 15).join(", ")}`);
+      if (l.phoneNumbers?.primaryPhone) lines.push(`Phone: ${l.phoneNumbers.primaryPhone}`);
+      if (l.websiteUri) lines.push(`Website: ${l.websiteUri}`);
+      const periods = l.regularHours?.periods ?? [];
+      if (periods.length) {
+        const open = new Set(periods.map((p) => String(p.openDay)));
+        const closed = DAYS.filter((d) => !open.has(d)).map((d) => d[0] + d.slice(1).toLowerCase());
+        lines.push(closed.length ? `Closed on: ${closed.join(", ")}` : "Open 7 days a week");
+      }
+      if (lines.length) return lines;
+    }
+  } catch {
+  }
+  const b = audit?.business ?? {};
+  if (b.category) lines.push(`Google category: ${b.category}`);
+  const sv = audit?.suggestions?.services ?? [];
+  if (sv.length) lines.push(`Services: ${sv.slice(0, 30).join(", ")}`);
+  if (audit?.suggestions?.description) lines.push(`Business description: ${String(audit.suggestions.description).slice(0, 750)}`);
+  if (b.address) lines.push(`Address: ${b.address}`);
+  return lines;
+}
+async function writeBlogPost(admin, businessId, auto, opts = {}) {
+  const [{ data: biz }, profile, { data: auditRow }, { data: posts }, { data: reviews }, { data: photos }] = await Promise.all([
+    admin.from("businesses").select("name, address, website, google_rating, google_review_count").eq("id", businessId).maybeSingle(),
+    loadProfile(admin, businessId),
+    admin.from("business_audits").select("keywords, report").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    admin.from("blog_posts").select("title, slug, keyword").eq("business_id", businessId).order("published_at", { ascending: false }).limit(200),
+    admin.from("reviews").select("text, rating").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(6),
+    admin.from("business_photos").select("id, url, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(60)
+  ]);
+  if (!biz) throw new Error("Business not found");
+  const audit = auditRow?.report ?? null;
+  const existing = posts ?? [];
+  const keywords = pickKeywords(profile, auditRow?.keywords ?? null, 50);
+  const used = /* @__PURE__ */ new Map();
+  for (const p of existing) used.set(String(p.keyword).toLowerCase(), (used.get(String(p.keyword).toLowerCase()) ?? 0) + 1);
+  const service = String(opts.service ?? "").trim();
+  const map = service ? null : await loadMap(admin, businessId).catch(() => null);
+  const brief = map ? (await pickBriefs(admin, businessId, "blog", 1, map).catch(() => []))[0] ?? null : null;
+  const rowItems = brief ? map.items.filter((i) => i.row_id === brief.row.id) : [];
+  const svcWords = service.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+  const focus = service ? keywords.find((k) => svcWords.some((w) => k.toLowerCase().includes(w.replace(/(ing|es|s)$/, "")))) ?? service : brief ? brief.keyword : keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : "";
+  const related = brief ? [] : keywords.filter((k) => k !== focus).slice(0, 6);
+  const mapLines = service ? `This article is about the business's service "${service}": what it is, who it is for, what to expect and why choose this business for it.` : brief ? [
+    `This article is about the service "${brief.service}" for people in ${(brief.row.target_areas ?? []).join(", ") || "the area"}. Use the main area in the title if it fits.`,
+    rowItems.some((i) => i.kind === "fact") ? `True facts about this service (use them; never invent others): ${rowItems.filter((i) => i.kind === "fact").map((i) => i.text).join(" | ")}` : "No facts about prices or timings are given: do not state any.",
+    rowItems.some((i) => i.kind === "question" && i.answer) ? `Real customer questions with the business's answers (answer them in the article): ${rowItems.filter((i) => i.kind === "question" && i.answer).map((i) => `Q: ${i.text} A: ${i.answer}`).join(" | ")}` : rowItems.some((i) => i.kind === "question") ? `Questions customers ask (cover them without inventing facts): ${rowItems.filter((i) => i.kind === "question").map((i) => i.text).join(" | ")}` : "",
+    rowItems.some((i) => i.kind === "proof" && !i.photo_id) ? `Real proof (mention in your own words): ${rowItems.filter((i) => i.kind === "proof" && !i.photo_id).map((i) => i.text).join(" | ")}` : "",
+    brief.cta ? `The closing section invites readers to "${brief.cta.label}".` : ""
+  ].filter(Boolean).join("\n") : "";
+  const facts = await gbpFacts(admin, businessId, audit);
+  const L = (await loadLogic(admin, businessId)).blog;
+  const prompt = [
+    `Write ONE blog article for the website of "${biz.name}"${biz.address ? `, ${biz.address}` : ""}.`,
+    "Facts from its Google Business Profile (use only these facts about the business \u2014 never invent prices, years, awards, staff names or guarantees):",
+    ...facts.map((f) => `- ${f}`),
+    biz.google_rating ? `- Google rating: ${biz.google_rating}\u2605 from ${biz.google_review_count ?? "many"} reviews` : "",
+    (reviews ?? []).length ? `What customers say (paraphrase, never quote names): ${(reviews ?? []).map((r) => String(r.text).slice(0, 220)).join(" | ")}` : "",
+    profileLines(profile, "website"),
+    mapLines,
+    focus ? `Main search phrase (SEO): "${focus}". Use it word for word in the title, in the first paragraph, in one subheading and 2\u20133 more times naturally.` : "Pick the main service as the topic.",
+    related.length ? `Also work in 1\u20133 of these where they fit: ${related.join(", ")}.` : "",
+    existing.length ? `Earlier articles (pick a clearly different angle, do not repeat these titles): ${existing.slice(0, 30).map((p) => p.title).join(" | ")}` : "",
+    "The article must help a local customer: e.g. a guide, how to choose, what to expect, common problems and fixes, costs factors (no actual prices unless given), seasonal advice, or a checklist \u2014 tied to the business's services and area.",
+    `Length ${L.minWords}\u2013${L.maxWords} words. Structure: an intro paragraph, 4\u20136 sections each with a "## " subheading, short paragraphs (2\u20134 sentences), one bullet list with "- " lines somewhere, and a closing section "## Get in touch" that invites readers to call or visit using the phone/address above.`,
+    extraRules(L.instructions).trim(),
+    'Plain text only inside "body": paragraphs separated by a blank line, "## " for subheadings, "- " for bullets. No other markdown, no bold, no links, no emojis, no H1 (the title is separate).',
+    'Reply with JSON only: {"title": "max 65 characters, contains the main phrase", "meta_description": "max 155 characters, contains the main phrase, ends with a call to action", "excerpt": "1\u20132 sentences for the blog list, max 220 characters", "body": "..."}'
+  ].filter(Boolean).join("\n");
+  const raw = await groq(prompt, 4e3);
+  const j = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+  const title = String(j.title ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
+  const body = String(j.body ?? "").replace(/\r/g, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#{3,}\s*/gm, "## ").replace(/^#\s+/gm, "## ").replace(/^\s*[*•]\s+/gm, "- ").replace(/\n{3,}/g, "\n\n").trim().slice(0, 2e4);
+  if (!title || body.length < 300) throw new Error("The AI did not return a usable article. Try again.");
+  const taken = new Set(existing.map((p) => p.slug));
+  const base = slugify(title);
+  let slug = base;
+  for (let n = 2; taken.has(slug); n++) slug = `${base.slice(0, 85)}-${n}`;
+  const pics = photos ?? [];
+  const ws = brief || service ? `${brief ? brief.service : service}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, "")) : [];
+  const match = (brief ? pics.find((p) => brief.photoIds.includes(p.id)) : void 0) ?? (ws.length ? pics.find((p) => ws.some((w) => String(p.notes?.caption ?? "").toLowerCase().includes(w))) : void 0);
+  const image_url = match ? match.url : pics.length ? String(pics[existing.length % pics.length].url) : null;
+  const { data, error } = await admin.from("blog_posts").insert({
+    business_id: businessId,
+    slug,
+    title,
+    meta_description: String(j.meta_description ?? "").trim().slice(0, 300),
+    excerpt: String(j.excerpt ?? "").trim().slice(0, 500),
+    body,
+    keyword: focus,
+    image_url,
+    auto
+  }).select("id, slug, title, meta_description, excerpt, body, keyword, image_url, published_at, auto").single();
+  if (error) throw new Error(error.message);
+  if (brief) await recordUses(admin, businessId, "blog", [brief], [data.id]).catch(() => null);
+  return data;
+}
+
 // supabase/functions/site/index.ts
 var TEMPLATES = ["warm", "modern", "bold", "fresh", "elegant"];
-var DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+var DAYS2 = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
 var prettyId = (id) => id.replace(/^.*:/, "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 var t12 = (h, m) => {
   const hh = h ?? 0;
   return `${(hh + 11) % 12 + 1}:${String(m ?? 0).padStart(2, "0")} ${hh < 12 ? "AM" : "PM"}`;
 };
 var fmtDate = (d) => d ? new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
-async function groq(prompt, maxTokens) {
+async function groq2(prompt, maxTokens) {
   const key = Deno.env.get("GROQ_API_KEY");
   if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
@@ -254,7 +821,7 @@ async function gather(admin, businessId) {
         byDay.set(d, [...byDay.get(d) ?? [], span]);
       }
       if (byDay.size) {
-        const rows = DAYS.map((d) => ({ d, t: (byDay.get(d) ?? []).join(", ") || "Closed" }));
+        const rows = DAYS2.map((d) => ({ d, t: (byDay.get(d) ?? []).join(", ") || "Closed" }));
         const groups = [];
         for (const r of rows) {
           const last = groups[groups.length - 1];
@@ -306,6 +873,15 @@ async function gather(admin, businessId) {
 }
 async function build(admin, businessId, template) {
   const g = await gather(admin, businessId);
+  const content = await buildHome(g, template);
+  try {
+    return mergePages(content, await writePages(g, content));
+  } catch (e) {
+    console.error("pages", String(e));
+    return content;
+  }
+}
+async function buildHome(g, template) {
   const i = g.info;
   const svcSource = i.services.length ? i.services : [i.category, ...i.categories].filter(Boolean).map((n) => ({ name: n, description: "" }));
   const prompt = `You are writing the copy for a local business website (one home page). Use ONLY the facts below; do not invent prices, awards, years or numbers that are not given. Simple, warm Indian English. Local SEO: use the city and the search keywords naturally, never stuffed \u2014 the SEO title and the hero title must each contain the first keyword word for word, and every service, FAQ answer and About paragraph must contain at least one of the keywords word for word.
@@ -334,7 +910,7 @@ Reply with JSON only, this exact shape:
  "contact":{"eyebrow":"Contact","title":"heading","subtitle":"1 sentence","note":"1 short sentence"},
  "footer":{"about":"1-2 sentences"}}
 Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.length ? " based on the Google services" : ""} and ${g.faqs.length ? "0" : "5"} FAQ items.`;
-  const ai = await groq(prompt, 6e3);
+  const ai = await groq2(prompt, 6e3);
   const pool = [...g.imgs];
   const take = () => pool.shift() ?? null;
   const hero = take();
@@ -385,6 +961,45 @@ Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.len
     footer: { about: s(ai.footer, "about") }
   };
 }
+async function writePages(g, c) {
+  const i = g.info;
+  const todo = c.services.items.filter((x) => !x.details?.intro);
+  const pageIds = c.order.filter((id) => id !== "hero" && !c.hidden.includes(id));
+  const prompt = `You write extra text for the inner pages of a local business website. The home page already has the short text shown below; the inner pages must say MORE, with new points, not repeat it. Use ONLY the facts below; do not invent prices, fees, awards, years, staff names, numbers or offers that are not given. Simple, warm Indian English. Use the city and the search keywords naturally.
+
+BUSINESS: ${i.name}
+Category: ${i.category}${i.categories.length ? ` (also: ${i.categories.join(", ")})` : ""}
+City: ${i.city} \xB7 Address: ${i.address}
+Google profile description: ${i.description || "(none)"}
+Services on Google: ${i.services.map((s) => s.name + (s.description ? ` \u2014 ${s.description}` : "")).join(" | ") || "(none)"}
+Search keywords: ${g.keywords.join(", ") || "(none)"}
+${g.extra ? g.extra + "\n" : ""}Service areas: ${c.areas.places.join(", ") || "(none)"}
+What customers say: ${g.reviews.slice(0, 6).map((r) => r.text.slice(0, 220)).join(" | ") || "(none)"}
+Home page About text: ${c.about.paragraphs.join(" ")}
+Home page service cards: ${c.services.items.map((x) => `${x.title}: ${x.text}`).join(" | ")}
+
+Reply with JSON only, this exact shape:
+{"services":[${todo.length ? `{"title":"exact service title from the list","intro":"60-90 words","sections":[{"heading":"short heading","body":"70-110 words"}],"faqs":[{"q":"question","a":"2-3 sentences"}]}` : ""}],
+ "intro":{${pageIds.map((id) => `"${id}":"1-2 sentences introducing the ${id === "areas" ? "service areas" : id} page"`).join(",")}},
+ "aboutMore":["2 more About paragraphs, 60-90 words each, new points (approach, what a visit or a day looks like, why families/customers choose them) from the facts"]}
+${todo.length ? `Write one services entry for EACH of these titles, word for word: ${todo.map((x) => JSON.stringify(x.title)).join(", ")}. Each has 3 sections (e.g. what it includes, how it works / a typical day, who it is for) and 3 FAQs.` : "services stays an empty list."}`;
+  const ai = await groq2(prompt, 9e3);
+  const str = (v) => String(v ?? "").trim();
+  return {
+    services: (Array.isArray(ai.services) ? ai.services : []).map((s) => ({
+      title: str(s.title),
+      details: {
+        intro: str(s.intro),
+        sections: (Array.isArray(s.sections) ? s.sections : []).map((x) => ({ heading: str(x.heading), body: str(x.body) })).filter((x) => x.heading && x.body).slice(0, 4),
+        faqs: (Array.isArray(s.faqs) ? s.faqs : []).map((f) => ({ q: str(f.q), a: str(f.a) })).filter((f) => f.q && f.a).slice(0, 4)
+      }
+    })).filter((s) => s.title && s.details.intro),
+    pages: {
+      intro: Object.fromEntries(pageIds.map((id) => [id, str(ai.intro?.[id])]).filter(([, v]) => v)),
+      aboutMore: (Array.isArray(ai.aboutMore) ? ai.aboutMore : []).map(str).filter(Boolean).slice(0, 3)
+    }
+  };
+}
 var SECTIONS = [...DEFAULT_ORDER];
 function keepImages(next, prev, allowed) {
   if (Array.isArray(next)) return next.map((v, k) => keepImages(v, Array.isArray(prev) ? prev[k] : void 0, allowed));
@@ -404,6 +1019,15 @@ function collectUrls(o, set = /* @__PURE__ */ new Set()) {
   }
   return set;
 }
+function keepDetails(next, prev) {
+  const old = prev.services.items;
+  next.services.items = (next.services.items ?? []).map((i, k) => {
+    if (i.details) return i;
+    const same = old.find((o) => o.title.trim().toLowerCase() === String(i.title ?? "").trim().toLowerCase()) ?? (old.length === next.services.items.length ? old[k] : void 0);
+    return same?.details ? { ...i, details: same.details } : i;
+  });
+  return next;
+}
 async function edit(content, target, instruction) {
   const allowed = collectUrls(content);
   const next = structuredClone(content);
@@ -412,7 +1036,7 @@ async function edit(content, target, instruction) {
     for (const id of SECTIONS) copy[id] = content[id];
     copy.footer = content.footer;
     copy.seo = content.seo;
-    const out2 = await groq(
+    const out2 = await groq2(
       `You edit a local business website. Change request for the WHOLE site: "${instruction}"
 Business: ${content.brand.name} (${content.brand.category}), ${content.brand.city}.
 Current content (JSON):
@@ -425,11 +1049,11 @@ Reply with JSON only.`,
     for (const id of [...SECTIONS, "footer", "seo"]) if (out2[id] && typeof out2[id] === "object") next[id] = keepImages(out2[id], content[id], allowed);
     if (out2.theme?.template && TEMPLATES.includes(out2.theme.template)) next.template = out2.theme.template;
     if (typeof out2.theme?.primary === "string" && /^#[0-9a-f]{6}$/i.test(out2.theme.primary)) next.brand.primary = out2.theme.primary;
-    return next;
+    return keepDetails(next, content);
   }
   const part = target === "header" ? { name: content.brand.name, phone: content.brand.phone, logoUrl: content.brand.logoUrl, primary: content.brand.primary, seo: content.seo } : target === "footer" ? { about: content.footer.about, hours: content.brand.hours, socials: content.brand.socials, phone: content.brand.phone, email: content.brand.email, address: content.brand.address } : content[target];
   if (!part) throw new Error("Unknown section");
-  const out = await groq(
+  const out = await groq2(
     `You edit one section ("${target}") of a local business website. Change request: "${instruction}"
 Business: ${content.brand.name} (${content.brand.category}), ${content.brand.city}.
 Current section (JSON):
@@ -452,7 +1076,7 @@ Reply with JSON only (just the section object).`,
     ;
     next[target] = { ...content[target], ...keepImages(out, part, allowed) };
   }
-  return next;
+  return keepDetails(next, content);
 }
 Deno.serve(async (req) => {
   const pre = preflight(req);
@@ -479,6 +1103,27 @@ Deno.serve(async (req) => {
       if (!instruction) return json({ error: "Describe the change" }, 400);
       if (!input.content?.brand) return json({ error: "content is required" }, 400);
       return json({ content: await edit(input.content, String(input.target ?? "all"), instruction) });
+    }
+    if (input.action === "pages") {
+      if (!input.content?.brand) return json({ error: "content is required" }, 400);
+      const g = await gather(admin, businessId);
+      return json({ pages: await writePages(g, input.content) });
+    }
+    if (input.action === "service-blog") {
+      const [{ data: site }, { data: biz }] = await Promise.all([
+        admin.from("business_sites").select("content").eq("business_id", businessId).maybeSingle(),
+        admin.from("businesses").select("widget_settings").eq("id", businessId).maybeSingle()
+      ]);
+      const services = (site?.content?.services?.items ?? []).map((i) => String(i.title ?? "").trim()).filter(Boolean).slice(0, 4);
+      const ws = biz?.widget_settings ?? {};
+      const done = (ws.serviceBlogs ?? []).map((s) => s.toLowerCase());
+      const next = services.find((s) => !done.includes(s.toLowerCase()));
+      if (!next) return json({ done: true });
+      const post = await writeBlogPost(admin, businessId, true, { service: next });
+      const { data: cur } = await admin.from("businesses").select("widget_settings").eq("id", businessId).maybeSingle();
+      const w = cur?.widget_settings ?? {};
+      await admin.from("businesses").update({ widget_settings: { ...w, serviceBlogs: [...w.serviceBlogs ?? [], next] } }).eq("id", businessId);
+      return json({ post: { slug: post.slug, title: post.title }, left: services.filter((s) => s !== next && !done.includes(s.toLowerCase())).length });
     }
     return json({ error: "Unknown action" }, 400);
   } catch (e) {

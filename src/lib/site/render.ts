@@ -166,6 +166,11 @@ const BLOG_CSS = `
 .map-tap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:180px;border:0;background:var(--alt);color:var(--text);font:inherit;cursor:pointer}.map-tap span{font-weight:700;font-size:1.1rem;color:var(--p)}
 section.svc-sec{padding:56px 0}.svc-sec .article{max-width:780px}
 @media(max-width:860px){.svc-grid{grid-template-columns:1fr;gap:22px}.svc-hero{padding:14px 0 28px}.svc-hero .hero-img img{aspect-ratio:16/10}section.svc-sec{padding:32px 0}.svc-sec .head{margin-bottom:18px}.svc-btns .btn{flex:1;text-align:center}}
+.dd{position:relative}.dd>a::after{content:' ▾';font-size:.8em}
+.dd-m{display:none;position:absolute;top:100%;left:-14px;min-width:250px;max-width:320px;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 34px rgba(0,0,0,.14);padding:8px;z-index:60}
+.dd:hover .dd-m,.dd:focus-within .dd-m{display:block}.nav .dd-m a{display:block;padding:9px 12px;border-radius:8px;white-space:normal;opacity:1;line-height:1.35}.nav .dd-m a:hover{background:var(--alt)}
+@media(max-width:1120px){.dd-m{display:block;position:static;border:0;box-shadow:none;padding:0 0 0 16px;min-width:0;max-width:none;background:none}.dd>a{display:block}.dd>a::after{content:''}.nav .dd-m a{padding:10px 0;border-radius:0;font-size:.94rem}}
+.pagehead .lead{max-width:760px;font-size:1.1rem;color:var(--muted);margin:12px 0 0}.svc-more{margin-top:28px}
 .pagehead{padding:34px 0 6px}.pagehead h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.8rem,4vw,2.6rem);line-height:1.15;margin:0}
 .seeall{margin-top:22px;text-align:center}.cta-band{padding:48px 0;text-align:center}.cta-band h2{font-family:var(--hf);font-weight:var(--hw);margin:0 0 8px}.cta-band .svc-btns{justify-content:center;margin-top:16px}
 .blogpage{padding:56px 0 72px}.post-card{display:block;color:inherit;text-decoration:none}.post-card .more{color:var(--p);font-weight:700}
@@ -217,6 +222,8 @@ export type SitePage =
   | { kind: 'blog'; posts: BlogCard[] }
   | { kind: 'post'; post: BlogArticle }
   | { kind: 'service'; page: ServicePage }
+  /** One website service's own page: /services/<slug> */
+  | { kind: 'svcitem'; index: number }
   | { kind: 'notfound' }
 
 /** Each menu item has its own page (the home page shows a short version of each with "See all"). */
@@ -229,6 +236,28 @@ export const PAGE_SLUG: Record<Exclude<SectionId, 'hero'>, string> = {
   faqs: 'faqs',
   news: 'news',
   contact: 'contact',
+}
+const slugify = (t: string) =>
+  String(t ?? '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60) || 'service'
+/** Address of each website service's page (/services/<slug>), same order as content.services.items. */
+export const serviceSlugs = (c: SiteContent): string[] => {
+  const seen = new Map<string, number>()
+  return (c.services?.items ?? []).map((i) => {
+    const base = slugify(i.title)
+    const n = (seen.get(base) ?? 0) + 1
+    seen.set(base, n)
+    return n > 1 ? `${base}-${n}` : base
+  })
+}
+/** '/services/preschool-programme' → index of that service, else -1 */
+export const serviceIndexForPath = (c: SiteContent, path: string): number => {
+  const m = path.replace(/\/+$/, '').toLowerCase().match(/^\/services\/([a-z0-9-]+)$/)
+  return m ? serviceSlugs(c).indexOf(m[1]) : -1
 }
 /** '/services' → 'services' (the section), else null */
 export const sectionForPath = (path: string): Exclude<SectionId, 'hero'> | null => {
@@ -245,6 +274,8 @@ export interface RenderOpts {
   canonical?: string
   /** Preview address: keep it out of Google. */
   noindex?: boolean
+  /** Latest articles (Blog menu). */
+  posts?: { slug: string; title: string }[]
   /** Service pages on this site (menu, footer, home service cards link to them). */
   services?: { slug: string; title: string; service: string }[]
   /** Cloudflare image resizing is on for this site: smaller, modern-format photos. */
@@ -313,11 +344,59 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
   const head = (s: { eyebrow?: string; title?: string; subtitle?: string }) =>
     `<div class="head">${s.eyebrow ? `<div class="eyebrow">${esc(s.eyebrow)}</div>` : ''}${s.title ? `<h2>${esc(s.title)}</h2>` : ''}${s.subtitle ? `<p class="muted">${esc(s.subtitle)}</p>` : ''}</div>`
   const callHref = b.phone ? `tel:${tel(b.phone)}` : to('contact')
+  const slugs = serviceSlugs(c)
+  const svcHref = (k: number) => `/services/${slugs[k]}`
 
-  const nav = shown
-    .filter((id) => id !== 'hero')
-    .map((id) => `<a href="${to(id)}">${esc(id === 'news' ? 'News' : SECTION_LABELS[id])}</a>`)
-    .join('') + (opts.hasBlog ? `<a href="/blog">Blog</a>` : '')
+  // Other pages don't repeat the home page's photos: they take photos the home page doesn't show
+  const homeUsed = new Set(
+    [c.hero.image, c.about.image, ...c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...c.news.items.slice(0, 3).map((i) => i.image)]
+      .filter((i): i is Img => !!i?.url)
+      .map((i) => i.url),
+  )
+  const allPics: Img[] = []
+  for (const i of [...c.gallery.images, ...c.services.items.map((x) => x.image), c.about.image, c.areas.image, c.hero.image, ...c.news.items.map((x) => x.image)])
+    if (i?.url && !allPics.some((x) => x.url === i.url)) allPics.push(i)
+  let spare = allPics.filter((i) => !homeUsed.has(i.url))
+  if (page.kind === 'svcitem') {
+    // A service's page: photos whose description mentions the service first, then a different set per service
+    const words = String(c.services.items[page.index]?.title ?? '').toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 3)
+    const hit = (i: Img) => words.some((w) => i.alt.toLowerCase().includes(w))
+    const rest = spare.filter((i) => !hit(i))
+    const k = rest.length ? (page.index * 3) % rest.length : 0
+    spare = [...spare.filter(hit), ...rest.slice(k), ...rest.slice(0, k)]
+  }
+  const usedHere = new Set<string>()
+  let spareAt = 0
+  const pic = (orig: Img | null | undefined): Img | null => {
+    if (home || !orig) return orig ?? null
+    for (let n = 0; n < spare.length; n++) {
+      const x = spare[(spareAt + n) % spare.length]
+      if (!usedHere.has(x.url)) {
+        spareAt += n + 1
+        usedHere.add(x.url)
+        return x
+      }
+    }
+    // Not enough photos: at least a different one from the home page's
+    const x = allPics.find((i) => i.url !== orig.url && !usedHere.has(i.url)) ?? orig
+    usedHere.add(x.url)
+    return x
+  }
+
+  const dd = (href: string, label: string, links: { href: string; label: string }[]) =>
+    links.length ? `<div class="dd"><a href="${href}">${esc(label)}</a><div class="dd-m">${links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}</div></div>` : `<a href="${href}">${esc(label)}</a>`
+  const nav =
+    shown
+      .filter((id) => id !== 'hero')
+      .map((id) =>
+        id === 'services'
+          ? dd(to(id), SECTION_LABELS[id], c.services.items.map((i, k) => ({ href: svcHref(k), label: i.title })))
+          : `<a href="${to(id)}">${esc(id === 'news' ? 'News' : SECTION_LABELS[id])}</a>`,
+      )
+      .join('') +
+    (opts.hasBlog
+      ? dd('/blog', 'Blog', [...(opts.posts ?? []).slice(0, 6).map((p) => ({ href: `/blog/${p.slug}`, label: p.title })), ...((opts.posts ?? []).length ? [{ href: '/blog', label: 'All articles →' }] : [])])
+      : '')
 
   const parts: Record<SectionId, () => string> = {
     hero: () => {
@@ -332,7 +411,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       const a = c.about
       return sec(
         'about',
-        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(a.image, '', 'lazy', 700)}</div>` : ''}</div><div>${(short ? a.paragraphs.slice(0, 2) : a.paragraphs).map((p) => `<p>${esc(p)}</p>`).join('')}${seeAll('about', 'More about us', a.paragraphs.length > 2)}</div></div>`,
+        `<div class="wrap two"><div>${head({ eyebrow: a.eyebrow, title: a.title })}${a.image ? `<div class="pic">${img(pic(a.image), '', 'lazy', 700)}</div>` : ''}</div><div>${(short ? a.paragraphs.slice(0, 2) : [...a.paragraphs, ...(c.pages?.aboutMore ?? [])]).map((p) => `<p>${esc(p)}</p>`).join('')}${seeAll('about', 'More about us', a.paragraphs.length > 2 || !!c.pages?.aboutMore?.length)}</div></div>`,
       )
     },
     services: () => {
@@ -341,10 +420,10 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       return sec(
         'services',
         `<div class="wrap">${head(s)}<div class="grid3">${(short ? s.items.slice(0, 6) : s.items)
-          .map((i) => {
-          // A service page for this service → the card links to it
-          const pg = (opts.services ?? []).find((x) => x.title.toLowerCase().includes(i.title.toLowerCase()) || i.title.toLowerCase().includes(x.service.toLowerCase()))
-          return `<article class="card svc">${img(i.image, '', 'lazy', 600)}<div class="body"><h3>${pg ? `<a href="/${esc(pg.slug)}">${esc(i.title)}</a>` : esc(i.title)}</h3><p>${esc(i.text)}</p>${pg ? `<a class="more" href="/${esc(pg.slug)}">Learn more →</a>` : ''}</div></article>`
+          .map((i, k) => {
+          // Each service has its own page
+          const h = svcHref(k)
+          return `<article class="card svc">${img(pic(i.image), '', 'lazy', 600)}<div class="body"><h3><a href="${h}">${esc(i.title)}</a></h3><p>${esc(i.text)}</p><a class="more" href="${h}">Learn more →</a></div></article>`
         })
           .join('')}</div>${seeAll('services', 'See all services', s.items.length > 6)}</div>`,
       )
@@ -353,7 +432,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       const g = c.gallery
       if (!g.images.length) return ''
       const per = 8
-      const pics = short ? g.images.slice(0, 8) : g.images
+      const pics = short ? g.images.slice(0, 8) : [...g.images.filter((i) => !homeUsed.has(i.url)), ...g.images.filter((i) => homeUsed.has(i.url))]
       const pages = Math.ceil(pics.length / per)
       const grid = [...Array(pages).keys()]
         .map((p) => `<div data-page="${p + 1}"${p ? ' hidden' : ''}>${pics.slice(p * per, p * per + per).map((i) => img(i, '', 'lazy', 400)).join('')}</div>`)
@@ -366,7 +445,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       if (!a.places.length) return ''
       return sec(
         'areas',
-        `<div class="wrap two">${a.image ? `<div class="pic">${img(a.image)}</div>` : '<div></div>'}<div>${head(a)}<ul class="chips">${(short ? a.places.slice(0, 12) : a.places).map((p) => `<li>${esc(p)}</li>`).join('')}</ul>${seeAll('areas', 'All areas we serve', a.places.length > 12)}</div></div>`,
+        `<div class="wrap two">${a.image ? `<div class="pic">${img(pic(a.image))}</div>` : '<div></div>'}<div>${head(a)}<ul class="chips">${(short ? a.places.slice(0, 12) : a.places).map((p) => `<li>${esc(p)}</li>`).join('')}</ul>${seeAll('areas', 'All areas we serve', a.places.length > 12)}</div></div>`,
       )
     },
     reviews: () => {
@@ -402,7 +481,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
         `<div class="wrap">${head(n)}<div class="grid3">${(short ? n.items.slice(0, 3) : n.items)
           .map(
             (i) =>
-              `<article class="card news">${img(i.image)}<div class="body">${i.date ? `<small>${esc(i.date)}</small>` : ''}<h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>${i.url ? `<a class="more" href="${url(i.url)}" target="_blank" rel="noopener">Learn more →</a>` : ''}</div></article>`,
+              `<article class="card news">${img(pic(i.image))}<div class="body">${i.date ? `<small>${esc(i.date)}</small>` : ''}<h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>${i.url ? `<a class="more" href="${url(i.url)}" target="_blank" rel="noopener">Learn more →</a>` : ''}</div></article>`,
           )
           .join('')}</div>${seeAll('news', 'All news', n.items.length > 3)}</div>`,
       )
@@ -438,7 +517,7 @@ ${
     const label = SECTION_LABELS[id]
     title = `${s.title || label} | ${b.name}${b.city ? `, ${b.city}` : ''}`
     description = s.subtitle || c.seo.description
-    body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${esc(label)}</span></nav><h1>${esc(label)}</h1></div></section>
+    body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${esc(label)}</span></nav><h1>${esc(label)}</h1>${c.pages?.intro?.[id] ? `<p class="lead">${esc(c.pages.intro[id] as string)}</p>` : ''}</div></section>
 ${parts[id]?.() || `<section><div class="wrap"><p class="muted">Nothing here yet.</p></div></section>`}
 ${
   id === 'contact'
@@ -454,6 +533,43 @@ ${
       ],
     })
     if (id === 'faqs' && c.faqs.items.length) extraLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) })
+  } else if (page.kind === 'svcitem') {
+    // One website service's own page
+    const it = c.services.items[page.index]
+    const d = it.details
+    title = `${it.title}${b.city ? ` in ${b.city}` : ''} | ${b.name}`
+    description = (d?.intro || it.text).slice(0, 155)
+    const main = pic(it.image)
+    const more = [pic(it.image), pic(it.image), pic(it.image)].filter((x): x is Img => !!x && x.url !== main?.url)
+    ogImage = main?.url ?? ogImage
+    // A Content Map page about the same service → link to it
+    const seo = (opts.services ?? []).find((x) => x.title.toLowerCase().includes(it.title.toLowerCase()) || it.title.toLowerCase().includes(x.service.toLowerCase()))
+    const others = c.services.items.map((x, k) => ({ x, k })).filter(({ k }) => k !== page.index)
+    const revs = c.reviews.items.slice(0, 3)
+    body = `<section class="svc-hero"><div class="wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <a href="/services">Services</a> › <span>${esc(it.title)}</span></nav>
+<div class="svc-grid"><div><h1>${esc(it.title)}</h1><p class="lead">${esc(d?.intro || it.text)}</p>
+<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">📞 Call now</a>` : ''}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div>
+${main ? `<div class="hero-img">${img(main, '', 'eager', 900)}</div>` : ''}</div></div></section>
+${d?.sections.length ? `<section class="svc-sec alt"><div class="wrap article">${d.sections.map((x) => `<h2>${esc(x.heading)}</h2>${x.body.split(/\n{2,}/).map((p) => `<p>${esc(p)}</p>`).join('')}`).join('')}${seo ? `<p class="svc-more"><a class="more" href="/${esc(seo.slug)}">More about ${esc(seo.title)} →</a></p>` : ''}</div></section>` : seo ? `<section class="svc-sec"><div class="wrap"><a class="more" href="/${esc(seo.slug)}">More about ${esc(seo.title)} →</a></div></section>` : ''}
+${more.length ? `<section class="svc-sec"><div class="wrap">${head({ title: `${it.title} — photos` })}<div class="gal">${more.map((p) => img(p, '', 'lazy', 400)).join('')}</div></div></section>` : ''}
+${d?.faqs.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: `${it.title} — questions` })}<div class="faq">${d.faqs.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('')}</div></div></section>` : ''}
+${revs.length ? `<section class="svc-sec"><div class="wrap">${head({ title: 'What our customers say' })}<div class="rv">${revs.map((i) => `<article class="card"><div class="who"><span class="av">${initial(i.author)}</span><div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`).join('')}</div></div></section>` : ''}
+${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: 'Our other services' })}<ul class="chips">${others.map(({ x, k }) => `<li><a href="${svcHref(k)}">${esc(x.title)}</a></li>`).join('')}</ul></div></section>` : ''}
+<section class="cta-band"><div class="wrap"><h2>${esc(c.contact.title || `Get in touch with ${b.name}`)}</h2><div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">📞 Call now</a>` : ''}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div></section>`
+    extraLd.push(
+      { '@context': 'https://schema.org', '@type': 'Service', name: it.title, serviceType: it.title, description: d?.intro || it.text, provider: { '@type': 'LocalBusiness', name: b.name, telephone: b.phone || undefined }, areaServed: c.areas.places.length ? c.areas.places : b.city || undefined },
+      {
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: opts.canonical ? new URL('/', opts.canonical).href : undefined },
+          { '@type': 'ListItem', position: 2, name: 'Services', item: opts.canonical ? new URL('/services', opts.canonical).href : undefined },
+          { '@type': 'ListItem', position: 3, name: it.title, item: opts.canonical || undefined },
+        ],
+      },
+    )
+    if (d?.faqs.length) extraLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: d.faqs.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) })
   } else if (page.kind === 'blog') {
     title = `Blog | ${b.name}`
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ''}.`
@@ -573,7 +689,7 @@ ${(opts.services ?? []).length ? `<div><b>Services</b><ul style="margin-top:10px
     ? { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) }
     : null
   // The first big photo starts downloading straight away (largest paint on phones)
-  const firstPic = page.kind === 'home' ? (visible('hero') ? c.hero.image?.url : '') : page.kind === 'service' ? page.page.photos[0]?.url : page.kind === 'post' ? page.post.image_url : ''
+  const firstPic = page.kind === 'home' ? (visible('hero') ? c.hero.image?.url : '') : page.kind === 'service' ? page.page.photos[0]?.url : page.kind === 'svcitem' ? ogImage : page.kind === 'post' ? page.post.image_url : ''
   const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(', ')}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : ''
   const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, '\\u003c')}</script>`
 

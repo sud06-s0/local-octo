@@ -8,12 +8,15 @@
 //   { action: 'service-blog', businessId }                          -> writes the next of the up-to-4 service articles (one per
 //        website service, first 4, written once — businesses.widget_settings.serviceBlogs lists the done ones);
 //        returns { post, left } or { done: true }. The app calls it after building the site.
+//   { action: 'pages', businessId, content }                        -> writes the extra text for the menu pages: each service's
+//        own page (/services/<slug>), a short intro per page and more About text; returns { pages } (PagesText) for the
+//        app to merge into its content (the app saves it). New builds get it straight away.
 // Secrets: GROQ_API_KEY (optional GROQ_MODEL). Uses the existing Google connection when there is one.
 
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
-import { DEFAULT_ORDER, type Img, type SectionId, type SiteContent, type TemplateId } from '../../../src/lib/site/types.ts'
+import { DEFAULT_ORDER, mergePages, type Img, type PagesText, type SectionId, type SiteContent, type TemplateId } from '../../../src/lib/site/types.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
 import { writeBlogPost } from '../_shared/blog.ts'
@@ -191,6 +194,17 @@ async function gather(admin: SupabaseClient, businessId: string) {
 
 async function build(admin: SupabaseClient, businessId: string, template: TemplateId): Promise<SiteContent> {
   const g = await gather(admin, businessId)
+  const content = await buildHome(g, template)
+  // The menu pages' extra text; the site still works without it (the editor writes it later)
+  try {
+    return mergePages(content, await writePages(g, content))
+  } catch (e) {
+    console.error('pages', String(e))
+    return content
+  }
+}
+
+async function buildHome(g: Awaited<ReturnType<typeof gather>>, template: TemplateId): Promise<SiteContent> {
   const i = g.info
   const svcSource = i.services.length ? i.services : [i.category, ...i.categories].filter(Boolean).map((n: string) => ({ name: n, description: '' }))
   const prompt = `You are writing the copy for a local business website (one home page). Use ONLY the facts below; do not invent prices, awards, years or numbers that are not given. Simple, warm Indian English. Local SEO: use the city and the search keywords naturally, never stuffed — the SEO title and the hero title must each contain the first keyword word for word, and every service, FAQ answer and About paragraph must contain at least one of the keywords word for word.
@@ -274,6 +288,50 @@ Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.len
   }
 }
 
+/* ---------------- menu pages: service details, page intros, more About text ---------------- */
+
+async function writePages(g: Awaited<ReturnType<typeof gather>>, c: SiteContent): Promise<PagesText> {
+  const i = g.info
+  const todo = c.services.items.filter((x) => !x.details?.intro)
+  const pageIds = c.order.filter((id) => id !== 'hero' && !c.hidden.includes(id))
+  const prompt = `You write extra text for the inner pages of a local business website. The home page already has the short text shown below; the inner pages must say MORE, with new points, not repeat it. Use ONLY the facts below; do not invent prices, fees, awards, years, staff names, numbers or offers that are not given. Simple, warm Indian English. Use the city and the search keywords naturally.
+
+BUSINESS: ${i.name}
+Category: ${i.category}${i.categories.length ? ` (also: ${i.categories.join(', ')})` : ''}
+City: ${i.city} · Address: ${i.address}
+Google profile description: ${i.description || '(none)'}
+Services on Google: ${i.services.map((s: Any) => s.name + (s.description ? ` — ${s.description}` : '')).join(' | ') || '(none)'}
+Search keywords: ${g.keywords.join(', ') || '(none)'}
+${g.extra ? g.extra + '\n' : ''}Service areas: ${c.areas.places.join(', ') || '(none)'}
+What customers say: ${g.reviews.slice(0, 6).map((r) => r.text.slice(0, 220)).join(' | ') || '(none)'}
+Home page About text: ${c.about.paragraphs.join(' ')}
+Home page service cards: ${c.services.items.map((x) => `${x.title}: ${x.text}`).join(' | ')}
+
+Reply with JSON only, this exact shape:
+{"services":[${todo.length ? `{"title":"exact service title from the list","intro":"60-90 words","sections":[{"heading":"short heading","body":"70-110 words"}],"faqs":[{"q":"question","a":"2-3 sentences"}]}` : ''}],
+ "intro":{${pageIds.map((id) => `"${id}":"1-2 sentences introducing the ${id === 'areas' ? 'service areas' : id} page"`).join(',')}},
+ "aboutMore":["2 more About paragraphs, 60-90 words each, new points (approach, what a visit or a day looks like, why families/customers choose them) from the facts"]}
+${todo.length ? `Write one services entry for EACH of these titles, word for word: ${todo.map((x) => JSON.stringify(x.title)).join(', ')}. Each has 3 sections (e.g. what it includes, how it works / a typical day, who it is for) and 3 FAQs.` : 'services stays an empty list.'}`
+  const ai = await groq(prompt, 9000)
+  const str = (v: Any) => String(v ?? '').trim()
+  return {
+    services: (Array.isArray(ai.services) ? ai.services : [])
+      .map((s: Any) => ({
+        title: str(s.title),
+        details: {
+          intro: str(s.intro),
+          sections: (Array.isArray(s.sections) ? s.sections : []).map((x: Any) => ({ heading: str(x.heading), body: str(x.body) })).filter((x: Any) => x.heading && x.body).slice(0, 4),
+          faqs: (Array.isArray(s.faqs) ? s.faqs : []).map((f: Any) => ({ q: str(f.q), a: str(f.a) })).filter((f: Any) => f.q && f.a).slice(0, 4),
+        },
+      }))
+      .filter((s: Any) => s.title && s.details.intro),
+    pages: {
+      intro: Object.fromEntries(pageIds.map((id) => [id, str(ai.intro?.[id])]).filter(([, v]) => v)),
+      aboutMore: (Array.isArray(ai.aboutMore) ? ai.aboutMore : []).map(str).filter(Boolean).slice(0, 3),
+    },
+  }
+}
+
 /* ---------------- AI edit ---------------- */
 
 const SECTIONS: SectionId[] = [...DEFAULT_ORDER]
@@ -299,6 +357,17 @@ function collectUrls(o: Any, set = new Set<string>()): Set<string> {
   return set
 }
 
+/** An AI edit returns the service cards without their page details: keep each one's details (same title, else same place). */
+function keepDetails(next: SiteContent, prev: SiteContent): SiteContent {
+  const old = prev.services.items
+  next.services.items = (next.services.items ?? []).map((i, k) => {
+    if (i.details) return i
+    const same = old.find((o) => o.title.trim().toLowerCase() === String(i.title ?? '').trim().toLowerCase()) ?? (old.length === next.services.items.length ? old[k] : undefined)
+    return same?.details ? { ...i, details: same.details } : i
+  })
+  return next
+}
+
 async function edit(content: SiteContent, target: string, instruction: string): Promise<SiteContent> {
   const allowed = collectUrls(content)
   const next: SiteContent = structuredClone(content)
@@ -320,7 +389,7 @@ Reply with JSON only.`,
     for (const id of [...SECTIONS, 'footer', 'seo'] as const) if (out[id] && typeof out[id] === 'object') (next as Any)[id] = keepImages(out[id], (content as Any)[id], allowed)
     if (out.theme?.template && TEMPLATES.includes(out.theme.template)) next.template = out.theme.template
     if (typeof out.theme?.primary === 'string' && /^#[0-9a-f]{6}$/i.test(out.theme.primary)) next.brand.primary = out.theme.primary
-    return next
+    return keepDetails(next, content)
   }
 
   const part: Any =
@@ -352,7 +421,7 @@ Reply with JSON only (just the section object).`,
   } else {
     ;(next as Any)[target] = { ...(content as Any)[target], ...keepImages(out, part, allowed) }
   }
-  return next
+  return keepDetails(next, content)
 }
 
 /* ---------------- handler ---------------- */
@@ -384,6 +453,11 @@ Deno.serve(async (req) => {
       if (!instruction) return json({ error: 'Describe the change' }, 400)
       if (!input.content?.brand) return json({ error: 'content is required' }, 400)
       return json({ content: await edit(input.content, String(input.target ?? 'all'), instruction) })
+    }
+    if (input.action === 'pages') {
+      if (!input.content?.brand) return json({ error: 'content is required' }, 400)
+      const g = await gather(admin, businessId)
+      return json({ pages: await writePages(g, input.content) })
     }
     // Up to 4 service articles (one per website service, first 4), written once each
     if (input.action === 'service-blog') {

@@ -2,7 +2,8 @@
 // Full-screen website editor: live preview (desktop / mobile), click "Edit …" on any section, then change it with AI
 // ("describe the change", this section or the whole site) or directly (text, lists, photos from the library).
 // Undo / Redo, template + colour, section order and visibility, SEO title and description. Saves automatically.
-// Page picker: the home page, each menu item's own page (/about, /services …) and the blog (articles from blog_posts).
+// Page picker: the home page, each menu item's own page (/about, /services …), each service's page (/services/<slug>)
+// and the blog (articles from blog_posts). When the menu pages' extra text is missing, it is written on open (site 'pages').
 // Links clicked in the preview open the matching page here.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -10,9 +11,9 @@ import { ArrowDown, ArrowUp, Check, Download, Eye, EyeOff, Loader2, Monitor, Red
 import { Button } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { db, invokeFn, isLive } from '../../lib/supabase'
-import { PAGE_SLUG, renderSite, sectionForPath, type BlogArticle, type BlogCard, type SitePage } from '../../lib/site/render'
+import { PAGE_SLUG, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type SitePage } from '../../lib/site/render'
 import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
-import { SECTION_LABELS, type Img, type SectionId, type SiteContent, type TemplateId } from '../../lib/site/types'
+import { SECTION_LABELS, mergePages, needsPages, type Img, type PagesText, type SectionId, type SiteContent, type TemplateId } from '../../lib/site/types'
 import { FieldEditor } from './FieldEditor'
 import { cn } from '../../lib/utils'
 
@@ -76,10 +77,14 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         const p = posts.find((x) => x.slug === v.slice(5))
         return p ? { kind: 'post', post: p } : { kind: 'blog', posts }
       }
+      if (v.startsWith('svc:')) {
+        const i = Number(v.slice(4))
+        return content.services.items[i] ? { kind: 'svcitem', index: i } : { kind: 'section', id: 'services' }
+      }
       if (v !== 'home' && v in PAGE_SLUG) return { kind: 'section', id: v as SectionId }
       return { kind: 'home' }
     },
-    [posts],
+    [posts, content.services.items],
   )
 
   // Photo library for the image picker
@@ -116,6 +121,26 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     [businessId, toast],
   )
 
+  // The menu pages' extra text (each service's page, page intros, more About text): written once if missing
+  const contentRef = useRef(content)
+  contentRef.current = content
+  const pagesRan = useRef(false)
+  const [writingPages, setWritingPages] = useState(false)
+  useEffect(() => {
+    if (!isLive || pagesRan.current || !needsPages(initial)) return
+    pagesRan.current = true
+    setWritingPages(true)
+    invokeFn<{ pages: PagesText }>('site', { action: 'pages', businessId, content: initial })
+      .then(({ pages }) => {
+        const next = mergePages(contentRef.current, pages)
+        setContent(next)
+        persist(next)
+        toast('Service pages and page text written')
+      })
+      .catch((e) => toast(e instanceof Error ? `Page text: ${e.message}` : 'Could not write the page text', 'error'))
+      .finally(() => setWritingPages(false))
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
   const change = useCallback(
     (next: SiteContent) => {
       setPast((p) => [...p.slice(-39), content])
@@ -145,7 +170,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
   // Preview HTML (debounced while typing)
   const [html, setHtml] = useState(() => renderSite(initial, { editable: true }))
   useEffect(() => {
-    const t = window.setTimeout(() => setHtml(renderSite(content, { editable: true, page: pageFor(view), hasBlog: posts.length > 0 })), 250)
+    const t = window.setTimeout(() => setHtml(renderSite(content, { editable: true, page: pageFor(view), hasBlog: posts.length > 0, posts })), 250)
     return () => window.clearTimeout(t)
   }, [content, view, posts, pageFor])
   // A new page opens at the top
@@ -164,6 +189,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         if (h === '/' || h === '') setView('home')
         else if (h.replace(/\/$/, '') === '/blog') setView('blog')
         else if (h.startsWith('/blog/')) setView(`post:${h.slice(6).replace(/\/$/, '')}`)
+        else if (serviceIndexForPath(contentRef.current, h) >= 0) setView(`svc:${serviceIndexForPath(contentRef.current, h)}`)
         else if (sec) setView(sec)
         else toast('Service pages open on the live site (Hosting)')
         return
@@ -249,7 +275,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         <span className="rounded-md bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700 ring-1 ring-amber-200">Draft · not published</span>
         {/* Page picker */}
         <select
-          value={view.startsWith('post:') ? 'blog' : view}
+          value={view}
           onChange={(e) => setView(e.target.value)}
           aria-label="Page"
           className="h-9 rounded-lg border border-line bg-white px-2.5 text-sm font-medium text-ink"
@@ -262,8 +288,24 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
                 Page: {SECTION_LABELS[id]} (/{PAGE_SLUG[id as keyof typeof PAGE_SLUG]})
               </option>
             ))}
+          {!content.hidden.includes('services') &&
+            serviceSlugs(content).map((slug, i) => (
+              <option key={`svc:${i}`} value={`svc:${i}`}>
+                Service: {content.services.items[i].title} (/services/{slug})
+              </option>
+            ))}
           {posts.length > 0 && <option value="blog">Page: Blog ({posts.length})</option>}
+          {posts.map((p) => (
+            <option key={p.slug} value={`post:${p.slug}`}>
+              Article: {p.title}
+            </option>
+          ))}
         </select>
+        {writingPages && (
+          <span className="flex items-center gap-1.5 text-xs font-medium text-muted">
+            <Loader2 className="size-3.5 animate-spin" /> Writing page text…
+          </span>
+        )}
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           <div className="flex rounded-lg bg-canvas p-0.5 ring-1 ring-line">
             <button onClick={() => setDevice('desktop')} aria-label="Desktop" className={cn('rounded-md p-1.5', device === 'desktop' ? 'bg-white text-brand-700 shadow-sm' : 'text-muted')}>
