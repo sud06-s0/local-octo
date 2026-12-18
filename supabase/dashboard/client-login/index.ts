@@ -29,7 +29,8 @@ async function getUser(req, admin) {
   try {
     const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
     const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
-    if (claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-18T08:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
   } catch {
     return null;
   }

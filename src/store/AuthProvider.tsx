@@ -30,6 +30,9 @@ interface AuthState {
   signOut: () => Promise<void>
 }
 
+/** Password logins created from this time on need a Google Authenticator code; older ones don't (also in SQL + functions) */
+export const MFA_FROM = '2026-12-18T08:30:00Z'
+
 const DEMO_USER = { id: 'demo', name: 'Adarsh Kumar', email: 'adarsh.k@localocto.com' }
 const AuthContext = createContext<AuthState | null>(null)
 
@@ -39,6 +42,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [mfa, setMfa] = useState<'checking' | 'ok' | 'enroll' | 'verify'>('ok')
   const checkMfa = async (s: Session | null) => {
     if (!supabase || !s) return setMfa('ok')
+    // Logins that existed before 2-step was added (18 Dec 2026) sign in with their password as before
+    if (new Date(s.user.created_at) < new Date(MFA_FROM)) return setMfa('ok')
     const { data: lvl } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
     const methods = (lvl?.currentAuthenticationMethods ?? []).map((m) => (typeof m === 'string' ? m : String(m.method)))
     if (lvl?.currentLevel === 'aal2' || methods.some((m) => m === 'oauth' || m.startsWith('sso'))) return setMfa('ok')

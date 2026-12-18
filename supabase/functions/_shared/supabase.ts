@@ -36,7 +36,9 @@ export async function getUser(req: Request, admin: SupabaseClient): Promise<User
   try {
     const claims = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
     const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a: { method?: string } | string) => (typeof a === 'string' ? a : String(a?.method ?? '')))
-    if (claims.aal !== 'aal2' && !amr.some((m: string) => m === 'oauth' || m.startsWith('sso'))) return null
+    // Logins created before 2-step was added keep signing in with their password alone
+    const old = new Date(data.user.created_at) < new Date('2026-12-18T08:30:00Z')
+    if (!old && claims.aal !== 'aal2' && !amr.some((m: string) => m === 'oauth' || m.startsWith('sso'))) return null
   } catch {
     return null
   }

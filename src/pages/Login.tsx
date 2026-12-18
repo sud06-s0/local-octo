@@ -1,6 +1,6 @@
 // src/pages/Login.tsx
-// Sign in: Continue with Google (no code needed), or email + password followed by a Google Authenticator code
-// (pages/TwoStep.tsx). No public sign-up: logins are added by the agency (Settings → Users).
+// Sign in: Continue with Google (no code needed), or email + password; logins added from 18 Dec 2026 also enter a
+// Google Authenticator code (pages/TwoStep.tsx). No public sign-up: logins are added by the agency (Settings → Users).
 import { useEffect, useState, type FormEvent } from 'react'
 import { CircleCheck, Mail, Star } from 'lucide-react'
 import { Button, Input, Label } from '../components/ui/primitives'
@@ -193,7 +193,6 @@ export default function Login() {
               <Button type="submit" size="lg" className="w-full" disabled={!valid || busy}>
                 {busy ? 'Please wait…' : mode === 'signin' ? 'Sign in' : mode === 'signup' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : 'Update password'}
               </Button>
-              {mode === 'signin' && <p className="text-center text-xs text-muted">With a password you'll also enter a code from Google Authenticator.</p>}
             </form>
             </>
           )}
