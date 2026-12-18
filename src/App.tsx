@@ -45,6 +45,7 @@ const InvitePage = lazyPage(() => import('./pages/InvitePage'))
 const SocialInvitePage = lazyPage(() => import('./pages/SocialInvitePage'))
 const NotFound = lazyPage(() => import('./pages/NotFound'))
 const Login = lazyPage(() => import('./pages/Login'))
+const TwoStep = lazyPage(() => import('./pages/TwoStep'))
 const Onboarding = lazyPage(() => import('./pages/Onboarding'))
 
 // Preview builds use hash URLs so they work from any static host without rewrites.
@@ -112,10 +113,12 @@ function AgencyOrMulti({ children }: { children: React.ReactNode }) {
 
 /** Live mode: sign-in -> create first business -> dashboard. Demo mode goes straight in. */
 function Gate() {
-  const { ready, signedIn, recovering } = useAuth()
+  const { ready, signedIn, recovering, mfaStep } = useAuth()
   const { businesses, loading } = useStore()
 
   if (!ready) return <FullPageSpinner />
+  // Password sign-in: Google Authenticator code (set up the first time) before anything opens
+  if (isLive && mfaStep) return <Suspense fallback={<FullPageSpinner />}><TwoStep /></Suspense>
   if (isLive && (!signedIn || recovering)) return <Suspense fallback={<FullPageSpinner />}><Login /></Suspense>
   if (isLive && businesses.length === 0) return loading ? <FullPageSpinner /> : <Suspense fallback={<FullPageSpinner />}><Onboarding /></Suspense>
 

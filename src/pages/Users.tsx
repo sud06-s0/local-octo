@@ -21,6 +21,8 @@ interface UserRow {
   allBusinesses?: boolean
   permissions: Record<string, string> | null
   password: string | null
+  /** Google Authenticator set up */
+  twoStep?: boolean
 }
 interface Draft {
   id?: string
@@ -142,6 +144,21 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
       await load()
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not remove', 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // Lost phone: the login sets up Google Authenticator again at its next password sign-in
+  const resetMfa = async () => {
+    if (!draft?.id || !window.confirm(`Reset ${draft.email}'s Google Authenticator? They'll scan a new QR code at their next password sign-in.`)) return
+    setSaving(true)
+    try {
+      const r = await invokeFn<{ removed: number }>('client-login', { action: 'reset-mfa', userId: draft.id })
+      toast(r.removed ? 'Authenticator reset' : 'No authenticator was set up for this login')
+      await load()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not reset', 'error')
     } finally {
       setSaving(false)
     }
@@ -289,9 +306,14 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             {draft?.id ? (
-              <Button variant="outline" className="border-red-300 text-red-700 hover:bg-red-50" onClick={remove} disabled={saving}>
-                Remove User
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" className="border-red-300 text-red-700 hover:bg-red-50" onClick={remove} disabled={saving}>
+                  Remove User
+                </Button>
+                <Button variant="outline" onClick={resetMfa} disabled={saving} title="Lost phone: they set up Google Authenticator again at the next password sign-in">
+                  Reset authenticator{users?.find((u) => u.id === draft.id)?.twoStep ? '' : ' (not set up)'}
+                </Button>
+              </div>
             ) : (
               <span />
             )}

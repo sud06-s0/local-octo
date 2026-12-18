@@ -26,6 +26,13 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    if (claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -128,7 +135,7 @@ Deno.serve(async (req) => {
     }
     return json({ ok: true, removedLogins: orphans.length });
   }
-  if (body.action === "users" || body.action === "save-user" || body.action === "remove-user") {
+  if (body.action === "users" || body.action === "save-user" || body.action === "remove-user" || body.action === "reset-mfa") {
     const [{ data: own }, { data: me }] = await Promise.all([
       admin.from("business_members").select("business_id").eq("user_id", user.id),
       admin.from("profiles").select("is_platform_admin").eq("id", user.id).maybeSingle()
@@ -154,6 +161,8 @@ Deno.serve(async (req) => {
             businessIds: (members ?? []).filter((m) => m.user_id === p.id).map((m) => m.business_id),
             permissions: (perms ?? []).find((x) => x.user_id === p.id)?.permissions ?? null,
             allBusinesses: !!(perms ?? []).find((x) => x.user_id === p.id)?.all_businesses,
+            // 2-step (Google Authenticator) set up
+            twoStep: await admin.auth.admin.mfa.listFactors({ userId: p.id }).then(({ data }) => (data?.factors ?? []).some((f) => f.status === "verified")).catch(() => false),
             password: enc ? await decrypt(enc).catch(() => null) : null
           };
         })
@@ -168,6 +177,23 @@ Deno.serve(async (req) => {
       if (!prof || prof.account_type !== "client" || prof.is_platform_admin) return json({ error: "Only client logins can be removed here" }, 403);
       if (myBiz.length) await admin.from("business_members").delete().eq("user_id", target2).in("business_id", myBiz);
       return json({ ok: true });
+    }
+    if (body.action === "reset-mfa") {
+      const target2 = String(body.userId ?? "");
+      if (!target2) return json({ error: "Pick a user" }, 400);
+      const { data: prof } = await admin.from("profiles").select("account_type, is_platform_admin").eq("id", target2).maybeSingle();
+      if (!prof || prof.account_type !== "client" || prof.is_platform_admin) return json({ error: "Only client logins can be reset here" }, 403);
+      const { count } = myBiz.length ? await admin.from("business_members").select("business_id", { count: "exact", head: true }).eq("user_id", target2).in("business_id", myBiz) : { count: 0 };
+      if (!count) return json({ error: "Not allowed" }, 403);
+      const { data, error } = await admin.auth.admin.mfa.listFactors({ userId: target2 });
+      if (error) return json({ error: error.message }, 500);
+      let removed = 0;
+      for (const f of data?.factors ?? []) {
+        const { error: e } = await admin.auth.admin.mfa.deleteFactor({ id: f.id, userId: target2 });
+        if (e) return json({ error: e.message }, 500);
+        removed++;
+      }
+      return json({ ok: true, removed });
     }
     const SCREENS = ["dashboard", "business", "contacts", "messaging", "automation", "reviews", "reports", "competition", "audit", "integrations", "photos"];
     const permissions = {};

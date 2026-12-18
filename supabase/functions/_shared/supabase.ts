@@ -31,6 +31,15 @@ export async function getUser(req: Request, admin: SupabaseClient): Promise<User
   if (!token) return null
   const { data, error } = await admin.auth.getUser(token)
   if (error || !data.user) return null
+  // 2-step sign-in: Google sign-in, or password + Google Authenticator code (aal2). A password alone is refused.
+  // (The token was just checked by Supabase Auth above, so reading its claims here is safe.)
+  try {
+    const claims = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a: { method?: string } | string) => (typeof a === 'string' ? a : String(a?.method ?? '')))
+    if (claims.aal !== 'aal2' && !amr.some((m: string) => m === 'oauth' || m.startsWith('sso'))) return null
+  } catch {
+    return null
+  }
   return data.user
 }
 

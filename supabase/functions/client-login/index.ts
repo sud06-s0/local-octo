@@ -13,6 +13,8 @@
 //   { action: 'save-user', userId?, email, firstName, lastName, password?, businessIds, allBusinesses?, permissions } → { id, password? }
 //     allBusinesses: every business now and every one added later (user_permissions.all_businesses + SQL trigger)
 //   { action: 'remove-user', userId } → { ok }   removes access to all of this agency's businesses
+//   { action: 'reset-mfa', userId } → { ok, removed }  lost phone: removes the login's Google Authenticator, so it sets
+//     it up again at the next password sign-in (Google sign-in never needs it)
 // Settings → Delete business:
 //   { action: 'delete-business', businessId, name } → { ok, removedLogins }  deletes the business and everything in it
 //   (reviews, contacts, posts, videos, photos and their files, audits, Google connection…). Client logins that only had
@@ -94,7 +96,7 @@ Deno.serve(async (req) => {
   }
 
   // ---- Settings → Users ----
-  if (body.action === 'users' || body.action === 'save-user' || body.action === 'remove-user') {
+  if (body.action === 'users' || body.action === 'save-user' || body.action === 'remove-user' || body.action === 'reset-mfa') {
     // The agency's businesses = the ones this login sees in the app: its memberships, or every business for platform
     // admins (the database lets them read all, so the business list in Settings shows all of them)
     const [{ data: own }, { data: me }] = await Promise.all([
@@ -127,6 +129,11 @@ Deno.serve(async (req) => {
             businessIds: (members ?? []).filter((m) => m.user_id === p.id).map((m) => m.business_id),
             permissions: (perms ?? []).find((x) => x.user_id === p.id)?.permissions ?? null,
             allBusinesses: !!(perms ?? []).find((x) => x.user_id === p.id)?.all_businesses,
+            // 2-step (Google Authenticator) set up
+            twoStep: await admin.auth.admin.mfa
+              .listFactors({ userId: p.id as string })
+              .then(({ data }) => (data?.factors ?? []).some((f) => f.status === 'verified'))
+              .catch(() => false),
             password: enc ? await decrypt(enc).catch(() => null) : null,
           }
         }),
@@ -142,6 +149,27 @@ Deno.serve(async (req) => {
       if (!prof || prof.account_type !== 'client' || prof.is_platform_admin) return json({ error: 'Only client logins can be removed here' }, 403)
       if (myBiz.length) await admin.from('business_members').delete().eq('user_id', target).in('business_id', myBiz)
       return json({ ok: true })
+    }
+
+    // Lost phone: remove the login's authenticator (client logins in this agency's businesses)
+    if (body.action === 'reset-mfa') {
+      const target = String(body.userId ?? '')
+      if (!target) return json({ error: 'Pick a user' }, 400)
+      const { data: prof } = await admin.from('profiles').select('account_type, is_platform_admin').eq('id', target).maybeSingle()
+      if (!prof || prof.account_type !== 'client' || prof.is_platform_admin) return json({ error: 'Only client logins can be reset here' }, 403)
+      const { count } = myBiz.length
+        ? await admin.from('business_members').select('business_id', { count: 'exact', head: true }).eq('user_id', target).in('business_id', myBiz)
+        : { count: 0 }
+      if (!count) return json({ error: 'Not allowed' }, 403)
+      const { data, error } = await admin.auth.admin.mfa.listFactors({ userId: target })
+      if (error) return json({ error: error.message }, 500)
+      let removed = 0
+      for (const f of data?.factors ?? []) {
+        const { error: e } = await admin.auth.admin.mfa.deleteFactor({ id: f.id, userId: target })
+        if (e) return json({ error: e.message }, 500)
+        removed++
+      }
+      return json({ ok: true, removed })
     }
 
     // save-user

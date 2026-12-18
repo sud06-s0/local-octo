@@ -10,6 +10,14 @@ interface AuthState {
   session: Session | null
   user: { id: string; name: string; email: string }
   recovering: boolean // user opened a password-reset link
+  /**
+   * Password logins need a Google Authenticator code (2-step). Set while signed in with a password but not past the
+   * code yet: 'enroll' = first time (scan the QR), 'verify' = enter the code. Google sign-ins skip it.
+   * Until it's done, session is null and signedIn false, so nothing loads.
+   */
+  mfaStep: 'enroll' | 'verify' | null
+  /** Re-check after the code is set up / entered */
+  refreshMfa: () => Promise<void>
   /** Agency accounts add businesses and submit WhatsApp templates; clients only use what they're given. */
   isAgency: boolean
   /** Can onboard businesses (Setup): the agency, and client logins given "All businesses" (Settings → Users) */
@@ -26,7 +34,25 @@ const DEMO_USER = { id: 'demo', name: 'Adarsh Kumar', email: 'adarsh.k@localocto
 const AuthContext = createContext<AuthState | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null)
+  const [rawSession, setSession] = useState<Session | null>(null)
+  // 2-step: 'ok' once signed in with Google, or with password + authenticator code
+  const [mfa, setMfa] = useState<'checking' | 'ok' | 'enroll' | 'verify'>('ok')
+  const checkMfa = async (s: Session | null) => {
+    if (!supabase || !s) return setMfa('ok')
+    const { data: lvl } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel()
+    const methods = (lvl?.currentAuthenticationMethods ?? []).map((m) => (typeof m === 'string' ? m : String(m.method)))
+    if (lvl?.currentLevel === 'aal2' || methods.some((m) => m === 'oauth' || m.startsWith('sso'))) return setMfa('ok')
+    const { data: f } = await supabase.auth.mfa.listFactors()
+    setMfa((f?.totp ?? []).some((x) => x.status === 'verified') ? 'verify' : 'enroll')
+  }
+  const token = rawSession?.access_token
+  useEffect(() => {
+    if (!isLive) return
+    setMfa(rawSession ? 'checking' : 'ok')
+    void checkMfa(rawSession).catch(() => setMfa('enroll'))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token])
+  const session = mfa === 'ok' ? rawSession : null
   const [ready, setReady] = useState(!isLive)
   const [recovering, setRecovering] = useState(false)
   const [isAgency, setIsAgency] = useState(!isLive) // demo = agency
@@ -71,8 +97,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthState>(() => {
     const u = session?.user
     return {
-      ready,
+      ready: ready && mfa !== 'checking',
       signedIn: !isLive || !!session,
+      mfaStep: rawSession && (mfa === 'enroll' || mfa === 'verify') ? mfa : null,
+      refreshMfa: () => checkMfa(rawSession),
       session,
       user: u
         ? { id: u.id, name: (u.user_metadata?.full_name as string | undefined) || u.email?.split('@')[0] || 'User', email: u.email ?? '' }
@@ -87,7 +115,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await supabase?.auth.signOut({ scope: 'local' }) // this device only, other PCs stay signed in
       },
     }
-  }, [ready, session, recovering, isAgency, allBusinesses, roleReady, perms])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, session, rawSession, mfa, recovering, isAgency, allBusinesses, roleReady, perms])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
