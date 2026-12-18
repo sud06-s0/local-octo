@@ -208,7 +208,6 @@ Deno.serve(async (req) => {
     if (!wanted.length) return json({ error: "Pick at least one business" }, 400);
     const fullName = `${String(body.firstName ?? "").trim()} ${String(body.lastName ?? "").trim()}`.trim().slice(0, 120);
     let target = String(body.userId ?? "");
-    let newPassword;
     if (target) {
       const { data: prof } = await admin.from("profiles").select("account_type, is_platform_admin").eq("id", target).maybeSingle();
       if (!prof || prof.account_type !== "client" || prof.is_platform_admin) return json({ error: "Only client logins can be edited here" }, 403);
@@ -221,12 +220,9 @@ Deno.serve(async (req) => {
       if (existing2 && (existing2.account_type !== "client" || existing2.is_platform_admin)) return json({ error: "This email is an agency account. Use a client email." }, 400);
       if (existing2) target = existing2.id;
       else {
-        newPassword = String(body.password ?? "") || makePassword();
-        if (newPassword.length < 8) return json({ error: "Password must be at least 8 characters" }, 400);
-        const { data, error } = await admin.auth.admin.createUser({ email: email2, password: newPassword, email_confirm: true, user_metadata: { full_name: fullName } });
+        const { data, error } = await admin.auth.admin.createUser({ email: email2, email_confirm: true, user_metadata: { full_name: fullName } });
         if (error || !data.user) return json({ error: error?.message ?? "Could not create the login" }, 400);
         target = data.user.id;
-        await savePassword(admin, target, newPassword, user.id);
         await admin.from("profiles").upsert({ id: target, email: email2, full_name: fullName, account_type: "client" }, { onConflict: "id" });
       }
     }
@@ -239,7 +235,7 @@ Deno.serve(async (req) => {
     const { error: permError } = await admin.from("user_permissions").upsert({ user_id: target, permissions, all_businesses: all, updated_by: user.id, updated_at: (/* @__PURE__ */ new Date()).toISOString() });
     if (permError)
       return json({ error: permError.message.includes("all_businesses") ? "Run 20261216000002_all_businesses.sql in Supabase first" : permError.message.includes("user_permissions") ? "Run the SQL for user permissions first" : permError.message }, 500);
-    return json({ ok: true, id: target, password: newPassword });
+    return json({ ok: true, id: target });
   }
   if (body.action === "passwords" || body.action === "reset") {
     const bid = String(body.businessId ?? "");
@@ -271,7 +267,6 @@ Deno.serve(async (req) => {
   const newBusinessName = String(body.newBusinessName ?? "").trim().slice(0, 120);
   const name = String(body.name ?? "").trim().slice(0, 120);
   const email = String(body.email ?? "").trim().toLowerCase();
-  const password = String(body.password ?? "");
   if (!newBusinessName && (!businessId || !await isMember(admin, user.id, businessId))) return json({ error: "Pick one of your businesses" }, 403);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "Enter a valid email" }, 400);
   const { data: existing } = await admin.from("profiles").select("id, account_type, is_platform_admin").ilike("email", email).maybeSingle();
@@ -281,10 +276,8 @@ Deno.serve(async (req) => {
   let userId = existing?.id;
   let created = false;
   if (!userId) {
-    if (password.length < 8) return json({ error: "Password must be at least 8 characters" }, 400);
     const { data, error } = await admin.auth.admin.createUser({
       email,
-      password,
       email_confirm: true,
       // can sign in straight away, no confirmation email
       user_metadata: { full_name: name }
@@ -292,7 +285,6 @@ Deno.serve(async (req) => {
     if (error || !data.user) return json({ error: error?.message ?? "Could not create the login" }, 400);
     userId = data.user.id;
     created = true;
-    await savePassword(admin, userId, password, user.id);
     await admin.from("profiles").upsert({ id: userId, email, full_name: name, account_type: "client" }, { onConflict: "id" });
   }
   if (newBusinessName) {

@@ -4,7 +4,7 @@
 // Delete business: removes a business and everything in it (and client logins that only had it); typed name to confirm.
 
 import { useEffect, useState } from 'react'
-import { Check, Copy, Eye, EyeOff, Loader2, Pencil, Plus, RefreshCw, Search, Trash2, UserRound } from 'lucide-react'
+import { Check, Copy, Loader2, Pencil, Plus, Search, Trash2, UserRound } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
 import { Modal } from '../components/ui/Modal'
 import { useToast } from '../components/ui/Toast'
@@ -35,10 +35,6 @@ interface Draft {
   permissions: Record<ScreenId, Access>
 }
 
-const newPassword = () => {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
-  return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => chars[b % chars.length]).join('')
-}
 const ACCESS_STYLE: Record<Access, string> = { edit: 'bg-emerald-50 text-emerald-800', view: 'bg-sky-50 text-sky-800', hide: 'bg-canvas text-muted' }
 
 /** Settings → Users (logins), or view 'business': Settings → Business (delete a business). */
@@ -49,8 +45,7 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
   const [error, setError] = useState('')
   const [draft, setDraft] = useState<Draft | null>(null)
   const [saving, setSaving] = useState(false)
-  const [shown, setShown] = useState<Record<string, boolean>>({})
-  const [created, setCreated] = useState<{ email: string; password: string } | null>(null)
+  const [created, setCreated] = useState<{ email: string } | null>(null)
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null)
   const [typed, setTyped] = useState('')
   const [deleteBusy, setDeleteBusy] = useState(false)
@@ -100,7 +95,7 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
   )
 
   const openNew = () =>
-    setDraft({ email: '', firstName: '', lastName: '', password: newPassword(), businessIds: activeBusinessId ? [activeBusinessId] : [], allBusinesses: false, permissions: { ...CLIENT_DEFAULTS } })
+    setDraft({ email: '', firstName: '', lastName: '', password: '', businessIds: activeBusinessId ? [activeBusinessId] : [], allBusinesses: false, permissions: { ...CLIENT_DEFAULTS } })
   const openEdit = (u: UserRow) => {
     const [firstName, ...rest] = (u.full_name || '').split(' ')
     setDraft({ id: u.id, email: u.email, firstName: firstName ?? '', lastName: rest.join(' '), password: '', businessIds: u.businessIds, allBusinesses: !!u.allBusinesses, permissions: withDefaults(u.permissions) })
@@ -112,19 +107,18 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
     if (!draft.allBusinesses && !draft.businessIds.length) return toast('Pick at least one business', 'error')
     setSaving(true)
     try {
-      const r = await invokeFn<{ id: string; password?: string }>('client-login', {
+      await invokeFn<{ id: string }>('client-login', {
         action: 'save-user',
         userId: draft.id,
         email: draft.email.trim(),
         firstName: draft.firstName,
         lastName: draft.lastName,
-        password: draft.password,
         businessIds: draft.allBusinesses ? businesses.map((b) => b.id) : draft.businessIds,
         allBusinesses: !!draft.allBusinesses,
         permissions: draft.permissions,
       })
-      if (r.password) setCreated({ email: draft.email.trim(), password: r.password })
-      else toast(draft.id ? 'User saved' : 'Access given to the existing login')
+      if (!draft.id) setCreated({ email: draft.email.trim().toLowerCase() })
+      else toast('User saved')
       setDraft(null)
       await load()
     } catch (e) {
@@ -144,21 +138,6 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
       await load()
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not remove', 'error')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  // Lost phone: the login sets up Google Authenticator again at its next password sign-in
-  const resetMfa = async () => {
-    if (!draft?.id || !window.confirm(`Reset ${draft.email}'s Google Authenticator? They'll scan a new QR code at their next password sign-in.`)) return
-    setSaving(true)
-    try {
-      const r = await invokeFn<{ removed: number }>('client-login', { action: 'reset-mfa', userId: draft.id })
-      toast(r.removed ? 'Authenticator reset' : 'No authenticator was set up for this login')
-      await load()
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not reset', 'error')
     } finally {
       setSaving(false)
     }
@@ -200,7 +179,7 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
                   <th className="px-5 py-3 font-medium">User</th>
                   <th className="px-5 py-3 font-medium">Businesses</th>
                   <th className="px-5 py-3 font-medium">Screens</th>
-                  <th className="px-5 py-3 font-medium">Password</th>
+                  <th className="px-5 py-3 font-medium">Sign in</th>
                   <th className="px-5 py-3 text-right font-medium">Action</th>
                 </tr>
               </thead>
@@ -233,21 +212,7 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
                           {!open.length && <span className="text-muted">No screens</span>}
                         </div>
                       </td>
-                      <td className="px-5 py-3">
-                        {u.password ? (
-                          <div className="flex items-center gap-1">
-                            <code className="rounded bg-canvas px-1.5 py-0.5 text-xs">{shown[u.id] ? u.password : '••••••••'}</code>
-                            <button onClick={() => setShown({ ...shown, [u.id]: !shown[u.id] })} className="rounded p-1 text-muted hover:text-ink" aria-label="Show password">
-                              {shown[u.id] ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                            </button>
-                            <button onClick={() => copy(u.password!)} className="rounded p-1 text-muted hover:text-ink" aria-label="Copy password">
-                              <Copy className="size-4" />
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-xs text-muted">Set by the user</span>
-                        )}
-                      </td>
+                      <td className="px-5 py-3 text-xs text-muted">Continue with Google</td>
                       <td className="px-5 py-3 text-right">
                         <button onClick={() => openEdit(u)} className="rounded-md p-2 text-muted ring-1 ring-line hover:text-ink" aria-label="Edit user">
                           <Pencil className="size-4" />
@@ -310,9 +275,6 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
                 <Button variant="outline" className="border-red-300 text-red-700 hover:bg-red-50" onClick={remove} disabled={saving}>
                   Remove User
                 </Button>
-                <Button variant="outline" onClick={resetMfa} disabled={saving} title="Lost phone: they set up Google Authenticator again at the next password sign-in">
-                  Reset authenticator{users?.find((u) => u.id === draft.id)?.twoStep ? '' : ' (not set up)'}
-                </Button>
               </div>
             ) : (
               <span />
@@ -334,7 +296,7 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
               <div className="space-y-3 rounded-xl p-4 ring-1 ring-line">
                 <p className="font-semibold text-ink">Personal information</p>
                 <label className="block text-sm">
-                  <span className="mb-1 block text-ink">Email</span>
+                  <span className="mb-1 block text-ink">Google email (Gmail or Google Workspace) — they sign in with Continue with Google</span>
                   <input
                     value={draft.email}
                     disabled={!!draft.id}
@@ -353,20 +315,6 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
                     <input value={draft.lastName} onChange={(e) => setDraft({ ...draft, lastName: e.target.value })} className="h-10 w-full rounded-lg border border-line bg-white px-3" />
                   </label>
                 </div>
-                {!draft.id && (
-                  <label className="block text-sm">
-                    <span className="mb-1 block text-ink">Password</span>
-                    <div className="flex gap-2">
-                      <input
-                        value={draft.password}
-                        onChange={(e) => setDraft({ ...draft, password: e.target.value })}
-                        className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 font-mono"
-                      />
-                      <Button variant="outline" icon={RefreshCw} onClick={() => setDraft({ ...draft, password: newPassword() })} aria-label="New password" />
-                    </div>
-                    <span className="mt-1 block text-xs text-muted">At least 8 characters. Not used if the email already has a login.</span>
-                  </label>
-                )}
               </div>
 
               <div className="space-y-3 rounded-xl p-4 ring-1 ring-line">
@@ -454,12 +402,12 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
       >
         {created && (
           <div className="space-y-3">
-            <p className="text-sm text-muted">Share these details with the user. They can sign in at {window.location.origin}.</p>
-            <div className="rounded-lg bg-canvas p-3 font-mono text-sm ring-1 ring-line">
-              <p>Email: {created.email}</p>
-              <p>Password: {created.password}</p>
+            <p className="text-sm text-muted">Share this with the user. There's no password: they sign in with their Google account.</p>
+            <div className="rounded-lg bg-canvas p-3 text-sm ring-1 ring-line">
+              <p>Open: {window.location.origin}</p>
+              <p>Click "Continue with Google" and pick {created.email}</p>
             </div>
-            <Button variant="outline" icon={Copy} onClick={() => copy(`Login: ${window.location.origin}\nEmail: ${created.email}\nPassword: ${created.password}`)}>
+            <Button variant="outline" icon={Copy} onClick={() => copy(`Local Octo: ${window.location.origin}\nClick "Continue with Google" and pick ${created.email}`)}>
               Copy login details
             </Button>
           </div>
