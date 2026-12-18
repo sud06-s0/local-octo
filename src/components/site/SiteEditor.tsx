@@ -627,8 +627,8 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
             </div>
             <div>
               <Label htmlFor="pg-body">Page text</Label>
-              <Textarea id="pg-body" rows={12} value={pageForm.body} onChange={(e) => setPageForm({ ...pageForm, body: e.target.value })} placeholder={'Paste your text.\n\nA blank line starts a new paragraph.\n## A line like this becomes a heading\n- A line like this becomes a bullet point'} />
-              <p className="mt-1 text-xs text-muted">Shown exactly as you write it. Blank line = new paragraph, "## " = heading, "- " = bullet.</p>
+              <Textarea id="pg-body" rows={12} value={pageForm.body} onChange={(e) => setPageForm({ ...pageForm, body: e.target.value })} placeholder={'Paste your text.\n\nA blank line starts a new paragraph.\n## A line like this becomes a heading\n- A line like this becomes a bullet point\n1. A line like this becomes a numbered point'} />
+              <p className="mt-1 text-xs text-muted">Shown exactly as you write it, line breaks included. Blank line = new paragraph, "## " = heading, "- " = bullet, "1. " = numbered point (each on its own line).</p>
             </div>
             <div>
               <Label>Photo (optional)</Label>

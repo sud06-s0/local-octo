@@ -175,7 +175,7 @@ section.svc-sec{padding:56px 0}.svc-sec .article{max-width:780px}
 .seeall{margin-top:22px;text-align:center}.cta-band{padding:48px 0;text-align:center}.cta-band h2{font-family:var(--hf);font-weight:var(--hw);margin:0 0 8px}.cta-band .svc-btns{justify-content:center;margin-top:16px}
 .blogpage{padding:56px 0 72px}.post-card{display:block;color:inherit;text-decoration:none}.post-card .more{color:var(--p);font-weight:700}
 .article{max-width:780px}.article h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.2;margin:14px 0 6px}
-.article h2{font-family:var(--hf);font-weight:var(--hw);font-size:1.45rem;margin:30px 0 8px}.article p,.article li{font-size:1.07rem;line-height:1.75}.article ul{padding-left:22px}
+.article h2{font-family:var(--hf);font-weight:var(--hw);font-size:1.45rem;margin:30px 0 8px}.article ol{padding-left:22px}.article p,.article li{font-size:1.07rem;line-height:1.75}.article ul{padding-left:22px}
 .article .hero-pic{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r);margin:20px 0 10px}.article .back{color:var(--p);font-weight:700;text-decoration:none}
 `
 const SITE_JS = `
@@ -299,35 +299,45 @@ const dayLabel = (iso: string) => {
   const d = new Date(iso)
   return isNaN(+d) ? '' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
 }
-/** Article text: paragraphs (blank line), "## " subheadings, "- " bullets. Escaped. */
-function articleBody(text: string) {
+/** Article text: paragraphs (blank line), "## " subheadings, "- " bullets, "1. " numbered points. Escaped.
+ *  keepLines (pages added in the editor): a single line break stays a line break, as typed. */
+function articleBody(text: string, keepLines = false) {
   let out = ''
   for (const block of String(text ?? '').split(/\n{2,}/)) {
     const lines = block.split('\n').map((l) => l.trim()).filter(Boolean)
     let para: string[] = []
     let list: string[] = []
-    const flush = () => {
-      if (para.length) out += `<p>${esc(para.join(' '))}</p>`
-      if (list.length) out += `<ul>${list.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`
+    let ol: string[] = []
+    const flushPara = () => {
+      if (para.length) out += `<p>${para.map(esc).join(keepLines ? '<br>' : ' ')}</p>`
       para = []
+    }
+    const flushLists = () => {
+      if (list.length) out += `<ul>${list.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`
+      if (ol.length) out += `<ol>${ol.map((l) => `<li>${esc(l)}</li>`).join('')}</ol>`
       list = []
+      ol = []
     }
     for (const l of lines) {
       if (/^#{1,6}\s+/.test(l)) {
-        flush()
+        flushPara()
+        flushLists()
         out += `<h2>${esc(l.replace(/^#{1,6}\s+/, ''))}</h2>`
       } else if (/^[-*•]\s+/.test(l)) {
-        if (para.length) {
-          out += `<p>${esc(para.join(' '))}</p>`
-          para = []
-        }
+        flushPara()
+        if (ol.length) flushLists()
         list.push(l.replace(/^[-*•]\s+/, ''))
+      } else if (/^\d{1,3}[.)]\s+/.test(l)) {
+        flushPara()
+        if (list.length) flushLists()
+        ol.push(l.replace(/^\d{1,3}[.)]\s+/, ''))
       } else {
-        if (list.length) flush()
+        flushLists()
         para.push(l)
       }
     }
-    flush()
+    flushPara()
+    flushLists()
   }
   return out
 }
@@ -558,7 +568,7 @@ ${
       description = cp.body.replace(/^#+\s*/gm, '').replace(/\s+/g, ' ').trim().slice(0, 155)
       if (cp.image) ogImage = cp.image.url
       body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${esc(cp.title)}</span></nav><h1>${esc(cp.title)}</h1></div></section>
-<section class="svc-sec" style="padding-top:24px"><div class="wrap article">${cp.image ? img(cp.image, 'hero-pic', 'eager', 1200) : ''}${articleBody(cp.body) || '<p class="muted">Nothing here yet.</p>'}</div></section>
+<section class="svc-sec" style="padding-top:24px"><div class="wrap article">${cp.image ? img(cp.image, 'hero-pic', 'eager', 1200) : ''}${articleBody(cp.body, true) || '<p class="muted">Nothing here yet.</p>'}</div></section>
 <section class="cta-band alt"><div class="wrap"><h2>${esc(c.contact.title || `Get in touch with ${b.name}`)}</h2><div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">📞 Call now</a>` : ''}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div></section>`
       extraLd.push({
         '@context': 'https://schema.org',
