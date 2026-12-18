@@ -78,9 +78,6 @@ export function UploadLinkButton() {
                 </Button>
               </div>
             </section>
-            <Button icon={Copy} className="w-full" onClick={() => copy(`Photo upload link: ${link}\nPassword: ${password}`, 'Link and password')}>
-              Copy link and password
-            </Button>
           </div>
         </Modal>
       )}
