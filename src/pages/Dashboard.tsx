@@ -6,6 +6,7 @@ import { GoogleG } from '../components/ui/BrandIcons'
 import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
 import { ReviewQrButton } from '../components/ReviewQr'
+import { UploadLinkButton } from '../components/UploadLinkButton'
 import { MyTasks } from '../components/MyTasks'
 import Calendar from './Calendar'
 import { useToast } from '../components/ui/Toast'
@@ -124,6 +125,7 @@ export default function Dashboard() {
             Copy Review Link
           </Button>
           <ReviewQrButton link={shareLink} onNeedShortLink={() => setDetailsOpen(true)} />
+          <UploadLinkButton />
         </div>
       </Card>
     </div>
