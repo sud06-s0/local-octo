@@ -102,6 +102,14 @@ function AgencyOnly({ children }: { children: React.ReactNode }) {
   return isAgency ? <>{children}</> : <Navigate to="/dashboard" replace />
 }
 
+/** Businesses list: agency, and client logins that can open more than one business */
+function AgencyOrMulti({ children }: { children: React.ReactNode }) {
+  const { isAgency, roleReady } = useAuth()
+  const { businesses } = useStore()
+  if (!roleReady) return <FullPageSpinner />
+  return isAgency || businesses.length > 1 ? <>{children}</> : <Navigate to="/dashboard" replace />
+}
+
 /** Live mode: sign-in -> create first business -> dashboard. Demo mode goes straight in. */
 function Gate() {
   const { ready, signedIn, recovering } = useAuth()
@@ -144,7 +152,7 @@ function Gate() {
         <Route path="photos" element={<Navigate to="/automation/images" replace />} />
         <Route path="videos" element={<Navigate to="/automation/videos" replace />} />
         <Route path="website" element={<WebsiteRedirect />} />
-        <Route path="businesses" element={<AgencyOnly><Businesses /></AgencyOnly>} />
+        <Route path="businesses" element={<AgencyOrMulti><Businesses /></AgencyOrMulti>} />
         <Route path="rules" element={<Navigate to="/settings/rules" replace />} />
         <Route path="logic" element={<Navigate to="/settings/logic" replace />} />
         <Route path="business" element={<Screen id="business"><Business /></Screen>} />

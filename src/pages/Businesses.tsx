@@ -31,7 +31,7 @@ export default function Businesses() {
   const { businesses, switchBusiness, refreshBusinesses } = useStore()
   const toast = useToast()
   const [syncing, setSyncing] = useState(false)
-  const { isAgency } = useAuth()
+  const { isAgency, access } = useAuth()
   const navigate = useNavigate()
   const [rows, setRows] = useState<Row[] | null>(null)
   const [q, setQ] = useState('')
@@ -70,17 +70,19 @@ export default function Businesses() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const pending = (r: Row) => r.profile_settings?.setupPending === true
+  // Onboarding is the agency's job: client logins just open the business
+  const pending = (r: Row) => isAgency && r.profile_settings?.setupPending === true
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase()
     return (rows ?? [])
       .filter((r) => !t || r.name.toLowerCase().includes(t) || (r.address ?? '').toLowerCase().includes(t))
       .sort((a, b) => Number(pending(b)) - Number(pending(a)) || (pending(a) ? b.created_at.localeCompare(a.created_at) : 0))
-  }, [rows, q])
+  }, [rows, q, isAgency])
 
   const open = async (r: Row) => {
     await switchBusiness(r.id)
-    navigate(pending(r) ? '/setup' : '/business') // a new business starts its onboarding
+    // a new business starts its onboarding (agency); a client login without the Business screen goes to its Dashboard
+    navigate(pending(r) ? '/setup' : isAgency || access('business') !== 'hide' ? '/business' : '/dashboard')
   }
 
   return (

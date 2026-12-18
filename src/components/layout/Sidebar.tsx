@@ -8,12 +8,15 @@ import { navItems } from './navItems'
 import { Wordmark } from './Wordmark'
 import { useAuth } from '../../store/AuthProvider'
 import { cn } from '../../lib/utils'
+import { useStore } from '../../store/AppStore'
 
 export function Sidebar({ onNavigate, onHelp, locked }: { onNavigate?: () => void; onHelp: () => void; locked?: boolean }) {
   const { pathname } = useLocation()
   // A business's own pages count as "Businesses" for the agency
   const inBusiness = /^\/(business(\/|$)|setup)/.test(pathname)
   const { isAgency, access } = useAuth()
+  const { businesses } = useStore()
+  const multi = businesses.length > 1
 
   return (
     <div className="flex h-full flex-col bg-white">
@@ -24,7 +27,7 @@ export function Sidebar({ onNavigate, onHelp, locked }: { onNavigate?: () => voi
       <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-4" aria-label="Main">
         {navItems
           .filter((n) => !locked || n.to === '/dashboard')
-          .filter((n) => (!n.agencyOnly || isAgency) && (!n.clientOnly || !isAgency) && (!n.screen || access(n.screen) !== 'hide' || (!!n.alsoAgency && isAgency)))
+          .filter((n) => (!n.agencyOnly || isAgency) && (!n.clientOnly || !isAgency) && (!n.multiBusiness || isAgency || multi) && (!n.singleBusiness || !multi) && (!n.screen || access(n.screen) !== 'hide' || (!!n.alsoAgency && isAgency)))
           // A group shows when any of its pages is visible, and opens the first visible one
           .flatMap((n) => {
             if (!n.group) return [n]

@@ -21,6 +21,10 @@ export interface NavItem {
   agencyOnly?: boolean
   /** Hidden for agency logins (they open it from another page instead) */
   clientOnly?: boolean
+  /** Client logins see it only when they can open more than one business (agency always) */
+  multiBusiness?: boolean
+  /** Client logins see it only when they can open just one business */
+  singleBusiness?: boolean
   /** Shown when the login's permission for this screen isn't 'hide' */
   screen?: ScreenId
   /** Agency logins always see it, whatever `screen` says */
@@ -31,9 +35,10 @@ export interface NavItem {
 
 export const navItems: NavItem[] = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, screen: 'dashboard' },
-  { to: '/businesses', label: 'Businesses', icon: Store, agencyOnly: true },
-  // Agency opens a business from Businesses → View details; client logins (one business) keep this item
-  { to: '/business', label: 'Business', icon: Building2, screen: 'business', clientOnly: true },
+  // Agency, and client logins with more than one business (e.g. "All businesses"), get the list of businesses
+  { to: '/businesses', label: 'Businesses', icon: Store, multiBusiness: true },
+  // Agency opens a business from Businesses → View details; client logins with one business keep this item
+  { to: '/business', label: 'Business', icon: Building2, screen: 'business', clientOnly: true, singleBusiness: true },
   { to: '/automation', label: 'Automation', icon: Zap, screen: 'automation' },
   // Reviews, Contacts and Messaging: one item, with their own menu on the page (pages/ReviewHub.tsx)
   {
