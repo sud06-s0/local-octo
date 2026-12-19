@@ -281,12 +281,22 @@ Deno.serve(async (req) => {
   const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
   const secret = Deno.env.get('CRON_SECRET') ?? ''
   if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
-  const admin = admin0
-  const replies = await autoReplies(admin).catch((e) => (console.error('planner replies', String(e)), 0))
-  const faqs = await weeklyFaqs(admin).catch((e) => (console.error('planner faqs', String(e)), 0))
-  const blog = await blogPosts(admin).catch((e) => (console.error('planner blog', String(e)), 0))
-  const synced = await dailySync(admin).catch((e) => (console.error('planner daily sync', String(e)), 0))
-  // Scheduled social posts (the posts cron sends them too; a post is only ever sent once)
-  const social = await publishDueSocial(admin).catch((e) => (console.error('planner social', String(e)), null))
-  return json({ replies, faqs, blog, synced, social })
+  const work = (async () => {
+    const admin = admin0
+    const replies = await autoReplies(admin).catch((e) => (console.error('planner replies', String(e)), 0))
+    const faqs = await weeklyFaqs(admin).catch((e) => (console.error('planner faqs', String(e)), 0))
+    const blog = await blogPosts(admin).catch((e) => (console.error('planner blog', String(e)), 0))
+    const synced = await dailySync(admin).catch((e) => (console.error('planner daily sync', String(e)), 0))
+    // Scheduled social posts (the posts cron sends them too; a post is only ever sent once)
+    const social = await publishDueSocial(admin).catch((e) => (console.error('planner social', String(e)), null))
+    return { replies, faqs, blog, synced, social }
+  })()
+  const rt = (globalThis as Any).EdgeRuntime
+  const logged = work.then((r) => console.log('cron', JSON.stringify(r))).catch((e) => console.error('cron', String(e)))
+  // Reply at once (cron-job.org waits only 30 s; AI writing can take longer) and finish in the background
+  if (rt?.waitUntil) {
+    rt.waitUntil(logged)
+    return json({ started: true }, 202)
+  }
+  return json(await work)
 })

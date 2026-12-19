@@ -26,6 +26,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -196,11 +204,19 @@ var STYLES = [
   { id: "relaxed", name: "Relaxed everyday", text: "Casual and relaxed, short sentences, simple Indian English." },
   { id: "leadin", name: "Leads with the best part", text: "Opens with the thing liked most, then one line about the whole experience. 2 or 3 sentences." }
 ];
-var styleDefaults = Object.fromEntries(STYLES.flatMap((x) => [[x.id, "on"], [`${x.id}Text`, x.text]]));
+var styleDefaults = {
+  ...Object.fromEntries(STYLES.flatMap((x) => [[x.id, "on"], [`${x.id}Text`, x.text]])),
+  // Typing slips in review drafts on the review page (see _shared/slips.ts)
+  slipsMin: 1,
+  slipsMax: 3
+};
 var DEFAULT_LOGIC = {
-  posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 3, hour: 12, instructions: "" },
-  videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: "" },
+  posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  videos: { perMonth: 3, hour: 10, instructions: "" },
+  offer: { day: 5, hour: 10 },
+  report: { day: 1, hour: 10 },
+  website: { day1: 1, day2: 15, hour: 9 },
   faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
   blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1e3, instructions: "" },
   replies: { lookbackDays: 30, instructions: "" },
@@ -213,15 +229,42 @@ var DEFAULT_LOGIC = {
     maxPick: 8,
     recommendHard: 3,
     recommendEasy: 5,
-    easyRank: 10,
-    easyReviewPct: 50,
-    easyMaxNearby: 10,
-    hardReviewMultiple: 3,
-    denseNearby: 10,
-    hardVolume: 1e3,
-    nearbyKm: 3,
     quickWinFrom: 4,
-    quickWinTo: 10
+    quickWinTo: 10,
+    // Local Maps difficulty (see _shared/difficultyScore.ts): a 3×3 Maps scan per keyword, 4 factors added up
+    scanRadiusKm: 5,
+    shortlist: 15,
+    cacheDays: 7,
+    reviewCut1: 1,
+    reviewCut2: 2,
+    reviewCut3: 4,
+    reviewPts0: 0,
+    reviewPts1: 15,
+    reviewPts2: 30,
+    reviewPts3: 40,
+    ratingCut1: 0,
+    ratingCut2: 0.3,
+    ratingPts0: 0,
+    ratingPts1: 10,
+    ratingPts2: 20,
+    bestMultiplier: 2,
+    bestWords: "best, top, top rated, good",
+    compCut1: 5,
+    compCut2: 15,
+    compPts0: 0,
+    compPts1: 10,
+    compPts2: 20,
+    rankCut1: 3,
+    rankCut2: 10,
+    rankCut3: 20,
+    rankPts0: -20,
+    rankPts1: -10,
+    rankPts2: 0,
+    rankPts3: 20,
+    averageFrom: 30,
+    hardFrom: 60,
+    winningPoints: 7,
+    minBusinesses: 3
   }
 };
 var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ length: 16 }, (_, i) => [i + 6, `${(i + 6) % 12 || 12} ${i + 6 < 12 ? "AM" : "PM"}`]) });
@@ -233,10 +276,14 @@ var GROUPS = [
     page: "rules",
     title: "Review & reply styles",
     about: "Review drafts on the review page and replies to reviews take turns through these styles, so they don\u2019t read alike. Tone and length only \u2014 never invented people or experiences.",
-    fields: STYLES.flatMap((x) => [
-      { key: x.id, label: x.name, type: "select", options: [["on", "On"], ["off", "Off"]] },
-      { key: `${x.id}Text`, label: `${x.name} \u2014 how it sounds`, type: "text" }
-    ])
+    fields: [
+      { key: "slipsMin", label: "Review drafts: typing slips, at least", help: "Small spelling or punctuation slips so drafts read like a person typed them. Never in the business name or the ticked words. 0 = none.", type: "number", min: 0, max: 5 },
+      { key: "slipsMax", label: "Review drafts: typing slips, at most", type: "number", min: 0, max: 5 },
+      ...STYLES.flatMap((x) => [
+        { key: x.id, label: x.name, type: "select", options: [["on", "On"], ["off", "Off"]] },
+        { key: `${x.id}Text`, label: `${x.name} \u2014 how it sounds`, type: "text" }
+      ])
+    ]
   },
   {
     id: "posts",
@@ -244,7 +291,16 @@ var GROUPS = [
     title: "Google posts",
     about: "How often posts go out and how they are written.",
     fields: [
-      { key: "perWeek", label: "Posts a week", help: "For businesses on the recommended plan (a business can still pick its own number in Automate Posting).", type: "number", min: 1, max: 7 },
+      {
+        key: "weekMix",
+        label: "Posts each week",
+        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: posts a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Posting time"),
       { key: "minWords", label: "Shortest post", type: "number", min: 40, max: 300, unit: "words" },
       { key: "maxWords", label: "Longest post", type: "number", min: 60, max: 300, unit: "words" },
@@ -259,8 +315,33 @@ var GROUPS = [
     title: "Photos (Image SEO & upload)",
     about: "Photo uploads to Google and how photo descriptions are written.",
     fields: [
-      { key: "perWeek", label: "Uploads a week", help: "Default when a business hasn\u2019t picked its own.", type: "number", min: 1, max: 7 },
+      {
+        key: "weekMix",
+        label: "Uploads each week",
+        help: "Random: every week a different number between the two below. Same number: exactly that many every week (a missed day is made up later that week). Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
+      {
+        key: "optimizeBatch",
+        label: "Automatic optimizing: photos at a time",
+        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
+        type: "number",
+        min: 1,
+        max: 5
+      },
+      {
+        key: "optimizeEverySec",
+        label: "Automatic optimizing: every (seconds)",
+        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
+        type: "number",
+        min: 15,
+        max: 60
+      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -269,7 +350,32 @@ var GROUPS = [
     page: "rules",
     title: "Videos",
     about: "When automatic videos are made and how the voiceover is written.",
-    fields: [day("day1", "First video day"), day("day2", "Second video day"), hour("hour", "From"), { key: "minGapDays", label: "At least", type: "number", min: 1, max: 30, unit: "days apart" }, notes("Added to the voiceover script instructions.")]
+    fields: [
+      { key: "perMonth", label: "Videos a month", help: "The engine spreads them over the month (a different day pattern for each business). A missed day is made up the next day, so the month always gets this many.", type: "number", min: 1, max: 8 },
+      hour("hour", "From"),
+      notes("Added to the voiceover script instructions.")
+    ]
+  },
+  {
+    id: "offer",
+    page: "rules",
+    title: "Offer",
+    about: 'One offer post a month on Google (and the connected social accounts). The agency writes it \u2014 the app never makes up a discount. Until it is written, My Tasks and the Calendar show "Write this month\u2019s offer" from this day.',
+    fields: [day("day", "Offer due on"), hour("hour", "From")]
+  },
+  {
+    id: "report",
+    page: "rules",
+    title: "Monthly report",
+    about: "One report email a month (Account Manager \u2192 Monthly report), to the people set there.",
+    fields: [day("day", "Sent on"), hour("hour", "From")]
+  },
+  {
+    id: "website",
+    page: "rules",
+    title: "Website report",
+    about: "Twice a month: the Website & AI SEO check runs and the result is emailed to the business (the Monthly report people). When Website & AI SEO is on.",
+    fields: [day("day1", "First check day"), day("day2", "Second check day"), hour("hour", "From")]
   },
   {
     id: "faq",
@@ -329,21 +435,47 @@ var GROUPS = [
     id: "keywords",
     page: "logic",
     title: "Keyword research",
-    about: "How keywords are rated Easy / Average / Hard and how many can be picked in onboarding.",
+    about: "Local Maps difficulty: a 3\xD73 Google Maps scan per keyword compares the business with the 3 businesses that hold the top 3 most often. Review gap + rating gap + competition + where it ranks now = points; the points decide Easy / Average / Hard.",
     fields: [
       { key: "minPick", label: "Pick at least", type: "number", min: 1, max: 10, unit: "keywords" },
       { key: "maxPick", label: "Pick at most", type: "number", min: 3, max: 20, unit: "keywords" },
       { key: "recommendEasy", label: "Recommend Easy / Average", type: "number", min: 0, max: 10 },
       { key: "recommendHard", label: "Recommend Hard", type: "number", min: 0, max: 10 },
-      { key: "easyRank", label: "Easy if already in the top", type: "number", min: 1, max: 20 },
-      { key: "easyReviewPct", label: "Easy if reviews are at least", help: "of the top 3\u2019s average (and few competitors nearby).", type: "number", min: 10, max: 200, unit: "%" },
-      { key: "easyMaxNearby", label: "\u201CFew competitors\u201D means fewer than", type: "number", min: 1, max: 50 },
-      { key: "nearbyKm", label: "Nearby means within", type: "number", min: 1, max: 20, unit: "km" },
-      { key: "hardReviewMultiple", label: "Hard if the top 3 have more than", type: "number", min: 1, max: 20, unit: "\xD7 the reviews" },
-      { key: "denseNearby", label: "Hard if competitors nearby are", type: "number", min: 1, max: 50, unit: "or more" },
-      { key: "hardVolume", label: "Hard if searches a month are", type: "number", min: 100, max: 1e5, step: 100, unit: "or more" },
       { key: "quickWinFrom", label: "Quick win from rank", type: "number", min: 1, max: 20 },
-      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 }
+      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 },
+      { key: "scanRadiusKm", label: "Scan radius", help: "3\xD73 grid of Maps searches over this distance from the business.", type: "number", min: 1, max: 30, unit: "km" },
+      { key: "shortlist", label: "Score at most", help: "Highest search volume first; the rest wait for \u201CShow more\u201D. Each costs 9 Maps searches.", type: "number", min: 1, max: 50, unit: "keywords" },
+      { key: "cacheDays", label: "Reuse a scan for", help: "Same keyword, city and area (any business).", type: "number", min: 0, max: 30, unit: "days" },
+      { key: "reviewCut1", label: "Review gap: no points under", help: "Top 3\u2019s average reviews \xF7 this business\u2019s reviews.", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut2", label: "Review gap: 2nd step up to", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut3", label: "Review gap: 3rd step up to", type: "number", min: 0, max: 100, step: 0.1, unit: "\xD7" },
+      { key: "reviewPts0", label: "Review gap points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "reviewPts1", label: "Review gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts2", label: "Review gap points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts3", label: "Review gap points: above the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "ratingCut1", label: "Rating gap: no points at or under", help: "Top 3\u2019s average rating \u2212 this business\u2019s rating.", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingCut2", label: "Rating gap: 2nd step up to", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingPts0", label: "Rating gap points: at or under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "ratingPts1", label: "Rating gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "ratingPts2", label: "Rating gap points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "bestMultiplier", label: "Rating gap points for \u201Cbest\u201D searches", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7" },
+      { key: "bestWords", label: "\u201CBest\u201D searches contain", help: "Comma-separated words or phrases.", type: "text" },
+      { key: "compCut1", label: "Competition: no points under", help: "Businesses in the top 3\u2019s category found anywhere in the scan.", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compCut2", label: "Competition: 2nd step up to", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compPts0", label: "Competition points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "compPts1", label: "Competition points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "compPts2", label: "Competition points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "rankCut1", label: "Rank now: best step at or better than", help: "Average rank over the 9 points (not in the top 20 = 21).", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut2", label: "Rank now: 2nd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut3", label: "Rank now: 3rd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankPts0", label: "Rank points: best step", type: "number", min: -100, max: 100 },
+      { key: "rankPts1", label: "Rank points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts2", label: "Rank points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts3", label: "Rank points: worse than the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "averageFrom", label: "Average from", help: "Points are kept between 0 and 100. Below this = Easy.", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "hardFrom", label: "Hard from", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "winningPoints", label: "\u201CAlready winning\u201D when top 3 at", type: "number", min: 1, max: 9, unit: "of 9 points" },
+      { key: "minBusinesses", label: "\u201CNothing to beat\u201D when fewer than", type: "number", min: 1, max: 20, unit: "businesses found" }
     ]
   }
 ];
@@ -763,7 +895,7 @@ async function gbpFacts(admin, businessId, audit) {
   if (b.address) lines.push(`Address: ${b.address}`);
   return lines;
 }
-async function writeBlogPost(admin, businessId, auto) {
+async function writeBlogPost(admin, businessId, auto, opts = {}) {
   const [{ data: biz }, profile, { data: auditRow }, { data: posts }, { data: reviews }, { data: photos }] = await Promise.all([
     admin.from("businesses").select("name, address, website, google_rating, google_review_count").eq("id", businessId).maybeSingle(),
     loadProfile(admin, businessId),
@@ -778,12 +910,14 @@ async function writeBlogPost(admin, businessId, auto) {
   const keywords = pickKeywords(profile, auditRow?.keywords ?? null, 50);
   const used = /* @__PURE__ */ new Map();
   for (const p of existing) used.set(String(p.keyword).toLowerCase(), (used.get(String(p.keyword).toLowerCase()) ?? 0) + 1);
-  const map = await loadMap(admin, businessId).catch(() => null);
+  const service = String(opts.service ?? "").trim();
+  const map = service ? null : await loadMap(admin, businessId).catch(() => null);
   const brief = map ? (await pickBriefs(admin, businessId, "blog", 1, map).catch(() => []))[0] ?? null : null;
   const rowItems = brief ? map.items.filter((i) => i.row_id === brief.row.id) : [];
-  const focus = brief ? brief.keyword : keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : "";
+  const svcWords = service.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+  const focus = service ? keywords.find((k) => svcWords.some((w) => k.toLowerCase().includes(w.replace(/(ing|es|s)$/, "")))) ?? service : brief ? brief.keyword : keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : "";
   const related = brief ? [] : keywords.filter((k) => k !== focus).slice(0, 6);
-  const mapLines = brief ? [
+  const mapLines = service ? `This article is about the business's service "${service}": what it is, who it is for, what to expect and why choose this business for it.` : brief ? [
     `This article is about the service "${brief.service}" for people in ${(brief.row.target_areas ?? []).join(", ") || "the area"}. Use the main area in the title if it fits.`,
     rowItems.some((i) => i.kind === "fact") ? `True facts about this service (use them; never invent others): ${rowItems.filter((i) => i.kind === "fact").map((i) => i.text).join(" | ")}` : "No facts about prices or timings are given: do not state any.",
     rowItems.some((i) => i.kind === "question" && i.answer) ? `Real customer questions with the business's answers (answer them in the article): ${rowItems.filter((i) => i.kind === "question" && i.answer).map((i) => `Q: ${i.text} A: ${i.answer}`).join(" | ")}` : rowItems.some((i) => i.kind === "question") ? `Questions customers ask (cover them without inventing facts): ${rowItems.filter((i) => i.kind === "question").map((i) => i.text).join(" | ")}` : "",
@@ -819,7 +953,7 @@ async function writeBlogPost(admin, businessId, auto) {
   let slug = base;
   for (let n = 2; taken.has(slug); n++) slug = `${base.slice(0, 85)}-${n}`;
   const pics = photos ?? [];
-  const ws = brief ? `${brief.service}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, "")) : [];
+  const ws = brief || service ? `${brief ? brief.service : service}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, "")) : [];
   const match = (brief ? pics.find((p) => brief.photoIds.includes(p.id)) : void 0) ?? (ws.length ? pics.find((p) => ws.some((w) => String(p.notes?.caption ?? "").toLowerCase().includes(w))) : void 0);
   const image_url = match ? match.url : pics.length ? String(pics[existing.length % pics.length].url) : null;
   const { data, error } = await admin.from("blog_posts").insert({
@@ -843,10 +977,16 @@ var platformOf = (c) => c === "linkedin" ? "linkedin" : "meta";
 var GRAPH_VERSION = "v25.0";
 var GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
 var LI_VERSION = "202609";
+var ENV = {
+  meta: ["META_APP_ID", "META_APP_SECRET"],
+  linkedin: ["LINKEDIN_CLIENT_ID", "LINKEDIN_CLIENT_SECRET"],
+  youtube: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"]
+};
 function cfg(p) {
-  const id = Deno.env.get(p === "meta" ? "META_APP_ID" : "LINKEDIN_CLIENT_ID") ?? "";
-  const secret = Deno.env.get(p === "meta" ? "META_APP_SECRET" : "LINKEDIN_CLIENT_SECRET") ?? "";
-  if (!id || !secret) throw new Error(p === "meta" ? "META_APP_ID / META_APP_SECRET are not set in Supabase secrets" : "LINKEDIN_CLIENT_ID / LINKEDIN_CLIENT_SECRET are not set in Supabase secrets");
+  const [a, b] = ENV[p];
+  const id = Deno.env.get(a) ?? "";
+  const secret = Deno.env.get(b) ?? "";
+  if (!id || !secret) throw new Error(`${a} / ${b} are not set in Supabase secrets`);
   return { id, secret };
 }
 async function graph(path, init = {}) {
@@ -1192,11 +1332,20 @@ Deno.serve(async (req) => {
   const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
   const secret = Deno.env.get("CRON_SECRET") ?? "";
   if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
-  const admin = admin0;
-  const replies = await autoReplies(admin).catch((e) => (console.error("planner replies", String(e)), 0));
-  const faqs = await weeklyFaqs(admin).catch((e) => (console.error("planner faqs", String(e)), 0));
-  const blog = await blogPosts(admin).catch((e) => (console.error("planner blog", String(e)), 0));
-  const synced = await dailySync(admin).catch((e) => (console.error("planner daily sync", String(e)), 0));
-  const social = await publishDueSocial(admin).catch((e) => (console.error("planner social", String(e)), null));
-  return json({ replies, faqs, blog, synced, social });
+  const work = (async () => {
+    const admin = admin0;
+    const replies = await autoReplies(admin).catch((e) => (console.error("planner replies", String(e)), 0));
+    const faqs = await weeklyFaqs(admin).catch((e) => (console.error("planner faqs", String(e)), 0));
+    const blog = await blogPosts(admin).catch((e) => (console.error("planner blog", String(e)), 0));
+    const synced = await dailySync(admin).catch((e) => (console.error("planner daily sync", String(e)), 0));
+    const social = await publishDueSocial(admin).catch((e) => (console.error("planner social", String(e)), null));
+    return { replies, faqs, blog, synced, social };
+  })();
+  const rt = globalThis.EdgeRuntime;
+  const logged = work.then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));
+  if (rt?.waitUntil) {
+    rt.waitUntil(logged);
+    return json({ started: true }, 202);
+  }
+  return json(await work);
 });

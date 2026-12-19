@@ -26,6 +26,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -34,6 +42,10 @@ async function isMember(admin, userId, businessId) {
     admin.from("profiles").select("is_platform_admin").eq("id", userId).maybeSingle()
   ]);
   return !!member || !!profile?.is_platform_admin;
+}
+async function isAgency(admin, userId) {
+  const { data } = await admin.from("profiles").select("account_type, is_platform_admin").eq("id", userId).maybeSingle();
+  return data?.account_type === "agency" || !!data?.is_platform_admin;
 }
 
 // supabase/functions/_shared/http.ts
@@ -310,8 +322,11 @@ var styleDefaults = {
 };
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 3, hour: 12, instructions: "" },
-  videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  videos: { perMonth: 3, hour: 10, instructions: "" },
+  offer: { day: 5, hour: 10 },
+  report: { day: 1, hour: 10 },
+  website: { day1: 1, day2: 15, hour: 9 },
   faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
   blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1e3, instructions: "" },
   replies: { lookbackDays: 30, instructions: "" },
@@ -389,7 +404,7 @@ var GROUPS = [
       {
         key: "weekMix",
         label: "Posts each week",
-        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. A business that picked its own number in Automate Posting keeps it.",
+        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. Applies to every business.",
         type: "select",
         options: [["random", "Random each week"], ["fixed", "Same number every week"]]
       },
@@ -410,8 +425,33 @@ var GROUPS = [
     title: "Photos (Image SEO & upload)",
     about: "Photo uploads to Google and how photo descriptions are written.",
     fields: [
-      { key: "perWeek", label: "Uploads a week", help: "Default when a business hasn\u2019t picked its own.", type: "number", min: 1, max: 7 },
+      {
+        key: "weekMix",
+        label: "Uploads each week",
+        help: "Random: every week a different number between the two below. Same number: exactly that many every week (a missed day is made up later that week). Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
+      {
+        key: "optimizeBatch",
+        label: "Automatic optimizing: photos at a time",
+        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
+        type: "number",
+        min: 1,
+        max: 5
+      },
+      {
+        key: "optimizeEverySec",
+        label: "Automatic optimizing: every (seconds)",
+        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
+        type: "number",
+        min: 15,
+        max: 60
+      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -420,7 +460,32 @@ var GROUPS = [
     page: "rules",
     title: "Videos",
     about: "When automatic videos are made and how the voiceover is written.",
-    fields: [day("day1", "First video day"), day("day2", "Second video day"), hour("hour", "From"), { key: "minGapDays", label: "At least", type: "number", min: 1, max: 30, unit: "days apart" }, notes("Added to the voiceover script instructions.")]
+    fields: [
+      { key: "perMonth", label: "Videos a month", help: "The engine spreads them over the month (a different day pattern for each business). A missed day is made up the next day, so the month always gets this many.", type: "number", min: 1, max: 8 },
+      hour("hour", "From"),
+      notes("Added to the voiceover script instructions.")
+    ]
+  },
+  {
+    id: "offer",
+    page: "rules",
+    title: "Offer",
+    about: 'One offer post a month on Google (and the connected social accounts). The agency writes it \u2014 the app never makes up a discount. Until it is written, My Tasks and the Calendar show "Write this month\u2019s offer" from this day.',
+    fields: [day("day", "Offer due on"), hour("hour", "From")]
+  },
+  {
+    id: "report",
+    page: "rules",
+    title: "Monthly report",
+    about: "One report email a month (Account Manager \u2192 Monthly report), to the people set there.",
+    fields: [day("day", "Sent on"), hour("hour", "From")]
+  },
+  {
+    id: "website",
+    page: "rules",
+    title: "Website report",
+    about: "Twice a month: the Website & AI SEO check runs and the result is emailed to the business (the Monthly report people). When Website & AI SEO is on.",
+    fields: [day("day1", "First check day"), day("day2", "Second check day"), hour("hour", "From")]
   },
   {
     id: "faq",
@@ -726,10 +791,16 @@ var platformOf = (c) => c === "linkedin" ? "linkedin" : "meta";
 var GRAPH_VERSION = "v25.0";
 var GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
 var LI_VERSION = "202609";
+var ENV = {
+  meta: ["META_APP_ID", "META_APP_SECRET"],
+  linkedin: ["LINKEDIN_CLIENT_ID", "LINKEDIN_CLIENT_SECRET"],
+  youtube: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"]
+};
 function cfg(p) {
-  const id = Deno.env.get(p === "meta" ? "META_APP_ID" : "LINKEDIN_CLIENT_ID") ?? "";
-  const secret = Deno.env.get(p === "meta" ? "META_APP_SECRET" : "LINKEDIN_CLIENT_SECRET") ?? "";
-  if (!id || !secret) throw new Error(p === "meta" ? "META_APP_ID / META_APP_SECRET are not set in Supabase secrets" : "LINKEDIN_CLIENT_ID / LINKEDIN_CLIENT_SECRET are not set in Supabase secrets");
+  const [a, b] = ENV[p];
+  const id = Deno.env.get(a) ?? "";
+  const secret = Deno.env.get(b) ?? "";
+  if (!id || !secret) throw new Error(`${a} / ${b} are not set in Supabase secrets`);
   return { id, secret };
 }
 async function graph(path, init = {}) {
@@ -927,8 +998,8 @@ function parseJson(text) {
   }
 }
 var slots = (after, perWeek, count, hour2) => postSlots(after, perWeek, count, hour2);
-var perWeekOf = (s, L) => s.frequency === "custom" ? Math.min(7, Math.max(1, Number(s.perWeek) || L.posts.perWeek)) : L.posts.perWeek;
-var mixedOf = (s, L) => s.frequency !== "custom" && L.posts.weekMix === "random";
+var perWeekOf = (_s, L) => L.posts.perWeek;
+var mixedOf = (_s, L) => L.posts.weekMix === "random";
 var planSlots = (businessId, s, L, after, count) => mixedOf(s, L) ? postSlotsMixed(after, count, L.posts.hour, businessId, L.posts.minPerWeek, L.posts.maxPerWeek) : slots(after, perWeekOf(s, L), count, L.posts.hour);
 async function context(admin, businessId) {
   const [{ data: b }, { data: audit }, { data: reviews }, profile, logic] = await Promise.all([
@@ -1040,7 +1111,7 @@ Reply with JSON only: {"posts": ["...", "..."]}`;
       for (const it of bad) if (checkDraft(texts[it.i], allowedFor(it), recent, it.brief.overlap) === "invented") texts[it.i] = "";
     }
   }
-  const { data: last } = await admin.from("business_posts").select("scheduled_for").eq("business_id", businessId).in("status", ["draft", "scheduled"]).order("scheduled_for", { ascending: false }).limit(1).maybeSingle();
+  const { data: last } = await admin.from("business_posts").select("scheduled_for").eq("business_id", businessId).neq("kind", "offer").in("status", ["draft", "scheduled"]).order("scheduled_for", { ascending: false }).limit(1).maybeSingle();
   const after = last?.scheduled_for && new Date(last.scheduled_for) > /* @__PURE__ */ new Date() ? new Date(last.scheduled_for) : /* @__PURE__ */ new Date();
   const when = planSlots(businessId, s, L, after, count);
   const style = s.imageStyle ?? "some";
@@ -1081,7 +1152,20 @@ async function publish(admin, postId) {
     const { token, conn } = await accessTokenFor(admin, claimed.business_id);
     if (!conn.account_name || !conn.location_name) throw new Error("Choose which Google business to use in Integrations first.");
     const body = { languageCode: "en", summary: claimed.summary, topicType: "STANDARD" };
-    if (claimed.cta_type === "CALL") body.callToAction = { actionType: "CALL" };
+    const o = claimed.kind === "offer" ? claimed.offer ?? {} : null;
+    if (o) {
+      const ymd = (s) => {
+        const [y, m, d] = String(s).split("-").map(Number);
+        return { year: y, month: m, day: d };
+      };
+      body.topicType = "OFFER";
+      body.event = { title: String(o.title ?? "").slice(0, 58), schedule: { startDate: ymd(o.start), endDate: ymd(o.end) } };
+      body.offer = {
+        ...o.coupon ? { couponCode: String(o.coupon).slice(0, 58) } : {},
+        ...o.url ? { redeemOnlineUrl: String(o.url) } : {},
+        ...o.terms ? { termsConditions: String(o.terms).slice(0, 5e3) } : {}
+      };
+    } else if (claimed.cta_type === "CALL") body.callToAction = { actionType: "CALL" };
     else if (claimed.cta_url) body.callToAction = { actionType: claimed.cta_type || "LEARN_MORE", url: claimed.cta_url };
     if (claimed.image_url) body.media = [{ mediaFormat: "PHOTO", sourceUrl: claimed.image_url }];
     const res = await gbp(token, `https://mybusiness.googleapis.com/v4/${conn.account_name}/${conn.location_name}/localPosts`, {
@@ -1109,39 +1193,48 @@ Deno.serve(async (req) => {
     const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
     const secret = Deno.env.get("CRON_SECRET") ?? "";
     if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
-    await admin.from("business_posts").update({ status: "scheduled" }).eq("status", "publishing").lt("updated_at", new Date(Date.now() - 15 * 6e4).toISOString());
-    const { data: autoBiz } = await admin.from("businesses").select("id, post_settings").eq("post_settings->>auto", "true");
-    const autoIds = (autoBiz ?? []).map((b) => b.id);
-    const { data: due } = autoIds.length ? await admin.from("business_posts").select("id").in("business_id", autoIds).eq("status", "scheduled").lte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString()).order("scheduled_for").limit(10) : { data: [] };
-    const results = [];
-    for (const p of due ?? []) results.push(await publish(admin, p.id));
-    const social = await publishDueSocial(admin).catch((e) => ({ error: String(e) }));
-    let written = 0;
-    let tried = 0;
-    for (const b of autoBiz ?? []) {
-      if (tried >= 2) break;
-      const ps = b.post_settings ?? {};
-      if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 36e5) continue;
-      const L = await loadLogic(admin, b.id);
-      const perWeek = perWeekOf(ps, L);
-      const { count } = await admin.from("business_posts").select("id", { count: "exact", head: true }).eq("business_id", b.id).in("status", ["draft", "scheduled"]).gte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString());
-      const horizon = Date.now() + L.posts.aheadWeeks * 7 * 864e5;
-      const planned = mixedOf(ps, L) ? planSlots(b.id, ps, L, /* @__PURE__ */ new Date(), 7 * L.posts.aheadWeeks).filter((t) => t.getTime() <= horizon).length : perWeek * L.posts.aheadWeeks;
-      const need = planned - (count ?? 0);
-      if (need < 1) continue;
-      const { data: conn } = await admin.from("google_connections").select("location_name").eq("business_id", b.id).maybeSingle();
-      if (!conn?.location_name) continue;
-      tried++;
-      const { data: freshB } = await admin.from("businesses").select("post_settings").eq("id", b.id).maybeSingle();
-      await admin.from("businesses").update({ post_settings: { ...freshB?.post_settings ?? ps, lastAutoGen: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", b.id);
-      try {
-        const r = await generate(admin, b.id, null, Math.min(need, mixedOf(ps, L) ? L.posts.maxPerWeek : perWeek));
-        written += Array.isArray(r?.posts) ? r.posts.length : 0;
-      } catch (e) {
-        console.error("auto posts", b.id, String(e));
+    const work = (async () => {
+      await admin.from("business_posts").update({ status: "scheduled" }).eq("status", "publishing").lt("updated_at", new Date(Date.now() - 15 * 6e4).toISOString());
+      const { data: autoBiz } = await admin.from("businesses").select("id, post_settings").eq("post_settings->>auto", "true");
+      const autoIds = (autoBiz ?? []).map((b) => b.id);
+      const { data: due } = autoIds.length ? await admin.from("business_posts").select("id").in("business_id", autoIds).eq("status", "scheduled").lte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString()).order("scheduled_for").limit(10) : { data: [] };
+      const results = [];
+      for (const p of due ?? []) results.push(await publish(admin, p.id));
+      const social = await publishDueSocial(admin).catch((e) => ({ error: String(e) }));
+      let written = 0;
+      let tried = 0;
+      for (const b of autoBiz ?? []) {
+        if (tried >= 2) break;
+        const ps = b.post_settings ?? {};
+        if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 36e5) continue;
+        const L = await loadLogic(admin, b.id);
+        const perWeek = perWeekOf(ps, L);
+        const { count } = await admin.from("business_posts").select("id", { count: "exact", head: true }).eq("business_id", b.id).neq("kind", "offer").in("status", ["draft", "scheduled"]).gte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString());
+        const horizon = Date.now() + L.posts.aheadWeeks * 7 * 864e5;
+        const planned = mixedOf(ps, L) ? planSlots(b.id, ps, L, /* @__PURE__ */ new Date(), 7 * L.posts.aheadWeeks).filter((t) => t.getTime() <= horizon).length : perWeek * L.posts.aheadWeeks;
+        const need = planned - (count ?? 0);
+        if (need < 1) continue;
+        const { data: conn } = await admin.from("google_connections").select("location_name").eq("business_id", b.id).maybeSingle();
+        if (!conn?.location_name) continue;
+        tried++;
+        const { data: freshB } = await admin.from("businesses").select("post_settings").eq("id", b.id).maybeSingle();
+        await admin.from("businesses").update({ post_settings: { ...freshB?.post_settings ?? ps, lastAutoGen: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", b.id);
+        try {
+          const r = await generate(admin, b.id, null, Math.min(need, mixedOf(ps, L) ? L.posts.maxPerWeek : perWeek));
+          written += Array.isArray(r?.posts) ? r.posts.length : 0;
+        } catch (e) {
+          console.error("auto posts", b.id, String(e));
+        }
       }
+      return { published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written, social };
+    })();
+    const rt = globalThis.EdgeRuntime;
+    const logged = work.then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));
+    if (rt?.waitUntil) {
+      rt.waitUntil(logged);
+      return json({ started: true }, 202);
     }
-    return json({ published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written, social });
+    return json(await work);
   }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
@@ -1164,6 +1257,37 @@ Deno.serve(async (req) => {
       return json({ connected: !!conn?.location_name, locationTitle: conn?.location_title ?? "", website: b?.website ?? "" });
     }
     if (input.action === "generate") return json(await generate(admin, businessId, user.id, input.count));
+    if (input.action === "offer") {
+      if (!await isAgency(admin, user.id)) return json({ error: "Only the agency writes offers" }, 403);
+      const o = input.offer ?? {};
+      const title = String(o.title ?? "").trim().slice(0, 58);
+      const text = String(o.text ?? "").trim().slice(0, 1450);
+      const okDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d ?? ""));
+      if (!title || !text) return json({ error: "Write the offer title and text" }, 400);
+      if (!okDate(o.start) || !okDate(o.end) || String(o.end) < String(o.start)) return json({ error: "Pick the start and end dates" }, 400);
+      const at = o.at && !Number.isNaN(Date.parse(o.at)) ? new Date(o.at) : /* @__PURE__ */ new Date();
+      const { data: ph } = await admin.from("business_photos").select("id, url").eq("business_id", businessId).neq("source", "gbp").order("last_used_at", { ascending: true, nullsFirst: true }).limit(1).maybeSingle();
+      const { data: row, error } = await admin.from("business_posts").insert({
+        business_id: businessId,
+        status: "scheduled",
+        kind: "offer",
+        summary: text,
+        offer: { title, start: o.start, end: o.end, coupon: String(o.coupon ?? "").trim(), url: String(o.url ?? "").trim(), terms: String(o.terms ?? "").trim() },
+        cta_type: "LEARN_MORE",
+        cta_url: "",
+        photo_id: ph?.id ?? null,
+        image_url: ph?.url ?? "",
+        scheduled_for: at.toISOString(),
+        created_by: user.id
+      }).select("*").single();
+      if (error) return json({ error: error.message.includes("offer") ? "Run the SQL for offers first (20261217000001_offers.sql)" : error.message }, 500);
+      if (ph) await admin.from("business_photos").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", ph.id);
+      if (at.getTime() <= Date.now() + 6e4) {
+        const r = await publish(admin, row.id);
+        return r.ok ? json({ post: row, published: true, url: r.url }) : json({ error: r.error }, 400);
+      }
+      return json({ post: row, published: false });
+    }
     return json({ error: "Unknown action" }, 400);
   } catch (e) {
     console.error(e);

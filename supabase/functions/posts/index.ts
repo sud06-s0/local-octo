@@ -335,48 +335,58 @@ Deno.serve(async (req) => {
     const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
     const secret = Deno.env.get('CRON_SECRET') ?? ''
     if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
-    // Posts stuck in 'publishing' for 15+ minutes go back to scheduled
-    await admin.from('business_posts').update({ status: 'scheduled' }).eq('status', 'publishing').lt('updated_at', new Date(Date.now() - 15 * 60_000).toISOString())
-    // Automatic posting (post_settings.auto) decides everything below: off = nothing goes out by itself
-    const { data: autoBiz } = await admin.from('businesses').select('id, post_settings').eq('post_settings->>auto', 'true')
-    const autoIds = (autoBiz ?? []).map((b) => b.id)
-    const { data: due } = autoIds.length
-      ? await admin.from('business_posts').select('id').in('business_id', autoIds).eq('status', 'scheduled').lte('scheduled_for', new Date().toISOString()).order('scheduled_for').limit(10)
-      : { data: [] as { id: string }[] }
-    const results = []
-    for (const p of due ?? []) results.push(await publish(admin, p.id))
-    // Scheduled social posts written in Social Posts
-    const social = await publishDueSocial(admin).catch((e) => ({ error: String(e) }))
+    const work = (async () => {
+      // Posts stuck in 'publishing' for 15+ minutes go back to scheduled
+      await admin.from('business_posts').update({ status: 'scheduled' }).eq('status', 'publishing').lt('updated_at', new Date(Date.now() - 15 * 60_000).toISOString())
+      // Automatic posting (post_settings.auto) decides everything below: off = nothing goes out by itself
+      const { data: autoBiz } = await admin.from('businesses').select('id, post_settings').eq('post_settings->>auto', 'true')
+      const autoIds = (autoBiz ?? []).map((b) => b.id)
+      const { data: due } = autoIds.length
+        ? await admin.from('business_posts').select('id').in('business_id', autoIds).eq('status', 'scheduled').lte('scheduled_for', new Date().toISOString()).order('scheduled_for').limit(10)
+        : { data: [] as { id: string }[] }
+      const results = []
+      for (const p of due ?? []) results.push(await publish(admin, p.id))
+      // Scheduled social posts written in Social Posts
+      const social = await publishDueSocial(admin).catch((e) => ({ error: String(e) }))
 
-    // Keep L.posts.aheadWeeks (default 2) weeks of posts written ahead (at most every 6 hours per business, 2 businesses per run)
-    let written = 0
-    let tried = 0
-    for (const b of autoBiz ?? []) {
-      if (tried >= 2) break
-      const ps = ((b.post_settings as Any) ?? {}) as Any
-      if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 3600_000) continue
-      const L = await loadLogic(admin, b.id)
-      const perWeek = perWeekOf(ps, L)
-      const { count } = await admin.from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).neq('kind', 'offer').in('status', ['draft', 'scheduled']).gte('scheduled_for', new Date().toISOString())
-      // Posts the plan has in the next aheadWeeks weeks (random 1–3 a week, or the same number every week)
-      const horizon = Date.now() + L.posts.aheadWeeks * 7 * 86_400_000
-      const planned = mixedOf(ps, L) ? planSlots(b.id, ps, L, new Date(), 7 * L.posts.aheadWeeks).filter((t) => t.getTime() <= horizon).length : perWeek * L.posts.aheadWeeks
-      const need = planned - (count ?? 0)
-      if (need < 1) continue
-      const { data: conn } = await admin.from('google_connections').select('location_name').eq('business_id', b.id).maybeSingle()
-      if (!conn?.location_name) continue
-      tried++
-      // Read again right before writing, so a switch flipped since this run started isn't undone
-      const { data: freshB } = await admin.from('businesses').select('post_settings').eq('id', b.id).maybeSingle()
-      await admin.from('businesses').update({ post_settings: { ...((freshB?.post_settings as Any) ?? ps), lastAutoGen: new Date().toISOString() } }).eq('id', b.id)
-      try {
-        const r = await generate(admin, b.id, null, Math.min(need, mixedOf(ps, L) ? L.posts.maxPerWeek : perWeek))
-        written += Array.isArray((r as Any)?.posts) ? (r as Any).posts.length : 0
-      } catch (e) {
-        console.error('auto posts', b.id, String(e))
+      // Keep L.posts.aheadWeeks (default 2) weeks of posts written ahead (at most every 6 hours per business, 2 businesses per run)
+      let written = 0
+      let tried = 0
+      for (const b of autoBiz ?? []) {
+        if (tried >= 2) break
+        const ps = ((b.post_settings as Any) ?? {}) as Any
+        if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 3600_000) continue
+        const L = await loadLogic(admin, b.id)
+        const perWeek = perWeekOf(ps, L)
+        const { count } = await admin.from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).neq('kind', 'offer').in('status', ['draft', 'scheduled']).gte('scheduled_for', new Date().toISOString())
+        // Posts the plan has in the next aheadWeeks weeks (random 1–3 a week, or the same number every week)
+        const horizon = Date.now() + L.posts.aheadWeeks * 7 * 86_400_000
+        const planned = mixedOf(ps, L) ? planSlots(b.id, ps, L, new Date(), 7 * L.posts.aheadWeeks).filter((t) => t.getTime() <= horizon).length : perWeek * L.posts.aheadWeeks
+        const need = planned - (count ?? 0)
+        if (need < 1) continue
+        const { data: conn } = await admin.from('google_connections').select('location_name').eq('business_id', b.id).maybeSingle()
+        if (!conn?.location_name) continue
+        tried++
+        // Read again right before writing, so a switch flipped since this run started isn't undone
+        const { data: freshB } = await admin.from('businesses').select('post_settings').eq('id', b.id).maybeSingle()
+        await admin.from('businesses').update({ post_settings: { ...((freshB?.post_settings as Any) ?? ps), lastAutoGen: new Date().toISOString() } }).eq('id', b.id)
+        try {
+          const r = await generate(admin, b.id, null, Math.min(need, mixedOf(ps, L) ? L.posts.maxPerWeek : perWeek))
+          written += Array.isArray((r as Any)?.posts) ? (r as Any).posts.length : 0
+        } catch (e) {
+          console.error('auto posts', b.id, String(e))
+        }
       }
+      return { published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written, social }
+    })()
+    const rt = (globalThis as Any).EdgeRuntime
+    const logged = work.then((r) => console.log('cron', JSON.stringify(r))).catch((e) => console.error('cron', String(e)))
+    // Reply at once (cron-job.org waits only 30 s; AI writing can take longer) and finish in the background
+    if (rt?.waitUntil) {
+      rt.waitUntil(logged)
+      return json({ started: true }, 202)
     }
-    return json({ published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written, social })
+    return json(await work)
   }
 
   const user = await getUser(req, admin)
