@@ -29,6 +29,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -240,8 +248,11 @@ var styleDefaults = {
 };
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: "" },
-  videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  videos: { perMonth: 3, hour: 10, instructions: "" },
+  offer: { day: 5, hour: 10 },
+  report: { day: 1, hour: 10 },
+  website: { day1: 1, day2: 15, hour: 9 },
   faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
   blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1e3, instructions: "" },
   replies: { lookbackDays: 30, instructions: "" },
@@ -319,7 +330,7 @@ var GROUPS = [
       {
         key: "weekMix",
         label: "Posts each week",
-        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. A business that picked its own number in Automate Posting keeps it.",
+        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. Applies to every business.",
         type: "select",
         options: [["random", "Random each week"], ["fixed", "Same number every week"]]
       },
@@ -343,7 +354,7 @@ var GROUPS = [
       {
         key: "weekMix",
         label: "Uploads each week",
-        help: "Random: every week a different number between the two below (e.g. 2, then 3, then 1). A business that picked its own number keeps it.",
+        help: "Random: every week a different number between the two below. Same number: exactly that many every week (a missed day is made up later that week). Applies to every business.",
         type: "select",
         options: [["random", "Random each week"], ["fixed", "Same number every week"]]
       },
@@ -351,6 +362,22 @@ var GROUPS = [
       { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
       { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
+      {
+        key: "optimizeBatch",
+        label: "Automatic optimizing: photos at a time",
+        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
+        type: "number",
+        min: 1,
+        max: 5
+      },
+      {
+        key: "optimizeEverySec",
+        label: "Automatic optimizing: every (seconds)",
+        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
+        type: "number",
+        min: 15,
+        max: 60
+      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -359,7 +386,32 @@ var GROUPS = [
     page: "rules",
     title: "Videos",
     about: "When automatic videos are made and how the voiceover is written.",
-    fields: [day("day1", "First video day"), day("day2", "Second video day"), hour("hour", "From"), { key: "minGapDays", label: "At least", type: "number", min: 1, max: 30, unit: "days apart" }, notes("Added to the voiceover script instructions.")]
+    fields: [
+      { key: "perMonth", label: "Videos a month", help: "The engine spreads them over the month (a different day pattern for each business). A missed day is made up the next day, so the month always gets this many.", type: "number", min: 1, max: 8 },
+      hour("hour", "From"),
+      notes("Added to the voiceover script instructions.")
+    ]
+  },
+  {
+    id: "offer",
+    page: "rules",
+    title: "Offer",
+    about: 'One offer post a month on Google (and the connected social accounts). The agency writes it \u2014 the app never makes up a discount. Until it is written, My Tasks and the Calendar show "Write this month\u2019s offer" from this day.',
+    fields: [day("day", "Offer due on"), hour("hour", "From")]
+  },
+  {
+    id: "report",
+    page: "rules",
+    title: "Monthly report",
+    about: "One report email a month (Account Manager \u2192 Monthly report), to the people set there.",
+    fields: [day("day", "Sent on"), hour("hour", "From")]
+  },
+  {
+    id: "website",
+    page: "rules",
+    title: "Website report",
+    about: "Twice a month: the Website & AI SEO check runs and the result is emailed to the business (the Monthly report people). When Website & AI SEO is on.",
+    fields: [day("day1", "First check day"), day("day2", "Second check day"), hour("hour", "From")]
   },
   {
     id: "faq",
@@ -549,12 +601,8 @@ function istWeekStart(t) {
   const back = (s.dow + 6) % 7;
   return istAt(s.y, s.m, s.d - back, 0).getTime();
 }
-function isPhotoDayMixed(now, seed, min, max) {
-  const n = postsThisWeek(`${seed}|photos`, istWeekStart(now), min, max);
-  return weekdays(n, 1).includes(istDate(now).dow);
-}
-function isPhotoDay(now, perWeek) {
-  return weekdays(perWeek, 1).includes(istDate(now).dow);
+function photoWeekdays(seed, weekStartUtcMs, P) {
+  return weekdays(P.weekMix === "random" ? postsThisWeek(`${seed}|photos`, weekStartUtcMs, P.minPerWeek, P.maxPerWeek) : P.perWeek, 1);
 }
 
 // supabase/functions/image-seo/index.ts
@@ -805,12 +853,71 @@ async function optimize(admin, businessId, photoIds, limit = BATCH, uploadNow = 
   for (let i = 0; i < photos.length; i += 3) results.push(...await Promise.all(photos.slice(i, i + 3).map((p) => optimizeOne(admin, p, ctx, conn, uploadNow))));
   return { optimized: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results };
 }
+async function optimizeClip(admin, c, ctx, conn) {
+  try {
+    if (!c.thumb_url) throw new Error("This video has no preview frame to describe");
+    const hash = [...String(c.id)].reduce((a, ch) => a + ch.charCodeAt(0), 0);
+    const focus = ctx.keywords.length ? ctx.keywords[hash % ctx.keywords.length] : "";
+    const v = await vision(c.thumb_url, ctx, focus);
+    let description = (v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ""}`).replace(/\bphoto\b/gi, "video");
+    if (focus && !description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, "")} \xB7 ${focus}`.slice(0, 300);
+    const ext = /\.mov$/i.test(c.path) ? "mov" : "mp4";
+    const inKw = focus && ctx.city && focus.toLowerCase().includes(ctx.city.toLowerCase());
+    const name = [slug(ctx.name, 40), slug(focus, 40), inKw ? "" : slug(ctx.city, 20), slug(v.keywords, 40)].filter(Boolean).join("-") || "video";
+    const filename = `${name}-${String(c.id).slice(0, 4)}.${ext}`;
+    const bytes = await getFile(admin, c.path);
+    const { path, url } = await putFile(admin, `${c.business_id}/seo/${filename}`, bytes, ext === "mov" ? "video/quicktime" : "video/mp4", { upsert: true });
+    if (c.seo_path && c.seo_path !== path) await removeFiles(admin, [c.seo_path]);
+    let media = c.gbp_media_name ?? null;
+    let uploadedAt = null;
+    let note = null;
+    if (ctx.settings.uploadToGoogle && conn && !media) {
+      try {
+        const m = await gbp(conn.token, `${conn.base}/media`, {
+          method: "POST",
+          body: JSON.stringify({ mediaFormat: "VIDEO", locationAssociation: { category: "ADDITIONAL" }, sourceUrl: url, description })
+        });
+        media = m?.name ?? null;
+        if (media) uploadedAt = (/* @__PURE__ */ new Date()).toISOString();
+      } catch (e) {
+        note = `Optimized, but the Google upload failed: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+    await admin.from("business_clips").update({ seo_description: description, seo_filename: filename, seo_path: path, seo_url: url, optimized_at: (/* @__PURE__ */ new Date()).toISOString(), gbp_media_name: media, ...uploadedAt ? { gbp_uploaded_at: uploadedAt } : {}, seo_error: note }).eq("id", c.id);
+    return { id: c.id, ok: !note, error: note ?? void 0 };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    await admin.from("business_clips").update({ seo_error: msg.slice(0, 400) }).eq("id", c.id);
+    return { id: c.id, ok: false, error: msg };
+  }
+}
+async function optimizeClips(admin, businessId, clipIds, limit = 2) {
+  let q = admin.from("business_clips").select("*").eq("business_id", businessId).is("gbp_uploaded_at", null);
+  q = clipIds?.length ? q.in("id", clipIds.slice(0, 4)) : q.is("optimized_at", null).is("seo_error", null).order("created_at", { ascending: true }).limit(limit);
+  const { data: clips, error } = await q;
+  if (error || !clips?.length) return { optimized: 0, failed: 0, results: [] };
+  const ctx = await context(admin, businessId);
+  const conn = ctx.settings.uploadToGoogle ? await googleFor(admin, businessId) : null;
+  const results = [];
+  for (const c of clips) results.push(await optimizeClip(admin, c, ctx, conn));
+  return { optimized: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results };
+}
 async function dripUpload(admin, businessId, perWeek) {
   const { data: last } = await admin.from("business_photos").select("gbp_uploaded_at").eq("business_id", businessId).neq("source", "gbp").not("gbp_uploaded_at", "is", null).order("gbp_uploaded_at", { ascending: false }).limit(1).maybeSingle();
+  void perWeek;
   const now = /* @__PURE__ */ new Date();
   const L = (await loadLogic(admin, businessId)).photos;
-  const photoDay = Number(perWeek) ? isPhotoDay(now, Number(perWeek)) : L.weekMix === "random" ? isPhotoDayMixed(now, businessId, L.minPerWeek, L.maxPerWeek) : isPhotoDay(now, L.perWeek);
-  if (!photoDay || istDate(now).hour < L.hour) return false;
+  const t = istDate(now);
+  const week = istWeekStart(now);
+  const days = photoWeekdays(businessId, week, L);
+  const todayIdx = (t.dow + 6) % 7;
+  const dueSoFar = days.filter((d) => {
+    const idx = (d + 6) % 7;
+    return idx < todayIdx || idx === todayIdx && t.hour >= L.hour;
+  }).length;
+  if (!dueSoFar) return false;
+  const { count: doneThisWeek } = await admin.from("business_photos").select("id", { count: "exact", head: true }).eq("business_id", businessId).neq("source", "gbp").gte("gbp_uploaded_at", new Date(week).toISOString());
+  if ((doneThisWeek ?? 0) >= dueSoFar) return false;
   if (last?.gbp_uploaded_at) {
     const a = istDate(new Date(last.gbp_uploaded_at));
     const b = istDate(now);
@@ -842,8 +949,24 @@ async function fromLink(admin, input) {
     await new Promise((r3) => setTimeout(r3, 800));
     return json({ error: "Wrong password" }, 401);
   }
-  const asked = (Array.isArray(input.photoIds) ? input.photoIds : []).map(String).filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, BATCH);
-  if (!asked.length) return json({ error: "Choose a photo first" }, 400);
+  const all = (Array.isArray(input.photoIds) ? input.photoIds : []).map(String);
+  const asked = all.filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, BATCH);
+  const clipIds = all.map((id) => id.match(/^v-([0-9a-f-]{36})$/i)?.[1]).filter(Boolean).slice(0, 6);
+  if (!asked.length && !clipIds.length) return json({ error: "Choose a photo first" }, 400);
+  if (clipIds.length) {
+    if (input.action === "link-delete") {
+      const { data: rows } = await admin.from("business_clips").select("id, path, thumb_path, seo_path").eq("business_id", b.id).in("id", clipIds).is("gbp_uploaded_at", null);
+      const list = rows ?? [];
+      if (list.length) {
+        await admin.from("business_clips").delete().in("id", list.map((c) => c.id));
+        await removeFiles(admin, list.flatMap((c) => [c.path, c.thumb_path, c.seo_path]).filter(Boolean));
+      }
+      if (!asked.length) return json({ deleted: list.length, skipped: clipIds.length - list.length });
+    } else {
+      const r3 = await optimizeClips(admin, b.id, clipIds);
+      if (!asked.length) return json({ optimized: r3.optimized, failed: r3.failed, error: r3.results.find((x) => !x.ok)?.error ?? "" });
+    }
+  }
   const { data } = await admin.from("business_photos").select("id, path, seo_path, source, optimized_at").eq("business_id", b.id).in("id", asked).neq("source", "gbp").is("gbp_uploaded_at", null).is("gbp_uploaded_media", null);
   const photos = data ?? [];
   if (input.action === "link-delete") {
@@ -881,17 +1004,14 @@ Deno.serve(async (req) => {
     const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
     const secret = Deno.env.get("CRON_SECRET") ?? "";
     if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
-    const { data: businesses } = await admin.from("businesses").select("id, image_seo").eq("image_seo->>auto", "true").limit(200);
-    let done = 0;
-    let uploaded = 0;
-    for (const b of businesses ?? []) {
-      const st = b.image_seo ?? {};
-      if (st.uploadToGoogle && await dripUpload(admin, b.id, st.perWeek)) uploaded++;
-      if (done >= 15) continue;
-      const r = await optimize(admin, b.id, void 0, 5, !st.uploadToGoogle);
-      done += r.optimized + r.failed;
+    const work = cronRun(admin).then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));
+    const rt = globalThis.EdgeRuntime;
+    if (rt?.waitUntil) {
+      rt.waitUntil(work);
+      return json({ started: true }, 202);
     }
-    return json({ processed: done, uploaded });
+    await work;
+    return json({ started: true });
   }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
@@ -940,6 +1060,40 @@ Deno.serve(async (req) => {
     return json({ error: e instanceof Error ? e.message : String(e) }, 500);
   }
 });
+async function cronRun(admin) {
+  const started = Date.now();
+  const { data: businesses } = await admin.from("businesses").select("id, image_seo").eq("image_seo->>auto", "true").limit(500);
+  const list = businesses ?? [];
+  const byId = new Map(list.map((b) => [b.id, b.image_seo ?? {}]));
+  let uploaded = 0;
+  for (const b of list) if (byId.get(b.id)?.uploadToGoogle && await dripUpload(admin, b.id, byId.get(b.id)?.perWeek)) uploaded++;
+  if ((/* @__PURE__ */ new Date()).getUTCMinutes() % 15 === 0) for (const b of list) await scan(admin, b.id).catch(() => null);
+  const L = (await loadLogic(admin, null)).photos;
+  const size = Math.min(5, Math.max(1, Number(L.optimizeBatch) || 3));
+  const every = Math.min(60, Math.max(15, Number(L.optimizeEverySec) || 30)) * 1e3;
+  let done = 0;
+  const tried = /* @__PURE__ */ new Set();
+  for (let round = 0; round * every < 6e4 && list.length; round++) {
+    const wait = started + round * every - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    const { data: next } = await admin.from("business_photos").select("id, business_id").in("business_id", [...byId.keys()]).is("optimized_at", null).is("seo_error", null).order("created_at", { ascending: true }).limit(size + tried.size);
+    const batch = (next ?? []).filter((p) => !tried.has(p.id)).slice(0, size);
+    if (!batch.length) break;
+    batch.forEach((p) => tried.add(p.id));
+    const groups = /* @__PURE__ */ new Map();
+    for (const p of batch) groups.set(p.business_id, [...groups.get(p.business_id) ?? [], p.id]);
+    const rs = await Promise.all(
+      [...groups].map(([bid, ids]) => optimize(admin, bid, ids, ids.length, !byId.get(bid)?.uploadToGoogle).catch(() => ({ optimized: 0, failed: ids.length })))
+    );
+    done += rs.reduce((a, r) => a + r.optimized + r.failed, 0);
+  }
+  for (const b of list) {
+    const c = await optimizeClips(admin, b.id, void 0, 1).catch(() => ({ optimized: 0, failed: 0 }));
+    done += c.optimized + c.failed;
+    if (c.optimized + c.failed) break;
+  }
+  return { processed: done, uploaded, batch: size, everySec: every / 1e3 };
+}
 export {
   geotag,
   readExisting,
