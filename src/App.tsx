@@ -19,6 +19,7 @@ const ReviewHub = lazyPage(() => import('./pages/ReviewHub'))
 const ReviewDashboard = lazyPage(() => import('./pages/ReviewDashboard'))
 const Integrations = lazyPage(() => import('./pages/Integrations'))
 const Audit = lazyPage(() => import('./pages/Audit'))
+const AutomationHealth = lazyPage(() => import('./pages/AutomationHealth'))
 const Website = lazyPage(() => import('./pages/Website'))
 const Calendar = lazyPage(() => import('./pages/Calendar'))
 const AccountManager = lazyPage(() => import('./pages/AccountManager'))
@@ -138,6 +139,7 @@ function Gate() {
         <Route path="request-scheduling" element={<Navigate to="/contacts?tab=schedule" replace />} />
         <Route path="integrations" element={<Navigate to="/settings/integrations" replace />} />
         <Route path="audit" element={<Screen id="audit"><Audit /></Screen>} />
+        <Route path="health" element={<AgencyOnly><AutomationHealth /></AgencyOnly>} />
         <Route path="automation" element={<Screen id="automation"><Automation /></Screen>}>
           <Route index element={<Navigate to="images" replace />} />
           <Route path="images" element={<Photos />} />

@@ -12,6 +12,7 @@
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
+import { recordCron } from '../_shared/cronLog.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
@@ -335,7 +336,7 @@ Deno.serve(async (req) => {
     const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
     const secret = Deno.env.get('CRON_SECRET') ?? ''
     if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
-    const work = (async () => {
+    const work = recordCron(admin, 'posts', async () => {
       // Posts stuck in 'publishing' for 15+ minutes go back to scheduled
       await admin.from('business_posts').update({ status: 'scheduled' }).eq('status', 'publishing').lt('updated_at', new Date(Date.now() - 15 * 60_000).toISOString())
       // Automatic posting (post_settings.auto) decides everything below: off = nothing goes out by itself
@@ -378,7 +379,7 @@ Deno.serve(async (req) => {
         }
       }
       return { published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written, social }
-    })()
+    })
     const rt = (globalThis as Any).EdgeRuntime
     const logged = work.then((r) => console.log('cron', JSON.stringify(r))).catch((e) => console.error('cron', String(e)))
     // Reply at once (cron-job.org waits only 30 s; AI writing can take longer) and finish in the background

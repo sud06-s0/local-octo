@@ -26,6 +26,7 @@ import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
+import { recordCron } from '../_shared/cronLog.ts'
 import { getFile, putFile, removeFiles } from '../_shared/storage.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
 import { loadMap } from '../_shared/contentMap.ts'
@@ -519,7 +520,7 @@ Deno.serve(async (req) => {
     if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
     // The run takes about a minute (batches every N seconds), longer than cron-job.org waits:
     // reply straight away and do the work in the background (results in this function's logs)
-    const work = cronRun(admin)
+    const work = recordCron(admin, 'image-seo', () => cronRun(admin))
       .then((r) => console.log('cron', JSON.stringify(r)))
       .catch((e) => console.error('cron', String(e)))
     const rt = (globalThis as Any).EdgeRuntime

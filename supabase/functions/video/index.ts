@@ -20,6 +20,7 @@ import { istDate, istMonthStart, videoDays } from '../_shared/plan.ts'
 import { uploadYoutube } from '../_shared/social.ts'
 import { extraRules, loadLogic } from '../_shared/logic.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
+import { recordCron } from '../_shared/cronLog.ts'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
 import { BRIEF_RULES, briefLines, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
 
@@ -328,31 +329,14 @@ Deno.serve(async (req) => {
     const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
     const secret = Deno.env.get('CRON_SECRET') ?? ''
     if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
-    // Videos a month and the hour come from Rules & Logic (default 3 a month from 10 AM)
-    const now = new Date()
-    const today = istDate(now)
-    const { data: biz } = await admin.from('businesses').select('id').eq('video_settings->>auto', 'true').limit(200)
-    let made = 0
-    for (const b of biz ?? []) {
-      if (made >= 2) break // a couple per run; the next hourly run picks up the rest
-      const V = (await loadLogic(admin, b.id)).videos
-      // Plan days up to now (today counts from the hour); videos made this month (any) must not pass that
-      const dueSoFar = videoDays(b.id, today.y, today.m, V.perMonth).filter((d) => d < today.d || (d === today.d && today.hour >= V.hour)).length
-      if (!dueSoFar) continue
-      const { count } = await admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', new Date(istMonthStart(now)).toISOString())
-      if ((count ?? 0) >= dueSoFar) continue
-      // At most one a day per business
-      const { count: todayCount } = await admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', new Date(Date.now() - 20 * 3_600_000).toISOString())
-      if (todayCount) continue
-      try {
-        const v = await planVideo(admin, b.id, null)
-        if (Deno.env.get('VIDEO_RENDER_URL') && Deno.env.get('VIDEO_RENDER_SECRET')) await startRender(admin, v.id)
-        made++
-      } catch (e) {
-        console.error('auto video', b.id, String(e))
-      }
+    // Recorded for Automation health; replies at once (writing a video's script can take longer than cron-job.org waits)
+    const work = recordCron(admin, 'video', () => autoVideos(admin))
+    const logged = work.then((r) => console.log('cron', JSON.stringify(r))).catch((e) => console.error('cron', String(e)))
+    if (typeof EdgeRuntime !== 'undefined') {
+      EdgeRuntime.waitUntil(logged)
+      return json({ started: true }, 202)
     }
-    return json({ made })
+    return json(await work)
   }
 
   const user = await getUser(req, admin)
@@ -422,3 +406,32 @@ Deno.serve(async (req) => {
     return json({ error: e instanceof Error ? e.message : String(e) }, 500)
   }
 })
+
+/** Automatic videos: Rules → Videos a month, on each business's plan days (a couple per run). */
+async function autoVideos(admin: SupabaseClient) {
+  // Videos a month and the hour come from Rules & Logic (default 3 a month from 10 AM)
+  const now = new Date()
+  const today = istDate(now)
+  const { data: biz } = await admin.from('businesses').select('id').eq('video_settings->>auto', 'true').limit(200)
+  let made = 0
+  for (const b of biz ?? []) {
+    if (made >= 2) break // a couple per run; the next hourly run picks up the rest
+    const V = (await loadLogic(admin, b.id)).videos
+    // Plan days up to now (today counts from the hour); videos made this month (any) must not pass that
+    const dueSoFar = videoDays(b.id, today.y, today.m, V.perMonth).filter((d) => d < today.d || (d === today.d && today.hour >= V.hour)).length
+    if (!dueSoFar) continue
+    const { count } = await admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', new Date(istMonthStart(now)).toISOString())
+    if ((count ?? 0) >= dueSoFar) continue
+    // At most one a day per business
+    const { count: todayCount } = await admin.from('business_videos').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', new Date(Date.now() - 20 * 3_600_000).toISOString())
+    if (todayCount) continue
+    try {
+      const v = await planVideo(admin, b.id, null)
+      if (Deno.env.get('VIDEO_RENDER_URL') && Deno.env.get('VIDEO_RENDER_SECRET')) await startRender(admin, v.id)
+      made++
+    } catch (e) {
+      console.error('auto video', b.id, String(e))
+    }
+  }
+  return { made }
+}

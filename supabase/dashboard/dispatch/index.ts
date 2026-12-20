@@ -44,6 +44,42 @@ function safeEqual(a, b) {
   return diff === 0;
 }
 
+// supabase/functions/_shared/cronLog.ts
+async function recordCron(admin, job, work) {
+  let id = null;
+  try {
+    const { data } = await admin.from("cron_runs").insert({ job }).select("id").single();
+    id = data?.id ?? null;
+  } catch {
+    id = null;
+  }
+  const finish = async (patch) => {
+    if (!id) return;
+    try {
+      await admin.from("cron_runs").update({ finished_at: (/* @__PURE__ */ new Date()).toISOString(), ...patch }).eq("id", id);
+      if ((/* @__PURE__ */ new Date()).getUTCMinutes() === 7) await admin.from("cron_runs").delete().lt("started_at", new Date(Date.now() - 7 * 864e5).toISOString());
+    } catch {
+    }
+  };
+  try {
+    const result = await work();
+    await finish({ ok: true, result: small(result) });
+    return result;
+  } catch (e) {
+    await finish({ ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 500) });
+    throw e;
+  }
+}
+function small(v) {
+  if (v == null || typeof v !== "object") return { value: v ?? null };
+  try {
+    const s = JSON.stringify(v);
+    return s.length <= 2e3 ? JSON.parse(s) : { note: "result too long to keep", size: s.length };
+  } catch {
+    return {};
+  }
+}
+
 // supabase/functions/_shared/waTemplates.ts
 function cleanButtons(list) {
   const out = [];
@@ -548,11 +584,18 @@ Deno.serve(async (req) => {
   const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
   if (!secret || !safeEqual(given, secret)) return json({ error: "Unauthorized" }, 401);
   const admin = adminClient();
+  try {
+    return json(await recordCron(admin, "dispatch", () => run(admin)));
+  } catch (e) {
+    return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
+});
+async function run(admin) {
   const { data, error } = await admin.rpc("claim_due_contacts", { p_limit: PER_RUN, p_per_business: PER_BUSINESS });
-  if (error) return json({ error: error.message }, 500);
+  if (error) throw new Error(error.message);
   const rows = data ?? [];
   const stats = { claimed: rows.length, sent: 0, failed: 0, finished: 0 };
-  if (!rows.length) return json({ ok: true, ...stats, at: (/* @__PURE__ */ new Date()).toISOString() });
+  if (!rows.length) return { ok: true, ...stats, at: (/* @__PURE__ */ new Date()).toISOString() };
   const ctx = await loadSendContext(admin, rows.map((r) => r.business_id));
   const safeHandle = async (row) => {
     console.log(`dispatch: ${row.contact_id} send_kind=${row.send_kind || "auto"} sent=${row.requests_sent}`);
@@ -569,5 +612,5 @@ Deno.serve(async (req) => {
   for (let i = 0; i < rows.length; i += CONCURRENCY) {
     await Promise.all(rows.slice(i, i + CONCURRENCY).map(safeHandle));
   }
-  return json({ ok: true, ...stats, at: (/* @__PURE__ */ new Date()).toISOString() });
-});
+  return { ok: true, ...stats, at: (/* @__PURE__ */ new Date()).toISOString() };
+}

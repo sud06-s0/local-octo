@@ -26,6 +26,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -64,6 +72,93 @@ function istDate(t) {
   const x = new Date(t.getTime() + IST_MS);
   return { y: x.getUTCFullYear(), m: x.getUTCMonth(), d: x.getUTCDate(), dow: x.getUTCDay(), hour: x.getUTCHours() };
 }
+function istAt(y, m, d, hour2) {
+  return new Date(Date.UTC(y, m, d, hour2) - IST_MS);
+}
+function videoDays(seed, y, m, n) {
+  const len = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const k = Math.min(len, Math.max(1, Math.round(n) || 1));
+  const out = [];
+  for (let i = 0; i < k; i++) {
+    const from = Math.floor(i * len / k) + 1;
+    const to = Math.floor((i + 1) * len / k);
+    let h = 2166136261;
+    for (const ch of `${seed}|video|${y}-${m}|${i}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+    out.push(from + (h >>> 0) % Math.max(1, to - from + 1));
+  }
+  return out;
+}
+function istMonthStart(t) {
+  const s = istDate(t);
+  return istAt(s.y, s.m, 1, 0).getTime();
+}
+
+// supabase/functions/_shared/social.ts
+var GRAPH_VERSION = "v25.0";
+var GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
+var ENV = {
+  meta: ["META_APP_ID", "META_APP_SECRET"],
+  linkedin: ["LINKEDIN_CLIENT_ID", "LINKEDIN_CLIENT_SECRET"],
+  youtube: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"]
+};
+function cfg(p) {
+  const [a, b] = ENV[p];
+  const id = Deno.env.get(a) ?? "";
+  const secret = Deno.env.get(b) ?? "";
+  if (!id || !secret) throw new Error(`${a} / ${b} are not set in Supabase secrets`);
+  return { id, secret };
+}
+async function youtubeToken(admin, conn) {
+  const exp = conn.user_token_expires_at ? new Date(conn.user_token_expires_at).getTime() : 0;
+  if (exp - Date.now() > 5 * 6e4) return conn.user_token;
+  if (!conn.refresh_token) throw new Error("YouTube sign-in has expired. Connect YouTube again in Video settings.");
+  const { id, secret } = cfg("youtube");
+  const r = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: conn.refresh_token, client_id: id, client_secret: secret })
+  });
+  const t = await r.json().catch(() => ({}));
+  if (!r.ok || !t.access_token) throw new Error("YouTube sign-in has expired. Connect YouTube again in Video settings.");
+  await admin.from("social_connections").update({ user_token: t.access_token, user_token_expires_at: new Date(Date.now() + Number(t.expires_in ?? 3600) * 1e3).toISOString() }).eq("id", conn.id);
+  return String(t.access_token);
+}
+async function uploadYoutube(admin, businessId, v) {
+  const { data: conn } = await admin.from("social_connections").select("*").eq("business_id", businessId).eq("platform", "youtube").maybeSingle();
+  if (!conn?.page_id) throw new Error("YouTube is not connected. Connect it in Videos \u2192 Video settings.");
+  const token = await youtubeToken(admin, conn);
+  const file = await fetch(v.videoUrl);
+  if (!file.ok) throw new Error(`Could not read the video file (${file.status})`);
+  const bytes = await file.arrayBuffer();
+  const meta = {
+    snippet: {
+      title: (v.title || "Video").replace(/[<>]/g, "").slice(0, 100),
+      description: (v.description || "").replace(/[<>]/g, "").slice(0, 4900),
+      categoryId: "22"
+    },
+    status: { privacyStatus: "public", selfDeclaredMadeForKids: false }
+  };
+  const init = await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": "video/mp4",
+      "X-Upload-Content-Length": String(bytes.byteLength)
+    },
+    body: JSON.stringify(meta)
+  });
+  if (!init.ok) {
+    const b = await init.json().catch(() => ({}));
+    throw new Error(`YouTube: ${b?.error?.message || `upload could not start (${init.status})`}`);
+  }
+  const at = init.headers.get("location");
+  if (!at) throw new Error("YouTube did not give an upload address");
+  const up = await fetch(at, { method: "PUT", headers: { "Content-Type": "video/mp4" }, body: bytes });
+  const done = await up.json().catch(() => ({}));
+  if (!up.ok || !done.id) throw new Error(`YouTube: ${done?.error?.message || `upload failed (${up.status})`}`);
+  return `https://www.youtube.com/watch?v=${done.id}`;
+}
 
 // supabase/functions/_shared/logicSchema.ts
 var STYLES = [
@@ -85,9 +180,12 @@ var styleDefaults = {
   slipsMax: 3
 };
 var DEFAULT_LOGIC = {
-  posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 3, hour: 12, instructions: "" },
-  videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: "" },
+  posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  videos: { perMonth: 3, hour: 10, instructions: "" },
+  offer: { day: 5, hour: 10 },
+  report: { day: 1, hour: 10 },
+  website: { day1: 1, day2: 15, hour: 9 },
   faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
   blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1e3, instructions: "" },
   replies: { lookbackDays: 30, instructions: "" },
@@ -162,7 +260,16 @@ var GROUPS = [
     title: "Google posts",
     about: "How often posts go out and how they are written.",
     fields: [
-      { key: "perWeek", label: "Posts a week", help: "For businesses on the recommended plan (a business can still pick its own number in Automate Posting).", type: "number", min: 1, max: 7 },
+      {
+        key: "weekMix",
+        label: "Posts each week",
+        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: posts a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Posting time"),
       { key: "minWords", label: "Shortest post", type: "number", min: 40, max: 300, unit: "words" },
       { key: "maxWords", label: "Longest post", type: "number", min: 60, max: 300, unit: "words" },
@@ -177,8 +284,33 @@ var GROUPS = [
     title: "Photos (Image SEO & upload)",
     about: "Photo uploads to Google and how photo descriptions are written.",
     fields: [
-      { key: "perWeek", label: "Uploads a week", help: "Default when a business hasn\u2019t picked its own.", type: "number", min: 1, max: 7 },
+      {
+        key: "weekMix",
+        label: "Uploads each week",
+        help: "Random: every week a different number between the two below. Same number: exactly that many every week (a missed day is made up later that week). Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
+      {
+        key: "optimizeBatch",
+        label: "Automatic optimizing: photos at a time",
+        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
+        type: "number",
+        min: 1,
+        max: 5
+      },
+      {
+        key: "optimizeEverySec",
+        label: "Automatic optimizing: every (seconds)",
+        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
+        type: "number",
+        min: 15,
+        max: 60
+      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -187,7 +319,32 @@ var GROUPS = [
     page: "rules",
     title: "Videos",
     about: "When automatic videos are made and how the voiceover is written.",
-    fields: [day("day1", "First video day"), day("day2", "Second video day"), hour("hour", "From"), { key: "minGapDays", label: "At least", type: "number", min: 1, max: 30, unit: "days apart" }, notes("Added to the voiceover script instructions.")]
+    fields: [
+      { key: "perMonth", label: "Videos a month", help: "The engine spreads them over the month (a different day pattern for each business). A missed day is made up the next day, so the month always gets this many.", type: "number", min: 1, max: 8 },
+      hour("hour", "From"),
+      notes("Added to the voiceover script instructions.")
+    ]
+  },
+  {
+    id: "offer",
+    page: "rules",
+    title: "Offer",
+    about: 'One offer post a month on Google (and the connected social accounts). The agency writes it \u2014 the app never makes up a discount. Until it is written, My Tasks and the Calendar show "Write this month\u2019s offer" from this day.',
+    fields: [day("day", "Offer due on"), hour("hour", "From")]
+  },
+  {
+    id: "report",
+    page: "rules",
+    title: "Monthly report",
+    about: "One report email a month (Account Manager \u2192 Monthly report), to the people set there.",
+    fields: [day("day", "Sent on"), hour("hour", "From")]
+  },
+  {
+    id: "website",
+    page: "rules",
+    title: "Website report",
+    about: "Twice a month: the Website & AI SEO check runs and the result is emailed to the business (the Monthly report people). When Website & AI SEO is on.",
+    fields: [day("day1", "First check day"), day("day2", "Second check day"), hour("hour", "From")]
   },
   {
     id: "faq",
@@ -333,6 +490,42 @@ async function loadLogic(admin, businessId) {
   if (!businessId) return mergeLogic(g, null);
   const { data, error } = await admin.from("businesses").select("logic").eq("id", businessId).maybeSingle();
   return mergeLogic(g, error ? null : data?.logic ?? null);
+}
+
+// supabase/functions/_shared/cronLog.ts
+async function recordCron(admin, job, work) {
+  let id = null;
+  try {
+    const { data } = await admin.from("cron_runs").insert({ job }).select("id").single();
+    id = data?.id ?? null;
+  } catch {
+    id = null;
+  }
+  const finish = async (patch) => {
+    if (!id) return;
+    try {
+      await admin.from("cron_runs").update({ finished_at: (/* @__PURE__ */ new Date()).toISOString(), ...patch }).eq("id", id);
+      if ((/* @__PURE__ */ new Date()).getUTCMinutes() === 7) await admin.from("cron_runs").delete().lt("started_at", new Date(Date.now() - 7 * 864e5).toISOString());
+    } catch {
+    }
+  };
+  try {
+    const result = await work();
+    await finish({ ok: true, result: small(result) });
+    return result;
+  } catch (e) {
+    await finish({ ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 500) });
+    throw e;
+  }
+}
+function small(v) {
+  if (v == null || typeof v !== "object") return { value: v ?? null };
+  try {
+    const s = JSON.stringify(v);
+    return s.length <= 2e3 ? JSON.parse(s) : { note: "result too long to keep", size: s.length };
+  } catch {
+    return {};
+  }
 }
 
 // supabase/functions/_shared/profile.ts
@@ -719,24 +912,13 @@ Deno.serve(async (req) => {
     const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
     const secret = Deno.env.get("CRON_SECRET") ?? "";
     if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
-    const today = istDate(/* @__PURE__ */ new Date());
-    const { data: biz } = await admin.from("businesses").select("id").eq("video_settings->>auto", "true").limit(200);
-    let made = 0;
-    for (const b of biz ?? []) {
-      if (made >= 2) break;
-      const V = (await loadLogic(admin, b.id)).videos;
-      if (![V.day1, V.day2].includes(today.d) || today.hour < V.hour) continue;
-      const { count } = await admin.from("business_videos").select("id", { count: "exact", head: true }).eq("business_id", b.id).gte("created_at", new Date(Date.now() - V.minGapDays * 864e5).toISOString());
-      if (count) continue;
-      try {
-        const v = await planVideo(admin, b.id, null);
-        if (Deno.env.get("VIDEO_RENDER_URL") && Deno.env.get("VIDEO_RENDER_SECRET")) await startRender(admin, v.id);
-        made++;
-      } catch (e) {
-        console.error("auto video", b.id, String(e));
-      }
+    const work = recordCron(admin, "video", () => autoVideos(admin));
+    const logged = work.then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));
+    if (typeof EdgeRuntime !== "undefined") {
+      EdgeRuntime.waitUntil(logged);
+      return json({ started: true }, 202);
     }
-    return json({ made });
+    return json(await work);
   }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
@@ -750,6 +932,31 @@ Deno.serve(async (req) => {
       if (!Deno.env.get("VIDEO_RENDER_URL") || !Deno.env.get("VIDEO_RENDER_SECRET")) return json({ error: "VIDEO_RENDER_URL / VIDEO_RENDER_SECRET are not set in Supabase secrets" }, 500);
       await startRender(admin, v.id, input.music);
       return json({ ok: true, status: "rendering" });
+    }
+    if (input.action === "approve" || input.action === "youtube") {
+      const { data: v } = await admin.from("business_videos").select("id, business_id, status, title, description, video_url").eq("id", input.videoId ?? "").maybeSingle();
+      if (!v) return json({ error: "Video not found" }, 404);
+      if (!await isMember(admin, user.id, v.business_id)) return json({ error: "Not allowed" }, 403);
+      if (input.action === "approve" && v.status !== "ready") return json({ error: `This video is ${v.status}` }, 409);
+      if (input.action === "youtube" && v.status !== "approved") return json({ error: "Only an approved video can be uploaded" }, 409);
+      if (input.action === "approve") await admin.from("business_videos").update({ status: "approved", updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", v.id);
+      const { data: b } = await admin.from("businesses").select("video_settings").eq("id", v.business_id).maybeSingle();
+      const toYoutube = b?.video_settings?.publishTo?.youtube === true;
+      if (toYoutube || input.action === "youtube") {
+        const at = (/* @__PURE__ */ new Date()).toISOString();
+        try {
+          if (!v.video_url) throw new Error("This video has no file yet");
+          const url = await uploadYoutube(admin, v.business_id, { title: v.title ?? "", description: v.description ?? "", videoUrl: v.video_url });
+          await admin.from("business_videos").update({ status: "posted", youtube: { ok: true, url, at }, updated_at: at }).eq("id", v.id);
+        } catch (e) {
+          const error = (e instanceof Error ? e.message : String(e)).slice(0, 300);
+          console.error("youtube", v.id, error);
+          const { error: dbErr } = await admin.from("business_videos").update({ youtube: { ok: false, error, at } }).eq("id", v.id);
+          if (dbErr) return json({ error: "Run supabase/migrations/20261217000004_youtube.sql first" }, 500);
+        }
+      }
+      const { data: after } = await admin.from("business_videos").select("*").eq("id", v.id).single();
+      return json({ video: after });
     }
     const businessId = input.businessId ?? "";
     if (!businessId) return json({ error: "businessId is required" }, 400);
@@ -771,6 +978,30 @@ Deno.serve(async (req) => {
     return json({ error: e instanceof Error ? e.message : String(e) }, 500);
   }
 });
+async function autoVideos(admin) {
+  const now = /* @__PURE__ */ new Date();
+  const today = istDate(now);
+  const { data: biz } = await admin.from("businesses").select("id").eq("video_settings->>auto", "true").limit(200);
+  let made = 0;
+  for (const b of biz ?? []) {
+    if (made >= 2) break;
+    const V = (await loadLogic(admin, b.id)).videos;
+    const dueSoFar = videoDays(b.id, today.y, today.m, V.perMonth).filter((d) => d < today.d || d === today.d && today.hour >= V.hour).length;
+    if (!dueSoFar) continue;
+    const { count } = await admin.from("business_videos").select("id", { count: "exact", head: true }).eq("business_id", b.id).gte("created_at", new Date(istMonthStart(now)).toISOString());
+    if ((count ?? 0) >= dueSoFar) continue;
+    const { count: todayCount } = await admin.from("business_videos").select("id", { count: "exact", head: true }).eq("business_id", b.id).gte("created_at", new Date(Date.now() - 20 * 36e5).toISOString());
+    if (todayCount) continue;
+    try {
+      const v = await planVideo(admin, b.id, null);
+      if (Deno.env.get("VIDEO_RENDER_URL") && Deno.env.get("VIDEO_RENDER_SECRET")) await startRender(admin, v.id);
+      made++;
+    } catch (e) {
+      console.error("auto video", b.id, String(e));
+    }
+  }
+  return { made };
+}
 export {
   pickPhotos
 };

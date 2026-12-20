@@ -22,6 +22,7 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { functionsUrl } from '../_shared/supabase.ts'
 import { loadLogic } from '../_shared/logic.ts'
 import { istDate, istMonthKey } from '../_shared/plan.ts'
+import { recordCron } from '../_shared/cronLog.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const DAY = 86_400_000
@@ -370,7 +371,15 @@ Deno.serve(async (req) => {
     }
   }
 
-  // Daily run
+  // Daily run (recorded for Automation health)
+  try {
+    return json(await recordCron(admin, 'account-manager', () => daily(admin)))
+  } catch (e) {
+    return json({ error: e instanceof Error ? e.message : String(e) }, 500)
+  }
+})
+
+async function daily(admin: SupabaseClient) {
   const websites = await websiteReports(admin).catch((e) => {
     console.error('website reports', String(e))
     return 0
@@ -385,5 +394,8 @@ Deno.serve(async (req) => {
       results[b.id] = e instanceof Error ? e.message : 'failed'
     }
   }
-  return json({ ok: true, businesses: (rows ?? []).length, websiteReports: websites, results })
-})
+  // Per business: the emails sent (results kept short for the health page)
+  const sent = Object.values(results).filter((r) => Array.isArray(r) && r.length).length
+  const failed = Object.values(results).filter((r) => typeof r === 'string').length
+  return { ok: true, businesses: (rows ?? []).length, websiteReports: websites, sent, failed, results }
+}

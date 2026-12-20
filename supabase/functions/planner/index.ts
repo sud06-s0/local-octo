@@ -16,6 +16,7 @@
 // See _shared/plan.ts for the plan. Secrets: CRON_SECRET, GROQ_API_KEY (+ the AI provider used for replies).
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
+import { recordCron } from '../_shared/cronLog.ts'
 import { postReply, syncReviews } from '../_shared/gbp.ts'
 import { draftReply } from '../_shared/replyAi.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
@@ -281,7 +282,7 @@ Deno.serve(async (req) => {
   const given = req.headers.get('x-cron-secret') ?? new URL(req.url).searchParams.get('secret') ?? ''
   const secret = Deno.env.get('CRON_SECRET') ?? ''
   if (!secret || !safeEqual(given, secret)) return json({ error: 'Not allowed' }, 401)
-  const work = (async () => {
+  const work = recordCron(admin0, 'planner', async () => {
     const admin = admin0
     const replies = await autoReplies(admin).catch((e) => (console.error('planner replies', String(e)), 0))
     const faqs = await weeklyFaqs(admin).catch((e) => (console.error('planner faqs', String(e)), 0))
@@ -290,7 +291,7 @@ Deno.serve(async (req) => {
     // Scheduled social posts (the posts cron sends them too; a post is only ever sent once)
     const social = await publishDueSocial(admin).catch((e) => (console.error('planner social', String(e)), null))
     return { replies, faqs, blog, synced, social }
-  })()
+  })
   const rt = (globalThis as Any).EdgeRuntime
   const logged = work.then((r) => console.log('cron', JSON.stringify(r))).catch((e) => console.error('cron', String(e)))
   // Reply at once (cron-job.org waits only 30 s; AI writing can take longer) and finish in the background

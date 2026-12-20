@@ -5,6 +5,7 @@
 
 import { adminClient } from '../_shared/supabase.ts'
 import { json, safeEqual } from '../_shared/http.ts'
+import { recordCron } from '../_shared/cronLog.ts'
 import { loadSendContext, sendContact, type DueRow } from '../_shared/sendContact.ts'
 
 const PER_RUN = Number(Deno.env.get('DISPATCH_PER_RUN') ?? 100)
@@ -17,12 +18,21 @@ Deno.serve(async (req) => {
   if (!secret || !safeEqual(given, secret)) return json({ error: 'Unauthorized' }, 401)
 
   const admin = adminClient()
+  try {
+    // Recorded for Automation health (cron_runs)
+    return json(await recordCron(admin, 'dispatch', () => run(admin)))
+  } catch (e) {
+    return json({ error: e instanceof Error ? e.message : String(e) }, 500)
+  }
+})
+
+async function run(admin: ReturnType<typeof adminClient>) {
   const { data, error } = await admin.rpc('claim_due_contacts', { p_limit: PER_RUN, p_per_business: PER_BUSINESS })
-  if (error) return json({ error: error.message }, 500)
+  if (error) throw new Error(error.message)
 
   const rows = (data ?? []) as DueRow[]
   const stats = { claimed: rows.length, sent: 0, failed: 0, finished: 0 }
-  if (!rows.length) return json({ ok: true, ...stats, at: new Date().toISOString() })
+  if (!rows.length) return { ok: true, ...stats, at: new Date().toISOString() }
   const ctx = await loadSendContext(admin, rows.map((r) => r.business_id))
 
   // One contact's error must not stop the others or leave it stuck: logged, retried in an hour
@@ -42,5 +52,5 @@ Deno.serve(async (req) => {
     await Promise.all(rows.slice(i, i + CONCURRENCY).map(safeHandle))
   }
 
-  return json({ ok: true, ...stats, at: new Date().toISOString() })
-})
+  return { ok: true, ...stats, at: new Date().toISOString() }
+}

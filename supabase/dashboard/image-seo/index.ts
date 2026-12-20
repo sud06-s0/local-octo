@@ -118,6 +118,42 @@ async function gbp(token, url, init = {}) {
   return body;
 }
 
+// supabase/functions/_shared/cronLog.ts
+async function recordCron(admin, job, work) {
+  let id = null;
+  try {
+    const { data } = await admin.from("cron_runs").insert({ job }).select("id").single();
+    id = data?.id ?? null;
+  } catch {
+    id = null;
+  }
+  const finish = async (patch) => {
+    if (!id) return;
+    try {
+      await admin.from("cron_runs").update({ finished_at: (/* @__PURE__ */ new Date()).toISOString(), ...patch }).eq("id", id);
+      if ((/* @__PURE__ */ new Date()).getUTCMinutes() === 7) await admin.from("cron_runs").delete().lt("started_at", new Date(Date.now() - 7 * 864e5).toISOString());
+    } catch {
+    }
+  };
+  try {
+    const result = await work();
+    await finish({ ok: true, result: small(result) });
+    return result;
+  } catch (e) {
+    await finish({ ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 500) });
+    throw e;
+  }
+}
+function small(v) {
+  if (v == null || typeof v !== "object") return { value: v ?? null };
+  try {
+    const s = JSON.stringify(v);
+    return s.length <= 2e3 ? JSON.parse(s) : { note: "result too long to keep", size: s.length };
+  } catch {
+    return {};
+  }
+}
+
 // supabase/functions/_shared/storage.ts
 import { AwsClient } from "npm:aws4fetch@1.0.20";
 var BUCKET = "business-assets";
@@ -1004,7 +1040,7 @@ Deno.serve(async (req) => {
     const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
     const secret = Deno.env.get("CRON_SECRET") ?? "";
     if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
-    const work = cronRun(admin).then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));
+    const work = recordCron(admin, "image-seo", () => cronRun(admin)).then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));
     const rt = globalThis.EdgeRuntime;
     if (rt?.waitUntil) {
       rt.waitUntil(work);

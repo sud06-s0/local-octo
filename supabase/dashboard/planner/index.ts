@@ -66,6 +66,42 @@ function safeEqual(a, b) {
   return diff === 0;
 }
 
+// supabase/functions/_shared/cronLog.ts
+async function recordCron(admin, job, work) {
+  let id = null;
+  try {
+    const { data } = await admin.from("cron_runs").insert({ job }).select("id").single();
+    id = data?.id ?? null;
+  } catch {
+    id = null;
+  }
+  const finish = async (patch) => {
+    if (!id) return;
+    try {
+      await admin.from("cron_runs").update({ finished_at: (/* @__PURE__ */ new Date()).toISOString(), ...patch }).eq("id", id);
+      if ((/* @__PURE__ */ new Date()).getUTCMinutes() === 7) await admin.from("cron_runs").delete().lt("started_at", new Date(Date.now() - 7 * 864e5).toISOString());
+    } catch {
+    }
+  };
+  try {
+    const result = await work();
+    await finish({ ok: true, result: small(result) });
+    return result;
+  } catch (e) {
+    await finish({ ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 500) });
+    throw e;
+  }
+}
+function small(v) {
+  if (v == null || typeof v !== "object") return { value: v ?? null };
+  try {
+    const s = JSON.stringify(v);
+    return s.length <= 2e3 ? JSON.parse(s) : { note: "result too long to keep", size: s.length };
+  } catch {
+    return {};
+  }
+}
+
 // supabase/functions/_shared/gbp.ts
 var COLORS = ["#9a4dff", "#7b2ff2", "#b06cff", "#5a1fb0", "#8233ea", "#3d1a7a", "#a866ff", "#6b3fa0"];
 var STARS = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
@@ -1332,7 +1368,7 @@ Deno.serve(async (req) => {
   const given = req.headers.get("x-cron-secret") ?? new URL(req.url).searchParams.get("secret") ?? "";
   const secret = Deno.env.get("CRON_SECRET") ?? "";
   if (!secret || !safeEqual(given, secret)) return json({ error: "Not allowed" }, 401);
-  const work = (async () => {
+  const work = recordCron(admin0, "planner", async () => {
     const admin = admin0;
     const replies = await autoReplies(admin).catch((e) => (console.error("planner replies", String(e)), 0));
     const faqs = await weeklyFaqs(admin).catch((e) => (console.error("planner faqs", String(e)), 0));
@@ -1340,7 +1376,7 @@ Deno.serve(async (req) => {
     const synced = await dailySync(admin).catch((e) => (console.error("planner daily sync", String(e)), 0));
     const social = await publishDueSocial(admin).catch((e) => (console.error("planner social", String(e)), null));
     return { replies, faqs, blog, synced, social };
-  })();
+  });
   const rt = globalThis.EdgeRuntime;
   const logged = work.then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));
   if (rt?.waitUntil) {
