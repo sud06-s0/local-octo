@@ -2102,6 +2102,31 @@ Deno.serve(async (req) => {
         return json(await summary(admin, businessId));
       case "description":
         return json(await description(admin, businessId, !!input.refresh));
+      case "website": {
+        const { data: b } = await admin.from("businesses").select("website").eq("id", businessId).maybeSingle();
+        const loc = await location(admin, businessId);
+        let google = "";
+        if (loc) google = String((await gbp(loc.token, `${INFO2}/${loc.name}?readMask=websiteUri`).catch(() => ({})))?.websiteUri ?? "");
+        return json({ connected: !!loc, google, saved: String(b?.website ?? "") });
+      }
+      case "save_website": {
+        let url = String(input.url ?? "").trim();
+        if (!url) return json({ error: "Add the website address" }, 400);
+        if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+        try {
+          const u = new URL(url);
+          if (!u.hostname.includes(".")) throw new Error();
+        } catch {
+          return json({ error: "That doesn\u2019t look like a website address" }, 400);
+        }
+        await admin.from("businesses").update({ website: url }).eq("id", businessId);
+        if (input.google) {
+          const loc = await location(admin, businessId);
+          if (!loc) return json({ error: "Saved here. Connect Google to put it on the Google profile too." }, 400);
+          await gbp(loc.token, `${INFO2}/${loc.name}?updateMask=websiteUri`, { method: "PATCH", body: JSON.stringify({ websiteUri: url }) });
+        }
+        return json({ ok: true, url });
+      }
       case "save_description": {
         const text = String(input.text ?? "").trim();
         if (!text) return json({ error: "The description is empty" }, 400);

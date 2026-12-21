@@ -7,6 +7,8 @@
 //    description: core services, each target keyword with the area, programmes from the description)
 //  - service_descriptions { refresh? } / save_service_descriptions { items } → descriptions per service (suggested when empty)
 //  - training_review { area, text } / training_website → Train Local Octo (tidy a note; summarise the website)
+//  - website                         → { connected, google: website on the Google profile, saved: businesses.website }
+//  - save_website { url, google? }   → saves it as the business's website (and on Google when google: true)
 //  - tasks                           → dashboard task list (12 rules, done / pending with what to do)
 //  - attributes                      → yes/no attributes and social/link attributes Google offers for this business, with values
 //  - save_attributes { values }      → updates them on Google
@@ -859,6 +861,31 @@ Deno.serve(async (req) => {
         return json(await summary(admin, businessId))
       case 'description':
         return json(await description(admin, businessId, !!input.refresh))
+      case 'website': {
+        const { data: b } = await admin.from('businesses').select('website').eq('id', businessId).maybeSingle()
+        const loc = await location(admin, businessId)
+        let google = ''
+        if (loc) google = String((await gbp(loc.token, `${INFO}/${loc.name}?readMask=websiteUri`).catch(() => ({})))?.websiteUri ?? '')
+        return json({ connected: !!loc, google, saved: String(b?.website ?? '') })
+      }
+      case 'save_website': {
+        let url = String(input.url ?? '').trim()
+        if (!url) return json({ error: 'Add the website address' }, 400)
+        if (!/^https?:\/\//i.test(url)) url = `https://${url}`
+        try {
+          const u = new URL(url)
+          if (!u.hostname.includes('.')) throw new Error()
+        } catch {
+          return json({ error: 'That doesn’t look like a website address' }, 400)
+        }
+        await admin.from('businesses').update({ website: url }).eq('id', businessId)
+        if (input.google) {
+          const loc = await location(admin, businessId)
+          if (!loc) return json({ error: 'Saved here. Connect Google to put it on the Google profile too.' }, 400)
+          await gbp(loc.token, `${INFO}/${loc.name}?updateMask=websiteUri`, { method: 'PATCH', body: JSON.stringify({ websiteUri: url }) })
+        }
+        return json({ ok: true, url })
+      }
       case 'save_description': {
         const text = String(input.text ?? '').trim()
         if (!text) return json({ error: 'The description is empty' }, 400)

@@ -1,4 +1,5 @@
 // src/pages/Website.tsx
+// First (no website built here yet): Local Octo website or their own (components/website/WebsiteChoice.tsx).
 // Website & AI SEO check (website link + Check now) and the website widgets for the selected business: FAQ, Reviews, Gallery
 // and Blog (2 AI articles a month from the chosen keywords + Google profile when automatic; table blog_posts).
 // Each has Content and Styling, a live preview (rendered by public/widget.js, same as on the client's site) and the embed code.
@@ -17,6 +18,7 @@ import { AutoSwitch } from '../components/AutoSwitch'
 import { cn } from '../lib/utils'
 import { SiteBuilder } from '../components/site/SiteBuilder'
 import { OptionCards } from '../components/ui/OptionCards'
+import { OwnWebsiteCard, WebsiteQuestion, type WebsiteMode } from '../components/website/WebsiteChoice'
 
 type WidgetType = 'faq' | 'reviews' | 'gallery' | 'blog'
 export interface BlogPost {
@@ -74,6 +76,9 @@ export default function Website() {
   // Website built here (a business_sites row, live or still a draft): FAQs and articles show on it, so the widgets
   // (Reviews / Gallery, styling, preview and embed code) are hidden — only the FAQ and Blog content stays
   const [hosted, setHosted] = useState(false)
+  // No website built here yet: first ask Local Octo website or their own (widget_settings.websiteMode)
+  const [websiteMode, setWebsiteMode] = useState<WebsiteMode | null>(null)
+  const [modeBusy, setModeBusy] = useState<WebsiteMode | null>(null)
   const tabWanted: WidgetType = tabParam === 'reviews' || tabParam === 'gallery' || tabParam === 'blog' ? tabParam : 'faq'
   const tab: WidgetType = hosted && (tabWanted === 'reviews' || tabWanted === 'gallery') ? 'faq' : tabWanted
   const [subWanted, setSub] = useState<'content' | 'styling'>('content')
@@ -131,6 +136,8 @@ export default function Website() {
       if (f.error) toast(f.error.message.includes('faqs') ? 'Run the SQL for website widgets first' : f.error.message)
       setFaqs((f.data ?? []) as Faq[])
       const ws = ((b.data?.widget_settings as Record<WidgetType, Settings> | undefined) ?? {}) as Record<WidgetType, Settings>
+      const wm = (ws as Record<string, unknown>).websiteMode
+      setWebsiteMode(wm === 'localocto' || wm === 'own' ? wm : null)
       const next = { faq: ws.faq ?? {}, reviews: ws.reviews ?? {}, gallery: ws.gallery ?? {}, blog: ws.blog ?? {} }
       setPosts((bp.data ?? []) as BlogPost[])
       setOpenSlug('')
@@ -358,10 +365,45 @@ export default function Website() {
     </label>
   )
 
+  const pickMode = async (m: WebsiteMode) => {
+    if (!activeBusinessId) return
+    setModeBusy(m)
+    try {
+      // Fresh read so nothing else in widget_settings is lost
+      const { data: cur, error: readErr } = await db().from('businesses').select('widget_settings').eq('id', activeBusinessId).maybeSingle()
+      if (readErr) throw new Error(readErr.message)
+      const { error } = await db()
+        .from('businesses')
+        .update({ widget_settings: { ...((cur?.widget_settings as Record<string, unknown>) ?? {}), websiteMode: m } })
+        .eq('id', activeBusinessId)
+      if (error) throw new Error(error.message)
+      setWebsiteMode(m)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not save')
+    } finally {
+      setModeBusy(null)
+    }
+  }
+
   return (
     <div className="w-full">
       <PageHeader className="[&_h1]:text-[20px]" title="Website &amp; AI SEO" subtitle="Build an AI website from the Google profile, check any website for Google and AI search, and add FAQ, Reviews, Gallery and Blog widgets" />
-      {activeBusinessId && <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} />}
+      {mode === 'live' && loading ? (
+        <div className="flex h-40 items-center justify-center">
+          <Loader2 className="size-6 animate-spin text-brand-700" />
+        </div>
+      ) : mode === 'live' && !hosted && !websiteMode ? (
+        <WebsiteQuestion onPick={pickMode} busy={modeBusy} />
+      ) : (
+        <>
+      {activeBusinessId && (hosted || websiteMode !== 'own' ? <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} /> : <OwnWebsiteCard key={activeBusinessId} businessId={activeBusinessId} onSaved={setSiteUrl} />)}
+      {mode === 'live' && !hosted && (
+        <p className="-mt-3 mb-5 text-right text-sm">
+          <button type="button" disabled={!!modeBusy} onClick={() => pickMode(websiteMode === 'own' ? 'localocto' : 'own')} className="font-medium text-brand-800 hover:underline">
+            {websiteMode === 'own' ? 'Use a Local Octo website instead' : 'Use their own website instead'}
+          </button>
+        </p>
+      )}
 
       <Card className="mb-5 p-5">
         <p className="mb-1 font-medium text-ink">Website & AI SEO check</p>
@@ -724,6 +766,8 @@ export default function Website() {
             </Card>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   )
