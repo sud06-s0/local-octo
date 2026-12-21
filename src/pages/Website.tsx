@@ -71,7 +71,7 @@ export default function Website() {
   const toast = useToast()
   const [params, setParams] = useSearchParams()
   const tabParam = params.get('tab')
-  // Website built here and live (business_sites.published): FAQs and articles already show on it, so the widgets
+  // Website built here (a business_sites row, live or still a draft): FAQs and articles show on it, so the widgets
   // (Reviews / Gallery, styling, preview and embed code) are hidden — only the FAQ and Blog content stays
   const [hosted, setHosted] = useState(false)
   const tabWanted: WidgetType = tabParam === 'reviews' || tabParam === 'gallery' || tabParam === 'blog' ? tabParam : 'faq'
@@ -126,7 +126,7 @@ export default function Website() {
       db().from('business_sites').select('published').eq('business_id', activeBusinessId).maybeSingle(),
     ]).then(([f, b, r, p, bp, site]) => {
       if (off) return
-      setHosted(site.data?.published === true)
+      setHosted(!!site.data)
       setLoading(false)
       if (f.error) toast(f.error.message.includes('faqs') ? 'Run the SQL for website widgets first' : f.error.message)
       setFaqs((f.data ?? []) as Faq[])
@@ -411,7 +411,7 @@ export default function Website() {
       )}
 
       <h2 className="mb-1 text-lg font-semibold text-ink">{hosted ? 'Website FAQ & blog' : 'Website widgets'}</h2>
-      {hosted && <p className="mb-3 text-sm text-muted">The website built here is live, so its FAQs and blog articles show on it automatically — no widgets or embed code needed.</p>}
+      {hosted && <p className="mb-3 text-sm text-muted">The website is built here, so its FAQs and blog articles show on it automatically — no widgets or embed code needed.</p>}
 
       <OptionCards
         className={cn('mb-5', !hosted && 'mt-2')}
