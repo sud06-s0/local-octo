@@ -71,8 +71,13 @@ export default function Website() {
   const toast = useToast()
   const [params, setParams] = useSearchParams()
   const tabParam = params.get('tab')
-  const tab: WidgetType = tabParam === 'reviews' || tabParam === 'gallery' || tabParam === 'blog' ? tabParam : 'faq'
-  const [sub, setSub] = useState<'content' | 'styling'>('content')
+  // Website built here and live (business_sites.published): FAQs and articles already show on it, so the widgets
+  // (Reviews / Gallery, styling, preview and embed code) are hidden — only the FAQ and Blog content stays
+  const [hosted, setHosted] = useState(false)
+  const tabWanted: WidgetType = tabParam === 'reviews' || tabParam === 'gallery' || tabParam === 'blog' ? tabParam : 'faq'
+  const tab: WidgetType = hosted && (tabWanted === 'reviews' || tabWanted === 'gallery') ? 'faq' : tabWanted
+  const [subWanted, setSub] = useState<'content' | 'styling'>('content')
+  const sub = hosted ? 'content' : subWanted
   const ready = useWidgetScript()
 
   const [faqs, setFaqs] = useState<Faq[]>([])
@@ -118,8 +123,10 @@ export default function Website() {
       db().from('reviews').select('author, author_photo_url, avatar_color, rating, text, review_created_at').eq('business_id', activeBusinessId).neq('text', '').order('review_created_at', { ascending: false }).limit(60),
       db().from('business_photos').select('url').eq('business_id', activeBusinessId).order('created_at', { ascending: false }).limit(48),
       db().from('blog_posts').select(BLOG_COLS).eq('business_id', activeBusinessId).order('published_at', { ascending: false }).limit(100),
-    ]).then(([f, b, r, p, bp]) => {
+      db().from('business_sites').select('published').eq('business_id', activeBusinessId).maybeSingle(),
+    ]).then(([f, b, r, p, bp, site]) => {
       if (off) return
+      setHosted(site.data?.published === true)
       setLoading(false)
       if (f.error) toast(f.error.message.includes('faqs') ? 'Run the SQL for website widgets first' : f.error.message)
       setFaqs((f.data ?? []) as Faq[])
@@ -403,18 +410,26 @@ export default function Website() {
         <SpeedPanel speed={check?.report.pagespeed ?? looseSpeed} running={speedRunning} error={speedError} onCheck={runSpeed} disabled={checking} />
       )}
 
-      <h2 className="mb-3 text-lg font-semibold text-ink">Website widgets</h2>
+      <h2 className="mb-1 text-lg font-semibold text-ink">{hosted ? 'Website FAQ & blog' : 'Website widgets'}</h2>
+      {hosted && <p className="mb-3 text-sm text-muted">The website built here is live, so its FAQs and blog articles show on it automatically — no widgets or embed code needed.</p>}
 
       <OptionCards
-        className="mb-5"
+        className={cn('mb-5', !hosted && 'mt-2')}
         value={tab}
         onChange={(t) => setParams({ tab: t })}
-        options={[
-          ['faq', 'FAQ widget', 'Questions and answers with FAQ schema'],
-          ['reviews', 'Reviews widget', 'Your best Google reviews'],
-          ['gallery', 'Gallery widget', 'Photos from your uploads'],
-          ['blog', 'Blog', '2 articles a month from your keywords'],
-        ] as const}
+        options={
+          hosted
+            ? ([
+                ['faq', 'FAQ', 'Questions and answers on the website'],
+                ['blog', 'Blog', '2 articles a month from your keywords'],
+              ] as const)
+            : ([
+                ['faq', 'FAQ widget', 'Questions and answers with FAQ schema'],
+                ['reviews', 'Reviews widget', 'Your best Google reviews'],
+                ['gallery', 'Gallery widget', 'Photos from your uploads'],
+                ['blog', 'Blog', '2 articles a month from your keywords'],
+              ] as const)
+        }
       />
 
       {loading ? (
@@ -422,9 +437,9 @@ export default function Website() {
           <Loader2 className="size-6 animate-spin text-brand-700" />
         </div>
       ) : (
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,420px)_1fr]">
+        <div className={cn('grid gap-5', hosted ? 'max-w-[760px]' : 'lg:grid-cols-[minmax(0,420px)_1fr]')}>
           <Card className="p-5">
-            <div className="mb-4 inline-flex rounded-lg border border-line p-0.5 text-sm">
+            <div className={cn('mb-4 inline-flex rounded-lg border border-line p-0.5 text-sm', hosted && 'hidden')}>
               {(['content', 'styling'] as const).map((s) => (
                 <button key={s} onClick={() => setSub(s)} className={cn('rounded-md px-3 py-1.5 font-medium capitalize', sub === s ? 'bg-brand-50 text-brand-800' : 'text-muted hover:text-ink')}>
                   {s}
@@ -579,7 +594,7 @@ export default function Website() {
                 ) : (
                   <p className="text-sm text-muted">No articles yet. Turn on the switch above or click Write one now.</p>
                 )}
-                <label className="mt-4 flex items-center justify-between gap-3 text-sm">
+                <label className={cn('mt-4 flex items-center justify-between gap-3 text-sm', hosted && 'hidden')}>
                   <span className="text-ink">Articles shown in the list</span>
                   <select value={Number(settings.count)} onChange={(e) => set('count', Number(e.target.value))} className="rounded-lg border border-line bg-white px-2 py-1.5">
                     {[6, 9, 12, 24, 60].map((n) => (
@@ -666,7 +681,7 @@ export default function Website() {
               </div>
             )}
 
-            {(sub === 'styling' || tab !== 'faq') && (
+            {(sub === 'styling' || tab !== 'faq') && !hosted && (
               <div className="mt-5 flex justify-end">
                 <Button icon={saving ? Loader2 : Save} onClick={saveSettings} disabled={saving || !dirty}>
                   {dirty ? 'Save' : 'Saved'}
@@ -675,7 +690,7 @@ export default function Website() {
             )}
           </Card>
 
-          <div className="min-w-0 space-y-5">
+          <div className={cn('min-w-0 space-y-5', hosted && 'hidden')}>
             <div>
               <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">Preview{tab === 'blog' && ' — click an article to open it'}</p>
               <div className="rounded-xl border border-dashed border-line bg-canvas p-4">
