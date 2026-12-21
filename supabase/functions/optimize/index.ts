@@ -594,13 +594,16 @@ async function services(admin: SupabaseClient, businessId: string, refresh = fal
           `Services Google offers for these categories: ${[...types.values()].map((t) => t.name).join(', ') || 'none'}.`,
           keywords.length ? `Keywords it wants to rank for: ${keywords.join(', ')}` : '',
           profileLines(profile),
-          'Suggest up to 8 services this business really offers that are missing from its Google services, using the keywords where they fit. Prefer the names Google offers.',
+          // Google's list for a category is long (e.g. a preschool gets Painting, Soccer, Swimming, Choir…): it's only for naming
+          'Suggest up to 8 services this business clearly offers — shown by its description ("About"), its keywords or its name — that are missing from its Google services.',
+          'Google’s list above is only for wording: use one of its names only when the description or keywords show the business offers exactly that. Never suggest activities, classes, sports, music or extras that the description and keywords don’t mention — on Google they would be false.',
+          'If there is no description, suggest only the core services that the categories and keywords clearly mean (e.g. keyword "playgroup near me" → "Playgroup").',
           'Short names (2–5 words). Nothing already listed. Reply with a JSON array of strings only — [] if nothing is missing.',
         ]
           .filter(Boolean)
           .join('\n'),
         500,
-        0.3,
+        0.2,
       ),
     )
     names = (Array.isArray(out) ? out : []).map((x) => String(x).trim()).filter(Boolean).slice(0, 8)

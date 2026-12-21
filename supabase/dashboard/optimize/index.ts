@@ -1904,11 +1904,14 @@ async function services(admin, businessId, refresh = false) {
           `Services Google offers for these categories: ${[...types.values()].map((t) => t.name).join(", ") || "none"}.`,
           keywords.length ? `Keywords it wants to rank for: ${keywords.join(", ")}` : "",
           profileLines(profile),
-          "Suggest up to 8 services this business really offers that are missing from its Google services, using the keywords where they fit. Prefer the names Google offers.",
+          // Google's list for a category is long (e.g. a preschool gets Painting, Soccer, Swimming, Choir…): it's only for naming
+          'Suggest up to 8 services this business clearly offers \u2014 shown by its description ("About"), its keywords or its name \u2014 that are missing from its Google services.',
+          "Google\u2019s list above is only for wording: use one of its names only when the description or keywords show the business offers exactly that. Never suggest activities, classes, sports, music or extras that the description and keywords don\u2019t mention \u2014 on Google they would be false.",
+          'If there is no description, suggest only the core services that the categories and keywords clearly mean (e.g. keyword "playgroup near me" \u2192 "Playgroup").',
           "Short names (2\u20135 words). Nothing already listed. Reply with a JSON array of strings only \u2014 [] if nothing is missing."
         ].filter(Boolean).join("\n"),
         500,
-        0.3
+        0.2
       )
     );
     names = (Array.isArray(out) ? out : []).map((x) => String(x).trim()).filter(Boolean).slice(0, 8);
