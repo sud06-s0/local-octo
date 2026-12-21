@@ -447,7 +447,12 @@ function records(domain: string, apex: string | null) {
   return [
     { type: 'CNAME', name: sub, value: ORIGIN, note: `Points ${domain} to the website` },
     ...(apex
-      ? [{ type: 'CNAME', name: '@', value: ORIGIN, note: `Only if the DNS provider allows a CNAME on the root (Cloudflare, Namecheap ALIAS…). Otherwise use domain forwarding: ${apex} → https://${domain} (permanent / 301).` }]
+      ? [
+          { type: 'CNAME', name: '@', value: ORIGIN, note: `Only if the DNS provider allows a CNAME on the root (Cloudflare, Namecheap ALIAS…). If it doesn’t (Wix, GoDaddy…), skip this and add the two records below instead.` },
+          // Free forwarding by DNS (forwarddomain.net): sends ${apex} to the www site, with HTTPS
+          { type: 'A', name: '@', value: '167.172.5.31', note: `If @ can’t take a CNAME: sends ${apex} to https://${domain} (free forwarding, forwarddomain.net). Delete any other A record on @ first.` },
+          { type: 'TXT', name: 'fwd', value: `forward-domain=https://${domain}`, note: 'Goes with the A record above: tells the forwarding where to send visitors.' },
+        ]
       : []),
   ]
 }
