@@ -88,6 +88,19 @@ async function context(admin: SupabaseClient, businessId: string) {
 }
 type Ctx = Awaited<ReturnType<typeof context>>
 
+/** "try again in 1h2m3.5s" / "7.5s" / "12m" → milliseconds (null when not said) */
+function waitFrom(msg: string): number | null {
+  const m = msg.match(/try again in ((?:\d+(?:\.\d+)?[hms]){1,3})/i)
+  if (!m) return null
+  let ms = 0
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)([hms])/gi)) ms += Number(n) * (u.toLowerCase() === 'h' ? 3_600_000 : u.toLowerCase() === 'm' ? 60_000 : 1000)
+  return Math.round(ms)
+}
+/** Errors that pass (rate limits, timeouts, the AI or Google busy): the photo is tried again later, not marked failed for good */
+const RETRY_PREFIX = 'Will retry: '
+const MAX_RETRIES = 6
+const isTemporary = (msg: string) => /rate limit|429|too many requests|timed? ?out|timeout|overloaded|temporarily|unavailable|50[0234]|fetch failed|network/i.test(msg)
+
 /** focus: this photo's keyword (each photo gets one of the business's keywords in turn) */
 async function vision(url: string, ctx: Ctx, focus: string): Promise<{ description: string; keywords: string; caption: string; service: string }> {
   const key = Deno.env.get('GROQ_API_KEY')
@@ -100,13 +113,24 @@ ${ctx.mapRows.length ? `Services of this business: ${ctx.mapRows.map((r) => `"${
  "description": "1 or 2 natural sentences (max 220 characters) describing the photo for Google, mentioning the business name and city once${focus ? ` and including the keyword "${focus}" word for word` : ''}",
  "keywords": "3 to 6 words naming what the photo shows, for the file name, e.g. computer lab students practical"}
 Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? `\n${ctx.extra}` : ''}${ctx.rules}`
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model, temperature: 0.3, max_completion_tokens: 500, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url } }] }] }),
-    signal: AbortSignal.timeout(40_000),
-  })
-  const body = await res.json().catch(() => ({}))
+  const call = () =>
+    fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model, temperature: 0.3, max_completion_tokens: 500, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url } }] }] }),
+      signal: AbortSignal.timeout(40_000),
+    })
+  let res = await call()
+  let body = await res.json().catch(() => ({}))
+  // Rate limit for a few seconds ("Please try again in 7.5s"): wait and try once more
+  if (res.status === 429) {
+    const ms = waitFrom(String(body?.error?.message ?? ''))
+    if (ms != null && ms <= 20_000) {
+      await new Promise((r) => setTimeout(r, ms + 500))
+      res = await call()
+      body = await res.json().catch(() => ({}))
+    }
+  }
   if (!res.ok) throw new Error(`Vision model: ${body?.error?.message ?? res.status}`)
   const text = String(body?.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '')
   const s = text.indexOf('{')
@@ -298,8 +322,16 @@ async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { toke
       .eq('id', p.id)
     return { id: p.id, ok: true }
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
-    await admin.from('business_photos').update({ seo_error: msg.slice(0, 400) }).eq('id', p.id)
+    const msg = (e instanceof Error ? e.message : String(e)).replace(RETRY_PREFIX, '')
+    const tries = Number(p.notes?.retries ?? 0) + 1
+    if (isTemporary(msg) && tries <= MAX_RETRIES) {
+      // Tried again by the automatic run: after the wait the AI asked for, else 10 min, 20 min, 40 min… (at most 6 h)
+      const wait = Math.min(6 * 3_600_000, Math.max(waitFrom(msg) ?? 0, 10 * 60_000 * 2 ** (tries - 1)))
+      await admin
+        .from('business_photos')
+        .update({ seo_error: (RETRY_PREFIX + msg).slice(0, 400), notes: { ...(p.notes ?? {}), retries: tries, retryAt: new Date(Date.now() + wait).toISOString() } })
+        .eq('id', p.id)
+    } else await admin.from('business_photos').update({ seo_error: msg.slice(0, 400) }).eq('id', p.id)
     return { id: p.id, ok: false, error: msg }
   }
 }
@@ -613,6 +645,22 @@ async function cronRun(admin: SupabaseClient) {
       .order('created_at', { ascending: true })
       .limit(size + tried.size)
     const batch = ((next ?? []) as Any[]).filter((p) => !tried.has(p.id)).slice(0, size)
+    if (batch.length < size) {
+      // Room left: photos that failed for a passing reason and whose wait is over
+      const { data: again } = await admin
+        .from('business_photos')
+        .select('id, business_id, notes')
+        .in('business_id', [...byId.keys()])
+        .is('optimized_at', null)
+        .or(`seo_error.like."${RETRY_PREFIX}*",seo_error.like."Vision model: Rate limit*"`)
+        .order('created_at', { ascending: true })
+        .limit(50)
+      for (const p of (again ?? []) as Any[]) {
+        if (batch.length >= size) break
+        if (tried.has(p.id) || (p.notes?.retryAt && new Date(p.notes.retryAt).getTime() > Date.now())) continue
+        batch.push(p)
+      }
+    }
     if (!batch.length) break
     batch.forEach((p) => tried.add(p.id))
     const groups = new Map<string, string[]>()

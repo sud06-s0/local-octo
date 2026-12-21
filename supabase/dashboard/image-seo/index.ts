@@ -680,6 +680,16 @@ async function context(admin, businessId) {
     rules: extraRules(logic.photos.instructions)
   };
 }
+function waitFrom(msg) {
+  const m = msg.match(/try again in ((?:\d+(?:\.\d+)?[hms]){1,3})/i);
+  if (!m) return null;
+  let ms = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)([hms])/gi)) ms += Number(n) * (u.toLowerCase() === "h" ? 36e5 : u.toLowerCase() === "m" ? 6e4 : 1e3);
+  return Math.round(ms);
+}
+var RETRY_PREFIX = "Will retry: ";
+var MAX_RETRIES = 6;
+var isTemporary = (msg) => /rate limit|429|too many requests|timed? ?out|timeout|overloaded|temporarily|unavailable|50[0234]|fetch failed|network/i.test(msg);
 async function vision(url, ctx, focus) {
   const key = Deno.env.get("GROQ_API_KEY");
   if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
@@ -693,13 +703,22 @@ ${ctx.mapRows.length ? `Services of this business: ${ctx.mapRows.map((r) => `"${
  "keywords": "3 to 6 words naming what the photo shows, for the file name, e.g. computer lab students practical"}
 Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? `
 ${ctx.extra}` : ""}${ctx.rules}`;
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+  const call = () => fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
     body: JSON.stringify({ model, temperature: 0.3, max_completion_tokens: 500, messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url } }] }] }),
     signal: AbortSignal.timeout(4e4)
   });
-  const body = await res.json().catch(() => ({}));
+  let res = await call();
+  let body = await res.json().catch(() => ({}));
+  if (res.status === 429) {
+    const ms = waitFrom(String(body?.error?.message ?? ""));
+    if (ms != null && ms <= 2e4) {
+      await new Promise((r) => setTimeout(r, ms + 500));
+      res = await call();
+      body = await res.json().catch(() => ({}));
+    }
+  }
   if (!res.ok) throw new Error(`Vision model: ${body?.error?.message ?? res.status}`);
   const text = String(body?.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "");
   const s = text.indexOf("{");
@@ -863,8 +882,12 @@ async function optimizeOne(admin, p, ctx, conn, uploadNow = true) {
     }).eq("id", p.id);
     return { id: p.id, ok: true };
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    await admin.from("business_photos").update({ seo_error: msg.slice(0, 400) }).eq("id", p.id);
+    const msg = (e instanceof Error ? e.message : String(e)).replace(RETRY_PREFIX, "");
+    const tries = Number(p.notes?.retries ?? 0) + 1;
+    if (isTemporary(msg) && tries <= MAX_RETRIES) {
+      const wait = Math.min(6 * 36e5, Math.max(waitFrom(msg) ?? 0, 10 * 6e4 * 2 ** (tries - 1)));
+      await admin.from("business_photos").update({ seo_error: (RETRY_PREFIX + msg).slice(0, 400), notes: { ...p.notes ?? {}, retries: tries, retryAt: new Date(Date.now() + wait).toISOString() } }).eq("id", p.id);
+    } else await admin.from("business_photos").update({ seo_error: msg.slice(0, 400) }).eq("id", p.id);
     return { id: p.id, ok: false, error: msg };
   }
 }
@@ -1114,6 +1137,14 @@ async function cronRun(admin) {
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     const { data: next } = await admin.from("business_photos").select("id, business_id").in("business_id", [...byId.keys()]).is("optimized_at", null).is("seo_error", null).order("created_at", { ascending: true }).limit(size + tried.size);
     const batch = (next ?? []).filter((p) => !tried.has(p.id)).slice(0, size);
+    if (batch.length < size) {
+      const { data: again } = await admin.from("business_photos").select("id, business_id, notes").in("business_id", [...byId.keys()]).is("optimized_at", null).or(`seo_error.like."${RETRY_PREFIX}*",seo_error.like."Vision model: Rate limit*"`).order("created_at", { ascending: true }).limit(50);
+      for (const p of again ?? []) {
+        if (batch.length >= size) break;
+        if (tried.has(p.id) || p.notes?.retryAt && new Date(p.notes.retryAt).getTime() > Date.now()) continue;
+        batch.push(p);
+      }
+    }
     if (!batch.length) break;
     batch.forEach((p) => tried.add(p.id));
     const groups = /* @__PURE__ */ new Map();
