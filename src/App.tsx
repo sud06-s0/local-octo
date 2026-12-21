@@ -139,7 +139,7 @@ function Gate() {
         <Route path="request-scheduling" element={<Navigate to="/contacts?tab=schedule" replace />} />
         <Route path="integrations" element={<Navigate to="/settings/integrations" replace />} />
         <Route path="audit" element={<Screen id="audit"><Audit /></Screen>} />
-        <Route path="health" element={<AgencyOnly><AutomationHealth /></AgencyOnly>} />
+        <Route path="health" element={<Screen id="health"><AutomationHealth /></Screen>} />
         <Route path="automation" element={<Screen id="automation"><Automation /></Screen>}>
           <Route index element={<Navigate to="images" replace />} />
           <Route path="images" element={<Photos />} />

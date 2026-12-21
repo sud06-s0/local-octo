@@ -11,7 +11,8 @@
 //    (posts and photo uploads last week + this week, videos and blog last month + this month, FAQ last 4 weeks,
 //    review replies in the lookback, review requests per day for 7 days), each done / waiting / missed / failed / planned.
 //    Shown under Automation → Plan check.
-// Read-only: it changes nothing. Verify JWT: off (the sign-in is checked here).
+// Who: agency logins (all businesses), and client logins given the Automation health permission in Settings → Users
+// (only the businesses they can open). Read-only: it changes nothing. Verify JWT: off (the sign-in is checked here).
 import { adminClient, getUser, isAgency } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { loadLogic } from '../_shared/logic.ts'
@@ -49,15 +50,24 @@ Deno.serve(async (req) => {
   const admin = adminClient()
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in again' }, 401)
-  if (!(await isAgency(admin, user.id))) return json({ error: 'Agency logins only' }, 403)
+  // Agency: every business. Client login with the Automation health permission: only its businesses.
+  let only: string[] | null = null
+  if (!(await isAgency(admin, user.id))) {
+    const { data: perm } = await admin.from('user_permissions').select('permissions').eq('user_id', user.id).maybeSingle()
+    const a = String(((perm?.permissions ?? {}) as Any).health ?? 'hide')
+    if (a !== 'edit' && a !== 'view') return json({ error: 'No access to Automation health' }, 403)
+    const { data: mem } = await admin.from('business_members').select('business_id').eq('user_id', user.id)
+    only = ((mem ?? []) as Any[]).map((m) => String(m.business_id))
+  }
   try {
     const input = (await req.json().catch(() => ({}))) as Any
     if (input.action === 'plan') {
       if (!input.businessId) return json({ error: 'businessId is required' }, 400)
+      if (only && !only.includes(String(input.businessId))) return json({ error: 'Not allowed' }, 403)
       const [jobs, plan] = await Promise.all([jobChecks(admin), planCheck(admin, String(input.businessId))])
       return json({ checkedAt: new Date().toISOString(), jobs, ...plan })
     }
-    const [jobs, businesses] = await Promise.all([jobChecks(admin), businessChecks(admin)])
+    const [jobs, businesses] = await Promise.all([jobChecks(admin), businessChecks(admin, only)])
     return json({ checkedAt: new Date().toISOString(), jobs, businesses })
   } catch (e) {
     console.error('health', String(e))
@@ -103,12 +113,11 @@ async function jobChecks(admin: SupabaseClient) {
 
 /* ---------------- per business ---------------- */
 
-async function businessChecks(admin: SupabaseClient) {
-  const { data: rows } = await admin
-    .from('businesses')
-    .select('id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize')
-    .order('name')
-    .limit(300)
+async function businessChecks(admin: SupabaseClient, only: string[] | null = null) {
+  if (only && !only.length) return []
+  let q = admin.from('businesses').select('id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize').order('name').limit(300)
+  if (only) q = q.in('id', only)
+  const { data: rows } = await q
   const list = (rows ?? []) as Any[]
   if (!list.length) return []
   const ids = list.map((b) => b.id)

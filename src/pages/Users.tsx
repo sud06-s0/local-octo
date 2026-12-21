@@ -96,6 +96,9 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
 
   const openNew = () =>
     setDraft({ email: '', firstName: '', lastName: '', password: '', businessIds: activeBusinessId ? [activeBusinessId] : [], allBusinesses: false, permissions: { ...CLIENT_DEFAULTS } })
+  // New user with the same businesses and permissions (email and name left empty)
+  const openDuplicate = (u: UserRow) =>
+    setDraft({ email: '', firstName: '', lastName: '', password: '', businessIds: [...u.businessIds], allBusinesses: !!u.allBusinesses, permissions: withDefaults(u.permissions) })
   const openEdit = (u: UserRow) => {
     const [firstName, ...rest] = (u.full_name || '').split(' ')
     setDraft({ id: u.id, email: u.email, firstName: firstName ?? '', lastName: rest.join(' '), password: '', businessIds: u.businessIds, allBusinesses: !!u.allBusinesses, permissions: withDefaults(u.permissions) })
@@ -214,9 +217,14 @@ export default function Users({ view = 'users' }: { view?: 'users' | 'business' 
                       </td>
                       <td className="px-5 py-3 text-xs text-muted">Continue with Google</td>
                       <td className="px-5 py-3 text-right">
-                        <button onClick={() => openEdit(u)} className="rounded-md p-2 text-muted ring-1 ring-line hover:text-ink" aria-label="Edit user">
-                          <Pencil className="size-4" />
-                        </button>
+                        <div className="inline-flex gap-2">
+                          <button onClick={() => openDuplicate(u)} className="rounded-md p-2 text-muted ring-1 ring-line hover:text-ink" aria-label="Duplicate: new user with the same permissions" title="Duplicate: new user with the same businesses and permissions">
+                            <Copy className="size-4" />
+                          </button>
+                          <button onClick={() => openEdit(u)} className="rounded-md p-2 text-muted ring-1 ring-line hover:text-ink" aria-label="Edit user" title="Edit user">
+                            <Pencil className="size-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )

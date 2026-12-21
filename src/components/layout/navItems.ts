@@ -56,8 +56,9 @@ export const navItems: NavItem[] = [
   { to: '/reports', label: 'Reports', icon: ChartLine, screen: 'reports' },
   { to: '/competition', label: 'Competition', icon: ChartColumn, screen: 'competition' },
   { to: '/audit', label: 'Audit', icon: ClipboardCheck, screen: 'audit' },
-  // Agency only: jobs running, businesses vs Rules & Logic, planned vs done (pages/AutomationHealth.tsx)
-  { to: '/health', label: 'Automation health', icon: Activity, agencyOnly: true },
+  // Jobs running, businesses vs Rules & Logic, planned vs done (pages/AutomationHealth.tsx). Agency, and client logins
+  // given the Automation health permission (Settings → Users; they see only their businesses)
+  { to: '/health', label: 'Automation health', icon: Activity, screen: 'health' },
   // Settings: tabs Users, Integrations, Rules, Logic (pages/SettingsLayout.tsx). Client logins see it for Integrations.
   { to: '/settings', label: 'Settings', icon: Settings, screen: 'integrations', alsoAgency: true },
 ]

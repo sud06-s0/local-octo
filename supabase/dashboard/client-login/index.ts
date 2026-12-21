@@ -196,7 +196,7 @@ Deno.serve(async (req) => {
       }
       return json({ ok: true, removed });
     }
-    const SCREENS = ["dashboard", "business", "contacts", "messaging", "automation", "reviews", "reports", "competition", "audit", "integrations", "photos"];
+    const SCREENS = ["dashboard", "business", "contacts", "messaging", "automation", "reviews", "reports", "competition", "audit", "integrations", "photos", "health"];
     const permissions = {};
     for (const k of SCREENS) {
       const v = String(body.permissions?.[k] ?? "hide");

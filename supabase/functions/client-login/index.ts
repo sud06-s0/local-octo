@@ -173,7 +173,7 @@ Deno.serve(async (req) => {
     }
 
     // save-user
-    const SCREENS = ['dashboard', 'business', 'contacts', 'messaging', 'automation', 'reviews', 'reports', 'competition', 'audit', 'integrations', 'photos']
+    const SCREENS = ['dashboard', 'business', 'contacts', 'messaging', 'automation', 'reviews', 'reports', 'competition', 'audit', 'integrations', 'photos', 'health']
     const permissions: Record<string, string> = {}
     for (const k of SCREENS) {
       const v = String(body.permissions?.[k] ?? 'hide')

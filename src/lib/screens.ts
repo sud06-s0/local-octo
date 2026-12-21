@@ -2,7 +2,7 @@
 // Screens a client login can be given (Settings → Users). Agencies always have edit access to everything.
 
 export type Access = 'edit' | 'view' | 'hide'
-export type ScreenId = 'dashboard' | 'business' | 'contacts' | 'messaging' | 'automation' | 'reviews' | 'reports' | 'competition' | 'audit' | 'integrations' | 'photos'
+export type ScreenId = 'dashboard' | 'business' | 'contacts' | 'messaging' | 'automation' | 'reviews' | 'reports' | 'competition' | 'audit' | 'integrations' | 'photos' | 'health'
 
 export const SCREENS: { id: ScreenId; label: string; page?: false }[] = [
   { id: 'dashboard', label: 'Dashboard' },
@@ -17,6 +17,7 @@ export const SCREENS: { id: ScreenId; label: string; page?: false }[] = [
   { id: 'integrations', label: 'Integrations' },
   // Not a page: Optimize / select / Delete / Sync from Google on the photo upload link page
   { id: 'photos', label: 'Optimize photos', page: false },
+  { id: 'health', label: 'Automation health' },
 ]
 
 /** Permissions as the sidebar menu shows them (Settings → Users). One menu item can cover several screens:
@@ -30,6 +31,7 @@ export const MENU_PERMS: { label: string; ids: ScreenId[]; note?: string }[] = [
   { label: 'Reports', ids: ['reports'] },
   { label: 'Competition', ids: ['competition'] },
   { label: 'Audit', ids: ['audit'] },
+  { label: 'Automation health', ids: ['health'], note: 'Jobs running, businesses vs the plan, planned vs done — for the businesses ticked here' },
   { label: 'Settings', ids: ['integrations'], note: 'Integrations tab only' },
   { label: 'Optimize photos', ids: ['photos'], note: 'Photo upload link. Edit: also optimize, select, delete, sync from Google. View: upload only, sees no photos. Hide: upload and see the photos.' },
 ]
@@ -47,6 +49,7 @@ export const CLIENT_DEFAULTS: Record<ScreenId, Access> = {
   audit: 'hide',
   integrations: 'edit',
   photos: 'hide',
+  health: 'hide',
 }
 
 export function withDefaults(p: Partial<Record<string, string>> | null | undefined): Record<ScreenId, Access> {

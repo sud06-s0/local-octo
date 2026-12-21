@@ -451,15 +451,23 @@ Deno.serve(async (req) => {
   const admin = adminClient();
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in again" }, 401);
-  if (!await isAgency(admin, user.id)) return json({ error: "Agency logins only" }, 403);
+  let only = null;
+  if (!await isAgency(admin, user.id)) {
+    const { data: perm } = await admin.from("user_permissions").select("permissions").eq("user_id", user.id).maybeSingle();
+    const a = String((perm?.permissions ?? {}).health ?? "hide");
+    if (a !== "edit" && a !== "view") return json({ error: "No access to Automation health" }, 403);
+    const { data: mem } = await admin.from("business_members").select("business_id").eq("user_id", user.id);
+    only = (mem ?? []).map((m) => String(m.business_id));
+  }
   try {
     const input = await req.json().catch(() => ({}));
     if (input.action === "plan") {
       if (!input.businessId) return json({ error: "businessId is required" }, 400);
+      if (only && !only.includes(String(input.businessId))) return json({ error: "Not allowed" }, 403);
       const [jobs2, plan] = await Promise.all([jobChecks(admin), planCheck(admin, String(input.businessId))]);
       return json({ checkedAt: (/* @__PURE__ */ new Date()).toISOString(), jobs: jobs2, ...plan });
     }
-    const [jobs, businesses] = await Promise.all([jobChecks(admin), businessChecks(admin)]);
+    const [jobs, businesses] = await Promise.all([jobChecks(admin), businessChecks(admin, only)]);
     return json({ checkedAt: (/* @__PURE__ */ new Date()).toISOString(), jobs, businesses });
   } catch (e) {
     console.error("health", String(e));
@@ -499,8 +507,11 @@ async function jobChecks(admin) {
   }
   return out;
 }
-async function businessChecks(admin) {
-  const { data: rows } = await admin.from("businesses").select("id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize").order("name").limit(300);
+async function businessChecks(admin, only = null) {
+  if (only && !only.length) return [];
+  let q = admin.from("businesses").select("id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize").order("name").limit(300);
+  if (only) q = q.in("id", only);
+  const { data: rows } = await q;
   const list = rows ?? [];
   if (!list.length) return [];
   const ids = list.map((b) => b.id);
