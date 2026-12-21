@@ -291,7 +291,8 @@ export default function Photos() {
       </Card>
 
 
-      <PhotoLibrary refresh={reload} />
+      {/* Settings only: the photos, their status and bulk actions are on the photo upload page */}
+      <PhotoLibrary refresh={reload} settingsOnly />
     </div>
   )
 }

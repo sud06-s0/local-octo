@@ -188,7 +188,9 @@ function Viewer({ businessId, photos, index, onIndex, onClose, onChange, onDelet
 }
 
 /** refresh: change it to reload the list (after uploading or importing photos). */
-export function PhotoLibrary({ refresh }: { refresh: number }) {
+/** settingsOnly (Automation → Upload Images): just the settings; the photos, their status and bulk actions are on the
+ *  photo upload page. */
+export function PhotoLibrary({ refresh, settingsOnly = false }: { refresh: number; settingsOnly?: boolean }) {
   const { mode, activeBusinessId } = useStore()
   const { logic } = useLogic(activeBusinessId)
   const L = logic?.merged ?? DEFAULT_LOGIC
@@ -401,6 +403,7 @@ export function PhotoLibrary({ refresh }: { refresh: number }) {
             {savingSettings ? 'Saving…' : settingsDirty ? 'Save' : 'Saved'}
           </Button>
         </div>
+        {!settingsOnly && (
         <div className="flex flex-col gap-3 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
           {progress ? (
             <div className="min-w-0 flex-1" role="status">
@@ -437,8 +440,11 @@ export function PhotoLibrary({ refresh }: { refresh: number }) {
             )}
           </div>
         </div>
+        )}
       </Card>
 
+      {!settingsOnly && (
+        <>
       <h2 className="mb-3 text-lg font-semibold text-ink">
         Photos <span className="text-base font-normal text-muted">({photos.length})</span>
       </h2>
@@ -533,6 +539,8 @@ export function PhotoLibrary({ refresh }: { refresh: number }) {
             setOpenId(next?.id ?? null)
           }}
         />
+      )}
+        </>
       )}
     </section>
   )
