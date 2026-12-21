@@ -1,6 +1,5 @@
 // src/components/layout/navItems.ts
 import {
-  Activity,
   Building2,
   Store,
   ChartLine,
@@ -56,8 +55,6 @@ export const navItems: NavItem[] = [
   { to: '/reports', label: 'Reports', icon: ChartLine, screen: 'reports' },
   { to: '/competition', label: 'Competition', icon: ChartColumn, screen: 'competition' },
   { to: '/audit', label: 'Audit', icon: ClipboardCheck, screen: 'audit' },
-  // Agency only: is every automation running as Rules & Logic says (pages/AutomationHealth.tsx)
-  { to: '/health', label: 'Automation health', icon: Activity, agencyOnly: true },
   // Settings: tabs Users, Integrations, Rules, Logic (pages/SettingsLayout.tsx). Client logins see it for Integrations.
   { to: '/settings', label: 'Settings', icon: Settings, screen: 'integrations', alsoAgency: true },
 ]

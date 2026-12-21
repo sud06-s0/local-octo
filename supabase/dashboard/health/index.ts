@@ -453,6 +453,12 @@ Deno.serve(async (req) => {
   if (!user) return json({ error: "Sign in again" }, 401);
   if (!await isAgency(admin, user.id)) return json({ error: "Agency logins only" }, 403);
   try {
+    const input = await req.json().catch(() => ({}));
+    if (input.action === "plan") {
+      if (!input.businessId) return json({ error: "businessId is required" }, 400);
+      const [jobs2, plan] = await Promise.all([jobChecks(admin), planCheck(admin, String(input.businessId))]);
+      return json({ checkedAt: (/* @__PURE__ */ new Date()).toISOString(), jobs: jobs2, ...plan });
+    }
     const [jobs, businesses] = await Promise.all([jobChecks(admin), businessChecks(admin)]);
     return json({ checkedAt: (/* @__PURE__ */ new Date()).toISOString(), jobs, businesses });
   } catch (e) {
@@ -654,4 +660,221 @@ async function businessChecks(admin) {
     out.push({ id: b.id, name: b.name, status, checks });
   }
   return out;
+}
+var GRACE = HOUR;
+var istKey = (t) => {
+  const d = istDate(new Date(t));
+  return `${d.y}-${d.m}-${d.d}`;
+};
+var cut = (t, n = 140) => {
+  const s = String(t ?? "").replace(/\s+/g, " ").trim();
+  return s.length > n ? `${s.slice(0, n - 1)}\u2026` : s;
+};
+var dueState = (at) => at + GRACE < Date.now() ? "missed" : "planned";
+async function planCheck(admin, businessId) {
+  const { data: b } = await admin.from("businesses").select("id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize").eq("id", businessId).maybeSingle();
+  if (!b) throw new Error("Business not found");
+  const L = await loadLogic(admin, businessId);
+  const now = /* @__PURE__ */ new Date();
+  const ist = istDate(now);
+  const thisWeek = istWeekStart(now);
+  const lastWeek = istWeekStart(new Date(thisWeek - DAY));
+  const thisMonth = istMonthStart(now);
+  const lastMonth = istMonthStart(new Date(thisMonth - DAY));
+  const ps = b.post_settings ?? {};
+  const iso = b.image_seo ?? {};
+  const w = b.widget_settings ?? {};
+  const vs = b.video_settings ?? {};
+  const ai = b.ai ?? {};
+  const { data: conn } = await admin.from("google_connections").select("location_name").eq("business_id", businessId).maybeSingle();
+  const google = !!conn?.location_name;
+  const sections = [];
+  const weekDays = (ws, dows, hour2) => dows.map((dow) => {
+    const s0 = istDate(new Date(ws));
+    return istAt(s0.y, s0.m, s0.d + (dow + 6) % 7, hour2).getTime();
+  }).sort((a, c) => a - c);
+  {
+    const P = L.posts;
+    const plan = [...weekDays(lastWeek, postWeekdays(businessId, lastWeek, P), P.hour), ...weekDays(thisWeek, postWeekdays(businessId, thisWeek, P), P.hour)];
+    const { data: rows } = await admin.from("business_posts").select("id, status, summary, scheduled_for, published_at, gbp_post_url, error").eq("business_id", businessId).neq("status", "draft").or(`published_at.gte.${new Date(lastWeek).toISOString()},scheduled_for.gte.${new Date(lastWeek).toISOString()}`).limit(100);
+    const posts = (rows ?? []).filter((p) => p.status !== "rejected" && (p.published_at || p.scheduled_for) && new Date(p.published_at ?? p.scheduled_for).getTime() < thisWeek + 7 * DAY);
+    const { data: socialRows } = await admin.from("social_posts").select("source_post_id, results, status").in("source_post_id", posts.map((p) => p.id).concat(["00000000-0000-0000-0000-000000000000"]));
+    const social = new Map((socialRows ?? []).map((x) => [x.source_post_id, x]));
+    const used = /* @__PURE__ */ new Set();
+    const items = [];
+    const socialLine = (id) => {
+      const sp = social.get(id);
+      if (!sp) return "";
+      const r = sp.results ?? {};
+      const parts = Object.keys(r).map((ch) => `${ch[0].toUpperCase()}${ch.slice(1)} ${r[ch]?.ok ? "\u2713" : "\u2717"}`);
+      return parts.length ? ` \xB7 ${parts.join(" \xB7 ")}` : "";
+    };
+    const postItem = (p, at) => {
+      const t = p.published_at ?? p.scheduled_for;
+      if (p.status === "published") return { when: t, status: "done", title: "Published on Google", detail: cut(p.summary) + socialLine(p.id), link: p.gbp_post_url || void 0 };
+      if (p.status === "failed") return { when: t, status: "failed", title: "Failed", detail: cut(p.error || p.summary) };
+      const tt = new Date(p.scheduled_for ?? at).getTime();
+      return tt + GRACE < Date.now() ? { when: p.scheduled_for, status: "missed", title: "Written but not sent", detail: cut(p.summary) } : { when: p.scheduled_for, status: "planned", title: "Written, scheduled", detail: cut(p.summary) };
+    };
+    for (const at of plan) {
+      const p = posts.find((x) => !used.has(x.id) && istKey(x.published_at ?? x.scheduled_for) === istKey(at));
+      if (p) {
+        used.add(p.id);
+        items.push(postItem(p, at));
+      } else items.push({ when: new Date(at).toISOString(), status: dueState(at), title: dueState(at) === "missed" ? "Nothing posted" : "Planned" });
+    }
+    for (const p of posts.filter((x) => !used.has(x.id) && (x.published_at || x.scheduled_for) && new Date(x.published_at ?? x.scheduled_for).getTime() >= lastWeek)) {
+      const it = postItem(p, Date.now());
+      items.push({ ...it, title: `Extra: ${it.title.toLowerCase()}` });
+    }
+    items.sort((a, c) => new Date(a.when).getTime() - new Date(c.when).getTime());
+    sections.push(summarize({ key: "posts", title: "Google & social posts", on: ps.auto === true, rule: `${P.weekMix === "random" ? `${P.minPerWeek}\u2013${P.maxPerWeek}` : P.perWeek} a week at ${hourText(P.hour)}${google ? "" : " \xB7 Google is not connected"}`, items, period: "last week and this week" }));
+  }
+  {
+    const P = L.photos;
+    const plan = [...weekDays(lastWeek, photoWeekdays(businessId, lastWeek, P), P.hour), ...weekDays(thisWeek, photoWeekdays(businessId, thisWeek, P), P.hour)];
+    const { data: up } = await admin.from("business_photos").select("gbp_uploaded_at").eq("business_id", businessId).gte("gbp_uploaded_at", new Date(lastWeek).toISOString()).limit(500);
+    const byDay = /* @__PURE__ */ new Map();
+    for (const x of up ?? []) byDay.set(istKey(x.gbp_uploaded_at), (byDay.get(istKey(x.gbp_uploaded_at)) ?? 0) + 1);
+    const items = plan.map((at) => {
+      const n = byDay.get(istKey(at)) ?? 0;
+      byDay.delete(istKey(at));
+      return n ? { when: new Date(at).toISOString(), status: "done", title: `${n} photo${n === 1 ? "" : "s"} uploaded to Google` } : { when: new Date(at).toISOString(), status: dueState(at), title: dueState(at) === "missed" ? "No photos uploaded" : "Planned" };
+    });
+    for (const [k, n] of byDay) {
+      const [y, m, d] = k.split("-").map(Number);
+      items.push({ when: istAt(y, m, d, P.hour).toISOString(), status: "done", title: `Extra: ${n} photo${n === 1 ? "" : "s"} uploaded` });
+    }
+    items.sort((a, c) => new Date(a.when).getTime() - new Date(c.when).getTime());
+    const [{ count: waiting }, { count: failed }, { count: optimized }] = await Promise.all([
+      admin.from("business_photos").select("id", { count: "exact", head: true }).eq("business_id", businessId).is("optimized_at", null).is("seo_error", null),
+      admin.from("business_photos").select("id", { count: "exact", head: true }).eq("business_id", businessId).not("seo_error", "is", null),
+      admin.from("business_photos").select("id", { count: "exact", head: true }).eq("business_id", businessId).gte("optimized_at", new Date(Date.now() - 7 * DAY).toISOString())
+    ]);
+    const sec = summarize({
+      key: "photos",
+      title: "Photo uploads to Google",
+      on: iso.uploadToGoogle === true,
+      rule: `${P.weekMix === "random" ? `${P.minPerWeek}\u2013${P.maxPerWeek}` : P.perWeek} upload day${P.perWeek === 1 && P.weekMix !== "random" ? "" : "s"} a week at ${hourText(P.hour)}`,
+      items,
+      period: "last week and this week"
+    });
+    sec.summary += ` \xB7 Optimizing (${iso.auto === true ? "on" : "off"}): ${optimized ?? 0} done in 7 days, ${waiting ?? 0} waiting, ${failed ?? 0} failed`;
+    sections.push(sec);
+  }
+  {
+    const V = L.videos;
+    const { data: rows } = await admin.from("business_videos").select("status, title, created_at, youtube, error").eq("business_id", businessId).gte("created_at", new Date(lastMonth).toISOString()).order("created_at").limit(50);
+    const items = [];
+    for (const ms of [lastMonth, thisMonth]) {
+      const m = istDate(new Date(ms));
+      const days = videoDays(businessId, m.y, m.m, V.perMonth).sort((a, c) => a - c);
+      const next = ms === lastMonth ? thisMonth : Infinity;
+      const made = (rows ?? []).filter((v) => new Date(v.created_at).getTime() >= ms && new Date(v.created_at).getTime() < next);
+      days.forEach((d, i) => {
+        const at = istAt(m.y, m.m, d, V.hour).getTime();
+        const v = made[i];
+        if (!v) return items.push({ when: new Date(at).toISOString(), status: dueState(at), title: dueState(at) === "missed" ? "No video made" : "Planned" });
+        const yt = v.youtube ?? {};
+        const st = {
+          posted: ["done", "Posted on YouTube"],
+          approved: ["done", yt.ok === false ? "Approved, YouTube upload failed" : "Approved"],
+          ready: ["waiting", "Made, waiting for approval"],
+          rendering: ["waiting", "Being made"],
+          draft: ["waiting", "Script written, not made yet"],
+          failed: ["failed", "Failed"],
+          rejected: ["failed", "Rejected"]
+        };
+        const [status, title] = st[v.status] ?? ["waiting", v.status];
+        items.push({ when: v.created_at, status: yt.ok === false && v.status === "approved" ? "failed" : status, title, detail: cut(v.status === "failed" ? v.error || v.title : v.title), link: yt.url || void 0 });
+      });
+      made.slice(days.length).forEach((v) => items.push({ when: v.created_at, status: "done", title: `Extra: ${v.status}`, detail: cut(v.title) }));
+    }
+    sections.push(summarize({ key: "videos", title: "Videos", on: vs.auto === true, rule: `${V.perMonth} a month, from ${hourText(V.hour)} on the plan days`, items, period: "last month and this month" }));
+  }
+  {
+    const look = L.replies.lookbackDays;
+    const ignored = new Set(b.optimize?.ignoredReplies ?? []);
+    const { data: rows } = await admin.from("reviews").select("id, author, rating, text, reply_text, reply_source, review_created_at, google_review_id").eq("business_id", businessId).gte("review_created_at", new Date(Date.now() - look * DAY).toISOString()).order("review_created_at", { ascending: false }).limit(60);
+    const items = (rows ?? []).map((r) => {
+      const who = `${r.author || "Customer"} \xB7 ${"\u2605".repeat(Math.max(0, Math.min(5, Number(r.rating) || 0)))}`;
+      const replied = !!r.reply_text && r.reply_source !== "draft";
+      if (replied) return { when: r.review_created_at, status: "done", title: `Replied \u2014 ${who}`, detail: cut(r.reply_text) };
+      if (ignored.has(r.id)) return { when: r.review_created_at, status: "done", title: `Skipped by you \u2014 ${who}`, detail: cut(r.text) };
+      if (!r.google_review_id || String(r.google_review_id).startsWith("places/")) return { when: r.review_created_at, status: "waiting", title: `Can\u2019t reply (not from the connected Google profile) \u2014 ${who}`, detail: cut(r.text) };
+      const late = Date.now() - new Date(r.review_created_at).getTime() > DAY;
+      return { when: r.review_created_at, status: late ? "missed" : "waiting", title: `${late ? "Not replied" : "Reply due"} \u2014 ${who}`, detail: cut(r.text) };
+    });
+    sections.push(summarize({ key: "replies", title: "Review replies", on: ai.autoPostPositive === true, rule: `Every Google review in the last ${look} days answered within 24 hours${google ? "" : " \xB7 Google is not connected"}`, items, period: `last ${look} days` }));
+  }
+  {
+    const { data: rows } = await admin.from("messages").select("status, created_at, error").eq("business_id", businessId).neq("kind", "test").gte("created_at", new Date(Date.now() - 7 * DAY).toISOString()).limit(5e3);
+    const days = /* @__PURE__ */ new Map();
+    for (const m of rows ?? []) {
+      const k = istKey(m.created_at);
+      const d = days.get(k) ?? { at: m.created_at, sent: 0, failed: 0, err: "" };
+      if (m.status === "failed") {
+        d.failed++;
+        d.err ||= String(m.error ?? "");
+      } else d.sent++;
+      days.set(k, d);
+    }
+    const items = [...days.values()].map((d) => ({
+      when: d.at,
+      status: d.failed && !d.sent ? "failed" : d.failed ? "waiting" : "done",
+      title: `${d.sent} sent${d.failed ? ` \xB7 ${d.failed} failed` : ""}`,
+      detail: d.failed ? cut(d.err, 160) : void 0
+    }));
+    items.sort((a, c) => new Date(a.when).getTime() - new Date(c.when).getTime());
+    sections.push(summarize({ key: "requests", title: "Review requests", on: true, rule: "Sent to contacts as they come due, 9 AM\u20137 PM", items, period: "last 7 days" }));
+  }
+  {
+    const F = L.faq;
+    const from = thisWeek - 3 * 7 * DAY;
+    const { data: rows } = await admin.from("faqs").select("question, created_at").eq("business_id", businessId).gte("created_at", new Date(from).toISOString()).order("created_at");
+    const items = [];
+    for (let ws = from; ws <= thisWeek; ws += 7 * DAY) {
+      const at = weekDays(ws, [F.weekday], F.hour)[0];
+      const f = (rows ?? []).find((x) => new Date(x.created_at).getTime() >= ws && new Date(x.created_at).getTime() < ws + 7 * DAY);
+      items.push(f ? { when: f.created_at, status: "done", title: "FAQ added", detail: cut(f.question) } : { when: new Date(at).toISOString(), status: dueState(at), title: dueState(at) === "missed" ? "No FAQ added" : "Planned" });
+    }
+    sections.push(summarize({ key: "faq", title: "Weekly FAQ", on: w.autoFaq === true, rule: `One a week, ${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][F.weekday] ?? "weekly"} at ${hourText(F.hour)}`, items, period: "last 4 weeks" }));
+  }
+  {
+    const B = L.blog;
+    const { data: rows } = await admin.from("blog_posts").select("title, slug, created_at").eq("business_id", businessId).gte("created_at", new Date(lastMonth - 2 * DAY).toISOString()).order("created_at");
+    const posts = rows ?? [];
+    const plan = [];
+    for (const ms of [lastMonth, thisMonth]) {
+      const m = istDate(new Date(ms));
+      plan.push(istAt(m.y, m.m, B.day1, B.hour).getTime(), istAt(m.y, m.m, B.day2, B.hour).getTime());
+    }
+    plan.sort((a, c) => a - c);
+    const used = /* @__PURE__ */ new Set();
+    const items = plan.map((at, i) => {
+      const until = plan[i + 1] ?? Infinity;
+      const p = posts.find((x) => !used.has(x.slug) && new Date(x.created_at).getTime() >= at - 2 * DAY && new Date(x.created_at).getTime() < until - 2 * DAY);
+      if (p) {
+        used.add(p.slug);
+        return { when: p.created_at, status: "done", title: "Article written", detail: cut(p.title) };
+      }
+      return { when: new Date(at).toISOString(), status: dueState(at), title: dueState(at) === "missed" ? "No article written" : "Planned" };
+    });
+    sections.push(summarize({ key: "blog", title: "Blog articles", on: w.autoBlog === true, rule: `On the ${B.day1}th and ${B.day2}th at ${hourText(B.hour)}`, items, period: "last month and this month" }));
+  }
+  return { business: { id: b.id, name: b.name, google }, sections };
+}
+function hourText(h) {
+  const x = (Math.round(h) % 24 + 24) % 24;
+  return `${x % 12 || 12} ${x < 12 ? "AM" : "PM"}`;
+}
+function summarize(s) {
+  const n = (st) => s.items.filter((i) => i.status === st).length;
+  const due = s.items.filter((i) => i.status !== "planned").length;
+  const parts = [`${n("done")} of ${due} done (${s.period})`];
+  if (n("missed")) parts.push(`${n("missed")} missed`);
+  if (n("failed")) parts.push(`${n("failed")} failed`);
+  if (n("waiting")) parts.push(`${n("waiting")} waiting`);
+  if (n("planned")) parts.push(`${n("planned")} still to come`);
+  return { key: s.key, title: s.title, on: s.on, rule: s.rule, summary: parts.join(" \xB7 "), items: s.items };
 }
