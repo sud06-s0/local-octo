@@ -1,5 +1,5 @@
 // src/pages/PlanCheck.tsx
-// Automation → Plan check (agency only). For the business picked at the top: what Rules & Logic planned and what
+// Plan vs done, shown on the agency page Automation health (pages/AutomationHealth.tsx), under the jobs and businesses. For the business picked at the top: what Rules & Logic planned and what
 // actually went out, item by item — Google & social posts, photo uploads, videos, review replies, review requests,
 // weekly FAQ, blog — each Done / Waiting / Missed / Failed / Still to come. Above it, whether the scheduled jobs
 // (cron-job.org → edge functions) are running; below it, all businesses at a glance. Read-only (health function).
@@ -76,7 +76,7 @@ const when = (iso: string) =>
 /** How a section is doing overall: anything missed/failed = needs action, waiting = behind, else OK. */
 const sectionStatus = (s: Section): Status => (!s.on ? 'off' : s.items.some((i) => i.status === 'missed' || i.status === 'failed') ? 'bad' : s.items.some((i) => i.status === 'waiting') ? 'warn' : 'ok')
 
-export default function PlanCheck() {
+export default function PlanCheck({ embedded = false }: { embedded?: boolean }) {
   const { activeBusinessId } = useStore()
   const [plan, setPlan] = useState<Plan | null>(null)
   const [all, setAll] = useState<Biz[] | null>(null)
@@ -117,9 +117,9 @@ export default function PlanCheck() {
       <Card className="p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <h2 className="text-[22px] font-semibold text-ink">Plan check</h2>
+            <h2 className="text-[22px] font-semibold text-ink">Planned vs done: {plan?.business.name ?? '…'}</h2>
             <p className="mt-1 text-[15px] text-muted">
-              What Rules &amp; Logic planned for {plan?.business.name ?? 'this business'}, and what actually went out. Nothing is changed here.
+              Item by item: what Rules &amp; Logic planned and what actually went out. Change the business at the top, or click one in the table above.
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-3">
@@ -130,8 +130,8 @@ export default function PlanCheck() {
           </div>
         </div>
 
-        {/* Scheduled jobs, compact */}
-        {plan && (
+        {/* Scheduled jobs, compact (the health page shows them in full) */}
+        {plan && !embedded && (
           <div className="mt-5 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
             {plan.jobs.map((j) => {
               const S = JOB_STYLE[j.status]
@@ -210,8 +210,8 @@ export default function PlanCheck() {
         )
       })}
 
-      {/* All businesses at a glance */}
-      {plan && (
+      {/* All businesses at a glance (the health page has its own table) */}
+      {plan && !embedded && (
         <Card className="p-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>

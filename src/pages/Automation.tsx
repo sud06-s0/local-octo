@@ -4,18 +4,16 @@
 //   Upload Images (with Image SEO & Geotags) → image_seo.auto + uploadToGoogle · Automate Posting → post_settings.auto
 //   (Social posting is part of Automate Posting → Social media; the separate Social Posts page was removed)
 //   Automate Videos → video_settings.auto · Website & AI SEO → widget_settings.autoFaq + autoBlog
-//   Account Manager → account_manager.paused (off = no emails) · Calendar has no switch.
-//   Plan check (agency only, no switch): planned vs actually done for this business (pages/PlanCheck.tsx). (Rules and Logic are their own sidebar items.)
+//   Account Manager → account_manager.paused (off = no emails) · Calendar has no switch. (Rules and Logic are their own sidebar items.)
 
 import { useCallback, useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { useStore } from '../store/AppStore'
-import { useAuth } from '../store/AuthProvider'
 import { db, invokeFn } from '../lib/supabase'
 import { useToast } from '../components/ui/Toast'
 import { cn } from '../lib/utils'
 
-type Key = 'images' | 'posting' | 'social' | 'videos' | 'website' | 'account-manager' | 'calendar' | 'check'
+type Key = 'images' | 'posting' | 'social' | 'videos' | 'website' | 'account-manager' | 'calendar'
 const ITEMS: [Key, string][] = [
   ['images', 'Upload Images'],
   ['posting', 'Automate Posting'],
@@ -23,7 +21,6 @@ const ITEMS: [Key, string][] = [
   ['website', 'Website & AI SEO'],
   ['account-manager', 'Account Manager'],
   ['calendar', 'Calendar'],
-  ['check', 'Plan check'],
 ]
 const COLS = 'image_seo, post_settings, video_settings, widget_settings, account_manager'
 type J = Record<string, unknown>
@@ -77,7 +74,6 @@ function Switch({ on, active, disabled, label, onFlip }: { on: boolean; active: 
 
 export default function Automation() {
   const { activeBusinessId } = useStore()
-  const { isAgency } = useAuth()
   const toast = useToast()
   const navigate = useNavigate()
   const { pathname } = useLocation()
@@ -152,7 +148,7 @@ export default function Automation() {
       <div className="grid items-start gap-6 lg:grid-cols-[270px_minmax(0,1fr)]">
         <nav className="overflow-hidden rounded-xl border border-black/[0.04] bg-white shadow-[0_1px_3px_rgba(16,24,40,0.05)] lg:sticky lg:top-[106px]" aria-label="Automation settings">
           <p className="bg-[#ececf1] px-5 py-4 text-[17px] font-semibold text-ink">Automation Settings</p>
-          {ITEMS.filter(([to]) => to !== 'check' || isAgency).map(([to, label]) => {
+          {ITEMS.map(([to, label]) => {
             const on = row ? isOn(to, row) : null
             return (
               <NavLink
@@ -165,7 +161,7 @@ export default function Automation() {
                 {({ isActive }) => (
                   <>
                     <span>{label}</span>
-                    {to !== 'calendar' && to !== 'check' && <Switch on={!!on} active={isActive} disabled={on === null || busy !== null} label={label} onFlip={() => flip(to)} />}
+                    {to !== 'calendar' && <Switch on={!!on} active={isActive} disabled={on === null || busy !== null} label={label} onFlip={() => flip(to)} />}
                   </>
                 )}
               </NavLink>
