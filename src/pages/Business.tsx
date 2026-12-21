@@ -343,6 +343,9 @@ export default function Business() {
               <span className="font-medium">{business.googleRating.toFixed(1)}/5</span>
               <span className="text-white/85">({business.googleReviewCount ?? 0} reviews)</span>
             </>
+          ) : google?.connected && !google.needsLocation ? (
+            // Connected, but Google sends no rating while the profile has no reviews
+            <span className="text-white/85">No Google reviews yet</span>
           ) : (
             <span className="text-white/85">Connect Google to show the rating</span>
           )}
