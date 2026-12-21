@@ -2,7 +2,7 @@
 // Profile optimization page (Business → See Optimizations). Body: { businessId, action, ... }
 //  - summary                         → header, optimization rating and the audit cards that are failing (from our own data)
 //  - description { refresh? }        → current Google description + an AI suggestion with the business's keywords (saved)
-//  - save_description { text }       → updates the description on Google
+//  - save_description { text }       → updates the description on Google (and clears the saved service suggestions / service descriptions)
 //  - services { refresh? } / save_services { remove, add } → Google services (current + suggested to add)
 //  - service_descriptions { refresh? } / save_service_descriptions { items } → descriptions per service (suggested when empty)
 //  - training_review { area, text } / training_website → Train Local Octo (tidy a note; summarise the website)
@@ -837,7 +837,9 @@ Deno.serve(async (req) => {
         if (!loc) return json({ error: 'Connect Google first' }, 400)
         await gbp(loc.token, `${INFO}/${loc.name}?updateMask=profile.description`, { method: 'PATCH', body: JSON.stringify({ profile: { description: text } }) })
         const { keywords } = await keywordsFor(admin, businessId)
-        await saveOptimize(admin, businessId, { descriptionOk: keywords.slice(0, 3).some((k) => usesKeyword(text, k)) || !keywords.length })
+        // A new description changes what the business offers: the saved service suggestions and service descriptions are
+        // cleared, so the next time those steps open they're written again from it
+        await saveOptimize(admin, businessId, { descriptionOk: keywords.slice(0, 3).some((k) => usesKeyword(text, k)) || !keywords.length, services: null, serviceDesc: {} })
         return json({ ok: true })
       }
       case 'attributes':
