@@ -75,7 +75,7 @@ interface ReviewRow {
 type Toggles = { id: string; label: string; group: string; value: boolean | null }[]
 type Links = { id: string; label: string; value: string }[]
 type Cat = { name: string; displayName: string }
-type Svc = { label: string; serviceTypeId: string | null }
+type Svc = { label: string; serviceTypeId: string | null; description?: string }
 type SvcDesc = { label: string; description: string; suggested: string }
 
 const date = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -158,7 +158,7 @@ export default function ProfileOptimize() {
   const [cats, setCats] = useState<{ connected: boolean; current?: Cat[]; recommended?: Cat[] } | null>(null)
   const [catList, setCatList] = useState<Cat[]>([])
   const [catBusy, setCatBusy] = useState(false)
-  const [svcs, setSvcs] = useState<{ connected: boolean; current?: Svc[]; suggested?: Svc[]; optimized?: boolean } | null>(null)
+  const [svcs, setSvcs] = useState<{ connected: boolean; current?: Svc[]; suggested?: Svc[]; optimized?: boolean; target?: number } | null>(null)
   const [svcBusy, setSvcBusy] = useState<string>('')
   const [sdesc, setSdesc] = useState<{ connected: boolean; items?: SvcDesc[]; allDone?: boolean } | null>(null)
   const [sdescEdits, setSdescEdits] = useState<Record<string, string>>({})
@@ -355,11 +355,24 @@ export default function ProfileOptimize() {
       setCatBusy(false)
     }
   }
+  // New suggestions (written again from the description and keywords)
+  const refreshServices = async () => {
+    setSvcBusy('refresh')
+    try {
+      setSvcs(await call<typeof svcs>('services', { refresh: true }))
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not suggest services')
+    } finally {
+      setSvcBusy('')
+    }
+  }
   const changeServices = async (key: string, remove: string[], add: Svc[]) => {
     setSvcBusy(key)
     try {
       await call('save_services', { remove, add })
       setSvcs(await call<typeof svcs>('services'))
+      // Added services come with their descriptions: the Service descriptions step shows the new list
+      call<typeof sdesc>('service_descriptions').then(setSdesc).catch(() => {})
       toast(remove.length ? 'Service removed on Google' : add.length > 1 ? 'Services added on Google' : 'Service added on Google')
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not update Google')
@@ -608,13 +621,17 @@ export default function ProfileOptimize() {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="font-semibold text-ink">Recommended services to add</p>
-                    <p className="text-sm text-muted">You can edit it before approving</p>
+                    <p className="text-sm text-muted">
+                      From the description and target keywords, each with its description. {svcs.current?.length ?? 0} of {svcs.target ?? 50} services on Google.
+                    </p>
                   </div>
-                  <Sparkles className="size-6 text-brand-600" />
+                  <Button size="sm" variant="outline" icon={svcBusy === 'refresh' ? Loader2 : RefreshCw} disabled={!!svcBusy} onClick={refreshServices}>
+                    Suggest again
+                  </Button>
                 </div>
                 <div className="mt-4">
                   {/* Services already on Google → green banner; suggestions and the current list open with Edit Services */}
-                  {(svcs.optimized || !!svcs.current?.length) && !editing.services ? (
+                  {svcs.optimized && !editing.services ? (
                     <GreatWork text="your services are already optimized!" edit="Edit Services" onEdit={edit('services')} />
                   ) : !svcs.suggested?.length ? (
                     <div className="flex items-center justify-between gap-3">
@@ -630,7 +647,10 @@ export default function ProfileOptimize() {
                       <div className="divide-y divide-line rounded-lg border border-line bg-white">
                         {svcs.suggested.map((x) => (
                           <div key={x.label} className="flex items-center justify-between gap-3 px-4 py-2.5">
-                            <span className="text-sm text-ink">{x.label}</span>
+                            <div className="min-w-0">
+                              <p className="text-[15px] font-medium text-ink">{x.label}</p>
+                              {x.description && <p className="mt-0.5 text-sm leading-snug text-muted">{x.description}</p>}
+                            </div>
                             <Button size="sm" variant="outline" icon={svcBusy === `add:${x.label}` ? Loader2 : undefined} disabled={!!svcBusy} onClick={() => changeServices(`add:${x.label}`, [], [x])}>
                               Add
                             </Button>
@@ -644,7 +664,7 @@ export default function ProfileOptimize() {
                           </Button>
                         )}
                         <Button icon={svcBusy === 'all' ? Loader2 : Sparkles} disabled={!!svcBusy} onClick={() => changeServices('all', [], svcs.suggested ?? [])}>
-                          Add all to Google
+                          Add all {svcs.suggested.length} to Google
                         </Button>
                       </div>
                     </>

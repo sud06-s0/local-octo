@@ -3,7 +3,8 @@
 //  - summary                         → header, optimization rating and the audit cards that are failing (from our own data)
 //  - description { refresh? }        → current Google description + an AI suggestion with the business's keywords (saved)
 //  - save_description { text }       → updates the description on Google (and clears the saved service suggestions / service descriptions)
-//  - services { refresh? } / save_services { remove, add } → Google services (current + suggested to add)
+//  - services { refresh? } / save_services { remove, add } → Google services (current + up to 50 suggested, each with a
+//    description: core services, each target keyword with the area, programmes from the description)
 //  - service_descriptions { refresh? } / save_service_descriptions { items } → descriptions per service (suggested when empty)
 //  - training_review { area, text } / training_website → Train Local Octo (tidy a note; summarise the website)
 //  - tasks                           → dashboard task list (12 rules, done / pending with what to do)
@@ -563,11 +564,21 @@ async function saveCategories(admin: SupabaseClient, businessId: string, list: {
 
 /* ---------------- services ---------------- */
 
-/** Current Google services (with names) and the services worth adding for the keywords / categories. */
+/** How many services a profile should have on Google: the core services, programmes / features, and each target
+ *  keyword with its area as a service of its own (e.g. "Montessori school in Jayanagar Bangalore"), each described. */
+const SERVICES_TARGET = 50
+const SERVICES_PER_RUN = 40
+
+type SuggestedService = { label: string; description: string }
+/** Saved suggestions: older ones were plain names. */
+const asSuggested = (x: unknown): SuggestedService | null =>
+  typeof x === 'string' ? (x.trim() ? { label: x.trim(), description: '' } : null) : x && typeof (x as Any).label === 'string' ? { label: String((x as Any).label).trim(), description: String((x as Any).description ?? '').trim() } : null
+
+/** Current Google services (with names) and the services worth adding — with a description each — up to SERVICES_TARGET. */
 async function services(admin: SupabaseClient, businessId: string, refresh = false) {
   const loc = await location(admin, businessId)
   if (!loc) return { connected: false }
-  const l = await gbp(loc.token, `${INFO}/${loc.name}?readMask=title,categories,serviceItems,profile`)
+  const l = await gbp(loc.token, `${INFO}/${loc.name}?readMask=title,categories,serviceItems,profile,storefrontAddress`)
   const cats = [l.categories?.primaryCategory, ...((l.categories?.additionalCategories ?? []) as Any[])].filter(Boolean) as Any[]
   const types = new Map<string, { id: string; name: string; category: string }>()
   for (const c of cats) for (const t of (c.serviceTypes ?? []) as Any[]) if (t.serviceTypeId) types.set(String(t.serviceTypeId), { id: String(t.serviceTypeId), name: String(t.displayName ?? ''), category: String(c.displayName ?? '') })
@@ -582,40 +593,55 @@ async function services(admin: SupabaseClient, businessId: string, refresh = fal
 
   const { data: b } = await admin.from('businesses').select('optimize').eq('id', businessId).single()
   const opt = (b?.optimize as Any) ?? {}
-  let names: string[] = Array.isArray(opt.services?.suggested) ? opt.services.suggested : []
-  if (!opt.services || refresh) {
+  let list: SuggestedService[] = (Array.isArray(opt.services?.suggested) ? opt.services.suggested : []).map(asSuggested).filter(Boolean) as SuggestedService[]
+  // Old saved suggestions (names only, at most 8) are written again in the new form
+  const old = list.length > 0 && list.every((x) => !x.description)
+  const want = Math.min(SERVICES_PER_RUN, Math.max(0, SERVICES_TARGET - current.length))
+  if ((!opt.services || refresh || old) && want > 0) {
     const { keywords, profile } = await keywordsFor(admin, businessId)
+    const a = (l.storefrontAddress ?? {}) as Any
+    const area = [a.sublocality, a.locality].filter(Boolean).join(', ')
     const out = parseJson(
       await groq(
         [
-          `Business: "${l.title}". Google categories: ${cats.map((c) => c.displayName).join(', ') || 'none'}.`,
-          l.profile?.description ? `About: ${String(l.profile.description).slice(0, 600)}` : '',
-          `Services on Google now: ${current.map((c) => c.label).join(', ') || 'none'}.`,
-          `Services Google offers for these categories: ${[...types.values()].map((t) => t.name).join(', ') || 'none'}.`,
-          keywords.length ? `Keywords it wants to rank for: ${keywords.join(', ')}` : '',
+          `Business: "${l.title}"${area ? ` in ${area}` : ''}. Google categories: ${cats.map((c) => c.displayName).join(', ') || 'none'}.`,
+          l.profile?.description ? `About: ${String(l.profile.description).slice(0, 750)}` : '',
+          `Services on Google now (${current.length}): ${current.map((c) => c.label).join(', ') || 'none'}.`,
+          `Google's own service names for these categories (only for wording): ${[...types.values()].map((t) => t.name).join(', ') || 'none'}.`,
+          keywords.length ? `Target keywords: ${keywords.join(', ')}` : '',
           profileLines(profile),
-          // Google's list for a category is long (e.g. a preschool gets Painting, Soccer, Swimming, Choir…): it's only for naming
-          'Suggest up to 8 services this business clearly offers — shown by its description ("About"), its keywords or its name — that are missing from its Google services.',
-          'Google’s list above is only for wording: use one of its names only when the description or keywords show the business offers exactly that. Never suggest activities, classes, sports, music or extras that the description and keywords don’t mention — on Google they would be false.',
-          'If there is no description, suggest only the core services that the categories and keywords clearly mean (e.g. keyword "playgroup near me" → "Playgroup").',
-          'Short names (2–5 words). Nothing already listed. Reply with a JSON array of strings only — [] if nothing is missing.',
+          `Write ${want} Google Business Profile services this business offers that are not on Google yet, made of:`,
+          '1) its core services (e.g. Preschool, Daycare, Kindergarten);',
+          `2) each target keyword written as a service with the area or city${area ? ` (${area})` : ''}, in natural words — e.g. keyword "montessori school near me" → "Montessori School in Jayanagar Bangalore", "best preschool in hassan" → "Best Preschool in Hassan"; a few variations of each keyword are fine;`,
+          '3) its programmes, features and steps that the description shows (e.g. Early Literacy and Numeracy Program, School Readiness Program, Admission Consultation, Campus Tour).',
+          'Never add activities, classes, sports, music or extras that the description and keywords don’t show — on Google they would be false. Use Google’s names only when they match exactly what the business offers.',
+          'Names: 2–7 words, Title Case, no duplicates, nothing already on Google. For each, a description: 1–2 sentences, at most 250 characters, what the customer gets there, using the service’s keyword naturally; no prices, phone numbers, links or made-up facts.',
+          'Reply with a JSON array only: [{"name": "…", "description": "…"}] — [] if nothing is missing.',
         ]
           .filter(Boolean)
           .join('\n'),
-        500,
-        0.2,
+        6000,
+        0.3,
       ),
     )
-    names = (Array.isArray(out) ? out : []).map((x) => String(x).trim()).filter(Boolean).slice(0, 8)
-    await saveOptimize(admin, businessId, { services: { suggested: names, at: new Date().toISOString() } })
+    const seen = new Set(have)
+    list = []
+    for (const x of Array.isArray(out) ? out : []) {
+      const label = String((x as Any)?.name ?? (x as Any)?.label ?? x ?? '').trim().slice(0, 120)
+      if (!label || seen.has(label.toLowerCase())) continue
+      seen.add(label.toLowerCase())
+      list.push({ label, description: String((x as Any)?.description ?? '').trim().slice(0, SVC_DESC_MAX) })
+      if (list.length >= want) break
+    }
+    await saveOptimize(admin, businessId, { services: { suggested: list, at: new Date().toISOString() } })
   }
   const byName = new Map([...types.values()].map((t) => [t.name.toLowerCase(), t.id]))
-  const suggested = names.filter((n) => !have.has(n.toLowerCase())).map((n) => ({ label: n, serviceTypeId: byName.get(n.toLowerCase()) ?? null }))
-  return { connected: true, current, suggested, optimized: current.length > 0 && suggested.length === 0 }
+  const suggested = list.filter((n) => !have.has(n.label.toLowerCase())).map((n) => ({ ...n, serviceTypeId: byName.get(n.label.toLowerCase()) ?? null }))
+  return { connected: true, current, suggested, target: SERVICES_TARGET, optimized: current.length >= SERVICES_TARGET || (current.length > 0 && suggested.length === 0) }
 }
 
 /** Remove services (by name) and add new ones; Google replaces the whole list. */
-async function saveServices(admin: SupabaseClient, businessId: string, remove: string[], add: { label: string; serviceTypeId?: string | null }[]) {
+async function saveServices(admin: SupabaseClient, businessId: string, remove: string[], add: { label: string; serviceTypeId?: string | null; description?: string }[]) {
   const loc = await location(admin, businessId)
   if (!loc) throw new Error('Connect Google first')
   const l = await gbp(loc.token, `${INFO}/${loc.name}?readMask=categories,serviceItems`)
@@ -631,13 +657,14 @@ async function saveServices(admin: SupabaseClient, businessId: string, remove: s
     const n = String(a.label ?? '').trim().slice(0, 140)
     if (!n || have.has(n.toLowerCase())) continue
     have.add(n.toLowerCase())
-    if (a.serviceTypeId && names.has(a.serviceTypeId)) items.push({ structuredServiceItem: { serviceTypeId: a.serviceTypeId } })
-    else if (primary) items.push({ freeFormServiceItem: { category: primary, label: { displayName: n, languageCode: 'en' } } })
+    const d = String(a.description ?? '').trim().slice(0, SVC_DESC_MAX)
+    if (a.serviceTypeId && names.has(a.serviceTypeId)) items.push({ structuredServiceItem: { serviceTypeId: a.serviceTypeId, ...(d ? { description: d } : {}) } })
+    else if (primary) items.push({ freeFormServiceItem: { category: primary, label: { displayName: n, ...(d ? { description: d } : {}), languageCode: 'en' } } })
   }
   await gbp(loc.token, `${INFO}/${loc.name}?updateMask=serviceItems`, { method: 'PATCH', body: JSON.stringify({ serviceItems: items }) })
   // Added ones leave the suggestions
   const { data: b } = await admin.from('businesses').select('optimize').eq('id', businessId).single()
-  const sug = (((b?.optimize as Any)?.services?.suggested ?? []) as string[]).filter((n) => !have.has(n.toLowerCase()))
+  const sug = (((b?.optimize as Any)?.services?.suggested ?? []) as unknown[]).map(asSuggested).filter((n): n is SuggestedService => !!n && !have.has(n.label.toLowerCase()))
   await saveOptimize(admin, businessId, { services: { suggested: sug, at: new Date().toISOString() } })
   return { ok: true }
 }
