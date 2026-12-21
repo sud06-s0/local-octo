@@ -44,7 +44,7 @@ export function WebsiteQuestion({ onPick, busy }: { onPick: (m: WebsiteMode) => 
 }
 
 /** Own website: the address from the Google profile, editable; saved here and (if ticked) on Google. */
-export function OwnWebsiteCard({ businessId, onSaved }: { businessId: string; onSaved: (url: string) => void }) {
+export function OwnWebsiteCard({ businessId, onSaved, localOctoBuilt = false }: { businessId: string; onSaved: (url: string) => void; localOctoBuilt?: boolean }) {
   const toast = useToast()
   const [info, setInfo] = useState<{ connected: boolean; google: string; saved: string } | null>(null)
   const [url, setUrl] = useState('')
@@ -87,6 +87,11 @@ export function OwnWebsiteCard({ businessId, onSaved }: { businessId: string; on
   return (
     <Card className="mb-5 p-6">
       <p className="text-[17px] font-semibold text-ink">Their website</p>
+      {localOctoBuilt && (
+        <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[14px] text-amber-900 ring-1 ring-amber-200">
+          A Local Octo website is also built for this business and is kept as it is. To unpublish it or point its domain elsewhere, switch back with “Use a Local Octo website instead”.
+        </p>
+      )}
       {!info ? (
         <p className="mt-3 flex items-center gap-2 text-[15px] text-muted">
           <Loader2 className="size-4 animate-spin" /> Getting the website from the Google profile…

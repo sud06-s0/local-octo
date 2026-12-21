@@ -75,9 +75,11 @@ export default function Website() {
   const tabParam = params.get('tab')
   // Website built here (a business_sites row, live or still a draft): FAQs and articles show on it, so the widgets
   // (Reviews / Gallery, styling, preview and embed code) are hidden — only the FAQ and Blog content stays
-  const [hosted, setHosted] = useState(false)
-  // No website built here yet: first ask Local Octo website or their own (widget_settings.websiteMode)
+  const [siteBuilt, setSiteBuilt] = useState(false)
+  // No website built here yet: first ask Local Octo website or their own (widget_settings.websiteMode). Either way can be
+  // switched later — also a business with a Local Octo website can go back to its own website (the built one is kept).
   const [websiteMode, setWebsiteMode] = useState<WebsiteMode | null>(null)
+  const hosted = siteBuilt && websiteMode !== 'own'
   const [modeBusy, setModeBusy] = useState<WebsiteMode | null>(null)
   const tabWanted: WidgetType = tabParam === 'reviews' || tabParam === 'gallery' || tabParam === 'blog' ? tabParam : 'faq'
   const tab: WidgetType = hosted && (tabWanted === 'reviews' || tabWanted === 'gallery') ? 'faq' : tabWanted
@@ -131,7 +133,7 @@ export default function Website() {
       db().from('business_sites').select('published').eq('business_id', activeBusinessId).maybeSingle(),
     ]).then(([f, b, r, p, bp, site]) => {
       if (off) return
-      setHosted(!!site.data)
+      setSiteBuilt(!!site.data)
       setLoading(false)
       if (f.error) toast(f.error.message.includes('faqs') ? 'Run the SQL for website widgets first' : f.error.message)
       setFaqs((f.data ?? []) as Faq[])
@@ -392,12 +394,12 @@ export default function Website() {
         <div className="flex h-40 items-center justify-center">
           <Loader2 className="size-6 animate-spin text-brand-700" />
         </div>
-      ) : mode === 'live' && !hosted && !websiteMode ? (
+      ) : mode === 'live' && !siteBuilt && !websiteMode ? (
         <WebsiteQuestion onPick={pickMode} busy={modeBusy} />
       ) : (
         <>
-      {activeBusinessId && (hosted || websiteMode !== 'own' ? <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} /> : <OwnWebsiteCard key={activeBusinessId} businessId={activeBusinessId} onSaved={setSiteUrl} />)}
-      {mode === 'live' && !hosted && (
+      {activeBusinessId && (websiteMode !== 'own' ? <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} /> : <OwnWebsiteCard key={activeBusinessId} businessId={activeBusinessId} onSaved={setSiteUrl} localOctoBuilt={siteBuilt} />)}
+      {mode === 'live' && (
         <p className="-mt-3 mb-5 text-right text-sm">
           <button type="button" disabled={!!modeBusy} onClick={() => pickMode(websiteMode === 'own' ? 'localocto' : 'own')} className="font-medium text-brand-800 hover:underline">
             {websiteMode === 'own' ? 'Use a Local Octo website instead' : 'Use their own website instead'}
