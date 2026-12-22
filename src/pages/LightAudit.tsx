@@ -288,7 +288,8 @@ function AuditForm() {
         </div>
       </Step>
 
-      <Step n={3} title="Location & Radius" dim={!biz}>
+      {/* Opens once at least one keyword is picked */}
+      <Step n={3} title="Location & Radius" dim={!biz || !picked.length}>
         <AreaPickerView
           center={center}
           onCenter={setCenter}
