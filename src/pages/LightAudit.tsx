@@ -580,7 +580,7 @@ function Report({ r, createdAt }: { r: LightReport; createdAt: string }) {
               <p className="mb-3 text-[14px] text-muted">
                 Average <b className={tone(k.average)}>{rank(k.average)}</b> · in the top 3 at {k.top3In} of {k.points} spots · found at {k.foundIn} of {k.points}
               </p>
-              <RankMap lat={r.center.lat} lng={r.center.lng} size={k.size} stepKm={k.stepKm} grid={k.grid} marker={moved ? { lat: b.lat, lng: b.lng } : undefined} />
+              <RankMap lat={r.center.lat} lng={r.center.lng} size={k.size} stepKm={k.stepKm} grid={k.grid} spread={0.62} marker={moved ? { lat: b.lat, lng: b.lng } : undefined} />
               {k.top && (
                 <div className="mt-3 rounded-xl bg-canvas px-4 py-3 text-[14px]">
                   <p className="mb-1 font-semibold text-ink">
