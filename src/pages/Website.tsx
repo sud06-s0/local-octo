@@ -19,6 +19,7 @@ import { cn } from '../lib/utils'
 import { SiteBuilder } from '../components/site/SiteBuilder'
 import { OptionCards } from '../components/ui/OptionCards'
 import { OwnWebsiteCard, WebsiteQuestion, type WebsiteMode } from '../components/website/WebsiteChoice'
+import { WebsiteConnection } from '../components/website/WebsiteConnection'
 
 type WidgetType = 'faq' | 'reviews' | 'gallery' | 'blog'
 export interface BlogPost {
@@ -398,7 +399,13 @@ export default function Website() {
         <WebsiteQuestion onPick={pickMode} busy={modeBusy} />
       ) : (
         <>
-      {activeBusinessId && (websiteMode !== 'own' ? <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} /> : <OwnWebsiteCard key={activeBusinessId} businessId={activeBusinessId} onSaved={setSiteUrl} localOctoBuilt={siteBuilt} />)}
+      {activeBusinessId && (websiteMode !== 'own' ? <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} /> : (
+          <>
+            <OwnWebsiteCard key={activeBusinessId} businessId={activeBusinessId} onSaved={setSiteUrl} localOctoBuilt={siteBuilt} />
+            {/* Once set up, the app keeps their WordPress / HTML site up to date (articles as pages, sections) */}
+            <WebsiteConnection key={`c-${activeBusinessId}`} businessId={activeBusinessId} siteUrl={siteUrl} />
+          </>
+        ))}
       {mode === 'live' && (
         <p className="-mt-3 mb-5 text-right text-sm">
           <button type="button" disabled={!!modeBusy} onClick={() => pickMode(websiteMode === 'own' ? 'localocto' : 'own')} className="font-medium text-brand-800 hover:underline">

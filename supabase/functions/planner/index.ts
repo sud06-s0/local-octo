@@ -17,6 +17,7 @@
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { recordCron } from '../_shared/cronLog.ts'
+import { pingSites } from '../_shared/siteSync.ts'
 import { postReply, syncReviews } from '../_shared/gbp.ts'
 import { draftReply } from '../_shared/replyAi.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
@@ -290,7 +291,9 @@ Deno.serve(async (req) => {
     const synced = await dailySync(admin).catch((e) => (console.error('planner daily sync', String(e)), 0))
     // Scheduled social posts (the posts cron sends them too; a post is only ever sent once)
     const social = await publishDueSocial(admin).catch((e) => (console.error('planner social', String(e)), null))
-    return { replies, faqs, blog, synced, social }
+    // Connected websites (WordPress plugin / localocto.php): ask each to sync now, while updates are on
+    const sites = await pingSites(admin0).catch((e) => ({ error: String(e) }))
+    return { replies, faqs, blog, synced, social, sites }
   })
   const rt = (globalThis as Any).EdgeRuntime
   const logged = work.then((r) => console.log('cron', JSON.stringify(r))).catch((e) => console.error('cron', String(e)))

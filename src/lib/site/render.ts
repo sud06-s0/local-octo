@@ -301,7 +301,7 @@ const dayLabel = (iso: string) => {
 }
 /** Article text: paragraphs (blank line), "## " subheadings, "- " bullets, "1. " numbered points. Escaped.
  *  keepLines (pages added in the editor): a single line break stays a line break, as typed. */
-function articleBody(text: string, keepLines = false) {
+export function articleBody(text: string, keepLines = false) {
   let out = ''
   const clean = String(text ?? '')
     .replace(/\r\n?|[\u2028\u2029]/g, '\n')

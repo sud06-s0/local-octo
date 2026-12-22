@@ -102,6 +102,168 @@ function small(v) {
   }
 }
 
+// src/lib/site/themes.ts
+var THEMES = {
+  warm: {
+    id: "warm",
+    name: "Warm Classic",
+    blurb: "Cream and earthy brown with serif headings. Calm and trustworthy, great for schools and clinics.",
+    fonts: "family=Libre+Baskerville:wght@400;700&family=Ubuntu:wght@400;500;700",
+    heading: "'Libre Baskerville', Georgia, serif",
+    body: "'Ubuntu', system-ui, sans-serif",
+    bg: "#fdfaf3",
+    alt: "#f8f1e6",
+    surface: "#fffdf8",
+    text: "#26301f",
+    muted: "#626855",
+    primary: "#8a4b23",
+    onPrimary: "#ffffff",
+    accent: "#3f5a3a",
+    line: "#eadfcc",
+    radius: 22,
+    heroLayout: "split",
+    headerStyle: "light",
+    headingWeight: 700,
+    eyebrowCase: "upper",
+    shadow: "0 10px 30px rgba(60,40,10,.08)",
+    dark: false
+  },
+  modern: {
+    id: "modern",
+    name: "Modern Clean",
+    blurb: "Crisp white with a bold blue accent and rounded cards. Clear and professional for any business.",
+    fonts: "family=Plus+Jakarta+Sans:wght@500;700;800&family=Inter:wght@400;500;600",
+    heading: "'Plus Jakarta Sans', system-ui, sans-serif",
+    body: "'Inter', system-ui, sans-serif",
+    bg: "#ffffff",
+    alt: "#f5f7fb",
+    surface: "#ffffff",
+    text: "#111827",
+    muted: "#4b5563",
+    primary: "#2563eb",
+    onPrimary: "#ffffff",
+    accent: "#0ea5e9",
+    line: "#e5e7eb",
+    radius: 16,
+    heroLayout: "split",
+    headerStyle: "light",
+    headingWeight: 800,
+    eyebrowCase: "upper",
+    shadow: "0 12px 32px rgba(17,24,39,.08)",
+    dark: false
+  },
+  bold: {
+    id: "bold",
+    name: "Bold Night",
+    blurb: "Dark, high-contrast with a bright yellow accent and a full-photo hero. Stands out for gyms, salons and restaurants.",
+    fonts: "family=Archivo:wght@500;700;900&family=Inter:wght@400;500;600",
+    heading: "'Archivo', system-ui, sans-serif",
+    body: "'Inter', system-ui, sans-serif",
+    bg: "#0f1115",
+    alt: "#151922",
+    surface: "#1b2029",
+    text: "#f4f4f5",
+    muted: "#b4b8c2",
+    primary: "#facc15",
+    onPrimary: "#111111",
+    accent: "#38bdf8",
+    line: "#2a303b",
+    radius: 14,
+    heroLayout: "overlay",
+    headerStyle: "dark",
+    headingWeight: 900,
+    eyebrowCase: "upper",
+    shadow: "0 12px 30px rgba(0,0,0,.35)",
+    dark: true
+  },
+  fresh: {
+    id: "fresh",
+    name: "Fresh Green",
+    blurb: "Light mint with friendly rounded type and a centred hero. Warm and welcoming for kids, nature and wellness.",
+    fonts: "family=Poppins:wght@500;600;700&family=Nunito:wght@400;600;700",
+    heading: "'Poppins', system-ui, sans-serif",
+    body: "'Nunito', system-ui, sans-serif",
+    bg: "#f4fbf6",
+    alt: "#e9f6ee",
+    surface: "#ffffff",
+    text: "#12321f",
+    muted: "#4a6656",
+    primary: "#15803d",
+    onPrimary: "#ffffff",
+    accent: "#f59e0b",
+    line: "#d3eadb",
+    radius: 28,
+    heroLayout: "centered",
+    headerStyle: "light",
+    headingWeight: 700,
+    eyebrowCase: "none",
+    shadow: "0 14px 34px rgba(21,128,61,.10)",
+    dark: false
+  },
+  elegant: {
+    id: "elegant",
+    name: "Minimal Elegant",
+    blurb: "Black, white and gold with large serif type and thin lines. Premium feel for boutiques, studios and consultants.",
+    fonts: "family=Playfair+Display:wght@500;700&family=Lato:wght@400;700",
+    heading: "'Playfair Display', Georgia, serif",
+    body: "'Lato', system-ui, sans-serif",
+    bg: "#fbfaf7",
+    alt: "#f3f1ec",
+    surface: "#ffffff",
+    text: "#141414",
+    muted: "#5c5a55",
+    primary: "#141414",
+    onPrimary: "#ffffff",
+    accent: "#b08d57",
+    line: "#e4e0d7",
+    radius: 4,
+    heroLayout: "stacked",
+    headerStyle: "light",
+    headingWeight: 500,
+    eyebrowCase: "upper",
+    shadow: "none",
+    dark: false
+  }
+};
+var TEMPLATE_IDS = Object.keys(THEMES);
+
+// src/lib/site/render.ts
+var PAGE_SLUG = {
+  about: "about",
+  services: "services",
+  gallery: "gallery",
+  areas: "service-areas",
+  reviews: "reviews",
+  faqs: "faqs",
+  news: "news",
+  contact: "contact"
+};
+var RESERVED_SLUGS = ["blog", "services", "robots-txt", "sitemap-xml", "enquiry", "index", ...Object.values(PAGE_SLUG)];
+
+// supabase/functions/_shared/siteSync.ts
+async function pingSites(admin) {
+  const { data } = await admin.from("site_connections").select("business_id, key, endpoint").eq("enabled", true).not("endpoint", "is", null).limit(500);
+  let ok = 0;
+  let failed = 0;
+  for (const c of data ?? []) {
+    const r = await pingSite(admin, c).catch((e) => ({ ok: false, error: String(e) }));
+    if (r.ok) ok++;
+    else failed++;
+  }
+  return { sites: (data ?? []).length, ok, failed };
+}
+async function pingSite(admin, c) {
+  let error = null;
+  try {
+    const res = await fetch(c.endpoint, { method: "POST", headers: { "Content-Type": "application/json", "User-Agent": "LocalOcto-Sync/1.0" }, body: JSON.stringify({ key: c.key }), signal: AbortSignal.timeout(6e4) });
+    if (!res.ok) error = `The website answered ${res.status}`;
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
+  }
+  await admin.from("site_connections").update({ last_ping_at: (/* @__PURE__ */ new Date()).toISOString(), last_ping_error: error }).eq("business_id", c.business_id);
+  return { ok: !error, error };
+}
+
 // supabase/functions/_shared/gbp.ts
 var COLORS = ["#9a4dff", "#7b2ff2", "#b06cff", "#5a1fb0", "#8233ea", "#3d1a7a", "#a866ff", "#6b3fa0"];
 var STARS = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
@@ -1375,7 +1537,8 @@ Deno.serve(async (req) => {
     const blog = await blogPosts(admin).catch((e) => (console.error("planner blog", String(e)), 0));
     const synced = await dailySync(admin).catch((e) => (console.error("planner daily sync", String(e)), 0));
     const social = await publishDueSocial(admin).catch((e) => (console.error("planner social", String(e)), null));
-    return { replies, faqs, blog, synced, social };
+    const sites = await pingSites(admin0).catch((e) => ({ error: String(e) }));
+    return { replies, faqs, blog, synced, social, sites };
   });
   const rt = globalThis.EdgeRuntime;
   const logged = work.then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));
