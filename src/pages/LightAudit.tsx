@@ -571,7 +571,7 @@ function Report({ r, createdAt }: { r: LightReport; createdAt: string }) {
           Each dot is a spot in a {mi} × {mi} mile area ({Math.round(km * 10) / 10} km): the number is the position people see there. Green = top 3, red = hard to find.
           {moved ? ' Black pin = the business.' : ''}
         </p>
-        <div className="mt-6 grid gap-8 sm:grid-cols-2 print:grid-cols-2">
+        <div className="mt-6 grid gap-10">
           {r.keywords.map((k) => (
             <div key={k.keyword} className="min-w-0 break-inside-avoid">
               <p className="mb-1 truncate text-[17px] font-semibold text-ink" title={k.keyword}>
