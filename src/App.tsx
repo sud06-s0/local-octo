@@ -24,6 +24,7 @@ const Website = lazyPage(() => import('./pages/Website'))
 const Calendar = lazyPage(() => import('./pages/Calendar'))
 const AccountManager = lazyPage(() => import('./pages/AccountManager'))
 const AuditPublic = lazyPage(() => import('./pages/AuditPublic'))
+const LightAudit = lazyPage(() => import('./pages/LightAudit'))
 const Photos = lazyPage(() => import('./pages/Photos'))
 const Automation = lazyPage(() => import('./pages/Automation'))
 const Posting = lazyPage(() => import('./pages/Posting'))
@@ -191,8 +192,17 @@ export default function App() {
     return <ReviewPage />
   }
   // Review link with the business name on the review domain: give-review.com/<name> or /<name>/<contact code>
-  if (window.location.hostname === LINK_HOST && /^\/[a-z0-9_-]{1,60}(\/[a-z0-9]{4})?\/?$/i.test(window.location.pathname) && !/^\/(r|review|upload|connect|invite|audit-report|login|assets)(\/|$)/i.test(window.location.pathname)) {
+  if (window.location.hostname === LINK_HOST && /^\/[a-z0-9_-]{1,60}(\/[a-z0-9]{4})?\/?$/i.test(window.location.pathname) && !/^\/(r|review|upload|connect|invite|audit-report|light-audit|login|assets)(\/|$)/i.test(window.location.pathname)) {
     return <ReviewPage />
+  }
+  // Public light audit (no login, outside the app): /light-audit, and a saved report /light-audit/<token>
+  const light = window.location.pathname.match(/^\/light-audit(?:\/([a-f0-9]{24}))?\/?$/)
+  if (light) {
+    return (
+      <Suspense fallback={<FullPageSpinner />}>
+        <LightAudit token={light[1]} />
+      </Suspense>
+    )
   }
   // Public audit report: /audit-report/<token>
   const audit = window.location.pathname.match(/\/audit-report\/([a-f0-9]{24})\/?$/)

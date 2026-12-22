@@ -35,7 +35,29 @@ function toLatLng(wx: number, wy: number, z: number): LatLng {
   return { lng: (wx / size) * 360 - 180, lat: (Math.atan(Math.sinh(Math.PI * (1 - (2 * wy) / size))) * 180) / Math.PI }
 }
 
-export function AreaPicker({
+type PickerProps = {
+  center: LatLng
+  onCenter: (c: LatLng) => void
+  areaKm: number
+  onArea: (km: number) => void
+  unit: AreaUnit
+  onUnit: (u: AreaUnit) => void
+  business: LatLng | null
+  onSearch: (query: string) => Promise<GeoResult[]>
+  disabled?: boolean
+  shape?: AreaShape
+  onShape?: (s: AreaShape) => void
+}
+
+/** In the app: grid sizes from Rules & Logic → Ranking audit (defaults for logins that can't read it). */
+export function AreaPicker(props: PickerProps) {
+  const { activeBusinessId } = useStore()
+  const A = useLogic(activeBusinessId).logic?.merged.audit ?? DEFAULT_LOGIC.audit
+  return <AreaPickerView {...props} grids={{ circle: Number(A.circleGrid), square: Number(A.squareGrid) }} />
+}
+
+/** The picker itself (also used without a login: the public light audit). */
+export function AreaPickerView({
   center,
   onCenter,
   areaKm,
@@ -47,6 +69,7 @@ export function AreaPicker({
   disabled,
   shape = 'circle',
   onShape,
+  grids,
 }: {
   center: LatLng
   onCenter: (c: LatLng) => void
@@ -59,11 +82,8 @@ export function AreaPicker({
   disabled?: boolean
   shape?: AreaShape
   onShape?: (s: AreaShape) => void
+  grids: { circle: number; square: number }
 }) {
-  // Grid sizes: Rules & Logic → Ranking audit (defaults for logins that can't read it)
-  const { activeBusinessId } = useStore()
-  const A = useLogic(activeBusinessId).logic?.merged.audit ?? DEFAULT_LOGIC.audit
-  const grids = { circle: Number(A.circleGrid), square: Number(A.squareGrid) }
   const gSession = useTileSession()
   const box = useRef<HTMLDivElement>(null)
   const drag = useRef<{ x: number; y: number; cx: number; cy: number; moved: boolean } | null>(null)
