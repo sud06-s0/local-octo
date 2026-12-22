@@ -3,10 +3,10 @@
 // the area, Start Audit → where it ranks on a 7 × 7 grid per keyword, and the top competitors.
 // /light-audit/<token> — a saved report (share link, Download PDF). Backend: light-audit function.
 import { useEffect, useRef, useState } from 'react'
-import { Check, Download, Link2, Loader2, MapPin, Plus, Search, Send, X } from 'lucide-react'
+import { AlertTriangle, Check, CheckCircle2, Download, Link2, Loader2, MapPin, Plus, Search, Send, X, XCircle } from 'lucide-react'
 import { AreaPickerView, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
 import { RankMap } from '../components/audit/RankMap'
-import { contactUrl, fmtDate } from '../components/audit/AuditReport'
+import { contactUrl, fmtDate, WebsiteSection, type WebsiteReport } from '../components/audit/AuditReport'
 import { Stars } from '../components/ui/primitives'
 import { brand } from '../config/brand'
 import { cn } from '../lib/utils'
@@ -44,8 +44,25 @@ interface Row {
   foundIn: number
   top3In: number
   points: number
+  top?: { name: string; rating: number | null; reviews: number | null; rank: number }[]
+}
+interface LightCheck {
+  key: string
+  label: string
+  status: 'ok' | 'warn' | 'fail'
+  detail: string
+  fix?: string
 }
 interface LightReport {
+  version?: number
+  score?: number
+  scores?: { ranking: number; profile: number; reviews: number }
+  summary?: string
+  actions?: string[]
+  checks?: LightCheck[]
+  reviewsCompare?: { mine: number; rating: number | null; competitorsAverage: number; leader: number; latestDays: number | null }
+  market?: { monthly: number; people: number; ticket: number }
+  website?: WebsiteReport
   business: { name: string; address: string; category: string; rating: number | null; reviewCount: number | null; lat: number; lng: number }
   center: LatLng
   areaKm: number
@@ -371,6 +388,42 @@ function SavedReport({ token }: { token: string }) {
   )
 }
 
+const inr = (n: number) => `₹${n.toLocaleString('en-IN')}`
+const scoreTone = (n: number) => (n >= 75 ? 'text-emerald-700' : n >= 50 ? 'text-amber-700' : 'text-red-600')
+const STATUS = {
+  ok: { icon: CheckCircle2, cls: 'text-emerald-700' },
+  warn: { icon: AlertTriangle, cls: 'text-amber-600' },
+  fail: { icon: XCircle, cls: 'text-red-600' },
+}
+
+function Card({ title, sub, children, right }: { title: string; sub?: string; children: React.ReactNode; right?: React.ReactNode }) {
+  return (
+    <section className="break-inside-avoid rounded-2xl bg-white p-7 shadow-sm ring-1 ring-line">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 className="text-[20px] font-semibold text-ink">{title}</h2>
+          {sub && <p className="mt-1 text-[15px] text-muted">{sub}</p>}
+        </div>
+        {right}
+      </div>
+      <div className="mt-5">{children}</div>
+    </section>
+  )
+}
+
+function Ring({ value }: { value: number }) {
+  const c = 2 * Math.PI * 44
+  return (
+    <div className="relative size-[120px]">
+      <svg viewBox="0 0 100 100" className="size-full -rotate-90">
+        <circle cx="50" cy="50" r="44" fill="none" stroke="#ece9f7" strokeWidth="9" />
+        <circle cx="50" cy="50" r="44" fill="none" stroke="currentColor" strokeWidth="9" strokeLinecap="round" strokeDasharray={`${(value / 100) * c} ${c}`} className={scoreTone(value)} />
+      </svg>
+      <span className={cn('absolute inset-0 grid place-items-center text-[32px] font-bold', scoreTone(value))}>{value}</span>
+    </div>
+  )
+}
+
 const tone = (avg: number) => (avg <= 3 ? 'text-emerald-700' : avg <= 10 ? 'text-amber-700' : 'text-red-600')
 const rank = (v: number) => (v > 20 ? '20+' : String(v))
 
@@ -397,13 +450,120 @@ function Report({ r, createdAt }: { r: LightReport; createdAt: string }) {
               {b.address}
             </p>
           </div>
-          <div className="shrink-0 rounded-2xl bg-[#f6f4ff] px-7 py-5 text-center ring-1 ring-brand-100">
-            <p className="text-[13px] font-semibold tracking-wide text-muted uppercase">Average rank</p>
-            <p className={cn('text-[44px] leading-tight font-bold', tone(r.searchRank))}>{r.searchRank > 20 ? '20+' : r.searchRank}</p>
-            <p className="text-[13px] text-muted">across {r.keywords.length} keyword{r.keywords.length === 1 ? '' : 's'}</p>
+          <div className="flex shrink-0 items-center gap-4">
+            {r.score != null && (
+              <div className="text-center">
+                <Ring value={r.score} />
+                <p className="mt-1 text-[13px] font-semibold text-muted">Visibility score</p>
+              </div>
+            )}
+            <div className="rounded-2xl bg-[#f6f4ff] px-7 py-5 text-center ring-1 ring-brand-100">
+              <p className="text-[13px] font-semibold tracking-wide text-muted uppercase">Average rank</p>
+              <p className={cn('text-[44px] leading-tight font-bold', tone(r.searchRank))}>{r.searchRank > 20 ? '20+' : r.searchRank}</p>
+              <p className="text-[13px] text-muted">across {r.keywords.length} keyword{r.keywords.length === 1 ? '' : 's'}</p>
+            </div>
           </div>
         </div>
+        {r.scores && (
+          <div className="mt-6 grid gap-3 sm:grid-cols-3">
+            {(
+              [
+                ['Ranking on Maps', r.scores.ranking],
+                ['Profile', r.scores.profile],
+                ['Reviews', r.scores.reviews],
+              ] as const
+            ).map(([label, v]) => (
+              <div key={label} className="rounded-xl bg-canvas px-4 py-3">
+                <div className="flex items-center justify-between text-[14px]">
+                  <span className="font-medium text-ink">{label}</span>
+                  <b className={scoreTone(v)}>{v}/100</b>
+                </div>
+                <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#e6e3f2]">
+                  <div className={cn('h-full rounded-full', v >= 75 ? 'bg-emerald-600' : v >= 50 ? 'bg-amber-500' : 'bg-red-500')} style={{ width: `${v}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
+
+      {(r.summary || r.actions?.length) && (
+        <Card title="Summary">
+          {r.summary && <p className="text-[16px] leading-relaxed text-ink">{r.summary}</p>}
+          {!!r.actions?.length && (
+            <>
+              <p className="mt-5 text-[15px] font-semibold text-ink">Top things to fix</p>
+              <ol className="mt-2 space-y-2">
+                {r.actions.map((a, i) => (
+                  <li key={i} className="flex gap-3 text-[15px] text-ink">
+                    <span className="grid size-6 shrink-0 place-items-center rounded-full bg-brand-700 text-[13px] font-bold text-white">{i + 1}</span>
+                    {a}
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+        </Card>
+      )}
+
+      {!!r.checks?.length && (
+        <Card
+          title="Google profile check"
+          sub="What Google shows publicly for this business."
+          right={<span className="shrink-0 text-[15px] font-semibold text-muted">{r.checks.filter((c) => c.status === 'ok').length} of {r.checks.length} OK</span>}
+        >
+          <ul className="divide-y divide-line">
+            {r.checks.map((c) => {
+              const S = STATUS[c.status]
+              return (
+                <li key={c.key} className="flex gap-3 py-3.5">
+                  <S.icon className={cn('mt-0.5 size-5 shrink-0', S.cls)} />
+                  <div className="min-w-0">
+                    <p className="text-[15px] font-semibold text-ink">{c.label}</p>
+                    <p className="text-[14px] text-muted">{c.detail}</p>
+                    {c.fix && c.status !== 'ok' && <p className="mt-1 text-[14px] font-medium text-brand-800">→ {c.fix}</p>}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </Card>
+      )}
+
+      {r.reviewsCompare && r.competitors.length > 0 && (
+        <Card title="Reviews vs competitors" sub="Reviews and rating are among the strongest signals for ranking on Google Maps.">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[520px] text-left text-[15px]">
+              <thead>
+                <tr className="border-b border-line text-[13px] font-semibold tracking-wide text-muted uppercase">
+                  <th className="py-2 pr-3">Business</th>
+                  <th className="px-3 py-2">Rating</th>
+                  <th className="px-3 py-2">Reviews</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                <tr className="bg-brand-50/60">
+                  <td className="py-3 pr-3 font-semibold text-ink">{b.name} (you)</td>
+                  <td className="px-3 py-3">{b.rating != null ? `★ ${b.rating.toFixed(1)}` : '—'}</td>
+                  <td className="px-3 py-3 font-semibold">{(b.reviewCount ?? 0).toLocaleString('en-IN')}</td>
+                </tr>
+                {r.competitors.map((c, i) => (
+                  <tr key={c.name + i}>
+                    <td className="py-3 pr-3 text-ink">{c.name}</td>
+                    <td className="px-3 py-3">{c.rating != null ? `★ ${c.rating.toFixed(1)}` : '—'}</td>
+                    <td className="px-3 py-3">{(c.reviews ?? 0).toLocaleString('en-IN')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {r.reviewsCompare.competitorsAverage > r.reviewsCompare.mine && (
+            <p className="mt-4 rounded-xl bg-amber-50 px-4 py-3 text-[15px] text-amber-900 ring-1 ring-amber-200">
+              About <b>{(r.reviewsCompare.competitorsAverage - r.reviewsCompare.mine).toLocaleString('en-IN')} more reviews</b> to match the competitors’ average ({r.reviewsCompare.competitorsAverage.toLocaleString('en-IN')}).
+            </p>
+          )}
+        </Card>
+      )}
 
       <section className="rounded-2xl bg-white p-7 shadow-sm ring-1 ring-line">
         <h2 className="text-[20px] font-semibold text-ink">Where the business shows up on Google Maps</h2>
@@ -421,6 +581,19 @@ function Report({ r, createdAt }: { r: LightReport; createdAt: string }) {
                 Average <b className={tone(k.average)}>{rank(k.average)}</b> · in the top 3 at {k.top3In} of {k.points} spots · found at {k.foundIn} of {k.points}
               </p>
               <RankMap lat={r.center.lat} lng={r.center.lng} size={k.size} stepKm={k.stepKm} grid={k.grid} marker={moved ? { lat: b.lat, lng: b.lng } : undefined} />
+              {k.top && (
+                <div className="mt-3 rounded-xl bg-canvas px-4 py-3 text-[14px]">
+                  <p className="mb-1 font-semibold text-ink">
+                    At the centre: {b.name.split(' ').slice(0, 4).join(' ')} is <span className={tone(k.center)}>#{rank(k.center)}</span>
+                  </p>
+                  {k.top.map((t) => (
+                    <p key={t.rank} className="truncate text-muted">
+                      #{t.rank} {t.name}
+                      {t.rating != null && ` · ★ ${t.rating.toFixed(1)} (${t.reviews ?? 0})`}
+                    </p>
+                  ))}
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -456,6 +629,17 @@ function Report({ r, createdAt }: { r: LightReport; createdAt: string }) {
           <p className="mt-3 text-[15px] text-muted">No competitors found for these keywords.</p>
         )}
       </section>
+
+      {r.website && <WebsiteSection w={r.website} business={b.name} />}
+
+      {r.market && (
+        <Card title="Monthly market opportunity" sub="Estimated spend on this type of business within 30 minutes, each month.">
+          <p className="text-[36px] font-bold text-brand-800">{inr(r.market.monthly)}</p>
+          <p className="mt-1 text-[15px] text-muted">
+            About {r.market.people.toLocaleString('en-IN')} people a month, spending roughly {inr(r.market.ticket)} each time. The businesses in the top 3 on Google Maps get most of them.
+          </p>
+        </Card>
+      )}
 
       <section className="rounded-2xl bg-brand-700 p-7 text-white shadow-sm print:bg-white print:text-ink print:ring-1 print:ring-line">
         <h2 className="text-[22px] font-bold">Want to rank higher on Google Maps?</h2>
