@@ -23,3 +23,11 @@ create table if not exists public.light_audit_usage (
 alter table public.light_audits enable row level security;
 alter table public.light_audit_usage enable row level security;
 revoke all on public.light_audits, public.light_audit_usage from public, anon, authenticated;
+-- Keyword ideas with their monthly searches (DataForSEO) per category + city, kept 30 days so the same lookup isn't paid twice
+create table if not exists public.light_keyword_cache (
+  key text primary key,
+  keywords jsonb not null,
+  created_at timestamptz not null default now()
+);
+alter table public.light_keyword_cache enable row level security;
+revoke all on public.light_keyword_cache from public, anon, authenticated;

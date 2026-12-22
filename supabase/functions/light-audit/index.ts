@@ -3,15 +3,19 @@
 // keywords and an area, and see where it ranks (a 7 × 7 grid per keyword) with the top competitors. For showing
 // prospects their position. Reports are saved with a share link (/light-audit/<token>).
 //  POST { action: 'search', query }                 -> { results: [{ placeId, name, address }] }   (business dropdown)
-//  POST { action: 'details', placeId }              -> { business, keywords: [...] }                (keyword ideas)
+//  POST { action: 'details', placeId }              -> { business, keywords: [{ keyword, volume }], volumeFor }
+//    keyword ideas for the category (categories + AI), checked with DataForSEO (Google Ads monthly searches in the
+//    city, like onboarding's keyword research): only searched ones, most searched first. Cached 30 days per category + city.
 //  POST { action: 'geocode', query, center? }       -> { results: [{ name, address, lat, lng }] }  (area centre search)
 //  POST { action: 'run', placeId, keywords[1..5], center?, areaKm? } -> { token, createdAt, report }
 //  POST { action: 'get', token }                    -> { createdAt, report }
 // Limits per visitor (hashed IP) per day: 150 searches, 6 audits; 300 audits a day in total.
-// Secrets: GOOGLE_PLACES_API_KEY, GROQ_API_KEY (keyword ideas; a built-in list without it). Verify JWT: off.
+// Secrets: GOOGLE_PLACES_API_KEY, GROQ_API_KEY (keyword ideas), DATAFORSEO_LOGIN / DATAFORSEO_PASSWORD (search volume;
+// without it the ideas show without volume). Verify JWT: off.
 import { adminClient } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { NOT_FOUND, places, rankKeywordSquare, type Nearby } from '../_shared/rankGrid.ts'
+import { cityVolume, clean } from '../_shared/keywordResearch.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = Record<string, any>
@@ -57,13 +61,36 @@ async function groq(prompt: string, maxTokens = 900): Promise<string> {
 
 const title = (s: string) => s.replace(/\s+/g, ' ').trim().replace(/\b\w/g, (c) => c.toUpperCase())
 
-/** Keyword ideas for the category (what people type into Google Maps), like the reference tool. */
-async function keywordIdeas(category: string, name: string, city: string): Promise<string[]> {
+/** Ideas with their monthly searches in the city (DataForSEO, as in onboarding): searched ones only, most searched first. */
+async function rankedIdeas(admin: ReturnType<typeof adminClient>, category: string, name: string, city: string, state: string) {
+  const key = `${category}|${city}|${state}`.toLowerCase()
+  const { data: hit } = await admin.from('light_keyword_cache').select('keywords, created_at').eq('key', key).maybeSingle()
+  if (hit && Date.now() - new Date(hit.created_at).getTime() < 30 * 86_400_000) return hit.keywords as { keywords: { keyword: string; volume: number | null }[]; volumeFor: string }
+  const ideas = await keywordIdeas(category, name, city, 45)
+  try {
+    const v = await cityVolume([...new Set(ideas.map(clean))], city, state)
+    const withVol = ideas
+      .map((k) => ({ keyword: k, volume: v.values[clean(k)] ?? null }))
+      .filter((x) => (x.volume ?? 0) > 0)
+      .sort((a, b) => (b.volume ?? 0) - (a.volume ?? 0))
+      .slice(0, 28)
+    // Nothing searched (very new or rare category): show the ideas without volume
+    const out = withVol.length >= 5 ? { keywords: withVol, volumeFor: v.label } : { keywords: ideas.slice(0, 28).map((k) => ({ keyword: k, volume: v.values[clean(k)] ?? null })), volumeFor: v.label }
+    await admin.from('light_keyword_cache').upsert({ key, keywords: out, created_at: new Date().toISOString() })
+    return out
+  } catch (e) {
+    console.error('volume', String(e))
+    return { keywords: ideas.slice(0, 28).map((k) => ({ keyword: k, volume: null })), volumeFor: '' }
+  }
+}
+
+/** Keyword ideas for the category (what people type into Google Maps): categories + AI. */
+async function keywordIdeas(category: string, name: string, city: string, max = 28): Promise<string[]> {
   const cat = category || 'Business'
   const base = [cat, `${cat}s`, `Best ${cat}`, `Top ${cat}`, `${cat} Near Me`, `Best ${cat} Near Me`, ...(city ? [`${cat} In ${city}`, `Best ${cat} In ${city}`] : [])]
   const out = await groq(
     [
-      `List 24 Google Maps search keywords that customers type to find a "${cat}" (example business: "${name}"${city ? `, in ${city}` : ''}).`,
+      `List ${max} Google Maps search keywords that customers type to find a "${cat}" (example business: "${name}"${city ? `, in ${city}` : ''}).`,
       'Mix: the category itself and its plural, best / top, near me, the main types and specialities of this kind of business, features people look for, and buying-intent searches (admissions, fees, booking, open now…).',
       'Short (1–6 words), Title Case, no business names, no duplicates. Reply with a JSON array of strings only.',
     ].join('\n'),
@@ -79,7 +106,7 @@ async function keywordIdeas(category: string, name: string, city: string): Promi
   return [...base, ...ai]
     .map((k) => title(k).slice(0, 60))
     .filter((k) => k && !seen.has(k.toLowerCase()) && seen.add(k.toLowerCase()))
-    .slice(0, 28)
+    .slice(0, max)
 }
 
 Deno.serve(async (req) => {
@@ -112,7 +139,9 @@ Deno.serve(async (req) => {
         if (!/^[\w-]{10,300}$/.test(id)) return json({ error: 'Pick the business from the list' }, 400)
         if (!(await use(admin, ip, 'searches'))) return json({ error: 'Too many searches today. Please try again tomorrow.' }, 429)
         const p = await places(`places/${id}`, 'id,displayName,formattedAddress,location,primaryTypeDisplayName,rating,userRatingCount,addressComponents')
-        const city = ((p.addressComponents ?? []) as Any[]).find((c) => (c.types ?? []).includes('locality'))?.longText ?? ''
+        const comps = (p.addressComponents ?? []) as Any[]
+        const city = comps.find((c) => (c.types ?? []).includes('locality'))?.longText ?? ''
+        const state = comps.find((c) => (c.types ?? []).includes('administrative_area_level_1'))?.longText ?? ''
         const category = String(p.primaryTypeDisplayName?.text ?? '')
         const business = {
           placeId: String(p.id),
@@ -125,7 +154,8 @@ Deno.serve(async (req) => {
           rating: p.rating ?? null,
           reviewCount: p.userRatingCount ?? null,
         }
-        return json({ business, keywords: await keywordIdeas(category, business.name, city) })
+        const ideas = await rankedIdeas(admin, category || 'Business', business.name, city, state)
+        return json({ business, keywords: ideas.keywords, volumeFor: ideas.volumeFor })
       }
 
       case 'geocode': {

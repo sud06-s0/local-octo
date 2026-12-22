@@ -97,6 +97,9 @@ function AuditForm() {
   const [searching, setSearching] = useState(false)
   const [biz, setBiz] = useState<Biz | null>(null)
   const [ideas, setIdeas] = useState<string[]>([])
+  // Monthly Google searches per idea (DataForSEO, for the business's city)
+  const [volumes, setVolumes] = useState<Record<string, number | null>>({})
+  const [volumeFor, setVolumeFor] = useState('')
   const [loadingBiz, setLoadingBiz] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
   const [custom, setCustom] = useState('')
@@ -135,9 +138,11 @@ function AuditForm() {
     setError('')
     setPicked([])
     try {
-      const d = await api<{ business: Biz; keywords: string[] }>({ action: 'details', placeId: r.placeId })
+      const d = await api<{ business: Biz; keywords: { keyword: string; volume: number | null }[]; volumeFor?: string }>({ action: 'details', placeId: r.placeId })
       setBiz(d.business)
-      setIdeas(d.keywords)
+      setIdeas(d.keywords.map((k) => k.keyword))
+      setVolumes(Object.fromEntries(d.keywords.map((k) => [k.keyword, k.volume])))
+      setVolumeFor(d.volumeFor ?? '')
       if (Number.isFinite(d.business.lat)) setCenter({ lat: d.business.lat, lng: d.business.lng })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the business')
@@ -217,6 +222,12 @@ function AuditForm() {
         {biz?.category && (
           <p className="mt-1 text-[15px] text-muted">
             These keyword suggestions are for a <b className="text-ink">{biz.category}</b>
+            {volumeFor && (
+              <>
+                {' '}
+                · most searched first, with Google searches a month in <b className="text-ink">{volumeFor}</b>
+              </>
+            )}
           </p>
         )}
         <div className="mt-4 flex flex-wrap gap-2">
@@ -235,6 +246,7 @@ function AuditForm() {
               >
                 {on ? <Check className="size-4" /> : <Plus className="size-4" />}
                 {k}
+                {volumes[k] != null && <span className={cn('ml-1 rounded px-1.5 text-[12px] font-semibold', on ? 'bg-white/20 text-white' : 'bg-white text-brand-800')}>{volumes[k]!.toLocaleString('en-IN')}/mo</span>}
               </button>
             )
           })}

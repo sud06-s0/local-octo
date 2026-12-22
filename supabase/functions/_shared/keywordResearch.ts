@@ -133,7 +133,7 @@ const parseJson = (s: string): Any | null => {
   }
 }
 
-const clean = (s: string) =>
+export const clean = (s: string) =>
   s
     .toLowerCase()
     .replace(/[&+]/g, ' and ')
@@ -446,7 +446,7 @@ async function resolveLocation(city: string, state: string): Promise<{ code: num
 }
 
 /** Search volume (monthly average) for the keywords in a city. */
-async function cityVolume(keywords: string[], city: string, state: string): Promise<{ label: string; values: Record<string, number | null> }> {
+export async function cityVolume(keywords: string[], city: string, state: string): Promise<{ label: string; values: Record<string, number | null> }> {
   const auth = dfsAuth()
   const loc = await resolveLocation(city, state)
   const res = await fetch('https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', {
