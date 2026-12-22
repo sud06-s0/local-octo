@@ -77,17 +77,20 @@ async function rankKeywordSquare(keyword, placeId, lat, lng, stepKm, size) {
   const pts = gridPoints(lat, lng, size, stepKm);
   const mid = (pts.length - 1) / 2;
   let nearby = [];
+  const ids = new Array(pts.length);
   const grid = await pool(
     pts.map((pt, i) => async () => {
       if (i === mid) {
         const body2 = await places("places:searchText", "places.id,places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.primaryTypeDisplayName", { method: "POST", body: searchBody(keyword, pt, radiusM) });
         const list = body2.places ?? [];
+        ids[i] = list.map((x) => x.id);
         nearby = list.map((x, n) => ({ placeId: x.id, name: x.displayName?.text ?? "", address: x.formattedAddress ?? "", rating: x.rating ?? null, reviews: x.userRatingCount ?? null, rank: n + 1, category: x.primaryTypeDisplayName?.text ?? "" }));
         const idx2 = list.findIndex((x) => x.id === placeId);
         return idx2 === -1 ? NOT_FOUND : idx2 + 1;
       }
       const body = await places("places:searchText", "places.id", { method: "POST", body: searchBody(keyword, pt, radiusM) });
-      const idx = (body.places ?? []).findIndex((x) => x.id === placeId);
+      ids[i] = (body.places ?? []).map((x) => x.id);
+      const idx = ids[i].indexOf(placeId);
       return idx === -1 ? NOT_FOUND : idx + 1;
     }),
     16
@@ -97,7 +100,9 @@ async function rankKeywordSquare(keyword, placeId, lat, lng, stepKm, size) {
     keyword,
     size,
     stepKm: Math.round(stepKm * 1e3) / 1e3,
+    radiusM,
     grid,
+    ids,
     center: grid[mid],
     average,
     foundIn: grid.filter((r) => r <= 20).length,

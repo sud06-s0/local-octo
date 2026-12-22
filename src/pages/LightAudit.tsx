@@ -382,7 +382,7 @@ function SavedReport({ token }: { token: string }) {
           <Loader2 className="size-8 animate-spin text-brand-700" />
         </div>
       ) : (
-        <Report r={data.report} createdAt={data.createdAt} />
+        <Report r={data.report} createdAt={data.createdAt} token={token} />
       )}
     </Shell>
   )
@@ -427,7 +427,7 @@ function Ring({ value }: { value: number }) {
 const tone = (avg: number) => (avg <= 3 ? 'text-emerald-700' : avg <= 10 ? 'text-amber-700' : 'text-red-600')
 const rank = (v: number) => (v > 20 ? '20+' : String(v))
 
-function Report({ r, createdAt }: { r: LightReport; createdAt: string }) {
+function Report({ r, createdAt, token }: { r: LightReport; createdAt: string; token: string }) {
   const b = r.business
   const km = r.areaKm
   const mi = Math.round((km / 1.609344) * 10) / 10
@@ -572,7 +572,7 @@ function Report({ r, createdAt }: { r: LightReport; createdAt: string }) {
           {moved ? ' Black pin = the business.' : ''}
         </p>
         <div className="mt-6 grid gap-10">
-          {r.keywords.map((k) => (
+          {r.keywords.map((k, i) => (
             <div key={k.keyword} className="min-w-0 break-inside-avoid">
               <p className="mb-1 truncate text-[17px] font-semibold text-ink" title={k.keyword}>
                 {k.keyword}
@@ -580,7 +580,7 @@ function Report({ r, createdAt }: { r: LightReport; createdAt: string }) {
               <p className="mb-3 text-[14px] text-muted">
                 Average <b className={tone(k.average)}>{rank(k.average)}</b> · in the top 3 at {k.top3In} of {k.points} spots · found at {k.foundIn} of {k.points}
               </p>
-              <RankMap lat={r.center.lat} lng={r.center.lng} size={k.size} stepKm={k.stepKm} grid={k.grid} spread={0.62} marker={moved ? { lat: b.lat, lng: b.lng } : undefined} />
+              <RankMap lat={r.center.lat} lng={r.center.lng} size={k.size} stepKm={k.stepKm} grid={k.grid} spread={0.62} drill={{ token, keywordIndex: i }} marker={moved ? { lat: b.lat, lng: b.lng } : undefined} />
               {k.top && (
                 <div className="mt-3 rounded-xl bg-canvas px-4 py-3 text-[14px]">
                   <p className="mb-1 font-semibold text-ink">

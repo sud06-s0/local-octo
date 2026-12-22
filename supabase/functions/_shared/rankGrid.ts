@@ -60,17 +60,21 @@ export async function rankKeywordSquare(keyword: string, placeId: string, lat: n
   const pts = gridPoints(lat, lng, size, stepKm)
   const mid = (pts.length - 1) / 2
   let nearby: Nearby[] = []
+  // Place IDs in the order seen at each dot, saved so the Competition Drilldown (audit-drill) shows the same list
+  const ids: string[][] = new Array(pts.length)
   const grid = await pool(
     pts.map((pt, i) => async () => {
       if (i === mid) {
         const body = await places('places:searchText', 'places.id,places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.primaryTypeDisplayName', { method: 'POST', body: searchBody(keyword, pt, radiusM) })
         const list = (body.places ?? []) as Any[]
+        ids[i] = list.map((x) => x.id as string)
         nearby = list.map((x, n) => ({ placeId: x.id, name: x.displayName?.text ?? '', address: x.formattedAddress ?? '', rating: x.rating ?? null, reviews: x.userRatingCount ?? null, rank: n + 1, category: x.primaryTypeDisplayName?.text ?? '' }))
         const idx = list.findIndex((x) => x.id === placeId)
         return idx === -1 ? NOT_FOUND : idx + 1
       }
       const body = await places('places:searchText', 'places.id', { method: 'POST', body: searchBody(keyword, pt, radiusM) })
-      const idx = ((body.places ?? []) as Any[]).findIndex((x) => x.id === placeId)
+      ids[i] = ((body.places ?? []) as Any[]).map((x) => x.id as string)
+      const idx = ids[i].indexOf(placeId)
       return idx === -1 ? NOT_FOUND : idx + 1
     }),
     16,
@@ -80,7 +84,9 @@ export async function rankKeywordSquare(keyword: string, placeId: string, lat: n
     keyword,
     size,
     stepKm: Math.round(stepKm * 1000) / 1000,
+    radiusM,
     grid,
+    ids,
     center: grid[mid],
     average,
     foundIn: grid.filter((r) => r <= 20).length,

@@ -2,6 +2,7 @@
 // Competition Drilldown for one heatmap dot: the top 20 businesses (names only, to keep it on the cheaper Pro price) at that point for that keyword,
 // plus the business's own rank there (yourRank, 21 = not in the top 20).
 // GET ?t=<share_token>&k=<keyword index>&i=<point index>. No login (the report's share token is the key).
+// Works for app audits (business_audits) and light audits (light_audits, the public /light-audit page; cached in light_audit_drilldowns).
 //
 // The list is shown in the SAME order the audit saw (the place IDs saved with the report), so the dot and the list
 // always agree. Names come from one Google Text Search (Pro) at that point; any business from the saved
@@ -44,8 +45,11 @@ Deno.serve(async (req) => {
   if (!/^[a-f0-9]{24}$/.test(token) || !Number.isInteger(k) || !Number.isInteger(i) || k < 0 || i < 0) return json({ error: 'Bad request' }, 400)
 
   const admin = adminClient()
-  const { data: audit } = await admin.from('business_audits').select('id, business_id, report').eq('share_token', token).maybeSingle()
+  const { data: appAudit } = await admin.from('business_audits').select('id, business_id, report').eq('share_token', token).maybeSingle()
+  const { data: light } = appAudit ? { data: null } : await admin.from('light_audits').select('id, place_id, report').eq('share_token', token).maybeSingle()
+  const audit = (appAudit ?? light) as Any
   if (!audit) return json({ error: 'Report not found' }, 404)
+  const cacheTable = light ? 'light_audit_drilldowns' : 'audit_drilldowns'
 
   const report = audit.report as Any
   const kw = report?.keywords?.[k]
@@ -55,13 +59,13 @@ Deno.serve(async (req) => {
   const size = kw?.size ?? 3
   if (!kw || lat == null || lng == null || i >= size * size) return json({ error: 'Dot not found' }, 404)
 
-  const { data: cached } = await admin.from('audit_drilldowns').select('results').eq('audit_id', audit.id).eq('keyword_idx', k).eq('point_idx', i).maybeSingle()
+  const { data: cached } = await admin.from(cacheTable).select('results').eq('audit_id', audit.id).eq('keyword_idx', k).eq('point_idx', i).maybeSingle()
   const c = cached?.results as Any
   if (c && c.v === VERSION) return json(c, 200, { 'Cache-Control': 'public, max-age=3600' })
 
   const key = Deno.env.get('GOOGLE_PLACES_API_KEY')
   if (!key) return json({ error: 'GOOGLE_PLACES_API_KEY is not set' }, 500)
-  const { data: biz } = await admin.from('businesses').select('place_id').eq('id', audit.business_id).maybeSingle()
+  const { data: biz } = light ? { data: { place_id: light.place_id } } : await admin.from('businesses').select('place_id').eq('id', audit.business_id).maybeSingle()
   const yourId: string = biz?.place_id ?? ''
 
   // Live search at the dot: names only (Text Search Pro — asking for ratings would make it Enterprise, which costs more)
@@ -102,6 +106,6 @@ Deno.serve(async (req) => {
   const yourIdx = rows.findIndex((r) => r.you)
   const result = { v: VERSION, rows, yourRank: yourIdx === -1 ? 21 : yourIdx + 1, auditOrder: !!saved }
 
-  await admin.from('audit_drilldowns').upsert({ audit_id: audit.id, keyword_idx: k, point_idx: i, results: result })
+  await admin.from(cacheTable).upsert({ audit_id: audit.id, keyword_idx: k, point_idx: i, results: result })
   return json(result, 200, { 'Cache-Control': 'public, max-age=3600' })
 })
