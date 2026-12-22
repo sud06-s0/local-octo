@@ -228,7 +228,7 @@ export default function PlanCheck({ embedded = false }: { embedded?: boolean }) 
                 <thead>
                   <tr className="border-b border-line text-[12px] font-semibold uppercase tracking-wide text-muted">
                     <th className="py-2 pr-3">Business</th>
-                    {['Review requests', 'Review replies', 'Posts', 'Photos', 'Videos', 'Weekly FAQ', 'Blog'].map((h) => (
+                    {['Review requests', 'New contacts / day', 'Review replies', 'Posts', 'Photos', 'Videos', 'Weekly FAQ', 'Blog'].map((h) => (
                       <th key={h} className="px-2 py-2">
                         {h}
                       </th>
@@ -239,7 +239,7 @@ export default function PlanCheck({ embedded = false }: { embedded?: boolean }) 
                   {all.map((b) => (
                     <tr key={b.id} className="align-top">
                       <td className="py-3 pr-3 text-[14px] font-semibold text-ink">{b.name}</td>
-                      {['requests', 'replies', 'posts', 'photos', 'videos', 'faq', 'blog'].map((key) => {
+                      {['requests', 'newlimit', 'replies', 'posts', 'photos', 'videos', 'faq', 'blog'].map((key) => {
                         const c = b.checks.find((x) => x.key === key)
                         if (!c) return <td key={key} />
                         const S = JOB_STYLE[c.status]

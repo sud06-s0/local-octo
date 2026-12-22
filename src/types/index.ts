@@ -213,6 +213,8 @@ export interface Settings {
     followUpGapHours?: number
     /** false = only 9 AM–7 PM (default), true = send any time, straight away */
     sendAnytime?: boolean
+    /** At most this many new contacts get their first automatic request per day; the rest wait. 0 / unset = no limit */
+    dailyNewLimit?: number
   }
   ai: {
     autoPostPositive: boolean

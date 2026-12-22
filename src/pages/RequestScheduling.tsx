@@ -1,7 +1,7 @@
 // src/pages/RequestScheduling.tsx
 // Shown as the "Schedule Requests" tab inside the Contacts page.
 import { useEffect, useState } from 'react'
-import { Clock, Info, Pause, Play, Zap } from 'lucide-react'
+import { Clock, Info, Pause, Play, Users, Zap } from 'lucide-react'
 import { Button, Card, Input, RangeSlider, Segmented, UnderlineHeading } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
@@ -63,6 +63,53 @@ function GapPicker({ hours, onSave }: { hours: number; onSave: (h: number) => vo
   )
 }
 
+/** Daily limit for new contacts: only N contacts start the sequence each day; the rest wait in line. */
+function DailyLimitCard({ limit, onSave }: { limit: number; onSave: (n: number) => void }) {
+  const [value, setValue] = useState(String(limit || 5))
+  useEffect(() => setValue(String(limit || 5)), [limit])
+  const save = (v: string) => {
+    const n = Math.min(500, Math.round(Number(v)))
+    if (Number.isFinite(n) && n >= 1 && n !== limit) onSave(n)
+  }
+  return (
+    <Card className="flex flex-wrap items-center gap-4 px-5 py-4">
+      <span className="flex size-9 items-center justify-center rounded-full bg-brand-50">
+        <Users className="size-4 text-brand-800" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-[16px] font-medium">New contacts per day</p>
+        <p className="text-sm text-muted">
+          {limit
+            ? `Only ${limit} new contact${limit === 1 ? '' : 's'} a day get the first request; the rest wait in line (oldest first) for the next days. Follow-ups go as scheduled.`
+            : 'No limit: every new contact (CSV or manual) gets the first request as scheduled'}
+        </p>
+      </div>
+      {limit > 0 && (
+        <div className="w-24">
+          <Input
+            type="number"
+            min={1}
+            max={500}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            onBlur={() => save(value)}
+            onKeyDown={(e) => e.key === 'Enter' && save(value)}
+            aria-label="New contacts per day"
+          />
+        </div>
+      )}
+      <Segmented
+        value={limit ? 'on' : 'off'}
+        onChange={(v) => onSave(v === 'on' ? Math.max(1, Math.round(Number(value)) || 5) : 0)}
+        options={[
+          { value: 'off', label: 'No limit' },
+          { value: 'on', label: 'Limit per day' },
+        ]}
+      />
+    </Card>
+  )
+}
+
 /** "Schedule Requests" tab on the Contacts page. */
 export function RequestSchedulingPanel() {
   const { state, updateSettings } = useStore()
@@ -115,6 +162,15 @@ export function RequestSchedulingPanel() {
           ]}
         />
       </Card>
+
+      {/* Daily limit for new contacts */}
+      <DailyLimitCard
+        limit={s.dailyNewLimit ?? 0}
+        onSave={(n) => {
+          updateSettings('scheduling', { dailyNewLimit: n })
+          toast(n ? `At most ${n} new contact${n === 1 ? '' : 's'} a day will get a first request` : 'No daily limit: every new contact is sent as scheduled')
+        }}
+      />
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="p-5 sm:p-7">

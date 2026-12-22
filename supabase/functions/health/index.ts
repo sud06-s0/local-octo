@@ -111,11 +111,45 @@ async function jobChecks(admin: SupabaseClient) {
   return out
 }
 
+/* ---------------- daily limit for new contacts (scheduling.dailyNewLimit) ---------------- */
+
+const dailyLimit = (b: Any) => Math.max(0, Math.round(Number((b.scheduling as Any)?.dailyNewLimit ?? 0)) || 0)
+
+/** First messages per IST day (distinct contacts, not failed) for the last `days` days, and the new contacts waiting in line */
+async function newContactsData(admin: SupabaseClient, businessId: string, days: number) {
+  const from = istDayStart(Date.now()) - (days - 1) * DAY
+  const [{ data: firsts }, { data: waiting }] = await Promise.all([
+    admin.from('messages').select('contact_id, created_at').eq('business_id', businessId).eq('kind', 'initial').neq('status', 'failed').gte('created_at', new Date(from).toISOString()).limit(10000),
+    admin
+      .from('contacts')
+      .select('next_send_at')
+      .eq('business_id', businessId)
+      .eq('requests_sent', 0)
+      .eq('send_kind', '')
+      .eq('do_not_contact', false)
+      .not('next_send_at', 'is', null)
+      .lte('next_send_at', new Date().toISOString())
+      .limit(10000),
+  ])
+  const perDay = new Map<string, Set<string>>()
+  for (const m of (firsts ?? []) as Any[]) {
+    const k = istKey(m.created_at)
+    perDay.set(k, (perDay.get(k) ?? new Set()).add(m.contact_id ?? m.created_at))
+  }
+  return { from, perDay, waiting: ((waiting ?? []) as Any[]).map((c) => new Date(c.next_send_at).getTime()) }
+}
+
+/** Midnight IST of the day containing t (ms) */
+function istDayStart(t: number) {
+  const IST = 5.5 * HOUR
+  return Math.floor((t + IST) / DAY) * DAY - IST
+}
+
 /* ---------------- per business ---------------- */
 
 async function businessChecks(admin: SupabaseClient, only: string[] | null = null) {
   if (only && !only.length) return []
-  let q = admin.from('businesses').select('id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize').order('name').limit(300)
+  let q = admin.from('businesses').select('id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize, scheduling').order('name').limit(300)
   if (only) q = q.in('id', only)
   const { data: rows } = await q
   const list = (rows ?? []) as Any[]
@@ -180,6 +214,24 @@ async function businessChecks(admin: SupabaseClient, only: string[] | null = nul
               rule: 'Last 24 hours. Failed = WhatsApp/SMS/email not delivered',
             },
       )
+    }
+
+    // New contacts per day: no more than the limit started today, and the line keeps moving
+    {
+      const limit = dailyLimit(b)
+      if (limit) {
+        const d = await newContactsData(admin, b.id, 1)
+        const today = d.perDay.get(istKey(Date.now()))?.size ?? 0
+        const wait = d.waiting.length
+        const daysLeft = Math.ceil(wait / limit)
+        checks.push({
+          key: 'newlimit',
+          label: 'New contacts per day',
+          status: today > limit ? 'bad' : 'ok',
+          value: `${today} of ${limit} today${wait ? ` · ${wait} waiting (~${daysLeft} day${daysLeft === 1 ? '' : 's'})` : ''}`,
+          rule: `At most ${limit} new contacts get a first request each day; follow-ups as scheduled`,
+        })
+      } else checks.push({ key: 'newlimit', label: 'New contacts per day', status: 'off', value: 'No limit', rule: 'Every new contact is sent as scheduled' })
     }
 
     // Review replies: automatic replies on → every Google review older than a day (within the lookback) is answered
@@ -345,7 +397,7 @@ const cut = (t: unknown, n = 140) => {
 const dueState = (at: number): ItemStatus => (at + GRACE < Date.now() ? 'missed' : 'planned')
 
 async function planCheck(admin: SupabaseClient, businessId: string) {
-  const { data: b } = await admin.from('businesses').select('id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize').eq('id', businessId).maybeSingle()
+  const { data: b } = await admin.from('businesses').select('id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize, scheduling').eq('id', businessId).maybeSingle()
   if (!b) throw new Error('Business not found')
   const L = await loadLogic(admin, businessId)
   const now = new Date()
@@ -527,6 +579,34 @@ async function planCheck(admin: SupabaseClient, businessId: string) {
     }))
     items.sort((a, c) => new Date(a.when).getTime() - new Date(c.when).getTime())
     sections.push(summarize({ key: 'requests', title: 'Review requests', on: true, rule: 'Sent to contacts as they come due, 9 AM–7 PM', items, period: 'last 7 days' }))
+  }
+
+  /* New contacts per day: last 7 days, each day the limit vs how many started */
+  {
+    const limit = dailyLimit(b)
+    if (!limit) sections.push(summarize({ key: 'newlimit', title: 'New contacts per day', on: false, rule: 'No limit: every new contact is sent as scheduled', items: [], period: 'last 7 days' }))
+    else {
+      const d = await newContactsData(admin, businessId, 7)
+      const items: Item[] = []
+      const todayStart = istDayStart(Date.now())
+      for (let day = d.from; day <= todayStart; day += DAY) {
+        const started = d.perDay.get(istKey(day))?.size ?? 0
+        // someone was already in line that day (due before 7 PM IST) but fewer than the limit started
+        const lineThatDay = d.waiting.filter((t) => t < day + 19 * HOUR).length
+        const behind = started < limit && lineThatDay > 0
+        const isToday = day === todayStart
+        const status: ItemStatus = started > limit ? 'failed' : behind ? (isToday && Date.now() < day + 19 * HOUR ? 'waiting' : 'missed') : 'done'
+        items.push({
+          when: new Date(day + 9 * HOUR).toISOString(),
+          status,
+          title: `${started} of ${limit} new contacts started`,
+          detail: started > limit ? 'More than the limit started (contacts sent from the Contacts menu also count)' : behind ? `${lineThatDay} were waiting — check sending is not paused and the monthly limit is not used up` : undefined,
+        })
+      }
+      if (d.waiting.length)
+        items.push({ when: new Date(todayStart + DAY + 9 * HOUR).toISOString(), status: 'planned', title: `${d.waiting.length} new contacts waiting in line`, detail: `About ${Math.ceil(d.waiting.length / limit)} more day(s) at ${limit} a day` })
+      sections.push(summarize({ key: 'newlimit', title: 'New contacts per day', on: true, rule: `At most ${limit} new contacts get the first request each day, oldest first; follow-ups go as scheduled`, items, period: 'last 7 days' }))
+    }
   }
 
   /* Weekly FAQ: last 4 weeks */

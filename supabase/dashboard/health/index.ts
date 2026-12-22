@@ -507,9 +507,27 @@ async function jobChecks(admin) {
   }
   return out;
 }
+var dailyLimit = (b) => Math.max(0, Math.round(Number(b.scheduling?.dailyNewLimit ?? 0)) || 0);
+async function newContactsData(admin, businessId, days) {
+  const from = istDayStart(Date.now()) - (days - 1) * DAY;
+  const [{ data: firsts }, { data: waiting }] = await Promise.all([
+    admin.from("messages").select("contact_id, created_at").eq("business_id", businessId).eq("kind", "initial").neq("status", "failed").gte("created_at", new Date(from).toISOString()).limit(1e4),
+    admin.from("contacts").select("next_send_at").eq("business_id", businessId).eq("requests_sent", 0).eq("send_kind", "").eq("do_not_contact", false).not("next_send_at", "is", null).lte("next_send_at", (/* @__PURE__ */ new Date()).toISOString()).limit(1e4)
+  ]);
+  const perDay = /* @__PURE__ */ new Map();
+  for (const m of firsts ?? []) {
+    const k = istKey(m.created_at);
+    perDay.set(k, (perDay.get(k) ?? /* @__PURE__ */ new Set()).add(m.contact_id ?? m.created_at));
+  }
+  return { from, perDay, waiting: (waiting ?? []).map((c) => new Date(c.next_send_at).getTime()) };
+}
+function istDayStart(t) {
+  const IST = 5.5 * HOUR;
+  return Math.floor((t + IST) / DAY) * DAY - IST;
+}
 async function businessChecks(admin, only = null) {
   if (only && !only.length) return [];
-  let q = admin.from("businesses").select("id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize").order("name").limit(300);
+  let q = admin.from("businesses").select("id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize, scheduling").order("name").limit(300);
   if (only) q = q.in("id", only);
   const { data: rows } = await q;
   const list = rows ?? [];
@@ -560,6 +578,22 @@ async function businessChecks(admin, only = null) {
           rule: "Last 24 hours. Failed = WhatsApp/SMS/email not delivered"
         }
       );
+    }
+    {
+      const limit = dailyLimit(b);
+      if (limit) {
+        const d = await newContactsData(admin, b.id, 1);
+        const today = d.perDay.get(istKey(Date.now()))?.size ?? 0;
+        const wait = d.waiting.length;
+        const daysLeft = Math.ceil(wait / limit);
+        checks.push({
+          key: "newlimit",
+          label: "New contacts per day",
+          status: today > limit ? "bad" : "ok",
+          value: `${today} of ${limit} today${wait ? ` \xB7 ${wait} waiting (~${daysLeft} day${daysLeft === 1 ? "" : "s"})` : ""}`,
+          rule: `At most ${limit} new contacts get a first request each day; follow-ups as scheduled`
+        });
+      } else checks.push({ key: "newlimit", label: "New contacts per day", status: "off", value: "No limit", rule: "Every new contact is sent as scheduled" });
     }
     if (ai.autoPostPositive === true) {
       const ignored = new Set(b.optimize?.ignoredReplies ?? []);
@@ -683,7 +717,7 @@ var cut = (t, n = 140) => {
 };
 var dueState = (at) => at + GRACE < Date.now() ? "missed" : "planned";
 async function planCheck(admin, businessId) {
-  const { data: b } = await admin.from("businesses").select("id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize").eq("id", businessId).maybeSingle();
+  const { data: b } = await admin.from("businesses").select("id, name, post_settings, image_seo, ai, widget_settings, video_settings, optimize, scheduling").eq("id", businessId).maybeSingle();
   if (!b) throw new Error("Business not found");
   const L = await loadLogic(admin, businessId);
   const now = /* @__PURE__ */ new Date();
@@ -838,6 +872,31 @@ async function planCheck(admin, businessId) {
     }));
     items.sort((a, c) => new Date(a.when).getTime() - new Date(c.when).getTime());
     sections.push(summarize({ key: "requests", title: "Review requests", on: true, rule: "Sent to contacts as they come due, 9 AM\u20137 PM", items, period: "last 7 days" }));
+  }
+  {
+    const limit = dailyLimit(b);
+    if (!limit) sections.push(summarize({ key: "newlimit", title: "New contacts per day", on: false, rule: "No limit: every new contact is sent as scheduled", items: [], period: "last 7 days" }));
+    else {
+      const d = await newContactsData(admin, businessId, 7);
+      const items = [];
+      const todayStart = istDayStart(Date.now());
+      for (let day2 = d.from; day2 <= todayStart; day2 += DAY) {
+        const started = d.perDay.get(istKey(day2))?.size ?? 0;
+        const lineThatDay = d.waiting.filter((t) => t < day2 + 19 * HOUR).length;
+        const behind = started < limit && lineThatDay > 0;
+        const isToday = day2 === todayStart;
+        const status = started > limit ? "failed" : behind ? isToday && Date.now() < day2 + 19 * HOUR ? "waiting" : "missed" : "done";
+        items.push({
+          when: new Date(day2 + 9 * HOUR).toISOString(),
+          status,
+          title: `${started} of ${limit} new contacts started`,
+          detail: started > limit ? "More than the limit started (contacts sent from the Contacts menu also count)" : behind ? `${lineThatDay} were waiting \u2014 check sending is not paused and the monthly limit is not used up` : void 0
+        });
+      }
+      if (d.waiting.length)
+        items.push({ when: new Date(todayStart + DAY + 9 * HOUR).toISOString(), status: "planned", title: `${d.waiting.length} new contacts waiting in line`, detail: `About ${Math.ceil(d.waiting.length / limit)} more day(s) at ${limit} a day` });
+      sections.push(summarize({ key: "newlimit", title: "New contacts per day", on: true, rule: `At most ${limit} new contacts get the first request each day, oldest first; follow-ups go as scheduled`, items, period: "last 7 days" }));
+    }
   }
   {
     const F = L.faq;

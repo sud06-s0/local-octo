@@ -45,6 +45,7 @@ interface Health {
 
 const COLUMNS = [
   { key: 'requests', label: 'Review requests' },
+  { key: 'newlimit', label: 'New contacts / day' },
   { key: 'replies', label: 'Review replies' },
   { key: 'posts', label: 'Posts' },
   { key: 'photos', label: 'Photos' },
