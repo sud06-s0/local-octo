@@ -286,7 +286,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                       </thead>
                       <tbody>
                         {(st?.records ?? []).map((r) => (
-                          <tr key={r.name} className="border-t border-line align-top">
+                          <tr key={`${r.type}-${r.name}`} className="border-t border-line align-top">
                             <td className="px-3 py-2 font-mono font-semibold text-ink">{r.type}</td>
                             <td className="px-3 py-2 font-mono text-ink">{r.name}</td>
                             <td className="px-3 py-2">
