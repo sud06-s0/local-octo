@@ -273,47 +273,67 @@ export function HostingPanel({ businessId }: { businessId: string }) {
               {!live && (
                 <>
                   <p className="text-[15px] text-ink">
-                    Add {st?.records.length === 1 ? 'this record' : 'these records'} where the client’s domain is managed (GoDaddy, Hostinger, Cloudflare…) → <b>DNS</b>. Remove any old A or CNAME record with the same name first.
+                    Add these records where the client’s domain is managed (GoDaddy, BigRock, Hostinger, Cloudflare…) → <b>DNS</b>. Remove any old A or CNAME record with the same name first.
                   </p>
-                  <div className="overflow-x-auto rounded-lg border border-line">
-                    <table className="w-full text-left text-[15px]">
-                      <thead className="bg-canvas text-sm text-ink/70">
-                        <tr>
-                          <th className="px-3 py-2">Type</th>
-                          <th className="px-3 py-2">Name / Host</th>
-                          <th className="px-3 py-2">Value / Points to</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(st?.records ?? []).map((r) => (
-                          <tr key={`${r.type}-${r.name}`} className="border-t border-line align-top">
-                            <td className="px-3 py-2 font-mono font-semibold text-ink">{r.type}</td>
-                            <td className="px-3 py-2 font-mono text-ink">{r.name}</td>
-                            <td className="px-3 py-2">
-                              <span className="font-mono text-ink">{r.value}</span>
-                              <button onClick={() => copy(r.value)} className="ml-1 rounded p-1 text-muted hover:bg-canvas hover:text-ink" aria-label="Copy">
-                                <Copy className="inline size-4" />
-                              </button>
-                              <p className="mt-1 text-sm text-ink/70">{r.note}</p>
-                            </td>
-                          </tr>
-                        ))}
-                        {st?.main?.txt && (
-                          <tr className="border-t border-line align-top">
-                            <td className="px-3 py-2 font-mono font-semibold text-ink">TXT</td>
-                            <td className="px-3 py-2 font-mono break-all text-ink">{st.main.txt.name.replace(`.${row.apex ?? row.domain}`, '')}</td>
-                            <td className="px-3 py-2">
-                              <span className="font-mono break-all text-ink">{st.main.txt.value}</span>
-                              <button onClick={() => copy(st.main!.txt!.value)} className="ml-1 rounded p-1 text-muted hover:bg-canvas hover:text-ink" aria-label="Copy">
-                                <Copy className="inline size-4" />
-                              </button>
-                              <p className="mt-1 text-sm text-ink/70">Only if it still says “Waiting” an hour after the CNAME: proves the domain belongs to the client.</p>
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+                  {(() => {
+                    // Order: 1–2 required (www + ownership TXT), 3 the bare domain by CNAME if allowed, else 4–5 forwarding
+                    type Rec = { n: number; type: string; name: string; value: string; note: string; tag: 'Required' | 'Try first' | 'If 3 is not allowed' }
+                    const list = st?.records ?? []
+                    const find = (type: string, name: string) => list.find((r) => r.type === type && r.name === name)
+                    const recs: Rec[] = []
+                    const add = (r: Omit<Rec, 'n'>) => recs.push({ ...r, n: recs.length + 1 })
+                    const www = list.find((r) => r.type === 'CNAME' && r.name !== '@')
+                    if (www) add({ ...www, note: `Points ${row.domain} to the website.`, tag: 'Required' })
+                    if (st?.main?.txt) add({ type: 'TXT', name: st.main.txt.name.replace(`.${row.apex ?? row.domain}`, ''), value: st.main.txt.value, note: `Proves ${row.apex ?? row.domain} belongs to the client, so the secure (https) certificate can be issued.`, tag: 'Required' })
+                    const cnameAt = find('CNAME', '@')
+                    const aAt = find('A', '@')
+                    const fwd = find('TXT', 'fwd')
+                    if (cnameAt) add({ ...cnameAt, note: `Opens ${row.apex} (without www). Works only where the DNS allows a CNAME on @ (Cloudflare, Namecheap ALIAS…). If it is refused (BigRock, GoDaddy, Wix…), skip it and add 4 and 5 instead.`, tag: 'Try first' })
+                    if (aAt) add({ ...aAt, note: `Only if 3 is not allowed: sends ${row.apex} to https://${row.domain} (free forwarding, forwarddomain.net). Delete any other A record on @ first. On BigRock / GoDaddy leave the name empty or type @.`, tag: 'If 3 is not allowed' })
+                    if (fwd) add({ ...fwd, note: 'Only with 4: tells the forwarding where to send visitors.', tag: 'If 3 is not allowed' })
+                    return (
+                      <div className="overflow-x-auto rounded-lg border border-line">
+                        <table className="w-full text-left text-[15px]">
+                          <thead className="bg-canvas text-sm text-ink/70">
+                            <tr>
+                              <th className="px-3 py-2">#</th>
+                              <th className="px-3 py-2">Type</th>
+                              <th className="px-3 py-2">Name / Host</th>
+                              <th className="px-3 py-2">Value / Points to</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {recs.map((r) => (
+                              <tr key={`${r.type}-${r.name}`} className={cn('border-t border-line align-top', r.tag === 'If 3 is not allowed' && 'bg-canvas/60')}>
+                                <td className="px-3 py-2">
+                                  <span className="flex size-7 items-center justify-center rounded-full bg-brand-700 text-sm font-bold text-white">{r.n}</span>
+                                </td>
+                                <td className="px-3 py-2 font-mono font-semibold text-ink">{r.type}</td>
+                                <td className="px-3 py-2 font-mono break-all text-ink">{r.name}</td>
+                                <td className="px-3 py-2">
+                                  <span
+                                    className={cn(
+                                      'mb-1 inline-block rounded-full px-2 py-0.5 text-xs font-semibold',
+                                      r.tag === 'Required' ? 'bg-red-100 text-red-900' : r.tag === 'Try first' ? 'bg-emerald-100 text-emerald-900' : 'bg-amber-100 text-amber-950',
+                                    )}
+                                  >
+                                    {r.tag}
+                                  </span>
+                                  <div>
+                                    <span className="font-mono break-all text-ink">{r.value}</span>
+                                    <button onClick={() => copy(r.value)} className="ml-1 rounded p-1 text-muted hover:bg-canvas hover:text-ink" aria-label="Copy">
+                                      <Copy className="inline size-4" />
+                                    </button>
+                                  </div>
+                                  <p className="mt-1 text-sm text-ink/70">{r.note}</p>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )
+                  })()}
                   {st?.main && (
                     <p className="text-sm text-ink/80">
                       Cloudflare: domain <b>{st.main.status}</b> · certificate <b>{st.main.ssl.replace(/_/g, ' ')}</b>
