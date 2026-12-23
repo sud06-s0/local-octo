@@ -293,7 +293,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                     if (fwd) add({ ...fwd, note: 'Only with 4: tells the forwarding where to send visitors.', tag: 'If 3 is not allowed' })
                     // Same order and wording as the table, ready to paste into WhatsApp or email for the client
                     const copyAll = () => {
-                      const line = (r: Rec) => [`${r.n}. ${r.type}`, `   Name / Host: ${r.name}`, `   Value: ${r.value}`, `   ${r.note}`].join('\n')
+                      const line = (r: Rec) => [`${r.n}. ${r.type}`, `   Name / Host: ${r.name}`, `   Value: ${r.value}`].join('\n')
                       const req = recs.filter((r) => r.tag === 'Required')
                       const first = recs.filter((r) => r.tag === 'Try first')
                       const alt = recs.filter((r) => r.tag === 'If 3 is not allowed')
@@ -347,7 +347,6 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                                       <Copy className="inline size-4" />
                                     </button>
                                   </div>
-                                  <p className="mt-1 text-sm text-ink/70">{r.note}</p>
                                 </td>
                               </tr>
                             ))}
