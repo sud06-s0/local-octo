@@ -291,7 +291,29 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                     if (cnameAt) add({ ...cnameAt, note: `Opens ${row.apex} (without www). Works only where the DNS allows a CNAME on @ (Cloudflare, Namecheap ALIAS…). If it is refused (BigRock, GoDaddy, Wix…), skip it and add 4 and 5 instead.`, tag: 'Try first' })
                     if (aAt) add({ ...aAt, note: `Only if 3 is not allowed: sends ${row.apex} to https://${row.domain} (free forwarding, forwarddomain.net). Delete any other A record on @ first. On BigRock / GoDaddy leave the name empty or type @.`, tag: 'If 3 is not allowed' })
                     if (fwd) add({ ...fwd, note: 'Only with 4: tells the forwarding where to send visitors.', tag: 'If 3 is not allowed' })
+                    // Same order and wording as the table, ready to paste into WhatsApp or email for the client
+                    const copyAll = () => {
+                      const line = (r: Rec) => [`${r.n}. ${r.type}`, `   Name / Host: ${r.name}`, `   Value: ${r.value}`, `   ${r.note}`].join('\n')
+                      const req = recs.filter((r) => r.tag === 'Required')
+                      const first = recs.filter((r) => r.tag === 'Try first')
+                      const alt = recs.filter((r) => r.tag === 'If 3 is not allowed')
+                      const parts = [
+                        `DNS records for ${row.domain}${row.apex ? ` (and ${row.apex})` : ''}`,
+                        'Add these where the domain is managed (GoDaddy, BigRock, Hostinger, Cloudflare…) → DNS. Remove any old A or CNAME record with the same name first.',
+                        req.length ? `REQUIRED (add both):\n\n${req.map(line).join('\n\n')}` : '',
+                        first.length ? `FOR ${row.apex} WITHOUT www — try this first:\n\n${first.map(line).join('\n\n')}` : '',
+                        alt.length ? `IF 3 IS NOT ALLOWED (the DNS refuses a CNAME on @) — skip 3 and add these two instead:\n\n${alt.map(line).join('\n\n')}` : '',
+                        'DNS changes usually take 5–30 minutes (sometimes a few hours).',
+                      ]
+                      copy(parts.filter(Boolean).join('\n\n'))
+                    }
                     return (
+                      <>
+                      <div className="flex justify-end">
+                        <Button size="sm" variant="outline" icon={Copy} onClick={copyAll}>
+                          Copy all records
+                        </Button>
+                      </div>
                       <div className="overflow-x-auto rounded-lg border border-line">
                         <table className="w-full text-left text-[15px]">
                           <thead className="bg-canvas text-sm text-ink/70">
@@ -332,6 +354,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                           </tbody>
                         </table>
                       </div>
+                      </>
                     )
                   })()}
                   {st?.main && (
