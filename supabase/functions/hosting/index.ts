@@ -223,7 +223,7 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
   const hasBlog = posts.length > 0
   const { data: pageRows } = await admin.from('site_pages').select('slug, row_id, content').eq('business_id', site.business_id)
   const pages = (pageRows ?? []) as { slug: string; row_id: string; content: Any }[]
-  const services = pages.map((p) => ({ slug: p.slug, title: String(p.content?.nav || p.content?.service || p.slug), service: String(p.content?.service ?? '') }))
+  const services = pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? '') }))
 
   // Each menu item's own page (only sections that are shown)
   const sectionPages = content.order.filter((id) => id !== 'hero' && !content.hidden.includes(id)).map((id) => PAGE_SLUG[id as keyof typeof PAGE_SLUG])
