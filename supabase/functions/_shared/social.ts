@@ -1,6 +1,6 @@
 // supabase/functions/_shared/social.ts
 // Facebook Pages + Instagram (through Meta / Facebook Login), LinkedIn (personal profile or company page) and
-// YouTube (the business's channel; approved videos are uploaded there): sign-in links, token exchange, the pages /
+// YouTube (the business's channel; a video is uploaded only when the user confirms that one upload — never automatic): sign-in links, token exchange, the pages /
 // profiles / channels a login can post to, and posting.
 // YouTube uses the Google OAuth client (GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET, YouTube Data API v3
 // enabled in the same Google Cloud project) with the same SOCIAL_REDIRECT_URI registered there.
@@ -405,10 +405,11 @@ async function youtubeToken(admin: SupabaseClient, conn: Any): Promise<string> {
 }
 
 /**
- * Uploads a rendered video to the business's YouTube channel as a normal public video (resumable upload).
+ * Uploads one rendered video to the business's YouTube channel (resumable upload), with the title, description and
+ * privacy the user confirmed in the "Upload to YouTube" window.
  * Returns the watch URL.
  */
-export async function uploadYoutube(admin: SupabaseClient, businessId: string, v: { title: string; description: string; videoUrl: string }): Promise<string> {
+export async function uploadYoutube(admin: SupabaseClient, businessId: string, v: { title: string; description: string; videoUrl: string; privacy: 'public' | 'unlisted' | 'private' }): Promise<string> {
   const { data: conn } = await admin.from('social_connections').select('*').eq('business_id', businessId).eq('platform', 'youtube').maybeSingle()
   if (!conn?.page_id) throw new Error('YouTube is not connected. Connect it in Videos → Video settings.')
   const token = await youtubeToken(admin, conn)
@@ -421,7 +422,7 @@ export async function uploadYoutube(admin: SupabaseClient, businessId: string, v
       description: (v.description || '').replace(/[<>]/g, '').slice(0, 4900),
       categoryId: '22',
     },
-    status: { privacyStatus: 'public', selfDeclaredMadeForKids: false },
+    status: { privacyStatus: v.privacy, selfDeclaredMadeForKids: false },
   }
   const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
     method: 'POST',

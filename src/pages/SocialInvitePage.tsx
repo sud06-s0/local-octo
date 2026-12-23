@@ -155,7 +155,7 @@ export default function SocialInvitePage({ id }: { id: string }) {
             <div className="flex justify-center">{mark}</div>
             <h1 className="mt-5 text-2xl font-bold text-ink">Connect {platform === 'meta' ? 'Facebook & Instagram' : platform === 'youtube' ? 'YouTube' : 'LinkedIn'}</h1>
             <p className="mt-2 text-muted">
-              So {business || 'your business'}'s {platform === 'youtube' ? 'videos' : 'posts'} can also go to your {platform === 'meta' ? 'Facebook Page and the Instagram account linked to it' : platform === 'youtube' ? 'YouTube channel' : 'LinkedIn'}. You'll sign in on {name} and choose which {platform === 'meta' ? 'Page' : platform === 'youtube' ? 'channel' : 'profile or page'} to use.
+              So {business || 'your business'}'s {platform === 'youtube' ? 'videos' : 'posts'} can also go to your {platform === 'meta' ? 'Facebook Page and the Instagram account linked to it' : platform === 'youtube' ? 'YouTube channel' : 'LinkedIn'}. You'll sign in on {name} and choose which {platform === 'meta' ? 'Page' : platform === 'youtube' ? 'channel' : 'profile or page'} to use.{platform === 'youtube' && ' Nothing is uploaded automatically: each video goes to YouTube only after its title, description and privacy are reviewed and the upload is confirmed.'}
             </p>
             <button onClick={start} disabled={busy} className="mt-6 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand-700 font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
               {busy && <Loader2 className="size-4 animate-spin" />} Continue with {name}

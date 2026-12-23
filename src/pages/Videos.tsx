@@ -5,8 +5,10 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { Check, Clapperboard, Download, Loader2, RefreshCw, Sparkles, Trash2, Wand2, X } from 'lucide-react'
-import { Badge, Button, Card, Input, PageHeader, Textarea } from '../components/ui/primitives'
+import { Check, Clapperboard, Download, Loader2, RefreshCw, Sparkles, Trash2, Upload, Wand2, X } from 'lucide-react'
+import { Badge, Button, Card, Checkbox, Input, PageHeader, Segmented, Textarea } from '../components/ui/primitives'
+import { Modal } from '../components/ui/Modal'
+import { useSocialStatus } from '../components/SocialConnect'
 import { useStore } from '../store/AppStore'
 import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
@@ -29,8 +31,8 @@ interface Video {
   video_url: string | null
   duration_sec: number | null
   error: string | null
-  /** YouTube upload result (after approval) */
-  youtube?: { ok: boolean; url?: string; error?: string; at: string } | null
+  /** YouTube upload result (only after the user confirms "Upload to YouTube") */
+  youtube?: { ok: boolean; url?: string; error?: string; at: string; privacy?: string } | null
   created_at: string
   updated_at: string
 }
@@ -48,12 +50,112 @@ const STATUS: Record<Video['status'], { label: string; tone: 'green' | 'gray' | 
   posted: { label: 'Posted', tone: 'green' },
 }
 
+type Privacy = 'public' | 'unlisted' | 'private'
+
+/** "Upload to YouTube": the user reviews the title, description and privacy and confirms this ONE upload.
+ *  Nothing goes to YouTube any other way (YouTube API Services Developer Policies: express consent per upload). */
+function YoutubeUpload({ video, open, onClose, onDone }: { video: Video; open: boolean; onClose: () => void; onDone: (v: Video) => void }) {
+  const toast = useToast()
+  const { status } = useSocialStatus()
+  const yt = status?.youtube
+  const channel = yt?.connected && !yt.needsChoice ? yt.pageName || 'your YouTube channel' : ''
+  const [title, setTitle] = useState(video.title)
+  const [description, setDescription] = useState(video.description)
+  const [privacy, setPrivacy] = useState<Privacy>('private')
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    setTitle(video.title)
+    setDescription(video.description)
+    setPrivacy('private')
+    setConfirm(false)
+  }, [open, video])
+
+  const upload = async () => {
+    setBusy(true)
+    try {
+      const r = await invokeFn<{ video: Video }>('video', { action: 'youtube', videoId: video.id, title: title.trim(), description, privacy, confirm: true })
+      onDone(r.video)
+      if (r.video.youtube?.ok) {
+        toast('Uploaded to YouTube')
+        onClose()
+      } else toast(`YouTube upload failed: ${r.video.youtube?.error ?? ''}`, 'error')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not upload', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => !busy && onClose()}
+      title="Upload to YouTube"
+      size="lg"
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button icon={busy ? Loader2 : Upload} onClick={upload} disabled={busy || !confirm || !channel || !title.trim()}>
+            Upload this video
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {!status ? (
+          <p className="flex items-center gap-2 text-sm text-muted">
+            <Loader2 className="size-4 animate-spin" /> Checking the YouTube connection…
+          </p>
+        ) : !channel ? (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-200">
+            {yt?.connected ? 'Choose a YouTube channel first' : 'YouTube is not connected'} — open Video settings → YouTube channel.
+          </p>
+        ) : (
+          <p className="rounded-lg bg-canvas px-3 py-2 text-[15px] text-ink">
+            Channel: <b>{channel}</b>
+          </p>
+        )}
+        <div>
+          <p className="mb-1 text-sm font-medium text-ink">Title</p>
+          <Input value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} />
+        </div>
+        <div>
+          <p className="mb-1 text-sm font-medium text-ink">Description</p>
+          <Textarea value={description} rows={6} maxLength={4900} onChange={(e) => setDescription(e.target.value)} />
+        </div>
+        <div>
+          <p className="mb-1 text-sm font-medium text-ink">Who can see it on YouTube</p>
+          <Segmented
+            value={privacy}
+            onChange={setPrivacy}
+            options={[
+              { value: 'private', label: 'Private' },
+              { value: 'unlisted', label: 'Unlisted' },
+              { value: 'public', label: 'Public' },
+            ]}
+          />
+        </div>
+        <Checkbox
+          checked={confirm}
+          onChange={setConfirm}
+          label={<span>I confirm I want this video published on {channel ? <b>{channel}</b> : 'this YouTube channel'} with the title, description and privacy above.</span>}
+        />
+      </div>
+    </Modal>
+  )
+}
+
 function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: Video) => void; onDelete: (id: string) => void }) {
   const toast = useToast()
   const [edit, setEdit] = useState(video.status === 'draft' || video.status === 'failed')
   const [draft, setDraft] = useState(video)
   const [busy, setBusy] = useState('')
   const [music, setMusic] = useState('default')
+  const [ytOpen, setYtOpen] = useState(false)
   const { tracks } = useTracks()
   useEffect(() => {
     setDraft(video)
@@ -92,13 +194,12 @@ function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: 
 
   const setStatus = async (status: 'approved' | 'rejected') => {
     setBusy(status)
-    // Approve → the video function, which also uploads it to YouTube when that's switched on and connected
+    // Approve → the video function (only approves; YouTube is a separate, confirmed upload)
     if (status === 'approved') {
       try {
         const r = await invokeFn<{ video: Video }>('video', { action: 'approve', videoId: video.id })
         onChange(r.video)
-        const yt = r.video.youtube
-        toast(yt?.ok ? 'Approved and uploaded to YouTube' : yt && !yt.ok ? `Approved — YouTube upload failed: ${yt.error}` : 'Approved', yt && !yt.ok ? 'error' : undefined)
+        toast('Approved')
       } catch (e) {
         toast(e instanceof Error ? e.message : 'Could not approve', 'error')
       } finally {
@@ -111,19 +212,6 @@ function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: 
     if (error) return toast(error.message, 'error')
     onChange(data as Video)
     toast('Rejected')
-  }
-
-  const retryYoutube = async () => {
-    setBusy('youtube')
-    try {
-      const r = await invokeFn<{ video: Video }>('video', { action: 'youtube', videoId: video.id })
-      onChange(r.video)
-      toast(r.video.youtube?.ok ? 'Uploaded to YouTube' : `YouTube upload failed: ${r.video.youtube?.error ?? ''}`, r.video.youtube?.ok ? undefined : 'error')
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not upload', 'error')
-    } finally {
-      setBusy('')
-    }
   }
 
   const remove = async () => {
@@ -226,14 +314,14 @@ function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: 
               <p className="whitespace-pre-line text-sm text-muted">{video.description}</p>
               {video.youtube?.ok && video.youtube.url && (
                 <a href={video.youtube.url} target="_blank" rel="noreferrer" className="inline-block text-sm font-medium text-red-700 hover:underline">
-                  On YouTube →
+                  On YouTube{video.youtube.privacy ? ` (${video.youtube.privacy})` : ''} →
                 </a>
               )}
               {video.youtube && !video.youtube.ok && (
                 <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">
                   YouTube upload failed: {video.youtube.error}
                   {video.status === 'approved' && (
-                    <Button size="sm" variant="outline" icon={busy === 'youtube' ? Loader2 : RefreshCw} onClick={retryYoutube} disabled={!!busy} className="ml-2">
+                    <Button size="sm" variant="outline" icon={RefreshCw} onClick={() => setYtOpen(true)} disabled={!!busy} className="ml-2">
                       Try again
                     </Button>
                   )}
@@ -249,6 +337,11 @@ function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: 
                       Reject
                     </Button>
                   </>
+                )}
+                {video.status === 'approved' && video.video_url && !video.youtube?.ok && (
+                  <Button variant="outline" icon={Upload} onClick={() => setYtOpen(true)}>
+                    Upload to YouTube
+                  </Button>
                 )}
                 {video.video_url && (
                   <Button variant="outline" icon={Download} onClick={download}>
@@ -270,6 +363,7 @@ function VideoCard({ video, onChange, onDelete }: { video: Video; onChange: (v: 
           )}
         </div>
       </div>
+      <YoutubeUpload video={video} open={ytOpen} onClose={() => setYtOpen(false)} onDone={onChange} />
     </Card>
   )
 }

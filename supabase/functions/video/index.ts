@@ -4,9 +4,12 @@
 //   { action: 'plan', businessId }      -> picks photos (one theme, least used first), writes the script,
 //                                          title and description with Groq, saves a 'draft' video
 //   { action: 'render', videoId }       -> sends the video to the video-render service on Google Cloud Run
-//   { action: 'approve', videoId }      -> approves it; when Video settings → Post to → YouTube is on and YouTube is
-//                                          connected, uploads it to the business's channel (normal public video)
-//   { action: 'youtube', videoId }      -> uploads an approved video to YouTube again (after a failed upload)
+//   { action: 'approve', videoId }      -> approves it (nothing is uploaded anywhere)
+//   { action: 'youtube', videoId, title, description, privacy: 'public'|'unlisted'|'private', confirm: true }
+//                                       -> uploads ONE approved video to the business's YouTube channel. Only ever called
+//                                          from the "Upload to YouTube" window, after the user has reviewed the title,
+//                                          description and privacy and ticked the confirmation. YouTube is never part of
+//                                          any automation (YouTube API Services Developer Policies: prior express consent per upload).
 // Cron (cron-job.org, hourly, header x-cron-secret: <CRON_SECRET>): { action: 'cron' }
 //   -> automatic videos (video_settings.auto): Rules → Videos a month (default 3), on the plan's days for each business
 //      (_shared/plan.ts videoDays, India time, from 10 AM); a missed day is made up the next run, never more than the month's number
@@ -322,7 +325,7 @@ Deno.serve(async (req) => {
   if (pre) return pre
   if (req.method !== 'POST') return json({ error: 'Use POST' }, 405)
   const admin = adminClient()
-  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; videoId?: string; music?: string }
+  const input = (await req.json().catch(() => ({}))) as { action?: string; businessId?: string; videoId?: string; music?: string; title?: string; description?: string; privacy?: string; confirm?: boolean }
 
   // Automatic videos: Rules → Videos a month, on each business's plan days; made up later in the month when missed
   if (input.action === 'cron') {
@@ -356,22 +359,26 @@ Deno.serve(async (req) => {
       return json({ ok: true, status: 'rendering' })
     }
 
-    // Approve → YouTube (when switched on and connected); 'youtube' uploads again after a failure
+    // Approve: only approves. 'youtube': one user-confirmed upload of one approved video.
     if (input.action === 'approve' || input.action === 'youtube') {
-      const { data: v } = await admin.from('business_videos').select('id, business_id, status, title, description, video_url').eq('id', input.videoId ?? '').maybeSingle()
+      const { data: v } = await admin.from('business_videos').select('id, business_id, status, title, description, video_url, youtube').eq('id', input.videoId ?? '').maybeSingle()
       if (!v) return json({ error: 'Video not found' }, 404)
       if (!(await isMember(admin, user.id, v.business_id))) return json({ error: 'Not allowed' }, 403)
       if (input.action === 'approve' && v.status !== 'ready') return json({ error: `This video is ${v.status}` }, 409)
       if (input.action === 'youtube' && v.status !== 'approved') return json({ error: 'Only an approved video can be uploaded' }, 409)
       if (input.action === 'approve') await admin.from('business_videos').update({ status: 'approved', updated_at: new Date().toISOString() }).eq('id', v.id)
-      const { data: b } = await admin.from('businesses').select('video_settings').eq('id', v.business_id).maybeSingle()
-      const toYoutube = (b?.video_settings as Any)?.publishTo?.youtube === true
-      if (toYoutube || input.action === 'youtube') {
+      if (input.action === 'youtube') {
+        if (input.confirm !== true) return json({ error: 'Confirm the upload first' }, 400)
+        if ((v.youtube as Any)?.ok) return json({ error: 'This video is already on YouTube' }, 409)
+        const title = String(input.title ?? '').trim()
+        if (!title) return json({ error: 'Add a title' }, 400)
+        const privacy = (['public', 'unlisted', 'private'].includes(input.privacy ?? '') ? input.privacy : 'private') as 'public' | 'unlisted' | 'private'
+        const description = String(input.description ?? '')
         const at = new Date().toISOString()
         try {
           if (!v.video_url) throw new Error('This video has no file yet')
-          const url = await uploadYoutube(admin, v.business_id, { title: v.title ?? '', description: v.description ?? '', videoUrl: v.video_url })
-          await admin.from('business_videos').update({ status: 'posted', youtube: { ok: true, url, at }, updated_at: at }).eq('id', v.id)
+          const url = await uploadYoutube(admin, v.business_id, { title, description, videoUrl: v.video_url, privacy })
+          await admin.from('business_videos').update({ status: 'posted', youtube: { ok: true, url, at, privacy, by: user.id }, updated_at: at }).eq('id', v.id)
         } catch (e) {
           const error = (e instanceof Error ? e.message : String(e)).slice(0, 300)
           console.error('youtube', v.id, error)

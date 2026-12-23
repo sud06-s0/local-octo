@@ -136,7 +136,7 @@ async function uploadYoutube(admin, businessId, v) {
       description: (v.description || "").replace(/[<>]/g, "").slice(0, 4900),
       categoryId: "22"
     },
-    status: { privacyStatus: "public", selfDeclaredMadeForKids: false }
+    status: { privacyStatus: v.privacy, selfDeclaredMadeForKids: false }
   };
   const init = await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", {
     method: "POST",
@@ -934,20 +934,24 @@ Deno.serve(async (req) => {
       return json({ ok: true, status: "rendering" });
     }
     if (input.action === "approve" || input.action === "youtube") {
-      const { data: v } = await admin.from("business_videos").select("id, business_id, status, title, description, video_url").eq("id", input.videoId ?? "").maybeSingle();
+      const { data: v } = await admin.from("business_videos").select("id, business_id, status, title, description, video_url, youtube").eq("id", input.videoId ?? "").maybeSingle();
       if (!v) return json({ error: "Video not found" }, 404);
       if (!await isMember(admin, user.id, v.business_id)) return json({ error: "Not allowed" }, 403);
       if (input.action === "approve" && v.status !== "ready") return json({ error: `This video is ${v.status}` }, 409);
       if (input.action === "youtube" && v.status !== "approved") return json({ error: "Only an approved video can be uploaded" }, 409);
       if (input.action === "approve") await admin.from("business_videos").update({ status: "approved", updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", v.id);
-      const { data: b } = await admin.from("businesses").select("video_settings").eq("id", v.business_id).maybeSingle();
-      const toYoutube = b?.video_settings?.publishTo?.youtube === true;
-      if (toYoutube || input.action === "youtube") {
+      if (input.action === "youtube") {
+        if (input.confirm !== true) return json({ error: "Confirm the upload first" }, 400);
+        if (v.youtube?.ok) return json({ error: "This video is already on YouTube" }, 409);
+        const title = String(input.title ?? "").trim();
+        if (!title) return json({ error: "Add a title" }, 400);
+        const privacy = ["public", "unlisted", "private"].includes(input.privacy ?? "") ? input.privacy : "private";
+        const description = String(input.description ?? "");
         const at = (/* @__PURE__ */ new Date()).toISOString();
         try {
           if (!v.video_url) throw new Error("This video has no file yet");
-          const url = await uploadYoutube(admin, v.business_id, { title: v.title ?? "", description: v.description ?? "", videoUrl: v.video_url });
-          await admin.from("business_videos").update({ status: "posted", youtube: { ok: true, url, at }, updated_at: at }).eq("id", v.id);
+          const url = await uploadYoutube(admin, v.business_id, { title, description, videoUrl: v.video_url, privacy });
+          await admin.from("business_videos").update({ status: "posted", youtube: { ok: true, url, at, privacy, by: user.id }, updated_at: at }).eq("id", v.id);
         } catch (e) {
           const error = (e instanceof Error ? e.message : String(e)).slice(0, 300);
           console.error("youtube", v.id, error);

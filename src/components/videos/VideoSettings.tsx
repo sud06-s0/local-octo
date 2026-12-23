@@ -56,7 +56,6 @@ const VOICES = [
 
 const CHANNELS = [
   ['gbp', 'Google Business Profile', "Video goes to the profile's photos & videos section"],
-  ['youtube', 'YouTube', 'Normal public video on the business channel, uploaded when the video is approved'],
   ['facebook', 'Facebook', 'Page video'],
   ['instagram', 'Instagram', 'Reel'],
   ['linkedin', 'LinkedIn', 'Page video'],
@@ -181,9 +180,7 @@ export function VideoSettings({ businessId }: { businessId: string }) {
                       </span>
                       <Toggle checked={v.publishTo[k]} onChange={(on) => set('publishTo', { ...v.publishTo, [k]: on })} label={label} />
                     </div>
-                    {/* Same connections as Automate Posting → Social media (one per business, so connected there = connected here).
-                        YouTube: the business's channel (its own Google sign-in, separate from Google Business). */}
-                    {k === 'youtube' && <SocialControls platform="youtube" acc={social?.youtube} onChange={reloadSocial} handleReturn />}
+                    {/* Same connections as Automate Posting → Social media (one per business, so connected there = connected here). */}
                     {(k === 'facebook' || k === 'instagram' || k === 'linkedin') && (
                       <SocialControls
                         platform={k === 'linkedin' ? 'linkedin' : 'meta'}
@@ -195,6 +192,17 @@ export function VideoSettings({ businessId }: { businessId: string }) {
                     )}
                   </div>
                 ))}
+              </div>
+            </div>
+
+            {/* YouTube is never automatic (YouTube API policy): connect the channel here, upload each video yourself */}
+            <div className="rounded-xl bg-canvas p-4 ring-1 ring-line">
+              <p className="font-medium text-ink">YouTube channel</p>
+              <p className="mb-3 text-xs text-muted">
+                Videos are never uploaded to YouTube automatically. To publish a video, open it, click “Upload to YouTube”, check the title, description and privacy, and confirm.
+              </p>
+              <div className="rounded-lg bg-white px-3 py-2.5 ring-1 ring-line">
+                <SocialControls platform="youtube" acc={social?.youtube} onChange={reloadSocial} handleReturn />
               </div>
             </div>
 
