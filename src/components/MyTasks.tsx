@@ -11,6 +11,7 @@ import { useNavigate } from 'react-router'
 import { Loader2 } from 'lucide-react'
 import { Card } from './ui/primitives'
 import { useStore } from '../store/AppStore'
+import { useAuth } from '../store/AuthProvider'
 import { db, isLive } from '../lib/supabase'
 import { mergeLogic, type LogicPatch } from '../lib/logic'
 import { videoDays } from '../lib/plan'
@@ -64,6 +65,8 @@ function Logo({ url, name }: { url: string; name: string }) {
 
 export function MyTasks() {
   const { businesses, activeBusinessId, switchBusiness } = useStore()
+  const { access } = useAuth()
+  const canOffer = access('automation') === 'edit' // the Offer form needs Edit on Automation
   const navigate = useNavigate()
   const [tasks, setTasks] = useState<Task[] | null>(null)
   const [logos, setLogos] = useState<Map<string, string>>(new Map())
@@ -98,7 +101,7 @@ export function MyTasks() {
       // This month's offer (1 a month, written by the agency) — from the Offer day, while Automate Posting is on
       const offered = new Set(((offers.data ?? []) as Any[]).map((o) => String(o.business_id)))
       for (const b of bizRows) {
-        if (b.post_settings?.auto !== true || offered.has(String(b.id))) continue
+        if (!canOffer || b.post_settings?.auto !== true || offered.has(String(b.id))) continue
         const L = mergeLogic((global.data?.value ?? null) as LogicPatch | null, (b.logic ?? null) as LogicPatch | null)
         const now = new Date()
         const due = new Date(now.getFullYear(), now.getMonth(), L.offer.day)

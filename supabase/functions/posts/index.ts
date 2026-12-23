@@ -415,9 +415,13 @@ Deno.serve(async (req) => {
       return json({ connected: !!conn?.location_name, locationTitle: conn?.location_title ?? '', website: b?.website ?? '' })
     }
     if (input.action === 'generate') return json(await generate(admin, businessId, user.id, input.count))
-    // This month's offer, written by the agency: { title, text, start, end (YYYY-MM-DD), coupon?, url?, terms?, at? }
+    // This month's offer: { title, text, start, end (YYYY-MM-DD), coupon?, url?, terms?, at? }
+    // Written by the agency, or a user of this business with Edit on Automation (Settings → Users)
     if (input.action === 'offer') {
-      if (!(await isAgency(admin, user.id))) return json({ error: 'Only the agency writes offers' }, 403)
+      if (!(await isAgency(admin, user.id))) {
+        const { data: perm } = await admin.from('user_permissions').select('permissions').eq('user_id', user.id).maybeSingle()
+        if (((perm?.permissions ?? {}) as Any).automation !== 'edit') return json({ error: 'Needs Edit access to Automation to write offers' }, 403)
+      }
       const o = (input.offer ?? {}) as Any
       const title = String(o.title ?? '').trim().slice(0, 58)
       const text = String(o.text ?? '').trim().slice(0, 1450)

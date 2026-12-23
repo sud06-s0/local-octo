@@ -310,10 +310,10 @@ export default function Posting() {
   )
 }
 
-/** Offer — 1 a month (Rules → Offer), written by the agency and posted to Google as an Offer post (and the
+/** Offer — 1 a month (Rules → Offer), written by the agency (or a user with Edit on Automation) and posted to Google as an Offer post (and the
  *  connected social accounts). Opens by itself from My Tasks (?offer=1). */
 function OfferCard({ businessId, onAdded }: { businessId: string; onAdded: (p: Post) => void }) {
-  const { isAgency } = useAuth()
+  const { access } = useAuth()
   const toast = useToast()
   const [params, setParams] = useSearchParams()
   const [open, setOpen] = useState(params.get('offer') === '1')
@@ -337,7 +337,8 @@ function OfferCard({ businessId, onAdded }: { businessId: string; onAdded: (p: P
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [businessId])
 
-  if (!isAgency) return null
+  // Agency, or a user with Edit on Automation (the posts function checks the same)
+  if (access('automation') !== 'edit') return null
   const close = () => {
     setOpen(false)
     if (params.get('offer')) {

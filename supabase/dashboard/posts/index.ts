@@ -1294,7 +1294,10 @@ Deno.serve(async (req) => {
     }
     if (input.action === "generate") return json(await generate(admin, businessId, user.id, input.count));
     if (input.action === "offer") {
-      if (!await isAgency(admin, user.id)) return json({ error: "Only the agency writes offers" }, 403);
+      if (!await isAgency(admin, user.id)) {
+        const { data: perm } = await admin.from("user_permissions").select("permissions").eq("user_id", user.id).maybeSingle();
+        if ((perm?.permissions ?? {}).automation !== "edit") return json({ error: "Needs Edit access to Automation to write offers" }, 403);
+      }
       const o = input.offer ?? {};
       const title = String(o.title ?? "").trim().slice(0, 58);
       const text = String(o.text ?? "").trim().slice(0, 1450);
