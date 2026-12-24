@@ -19,7 +19,6 @@ import { cn } from '../lib/utils'
 import { SiteBuilder } from '../components/site/SiteBuilder'
 import { OptionCards } from '../components/ui/OptionCards'
 import { OwnWebsiteCard, WebsiteQuestion, type WebsiteMode } from '../components/website/WebsiteChoice'
-import { WebsiteConnection } from '../components/website/WebsiteConnection'
 import { WidgetStatus, widgetState, type WidgetRow } from '../components/website/WidgetStatus'
 
 type WidgetType = 'faq' | 'reviews' | 'gallery' | 'blog'
@@ -418,8 +417,6 @@ export default function Website() {
       {activeBusinessId && (websiteMode !== 'own' ? <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} /> : (
           <>
             <OwnWebsiteCard key={activeBusinessId} businessId={activeBusinessId} onSaved={setSiteUrl} localOctoBuilt={siteBuilt} />
-            {/* Once set up, the app keeps their WordPress / HTML site up to date (articles as pages, sections) */}
-            <WebsiteConnection key={`c-${activeBusinessId}`} businessId={activeBusinessId} siteUrl={siteUrl} />
           </>
         ))}
       {mode === 'live' && (
