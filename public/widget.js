@@ -288,7 +288,15 @@
         slug = ''
       }
     }
-    var url = api + '?k=' + encodeURIComponent(key) + '&w=' + encodeURIComponent(type) + (slug ? '&p=' + encodeURIComponent(slug) : '')
+    // The page the widget is on (inside a frame, e.g. Wix: the page that holds the frame), so the app can show it as connected
+    var page = ''
+    try {
+      var at = new URL(window.top === window.self ? window.location.href : document.referrer || window.location.href)
+      page = at.origin + at.pathname
+    } catch (e) {
+      page = ''
+    }
+    var url = api + '?k=' + encodeURIComponent(key) + '&w=' + encodeURIComponent(type) + (slug ? '&p=' + encodeURIComponent(slug) : '') + (page ? '&u=' + encodeURIComponent(page) : '')
     fetch(url)
       .then(function (r) {
         return r.ok || slug ? r.json() : null

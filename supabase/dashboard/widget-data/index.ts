@@ -38,6 +38,25 @@ function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
 }
 
+// supabase/functions/_shared/widgetCheck.ts
+function publicPageUrl(raw) {
+  let s = String(raw ?? "").trim();
+  if (!s) return "";
+  if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+  try {
+    const u = new URL(s);
+    if (!/^https?:$/.test(u.protocol)) return "";
+    const h = u.hostname.toLowerCase();
+    if (!h.includes(".") || h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")) return "";
+    if (/^(\d+\.){3}\d+$/.test(h) && /^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return "";
+    if (h.startsWith("[")) return "";
+    u.hash = "";
+    return u.href.slice(0, 500);
+  } catch {
+    return "";
+  }
+}
+
 // supabase/functions/widget-data/index.ts
 Deno.serve(async (req) => {
   const pre = preflight(req);
@@ -53,6 +72,14 @@ Deno.serve(async (req) => {
   const seen = b.widget_seen ?? {};
   if (!seen[w] || Date.now() - new Date(seen[w]).getTime() > 36e5)
     await admin.from("businesses").update({ widget_seen: { ...seen, [w]: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", b.id);
+  const page = publicPageUrl(q.get("u"));
+  if (page) {
+    const { data: wc } = await admin.from("widget_connections").select("loaded_at, loaded_url").eq("business_id", b.id).eq("widget", w).maybeSingle();
+    if (!wc?.loaded_at || wc.loaded_url !== page || Date.now() - new Date(wc.loaded_at).getTime() > 6e5) {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      await admin.from("widget_connections").upsert({ business_id: b.id, widget: w, loaded_at: now, loaded_url: page, updated_at: now }, { onConflict: "business_id,widget" });
+    }
+  }
   const settings = (b.widget_settings ?? {})[w] ?? {};
   const business = { name: b.name, reviewUrl: b.review_link || "", rating: b.google_rating != null ? Number(b.google_rating) : null, reviewCount: b.google_review_count ?? null };
   const cache = { "Cache-Control": "public, max-age=300" };

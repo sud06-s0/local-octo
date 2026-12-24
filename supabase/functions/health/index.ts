@@ -16,6 +16,7 @@
 import { adminClient, getUser, isAgency } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { loadLogic } from '../_shared/logic.ts'
+import { isConnected } from '../_shared/widgetCheck.ts'
 import { istAt, istDate, istMonthStart, istWeekStart, photoWeekdays, postWeekdays, videoDays } from '../_shared/plan.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
@@ -39,7 +40,7 @@ const JOBS = [
   { job: 'dispatch', label: 'Review requests', every: 1, what: 'Sends review requests and follow-ups (9 AM–7 PM)' },
   { job: 'image-seo', label: 'Photo optimizing', every: 1, what: 'Optimizes new photos and uploads them to Google on photo days' },
   { job: 'posts', label: 'Google & social posts', every: 15, what: 'Publishes due posts and writes posts ahead' },
-  { job: 'planner', label: 'Replies, FAQ, blog', every: 60, what: 'AI review replies, review sync, weekly FAQ, blog articles' },
+  { job: 'planner', label: 'Replies, FAQ, blog', every: 60, what: 'AI review replies, review sync, weekly FAQ, blog articles, website widget check' },
   { job: 'video', label: 'Videos', every: 60, what: 'Makes the month’s automatic videos on their plan days' },
   { job: 'account-manager', label: 'Account Manager', every: 1440, what: 'Client emails, monthly report, website report' },
 ]
@@ -180,6 +181,8 @@ async function businessChecks(admin: SupabaseClient, only: string[] | null = nul
     admin.from('blog_posts').select('business_id, created_at').in('business_id', ids).order('created_at', { ascending: false }).limit(10000),
     admin.from('google_connections').select('business_id, location_name').in('business_id', ids),
   ])
+  const { data: widgetData } = await admin.from('widget_connections').select('business_id, widget, page_url, found_at, loaded_at').in('business_id', ids)
+  const widgetRows = (widgetData ?? []) as Any[]
   const by = <T extends { business_id: string }>(r: { data: T[] | null }) => {
     const m = new Map<string, T[]>()
     for (const x of r.data ?? []) m.set(x.business_id, [...(m.get(x.business_id) ?? []), x])
@@ -232,6 +235,23 @@ async function businessChecks(admin: SupabaseClient, only: string[] | null = nul
           rule: `At most ${limit} new contacts get a first request each day; follow-ups as scheduled`,
         })
       } else checks.push({ key: 'newlimit', label: 'New contacts per day', status: 'off', value: 'No limit', rule: 'Every new contact is sent as scheduled' })
+    }
+
+    // Website widgets on the client's own website: each placed widget found on its page / loading recently
+    {
+      const rows = widgetRows.filter((r) => r.business_id === b.id && (r.page_url || r.loaded_at))
+      if (!rows.length) checks.push({ key: 'widgets', label: 'Website widgets', status: 'off', value: 'None placed', rule: 'FAQ / Blog / Reviews / Gallery widgets on the client’s own website' })
+      else {
+        const bad = rows.filter((r) => !isConnected(r))
+        const name = (w: string) => ({ faq: 'FAQ', reviews: 'Reviews', gallery: 'Gallery', blog: 'Blog' })[w] ?? w
+        checks.push({
+          key: 'widgets',
+          label: 'Website widgets',
+          status: bad.length ? 'bad' : 'ok',
+          value: bad.length ? `${rows.length - bad.length} of ${rows.length} connected · ${bad.map((r) => name(r.widget)).join(', ')} not found` : `${rows.length} connected`,
+          rule: 'Code found on the page (checked daily) or the widget loaded in the last 3 days',
+        })
+      }
     }
 
     // Review replies: automatic replies on → every Google review older than a day (within the lookback) is answered

@@ -264,6 +264,51 @@ async function pingSite(admin, c) {
   return { ok: !error, error };
 }
 
+// supabase/functions/_shared/widgetCheck.ts
+async function inspectPage(url, widget, key) {
+  let html = "";
+  try {
+    const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; LocalOcto-WidgetCheck/1.0)", Accept: "text/html" }, redirect: "follow", signal: AbortSignal.timeout(2e4) });
+    if (!res.ok) return { status: "unreachable", detail: `The page answered ${res.status}` };
+    html = (await res.text()).slice(0, 3e6);
+  } catch (e) {
+    return { status: "unreachable", detail: e instanceof Error && e.name === "TimeoutError" ? "The page took too long to open" : "The page could not be opened" };
+  }
+  const tags = [...html.matchAll(/<[a-z][^>]*\bdata-localocto\s*=\s*["']?([a-z]+)["']?[^>]*>/gi)].map((m) => ({
+    widget: m[1].toLowerCase(),
+    key: (/\bdata-key\s*=\s*["']?([a-f0-9]+)/i.exec(m[0])?.[1] ?? "").toLowerCase()
+  }));
+  if (tags.some((t) => t.widget === widget && t.key === key)) return { status: "found", detail: null };
+  if (tags.some((t) => t.widget === widget)) return { status: "wrong_key", detail: "The widget code on this page has a different business key \u2014 copy the code again from this business" };
+  const others = [...new Set(tags.filter((t) => t.key === key).map((t) => t.widget))];
+  let detail = others.length ? `Found the ${others.join(", ")} widget on this page, but not this one` : "The widget code is not on this page";
+  if (/static\.parastorage\.com|wixstatic\.com|_wixCssImports|wix-warmup-data/i.test(html)) detail += " \u2014 on Wix the code sits in a separate frame: open the page once and it confirms itself when it loads";
+  else if (/<div id="(root|__next|app)"><\/div>|__NEXT_DATA__|\/_next\/static\//i.test(html)) detail += " \u2014 this site is built in the browser: open the page once and it confirms itself when it loads";
+  return { status: "not_found", detail };
+}
+async function checkWidget(admin, businessId, widget, url, key) {
+  const r = await inspectPage(url, widget, key);
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const patch = { business_id: businessId, widget, page_url: url, check_status: r.status, check_detail: r.detail, checked_at: now, updated_at: now };
+  if (r.status === "found") patch.found_at = now;
+  await admin.from("widget_connections").upsert(patch, { onConflict: "business_id,widget" });
+  return r;
+}
+async function checkWidgetsDaily(admin) {
+  const before = new Date(Date.now() - 20 * 36e5).toISOString();
+  const { data } = await admin.from("widget_connections").select("business_id, widget, page_url, businesses(public_key)").not("page_url", "is", null).or(`checked_at.is.null,checked_at.lt.${before}`).limit(40);
+  let found = 0;
+  let notFound = 0;
+  for (const row of data ?? []) {
+    const key = String(row.businesses?.public_key ?? "");
+    if (!key) continue;
+    const r = await checkWidget(admin, row.business_id, row.widget, row.page_url, key).catch(() => ({ status: "unreachable" }));
+    if (r.status === "found") found++;
+    else notFound++;
+  }
+  return { checked: (data ?? []).length, found, notFound };
+}
+
 // supabase/functions/_shared/gbp.ts
 var COLORS = ["#9a4dff", "#7b2ff2", "#b06cff", "#5a1fb0", "#8233ea", "#3d1a7a", "#a866ff", "#6b3fa0"];
 var STARS = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
@@ -1538,7 +1583,8 @@ Deno.serve(async (req) => {
     const synced = await dailySync(admin).catch((e) => (console.error("planner daily sync", String(e)), 0));
     const social = await publishDueSocial(admin).catch((e) => (console.error("planner social", String(e)), null));
     const sites = await pingSites(admin0).catch((e) => ({ error: String(e) }));
-    return { replies, faqs, blog, synced, social, sites };
+    const widgets = await checkWidgetsDaily(admin0).catch((e) => ({ error: String(e) }));
+    return { replies, faqs, blog, synced, social, sites, widgets };
   });
   const rt = globalThis.EdgeRuntime;
   const logged = work.then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));

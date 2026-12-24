@@ -12,12 +12,15 @@
 //  4. Daily review sync: every business connected to Google gets its reviews, rating and review count refreshed at
 //     least once a day (5 per run, the longest-waiting first), so Reviews and the counts stay current with
 //     automatic replies off too.
+//  5. Website widgets on clients' own websites (widget_connections): each page address is opened once a day to see
+//     that the widget code is still there (_shared/widgetCheck.ts).
 // Signed-in POST { action: 'blog', businessId } writes one article now ("Write one now" in Website & AI SEO → Blog).
 // See _shared/plan.ts for the plan. Secrets: CRON_SECRET, GROQ_API_KEY (+ the AI provider used for replies).
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { recordCron } from '../_shared/cronLog.ts'
 import { pingSites } from '../_shared/siteSync.ts'
+import { checkWidgetsDaily } from '../_shared/widgetCheck.ts'
 import { postReply, syncReviews } from '../_shared/gbp.ts'
 import { draftReply } from '../_shared/replyAi.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
@@ -293,7 +296,9 @@ Deno.serve(async (req) => {
     const social = await publishDueSocial(admin).catch((e) => (console.error('planner social', String(e)), null))
     // Connected websites (WordPress plugin / localocto.php): ask each to sync now, while updates are on
     const sites = await pingSites(admin0).catch((e) => ({ error: String(e) }))
-    return { replies, faqs, blog, synced, social, sites }
+    // Website widgets on clients' own websites: is the code still on the page? (each once a day)
+    const widgets = await checkWidgetsDaily(admin0).catch((e) => ({ error: String(e) }))
+    return { replies, faqs, blog, synced, social, sites, widgets }
   })
   const rt = (globalThis as Any).EdgeRuntime
   const logged = work.then((r) => console.log('cron', JSON.stringify(r))).catch((e) => console.error('cron', String(e)))

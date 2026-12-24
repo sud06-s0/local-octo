@@ -383,6 +383,12 @@ async function loadLogic(admin, businessId) {
   return mergeLogic(g, error ? null : data?.logic ?? null);
 }
 
+// supabase/functions/_shared/widgetCheck.ts
+function isConnected(row) {
+  const now = Date.now();
+  return !!row.found_at && now - new Date(row.found_at).getTime() < 2 * 864e5 || !!row.loaded_at && now - new Date(row.loaded_at).getTime() < 3 * 864e5;
+}
+
 // supabase/functions/_shared/plan.ts
 var IST_MS = 5.5 * 36e5;
 function weekdays(perWeek, shift = 0) {
@@ -441,7 +447,7 @@ var JOBS = [
   { job: "dispatch", label: "Review requests", every: 1, what: "Sends review requests and follow-ups (9 AM\u20137 PM)" },
   { job: "image-seo", label: "Photo optimizing", every: 1, what: "Optimizes new photos and uploads them to Google on photo days" },
   { job: "posts", label: "Google & social posts", every: 15, what: "Publishes due posts and writes posts ahead" },
-  { job: "planner", label: "Replies, FAQ, blog", every: 60, what: "AI review replies, review sync, weekly FAQ, blog articles" },
+  { job: "planner", label: "Replies, FAQ, blog", every: 60, what: "AI review replies, review sync, weekly FAQ, blog articles, website widget check" },
   { job: "video", label: "Videos", every: 60, what: "Makes the month\u2019s automatic videos on their plan days" },
   { job: "account-manager", label: "Account Manager", every: 1440, what: "Client emails, monthly report, website report" }
 ];
@@ -549,6 +555,8 @@ async function businessChecks(admin, only = null) {
     admin.from("blog_posts").select("business_id, created_at").in("business_id", ids).order("created_at", { ascending: false }).limit(1e4),
     admin.from("google_connections").select("business_id, location_name").in("business_id", ids)
   ]);
+  const { data: widgetData } = await admin.from("widget_connections").select("business_id, widget, page_url, found_at, loaded_at").in("business_id", ids);
+  const widgetRows = widgetData ?? [];
   const by = (r) => {
     const m = /* @__PURE__ */ new Map();
     for (const x of r.data ?? []) m.set(x.business_id, [...m.get(x.business_id) ?? [], x]);
@@ -594,6 +602,21 @@ async function businessChecks(admin, only = null) {
           rule: `At most ${limit} new contacts get a first request each day; follow-ups as scheduled`
         });
       } else checks.push({ key: "newlimit", label: "New contacts per day", status: "off", value: "No limit", rule: "Every new contact is sent as scheduled" });
+    }
+    {
+      const rows2 = widgetRows.filter((r) => r.business_id === b.id && (r.page_url || r.loaded_at));
+      if (!rows2.length) checks.push({ key: "widgets", label: "Website widgets", status: "off", value: "None placed", rule: "FAQ / Blog / Reviews / Gallery widgets on the client\u2019s own website" });
+      else {
+        const bad = rows2.filter((r) => !isConnected(r));
+        const name = (w2) => ({ faq: "FAQ", reviews: "Reviews", gallery: "Gallery", blog: "Blog" })[w2] ?? w2;
+        checks.push({
+          key: "widgets",
+          label: "Website widgets",
+          status: bad.length ? "bad" : "ok",
+          value: bad.length ? `${rows2.length - bad.length} of ${rows2.length} connected \xB7 ${bad.map((r) => name(r.widget)).join(", ")} not found` : `${rows2.length} connected`,
+          rule: "Code found on the page (checked daily) or the widget loaded in the last 3 days"
+        });
+      }
     }
     if (ai.autoPostPositive === true) {
       const ignored = new Set(b.optimize?.ignoredReplies ?? []);

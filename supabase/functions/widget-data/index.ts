@@ -2,9 +2,12 @@
 // Public data for the website widgets (public/widget.js): GET ?k=<business public_key>&w=faq|reviews|gallery|blog
 // (blog: the article list, or one article with &p=<slug>)
 // -> { business: { name, reviewUrl, rating, reviewCount }, settings, items }. No login: public_key is meant to be shared.
+// &u=<page address> (sent by widget.js): records that this widget loaded on that page (widget_connections.loaded_*,
+// at most every 10 minutes), so the app can show it as connected.
 
 import { adminClient } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
+import { publicPageUrl } from '../_shared/widgetCheck.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -30,6 +33,16 @@ Deno.serve(async (req) => {
   const seen = ((b.widget_seen as Any) ?? {}) as Record<string, string>
   if (!seen[w] || Date.now() - new Date(seen[w]).getTime() > 3_600_000)
     await admin.from('businesses').update({ widget_seen: { ...seen, [w]: new Date().toISOString() } }).eq('id', b.id)
+
+  // The widget loaded on a page: remember where and when (Website → widget status)
+  const page = publicPageUrl(q.get('u'))
+  if (page) {
+    const { data: wc } = await admin.from('widget_connections').select('loaded_at, loaded_url').eq('business_id', b.id).eq('widget', w).maybeSingle()
+    if (!wc?.loaded_at || wc.loaded_url !== page || Date.now() - new Date(wc.loaded_at).getTime() > 600_000) {
+      const now = new Date().toISOString()
+      await admin.from('widget_connections').upsert({ business_id: b.id, widget: w, loaded_at: now, loaded_url: page, updated_at: now }, { onConflict: 'business_id,widget' })
+    }
+  }
 
   const settings = ((b.widget_settings as Any) ?? {})[w] ?? {}
   const business = { name: b.name, reviewUrl: b.review_link || '', rating: b.google_rating != null ? Number(b.google_rating) : null, reviewCount: b.google_review_count ?? null }

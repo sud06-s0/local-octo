@@ -20,6 +20,7 @@ import { SiteBuilder } from '../components/site/SiteBuilder'
 import { OptionCards } from '../components/ui/OptionCards'
 import { OwnWebsiteCard, WebsiteQuestion, type WebsiteMode } from '../components/website/WebsiteChoice'
 import { WebsiteConnection } from '../components/website/WebsiteConnection'
+import { WidgetStatus, widgetState, type WidgetRow } from '../components/website/WidgetStatus'
 
 type WidgetType = 'faq' | 'reviews' | 'gallery' | 'blog'
 export interface BlogPost {
@@ -331,6 +332,21 @@ export default function Website() {
     }
   })()
 
+  // Is each widget connected on the client's website? (widget-check)
+  const [widgetRows, setWidgetRows] = useState<WidgetRow[]>([])
+  useEffect(() => {
+    if (!activeBusinessId || hosted) return
+    let off = false
+    invokeFn<{ rows: WidgetRow[] }>('widget-check', { action: 'status', businessId: activeBusinessId })
+      .then((r) => !off && setWidgetRows(r.rows))
+      .catch(() => {})
+    return () => {
+      off = true
+    }
+  }, [activeBusinessId, hosted])
+  const widgetRow = widgetRows.find((r) => r.widget === tab)
+  const putWidgetRow = (r: WidgetRow) => setWidgetRows((cur) => [...cur.filter((x) => x.widget !== r.widget), r])
+
   const embed = `<div data-localocto="${tab}" data-key="${publicKey}"></div>\n<script src="${SITE}/widget.js" data-api="${functionsBase}/widget-data" async></script>`
   const [copied, setCopied] = useState(false)
   const copy = async () => {
@@ -474,12 +490,17 @@ export default function Website() {
                 ['faq', 'FAQ', 'Questions and answers on the website'],
                 ['blog', 'Blog', '2 articles a month from your keywords'],
               ] as const)
-            : ([
-                ['faq', 'FAQ widget', 'Questions and answers with FAQ schema'],
-                ['reviews', 'Reviews widget', 'Your best Google reviews'],
-                ['gallery', 'Gallery widget', 'Photos from your uploads'],
-                ['blog', 'Blog', '2 articles a month from your keywords'],
-              ] as const)
+            : (
+                [
+                  ['faq', 'FAQ widget', 'Questions and answers with FAQ schema'],
+                  ['reviews', 'Reviews widget', 'Your best Google reviews'],
+                  ['gallery', 'Gallery widget', 'Photos from your uploads'],
+                  ['blog', 'Blog', '2 articles a month from your keywords'],
+                ] as const
+              ).map(([id, label, desc]) => {
+                const st = widgetState(widgetRows.find((r) => r.widget === id))
+                return [id, label, st.tone === 'ok' ? `✓ Connected · ${desc}` : st.tone === 'bad' ? `⚠ ${st.title} · ${desc}` : desc] as const
+              })
         }
       />
 
@@ -772,6 +793,7 @@ export default function Website() {
               )}
               <pre className="overflow-x-auto rounded-lg bg-canvas p-3 text-xs text-brand-900">{embed}</pre>
               {dirty && <p className="mt-2 text-xs font-medium text-amber-700">Save your changes so the website shows them.</p>}
+              {activeBusinessId && <WidgetStatus businessId={activeBusinessId} widget={tab} row={widgetRow} suggestedUrl={tab === 'blog' ? blogPage : undefined} onChange={putWidgetRow} />}
             </Card>
           </div>
         </div>
