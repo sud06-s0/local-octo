@@ -280,13 +280,9 @@ export function Areas({ c }: { c: Ctx }) {
 
 /* ---------------- 7. Content map ---------------- */
 
-type PageCheck = { url: string; match: 'match' | 'other' | 'unsure' | 'broken'; detail: string; home: boolean }
 export function ContentMap({ c }: { c: Ctx }) {
-  const toast = useToast()
   const d = c.v.data.map
   const groups = d?.groups ?? []
-  const [checking, setChecking] = useState('')
-  const [draft, setDraft] = useState<Record<string, string>>({})
   // Built when it's opened, and again when the keywords or areas behind it changed
   const words = (list: string[]) => [...list].sort().join('|')
   const areaNames = (c.v.data.areas?.items ?? []).map((a) => a.name)
@@ -296,22 +292,6 @@ export function ContentMap({ c }: { c: Ctx }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const put = (id: string, x: Partial<MapGroup>) => c.edit('map', { ...d, groups: groups.map((g) => (g.serviceId === id ? { ...g, ...x } : g)) })
-  const check = async (g: MapGroup) => {
-    const url = (draft[g.serviceId] ?? g.page).trim()
-    if (!url) return
-    setChecking(g.serviceId)
-    try {
-      const r = await c.ask<PageCheck>('page_check', { url })
-      if (r.match === 'other' || r.match === 'broken') {
-        put(g.serviceId, { page: '', pageStatus: 'build', pageNote: r.detail })
-        toast(r.detail, 'error')
-      } else put(g.serviceId, { page: r.url, pageStatus: 'live', pageNote: r.home ? 'This is the homepage. A page of its own works better.' : r.detail })
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not check the page', 'error')
-    } finally {
-      setChecking('')
-    }
-  }
   const cats = approvedCats(c.v.data)
   return (
     <>
@@ -320,34 +300,13 @@ export function ContentMap({ c }: { c: Ctx }) {
       </Title>
       {c.busy === 'map' || !d?.built ? (
         <Section>
-          <Working>Looking for the right page of the website for each service…</Working>
+          <Working>Building the content map…</Working>
         </Section>
       ) : (
         <>
           {groups.map((g) => (
-            <Section
-              key={g.serviceId}
-              title={g.service}
-              right={
-                <span className={cn('rounded-full px-3 py-1 text-[14px] font-semibold', g.pageStatus === 'live' ? 'bg-emerald-100 text-emerald-900' : g.pageStatus === 'build' ? 'bg-amber-100 text-amber-950' : 'bg-red-100 text-red-900')}>
-                  {g.pageStatus === 'live' ? 'Page is live' : g.pageStatus === 'build' ? 'Page to build' : 'Choose a page'}
-                </span>
-              }
-            >
+            <Section key={g.serviceId} title={g.service}>
               <dl className="grid gap-x-8 gap-y-4 md:grid-cols-2">
-                <div className="md:col-span-2">
-                  <dt className="text-[15px] font-semibold text-ink">Website page</dt>
-                  <dd className="mt-1.5 flex flex-wrap items-center gap-2">
-                    <Input className="min-w-64 flex-1" value={draft[g.serviceId] ?? g.page} disabled={c.locked} onChange={(e) => setDraft({ ...draft, [g.serviceId]: e.target.value })} placeholder="https://…" aria-label={`Page for ${g.service}`} />
-                    <Button variant="outline" icon={checking === g.serviceId ? Loader2 : Check} disabled={!!checking || c.locked || !(draft[g.serviceId] ?? g.page).trim()} onClick={() => check(g)}>
-                      Use this page
-                    </Button>
-                    <Button variant="outline" disabled={c.locked || g.pageStatus === 'build'} onClick={() => (put(g.serviceId, { page: '', pageStatus: 'build', pageNote: '' }), setDraft({ ...draft, [g.serviceId]: '' }))}>
-                      No page, build one
-                    </Button>
-                  </dd>
-                  {g.pageNote && <p className="mt-1.5 text-[15px] break-words text-ink/80">{g.pageNote}</p>}
-                </div>
                 <div>
                   <dt className="text-[15px] font-semibold text-ink">Keywords</dt>
                   <dd className="mt-1 text-[15px] text-ink">{g.keywords.join(', ')}</dd>

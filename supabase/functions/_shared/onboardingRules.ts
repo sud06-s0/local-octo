@@ -155,9 +155,6 @@ export interface MapGroup {
   serviceId: string
   service: string
   keywords: string[]
-  page: string
-  pageStatus: 'live' | 'build' | ''
-  pageNote?: string
   category: string
   services: string[]
   areas: string[]
@@ -644,8 +641,8 @@ export function kmBetween(a: { lat: number; lng: number }, b: { lat: number; lng
 
 /* ---------------- screen 7: content map ---------------- */
 
-/** One row per keyword group (Core service). Pages, once set, are kept. */
-export function buildGroups(d: OnbData, pages: { url: string; title: string }[], before: MapGroup[] = []): MapGroup[] {
+/** One row per keyword group (Core service). Its website page is added later, in Business → Content Map. */
+export function buildGroups(d: OnbData, before: MapGroup[] = []): MapGroup[] {
   const list = cores(d)
   const kws = (d.keywords?.items ?? []).filter((k) => k.selected)
   const cats = approvedCats(d)
@@ -655,20 +652,12 @@ export function buildGroups(d: OnbData, pages: { url: string; title: string }[],
   const high = new Set(withKw.slice(0, withKw.length >= 4 ? 2 : 1).map((s) => s.id))
   return withKw.map((s) => {
     const old = before.find((g) => g.serviceId === s.id)
-    const words = serviceWords(s.name)
-    const hit = pages
-      .map((p) => ({ p, n: serviceWords(`${p.title} ${p.url.replace(/^https?:\/\/[^/]+/, '')}`).filter((w) => words.includes(w)).length }))
-      .filter((x) => x.n > 0)
-      .sort((a, b) => b.n - a.n || a.p.url.length - b.p.url.length)[0]
     const dup = (d.services?.items ?? []).filter((x) => x.on && x.label === 'duplicate' && x.parent === s.id).map((x) => x.name)
     const cat = cats.find((c) => norm(c.name) === norm(s.category)) ?? cats[0]
     return {
       serviceId: s.id,
       service: s.name,
       keywords: kws.filter((k) => k.serviceId === s.id).map((k) => k.text),
-      page: old?.page ?? hit?.p.url ?? '',
-      pageStatus: old?.pageStatus ?? '',
-      pageNote: old?.pageNote,
       category: old && cats.some((c) => c.name === old.category) ? old.category : (cat?.name ?? ''),
       services: [s.name, ...dup],
       areas: old?.areas?.filter((a) => areas.includes(a)).length ? old.areas.filter((a) => areas.includes(a)) : areas,
@@ -785,8 +774,7 @@ export function missing(id: ScreenKey, s: Progress, L: OnbLogic): string {
     case 'map': {
       const g = d.map?.groups ?? []
       if (!g.length) return 'Build the content map first'
-      const bad = g.find((x) => x.pageStatus !== 'live' && x.pageStatus !== 'build')
-      return bad ? `Choose a page for “${bad.service}”, or mark it as a page to build` : ''
+      return ''
     }
     case 'approval':
       if (!s.profile) return 'Connect Google first: approval needs the real profile'

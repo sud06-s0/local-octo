@@ -12,7 +12,7 @@
 //   rank { serviceId }          Google Maps check for the best 4 keywords of a service, then scores
 //   keyword_add { text, serviceId, reason }
 //   area_find { name }          distance, and a whole city is refused
-//   map · page_check { url }    pages per keyword group
+//   map                         one group of keywords per Core service
 //   text                        description suggestion + profile links
 //   approval_link · approve { name, rejected } · reopen
 //   heatmap { keyword, force? } first heatmap of one keyword · send · status · finish · unlock
@@ -569,45 +569,8 @@ async function areaFind(r: Row, L: OnbLogic, name: string) {
   return { name: name.trim().replace(/\s+/g, ' '), km: away(hit) }
 }
 
-/** Pages of the website: its sitemap, else the links on the homepage. */
-async function sitePages(website: string): Promise<{ url: string; title: string }[]> {
-  if (!publicPageUrl(website)) return []
-  const origin = new URL(publicPageUrl(website)).origin
-  const out = new Map<string, string>()
-  const add = (u: string, title: string) => {
-    try {
-      const x = new URL(u, origin)
-      if (x.origin.replace('://www.', '://') !== origin.replace('://www.', '://') || /\.(jpe?g|png|webp|pdf|xml|svg|gif|mp4)$/i.test(x.pathname)) return
-      x.hash = ''
-      if (!out.has(x.href) || (!out.get(x.href) && title)) out.set(x.href, title)
-    } catch {
-      /* not a link */
-    }
-  }
-  const locs = (xml: string) => [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map((m) => m[1].replace(/&amp;/g, '&'))
-  const [map, home] = await Promise.all([fetchPage(`${origin}/sitemap.xml`), fetchPage(origin)])
-  for (const m of home.html.matchAll(/<a\s[^>]*href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi)) add(m[1], m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80))
-  const list = locs(map.html)
-  const inner = list.filter((u) => /\.xml(\?|$)/i.test(u) && /page|service/i.test(u)).slice(0, 3)
-  for (const s of await Promise.all(inner.map((u) => (publicPageUrl(u) ? fetchPage(u) : null)))) if (s) for (const u of locs(s.html)) add(u, '')
-  for (const u of list) if (!/\.xml(\?|$)/i.test(u)) add(u, '')
-  return [...out].filter(([u]) => !/\/(blog|news|tag|category|author|privacy|terms|cart|login)(\/|$|-)/i.test(new URL(u).pathname)).slice(0, 300).map(([url, title]) => ({ url, title }))
-}
 async function contentMap(admin: SupabaseClient, r: Row) {
-  const w = where(r)
-  const p = profileOf(r)
-  const groups = buildGroups(r.data, await sitePages(w.website), r.data.map?.groups ?? [])
-  const branch = { area: w.area, pin: p?.pin || r.data.place?.pin || '', phone: p?.phone ?? '', locality: w.city }
-  await Promise.all(
-    groups.map(async (g) => {
-      if (g.pageStatus) return
-      if (!g.page) return Object.assign(g, { pageStatus: 'build', pageNote: w.website ? 'No page about this service was found' : 'There is no website' })
-      const c = await checkPage(g.page, branch)
-      if (c.match === 'other' || c.match === 'broken') Object.assign(g, { page: '', pageStatus: 'build', pageNote: `${g.page}: ${c.detail}` })
-      else Object.assign(g, { page: c.url, pageStatus: c.match === 'match' ? 'live' : '', pageNote: c.detail })
-    }),
-  )
-  await put(admin, r, { map: { groups, built: true } })
+  await put(admin, r, { map: { groups: buildGroups(r.data, r.data.map?.groups ?? []), built: true } })
 }
 
 /* ---------------- screen 8 ---------------- */
@@ -735,14 +698,13 @@ async function finish(admin: SupabaseClient, r: Row, L: OnbLogic) {
     if (!mine.keywords.length) continue
     const keyword = contentKeyword(mine, kws)
     if (taken.has(norm(keyword))) continue
-    const live = g.pageStatus === 'live'
     const { data: row, error } = await admin
       .from('content_map_rows')
-      .insert({ business_id: id, keyword, category: g.category, gbp_service: g.service, page_url: live ? g.page : '', page_status: live ? 'live' : 'needed', target_areas: g.areas.filter((a) => areas.includes(a)), priority: g.priority, position: position++, confirmed_at: r.approval!.at })
+      .insert({ business_id: id, keyword, category: g.category, gbp_service: g.service, page_url: '', page_status: 'needed', target_areas: g.areas.filter((a) => areas.includes(a)), priority: g.priority, position: position++, confirmed_at: r.approval!.at })
       .select('id')
       .single()
     if (error) throw new Error(error.message)
-    if (!live) tasks.push({ key: `page:${row.id}`, title: `Build the ${g.service} page`, detail: `Blogs about ${g.service} wait until this page is live. When it is, add its address in Business → Content Map.`, link: '/business/content-map', days: 7 })
+    tasks.push({ key: `page:${row.id}`, title: `Add or build the ${g.service} page`, detail: `Ask the client for the page link, or build the page. Then add the link in Business → Content Map. Blogs about ${g.service} wait until the page is live.`, link: '/business/content-map', days: 7 })
   }
 
   // Setup tasks from the health check
@@ -863,13 +825,6 @@ Deno.serve(async (req) => {
     if (action === 'status') {
       await runChanges(admin, businessId)
       return done()
-    }
-    if (action === 'page_check') {
-      const w = where(r)
-      const p = profileOf(r)
-      const url = publicPageUrl(input.url)
-      if (!url) throw new Stop('Enter the full page address, e.g. https://www.example.com/day-care')
-      return json(await checkPage(url, { area: w.area, pin: p?.pin || r.data.place?.pin || '', phone: p?.phone ?? '', locality: w.city }))
     }
     if (action === 'category_find') {
       const loc = await location(admin, businessId)
