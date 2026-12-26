@@ -10,7 +10,7 @@ import { RankMap, rankText } from '../audit/RankMap'
 import { GreatWork } from '../GreatWork'
 import { invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { approvedCats, buildChanges, cores, isChopped, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
+import { approvedCats, buildChanges, chosenServices, cores, isChopped, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
 import { Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
 
 /* ---------------- 5. Keywords ---------------- */
@@ -374,9 +374,11 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
     if (p && (!t || isChopped(t.description?.value ?? '')) && !c.locked && !c.busy) void c.run('text')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [!!p, !!t])
-  // Suggested services and attributes, once the description is there; again when a new Core service has no description yet
+  // Service descriptions and attributes, once the description is there; again when a chosen service has none yet
   const tried = useRef('')
-  const missingText = p && t ? buildChanges(v.data, p).filter((x) => x.id.startsWith('svc:add:') && !t.services?.some((y) => x.after.startsWith(`Add ${y.label}`))).map((x) => x.id).join('|') : ''
+  const chosen = p ? chosenServices(v.data, p) : []
+  const textOf = (label: string) => t?.services?.find((x) => norm(x.label) === norm(label))
+  const missingText = t?.services ? chosen.filter((x) => !textOf(x.label)).map((x) => x.label).join('|') : ''
   const need = !!p && !!t && (!t.services || !!missingText)
   useEffect(() => {
     const key = missingText || 'first'
@@ -395,12 +397,13 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
   const areas = (v.data.areas?.items ?? []).map((x) => x.name)
   const n = (k: number, one: string, many: string) => (k === 1 ? `1 ${one} is` : `${k} ${many} are`)
   const links = (t?.links ?? []).filter((l) => l.value.trim())
-  const picks = t?.services ?? []
+  const picks = chosen.map((x) => ({ ...x, description: textOf(x.label)?.description ?? '' }))
   const attrs = t?.attributes ?? []
   const editText = (x: Partial<NonNullable<typeof t>>) => t && c.edit('text', { ...t, ...x })
   const lines = (g: string) => (
     <>
       {adding(g) && <p><b>Adding to Google:</b> {adding(g)}</p>}
+      {g === 'services' && of(g).some((x) => x.id.startsWith('svc:text:')) && <p><b>New descriptions:</b> {of(g).filter((x) => x.id.startsWith('svc:text:')).length}</p>}
       {removing(g) && <p className="text-red-800"><b>Removing from Google:</b> {removing(g)}</p>}
     </>
   )
@@ -417,7 +420,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
               <b>{v.approval.by}</b> approved {v.approval.approved.length} items {v.approval.how === 'link' ? 'with the private link' : 'on the call'} on {new Date(v.approval.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}.
             </span>
           </p>
-          {v.approval.rejected.length > 0 && <p className="mt-3 text-[15px] text-ink">Rejected: {v.approval.rejected.map((x) => (x.startsWith('attr:') ? (attrs.find((y) => `attr:${y.id}` === x)?.label ?? 'attribute') : x).replace(/^(kw|area):/, '').replace(/^(cat|svc):(add|remove|main):?/, (_, a, b) => `${b} ${a === 'cat' ? 'category' : 'service'} `)).join(', ')}</p>}
+          {v.approval.rejected.length > 0 && <p className="mt-3 text-[15px] text-ink">Rejected: {v.approval.rejected.map((x) => (x.startsWith('attr:') ? (attrs.find((y) => `attr:${y.id}` === x)?.label ?? 'attribute') : x).replace(/^(kw|area):/, '').replace(/^(cat|svc):(add|remove|main|text):?/, (_, a, b) => `${b} ${a === 'cat' ? 'category' : 'service'} `)).join(', ')}</p>}
           {!v.finished_at && !v.changes.length && (
             <Button variant="outline" className="mt-4" disabled={!!c.busy} onClick={() => window.confirm('Reopen? The client has to approve again.') && void c.run('reopen')}>
               Change something (needs a new approval)
@@ -446,12 +449,12 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
             {lines('services')}
           </Done>
           {c.busy === 'extras' && !t?.services && (
-            <Section title="Services with descriptions">
-              <Working>Writing services with descriptions and loading the attributes…</Working>
+            <Section title="Service descriptions">
+              <Working>Writing a description for each chosen service and loading the attributes…</Working>
             </Section>
           )}
           {t && !t.services && c.busy !== 'extras' && (
-            <Section title="Services with descriptions and attributes">
+            <Section title="Service descriptions and attributes">
               <Note>
                 {c.failed?.action !== 'extras'
                   ? 'Not loaded yet.'
@@ -466,54 +469,44 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
           )}
           {t?.services && !attrs.length && (
             <Section title="Attributes">
-              <p className="text-[15px] text-ink">Google sent no yes/no attributes for this business. Press “Suggest again” to ask once more.</p>
+              <p className="text-[15px] text-ink">Google sent no yes/no attributes for this business. </p>
             </Section>
           )}
           {t?.services &&
             (t.servicesDone ? (
-              <Done title="Services with descriptions" text={`${n(picks.filter((x) => x.on).length, 'service with a description', 'services with descriptions')} ready!`} edit="Edit Service Descriptions" onEdit={() => editText({ servicesDone: false })}>
-                <p>{picks.filter((x) => x.on).map((x) => x.label).join(', ') || 'No services to add.'}</p>
+              <Done title="Service descriptions" text="your service descriptions are ready!" edit="Edit Service Descriptions" onEdit={() => editText({ servicesDone: false })}>
+                <p>{picks.map((x) => x.label).join(', ')}</p>
               </Done>
             ) : (
               <Section
-                title="Services with descriptions"
+                title="Service descriptions"
                 right={
-                  <Button variant="outline" icon={c.busy === 'extras' ? Loader2 : RefreshCw} disabled={!!c.busy} onClick={() => c.run('extras')}>
-                    Suggest again
-                  </Button>
+                  picks.some((x) => !x.current) && (
+                    <Button variant="outline" icon={c.busy === 'extras' ? Loader2 : RefreshCw} disabled={!!c.busy} onClick={() => c.run('extras', { again: true })}>
+                      Write again
+                    </Button>
+                  )
                 }
               >
-                {picks.length ? (
-                  <ul className="divide-y divide-line rounded-lg border border-line">
-                    {picks.map((x) => (
-                      <li key={x.label} className={cn('flex items-center gap-4 px-4 py-3', x.on && 'bg-brand-50')}>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-[16px] font-semibold text-ink">{x.label}</p>
-                          <p className="mt-0.5 text-[15px] text-ink/85">{x.description || 'No description yet. Press “Suggest again”.'}</p>
-                        </div>
-                        {x.core ? (
-                          <span className="shrink-0 text-[15px] font-semibold text-brand-800">Core service</span>
-                        ) : (
-                          <Button variant={x.on ? 'soft' : 'outline'} icon={x.on ? Check : undefined} aria-pressed={x.on} onClick={() => editText({ services: picks.map((y) => (y === x ? { ...y, on: !y.on } : y)) })}>
-                            {x.on ? 'Added' : 'Add'}
-                          </Button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-[15px] text-ink">No suggestions came back. Press “Suggest again”.</p>
-                )}
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <Button icon={Check} onClick={() => editText({ servicesDone: true })}>
-                    Done
-                  </Button>
-                  {picks.some((x) => !x.on) && (
-                    <Button variant="outline" icon={Plus} onClick={() => editText({ services: picks.map((x) => ({ ...x, on: true })) })}>
-                      Add all
-                    </Button>
-                  )}
-                </div>
+                <ul className="divide-y divide-line rounded-lg border border-line">
+                  {picks.map((x) => (
+                    <li key={x.label} className="px-4 py-3">
+                      <label className="block text-[16px] font-semibold text-ink">
+                        {x.label}
+                        <Textarea
+                          className="mt-1.5 min-h-16 font-normal"
+                          rows={2}
+                          maxLength={300}
+                          value={x.description}
+                          onChange={(e) => editText({ services: [...(t.services ?? []).filter((y) => norm(y.label) !== norm(x.label)), { label: x.label, description: e.target.value }] })}
+                        />
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+                <Button className="mt-4" icon={Check} onClick={() => editText({ servicesDone: true })}>
+                  Done
+                </Button>
               </Section>
             ))}
           {attrs.length > 0 &&

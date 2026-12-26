@@ -1068,6 +1068,19 @@ var contentKeyword = (g, items) => {
   const list = items.filter((k) => g.keywords.includes(k.text)).sort((a, b) => b.total - a.total);
   return (list.find((k) => !isNearMe(k.text)) ?? list[0])?.text ?? g.service;
 };
+function chosenServices(d, p) {
+  const now = new Map(p.services.map((s) => [norm(s.label), s]));
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const s of [...cores(d), ...(d.services?.items ?? []).filter((x) => x.on && x.label !== "core")]) {
+    const k = norm(s.name);
+    const g = now.get(k);
+    if (seen.has(k) || !g && s.label !== "core") continue;
+    seen.add(k);
+    out.push({ label: g?.label ?? s.name, current: g?.description ?? "", isNew: !g });
+  }
+  return out;
+}
 function buildChanges(d, p) {
   const out = [];
   const h = d.health ?? {};
@@ -1086,17 +1099,13 @@ function buildChanges(d, p) {
     if (s.on && s.label === "core" && !have.has(norm(s.name))) out.push({ id: `svc:add:${norm(s.name)}`, group: "services", label: "Service", before: "Not on the profile", after: `Add ${s.name}` });
     if (!s.on && s.source === "profile") out.push({ id: `svc:remove:${norm(s.name)}`, group: "services", label: "Service", before: s.name, after: "Remove" });
   }
-  const adding = new Set(out.filter((c) => c.id.startsWith("svc:add:")).map((c) => c.id));
-  for (const s of d.text?.services ?? []) {
-    const id = `svc:add:${norm(s.label)}`;
-    const text2 = s.description ? `Add ${s.label}
-${s.description}` : `Add ${s.label}`;
-    const old = out.find((c) => c.id === id);
-    if (old) old.after = text2;
-    else if (s.on && !s.core && !have.has(norm(s.label)) && !adding.has(id)) {
-      adding.add(id);
-      out.push({ id, group: "services", label: "Service", before: "Not on the profile", after: text2 });
-    }
+  for (const s of chosenServices(d, p)) {
+    const text2 = d.text?.services?.find((x) => norm(x.label) === norm(s.label))?.description.trim() ?? "";
+    if (!text2 || text2 === s.current.trim()) continue;
+    const add = s.isNew ? out.find((c) => c.id === `svc:add:${norm(s.label)}`) : void 0;
+    if (add) add.after = `Add ${s.label}
+${text2}`;
+    else if (!s.isNew) out.push({ id: `svc:text:${norm(s.label)}`, group: "services", label: `Description of ${s.label}`, before: s.current || "No description", after: text2 });
   }
   const yes = (v) => v == null ? "Not set" : v ? "Yes" : "No";
   for (const a of d.text?.attributes ?? []) if (a.value != null && a.value !== a.current) out.push({ id: `attr:${a.id}`, group: "attributes", label: a.label, before: yes(a.current), after: yes(a.value) });
@@ -1214,7 +1223,8 @@ function copyOf(l, place = {}) {
     categories: cats(l).map((c) => ({ id: String(c.name), name: String(c.displayName ?? "") })),
     services: (l.serviceItems ?? []).map((x) => {
       const id = x.structuredServiceItem?.serviceTypeId ? String(x.structuredServiceItem.serviceTypeId) : null;
-      return { label: serviceLabel(x, types), serviceTypeId: id, categoryId: id ? types.get(id)?.category ?? "" : String(x.freeFormServiceItem?.category ?? "") };
+      const description = String(x.freeFormServiceItem?.label?.description ?? x.structuredServiceItem?.description ?? "");
+      return { label: serviceLabel(x, types), description, serviceTypeId: id, categoryId: id ? types.get(id)?.category ?? "" : String(x.freeFormServiceItem?.category ?? "") };
     }).filter((s) => s.label),
     website: String(l.websiteUri ?? ""),
     description: String(l.profile?.description ?? ""),
@@ -1257,9 +1267,9 @@ async function startChanges(admin, businessId, d, p, approval) {
       const add = items.filter((s) => mine.some((c) => c.id === `svc:add:${norm(s.name)}`)).map((s) => ({ label: s.name, serviceTypeId: s.serviceTypeId ?? null, categoryId: s.categoryId, description: "" }));
       const texts = d.text?.services ?? [];
       for (const a of add) a.description = texts.find((x) => norm(x.label) === norm(a.label))?.description ?? "";
-      for (const x of texts) if (x.on && !add.some((a) => norm(a.label) === norm(x.label)) && mine.some((c) => c.id === `svc:add:${norm(x.label)}`)) add.push({ label: x.label, serviceTypeId: null, categoryId: "", description: x.description });
+      const describe = texts.filter((x) => mine.some((c) => c.id === `svc:text:${norm(x.label)}`)).map((x) => ({ label: x.label, description: x.description }));
       const remove = items.filter((s) => mine.some((c) => c.id === `svc:remove:${norm(s.name)}`)).map((s) => s.name);
-      row("Services", remove.length ? `Remove: ${remove.join(", ")}` : "", add.length ? `Add: ${add.map((a) => a.label).join(", ")}` : "", { add, remove });
+      row("Services", remove.length ? `Remove: ${remove.join(", ")}` : "", [add.length ? `Add: ${add.map((a) => a.label).join(", ")}` : "", describe.length ? `New descriptions: ${describe.map((x) => x.label).join(", ")}` : ""].filter(Boolean).join(" \xB7 "), { add, remove, describe });
     }
     if (g === "description") row("Description", p.description, mine[0].after, { text: mine[0].after });
     if (g === "attributes") row("Attributes", mine.map((c) => `${c.label}: ${c.before}`).join(" \xB7 "), mine.map((c) => `${c.label}: ${c.after}`).join(" \xB7 "), { values: Object.fromEntries((d.text?.attributes ?? []).filter((a) => mine.some((c) => c.id === `attr:${a.id}`)).map((a) => [a.id, a.value])) });
@@ -1288,7 +1298,7 @@ function isLive(r, l, links = []) {
     const types = typesOf(l);
     const have = new Set((l.serviceItems ?? []).map((x) => norm(serviceLabel(x, types))));
     const ids = new Set((l.serviceItems ?? []).map((x) => String(x.structuredServiceItem?.serviceTypeId ?? "")));
-    return r.payload.add.every((a) => have.has(norm(a.label)) || a.serviceTypeId && ids.has(a.serviceTypeId)) && r.payload.remove.every((x) => !have.has(norm(x)));
+    return r.payload.add.every((a) => have.has(norm(a.label)) || a.serviceTypeId && ids.has(a.serviceTypeId)) && r.payload.remove.every((x) => !have.has(norm(x))) && (r.payload.describe ?? []).every((d) => (l.serviceItems ?? []).some((x) => norm(serviceLabel(x, types)) === norm(d.label) && String(x.freeFormServiceItem?.label?.description ?? x.structuredServiceItem?.description ?? "").trim() === String(d.description).trim().slice(0, 300)));
   }
   if (r.field === "description") return String(l.profile?.description ?? "").trim() === String(r.payload.text).trim();
   if (r.field === "website") return String(l.websiteUri ?? "").replace(/\/$/, "") === String(r.payload.url).replace(/\/$/, "");
@@ -1364,6 +1374,12 @@ async function send(loc, r, l) {
     const gone = new Set(r.payload.remove.map(norm));
     const items = (l.serviceItems ?? []).filter((x) => !gone.has(norm(serviceLabel(x, types))));
     const have = new Set(items.map((x) => norm(serviceLabel(x, types))));
+    for (const d of r.payload.describe ?? []) {
+      const x = items.find((i) => norm(serviceLabel(i, types)) === norm(d.label));
+      const description = String(d.description ?? "").trim().slice(0, 300);
+      if (x?.freeFormServiceItem) x.freeFormServiceItem.label = { ...x.freeFormServiceItem.label, description };
+      else if (x?.structuredServiceItem) x.structuredServiceItem.description = description;
+    }
     const catIds = cats(l).map((c) => String(c.name));
     for (const a of r.payload.add) {
       if (have.has(norm(a.label))) continue;
@@ -1898,37 +1914,31 @@ JSON: {"description":"\u2026"}`, 1300);
   }
   await put(admin, r, { text: { ...r.data.text, description: { current: p.description, value: value || p.description, use: !!value }, links } });
 }
-async function extras(admin, r) {
+async function extras(admin, r, again) {
   const p = profileOf(r);
   if (!p) throw new Stop("Connect Google first");
   const w = where(r);
   const old = r.data.text;
-  const all = r.data.services?.items ?? [];
-  const onGoogle = new Set(p.services.map((s) => norm(s.label)));
-  const core = all.filter((s) => s.on && s.label === "core" && !onGoogle.has(norm(s.name))).map((s) => s.name);
-  const no = all.filter((s) => !s.on).map((s) => s.name);
-  const picked = (old?.services ?? []).filter((s) => s.on && !s.core);
-  const want = Math.min(20, Math.max(0, 50 - p.services.length - core.length - picked.length));
+  const chosen = chosenServices(r.data, p).slice(0, 60);
+  const before = (label) => old?.services?.find((s) => norm(s.label) === norm(label))?.description ?? "";
+  const need = chosen.filter((s) => !s.current && (again || !before(s.label))).map((s) => s.label);
   const kws = (r.data.keywords?.items ?? []).filter((k) => k.selected && !isNearMe(k.text)).map((k) => k.text);
   const place = [w.area, w.city].filter(Boolean).join(", ");
-  const [ai, meta] = await Promise.all([
-    websiteTerms(w.website).then(
-      (terms) => groqJson(
-        [
-          `Business: "${r.data.health?.realName || p.title}"${place ? ` in ${place}` : ""}. It is: ${approvedCats(r.data).map((c) => c.name).join(", ")}.`,
-          `About: ${(old?.description?.use ? old.description.value : p.description).slice(0, 750) || "nothing known"}`,
-          `Its main services: ${cores(r.data).map((s) => s.name).join(", ")}.`,
-          terms.length ? `Headings and menu of its website: ${terms.slice(0, 50).join(", ")}.` : "",
-          `Already on Google: ${p.services.map((s) => s.label).slice(0, 60).join(", ") || "none"}.`,
-          no.length ? `The owner does NOT offer: ${no.slice(0, 60).join(", ")}. Never suggest these.` : "",
-          kws.length ? `Target keywords: ${kws.slice(0, 20).join(", ")}` : "",
-          core.length ? `1) describe: write a description for each of these exact names: ${JSON.stringify(core)}.` : "",
-          `2) suggest: up to ${want} more services for the Google profile that are not on it yet: target keywords written as a service with the area or city in natural words (e.g. "best preschool in hassan" \u2192 "Preschool in Hassan"), and programmes, features or steps that the facts above show (e.g. Admission Consultation).`,
-          'Never add anything the facts above don\u2019t show: on Google it would be false. Fewer is fine. Names: 2\u20137 words, Title Case, no "near me", no "best", no duplicates.',
-          "Every description: 1\u20132 whole sentences, at most 240 characters, what the customer gets, the service named naturally; no prices, ages, phone numbers, links or made-up facts.",
-          'JSON: {"describe":[{"name":"","description":""}],"suggest":[{"name":"","description":""}]}'
-        ].filter(Boolean).join("\n"),
-        5e3
+  const parts = Array.from({ length: Math.ceil(need.length / 20) }, (_, i) => need.slice(i * 20, i * 20 + 20));
+  const [texts, meta] = await Promise.all([
+    Promise.all(
+      parts.map(
+        (names) => groqJson(
+          [
+            `Business: "${r.data.health?.realName || p.title}"${place ? ` in ${place}` : ""}. It is: ${approvedCats(r.data).map((c) => c.name).join(", ")}.`,
+            `About: ${(old?.description?.use ? old.description.value : p.description).slice(0, 750) || "nothing known"}`,
+            kws.length ? `Target keywords, use one where it fits the service naturally: ${kws.slice(0, 20).join(", ")}` : "",
+            `Write the Google Business Profile description of each of these services, and of no others. Copy each name exactly: ${JSON.stringify(names)}.`,
+            'Each: 1\u20132 whole sentences, at most 240 characters, what the customer gets, the service named naturally. Only facts given above: no prices, ages, numbers, phone numbers, links, offers or made-up facts, no "near me", no "best".',
+            'JSON: {"describe":[{"name":"","description":""}]}'
+          ].filter(Boolean).join("\n"),
+          3e3
+        )
       )
     ),
     (async () => {
@@ -1944,20 +1954,8 @@ async function extras(admin, r) {
       return out;
     })().catch((e) => (console.error("attributes", String(e)), []))
   ]);
-  const words = (x) => ({ label: cut(x?.name, 120).replace(/\s+/g, " "), description: wholeSentences(String(x?.description ?? ""), 300) });
-  const described = (ai?.describe ?? []).map(words);
-  const services2 = [
-    ...core.map((label) => ({ label, description: old?.services?.find((s) => norm(s.label) === norm(label))?.description || described.find((x) => norm(x.label) === norm(label))?.description || "", core: true, on: true })),
-    ...picked.filter((s) => !core.some((c) => norm(c) === norm(s.label)))
-  ];
-  const taken = /* @__PURE__ */ new Set([...onGoogle, ...all.map((s) => norm(s.name)), ...services2.map((s) => norm(s.label))]);
-  let left = want;
-  for (const x of (ai?.suggest ?? []).map(words)) {
-    if (!left || !x.label || !x.description || isNearMe(x.label) || taken.has(norm(x.label))) continue;
-    taken.add(norm(x.label));
-    services2.push({ ...x, core: false, on: false });
-    left--;
-  }
+  const written = new Map(texts.flatMap((t) => t?.describe ?? []).map((x) => [norm(cut(x?.name, 140)), wholeSentences(String(x?.description ?? ""), 300)]));
+  const services2 = chosen.map((s) => ({ label: s.label, description: (need.includes(s.label) ? written.get(norm(s.label)) : "") || before(s.label) || s.current }));
   const now = new Map((r.original?.attributes ?? []).map((a) => [String(a.name), a.values?.[0]]));
   const attributes = meta.filter((m) => !m.deprecated && m.valueType === "BOOL").map((m) => {
     const id = String(m.parent);
@@ -1965,7 +1963,7 @@ async function extras(admin, r) {
     const current = typeof v === "boolean" ? v : null;
     return { id, label: String(m.displayName ?? id), group: String(m.groupDisplayName ?? ""), current, value: old?.attributes?.find((a) => a.id === id)?.value ?? current };
   });
-  await put(admin, r, { text: { ...r.data.text, services: services2, attributes } });
+  await put(admin, r, { text: { ...r.data.text, services: services2, servicesDone: !again && !!old?.servicesDone && !need.length, attributes: attributes.length ? attributes : old?.attributes ?? [] } });
 }
 async function sheet(r) {
   const p = profileOf(r);
@@ -2224,7 +2222,7 @@ Deno.serve(async (req) => {
         await contentMap(admin, r);
         break;
       case "extras":
-        await extras(admin, r);
+        await extras(admin, r, input.again === true);
         break;
       case "text":
         await text(admin, r);

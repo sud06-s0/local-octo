@@ -64,7 +64,8 @@ export function copyOf(l: Any, place: { city?: string; area?: string; lat?: numb
     services: ((l.serviceItems ?? []) as Any[])
       .map((x) => {
         const id = x.structuredServiceItem?.serviceTypeId ? String(x.structuredServiceItem.serviceTypeId) : null
-        return { label: serviceLabel(x, types), serviceTypeId: id, categoryId: id ? (types.get(id)?.category ?? '') : String(x.freeFormServiceItem?.category ?? '') }
+        const description = String(x.freeFormServiceItem?.label?.description ?? x.structuredServiceItem?.description ?? '')
+        return { label: serviceLabel(x, types), description, serviceTypeId: id, categoryId: id ? (types.get(id)?.category ?? '') : String(x.freeFormServiceItem?.category ?? '') }
       })
       .filter((s) => s.label),
     website: String(l.websiteUri ?? ''),
@@ -128,9 +129,10 @@ export async function startChanges(admin: SupabaseClient, businessId: string, d:
       const add = items.filter((s) => mine.some((c) => c.id === `svc:add:${norm(s.name)}`)).map((s) => ({ label: s.name, serviceTypeId: s.serviceTypeId ?? null, categoryId: s.categoryId, description: '' }))
       const texts = d.text?.services ?? []
       for (const a of add) a.description = texts.find((x) => norm(x.label) === norm(a.label))?.description ?? ''
-      for (const x of texts) if (x.on && !add.some((a) => norm(a.label) === norm(x.label)) && mine.some((c) => c.id === `svc:add:${norm(x.label)}`)) add.push({ label: x.label, serviceTypeId: null, categoryId: '', description: x.description })
+      // New descriptions for services that are on Google already
+      const describe = texts.filter((x) => mine.some((c) => c.id === `svc:text:${norm(x.label)}`)).map((x) => ({ label: x.label, description: x.description }))
       const remove = items.filter((s) => mine.some((c) => c.id === `svc:remove:${norm(s.name)}`)).map((s) => s.name)
-      row('Services', remove.length ? `Remove: ${remove.join(', ')}` : '', add.length ? `Add: ${add.map((a) => a.label).join(', ')}` : '', { add, remove })
+      row('Services', remove.length ? `Remove: ${remove.join(', ')}` : '', [add.length ? `Add: ${add.map((a) => a.label).join(', ')}` : '', describe.length ? `New descriptions: ${describe.map((x) => x.label).join(', ')}` : ''].filter(Boolean).join(' · '), { add, remove, describe })
     }
     if (g === 'description') row('Description', p.description, mine[0].after, { text: mine[0].after })
     if (g === 'attributes') row('Attributes', mine.map((c) => `${c.label}: ${c.before}`).join(' · '), mine.map((c) => `${c.label}: ${c.after}`).join(' · '), { values: Object.fromEntries((d.text?.attributes ?? []).filter((a) => mine.some((c) => c.id === `attr:${a.id}`)).map((a) => [a.id, a.value])) })
@@ -162,7 +164,7 @@ export function isLive(r: Pick<ChangeRow, 'field' | 'payload'>, l: Any, links: A
     const types = typesOf(l)
     const have = new Set(((l.serviceItems ?? []) as Any[]).map((x) => norm(serviceLabel(x, types))))
     const ids = new Set(((l.serviceItems ?? []) as Any[]).map((x) => String(x.structuredServiceItem?.serviceTypeId ?? '')))
-    return (r.payload.add as Any[]).every((a) => have.has(norm(a.label)) || (a.serviceTypeId && ids.has(a.serviceTypeId))) && (r.payload.remove as string[]).every((x) => !have.has(norm(x)))
+    return (r.payload.add as Any[]).every((a) => have.has(norm(a.label)) || (a.serviceTypeId && ids.has(a.serviceTypeId))) && (r.payload.remove as string[]).every((x) => !have.has(norm(x))) && ((r.payload.describe ?? []) as Any[]).every((d) => ((l.serviceItems ?? []) as Any[]).some((x) => norm(serviceLabel(x, types)) === norm(d.label) && String(x.freeFormServiceItem?.label?.description ?? x.structuredServiceItem?.description ?? '').trim() === String(d.description).trim().slice(0, 300)))
   }
   if (r.field === 'description') return String(l.profile?.description ?? '').trim() === String(r.payload.text).trim()
   if (r.field === 'website') return String(l.websiteUri ?? '').replace(/\/$/, '') === String(r.payload.url).replace(/\/$/, '')
@@ -247,6 +249,12 @@ async function send(loc: { token: string; name: string }, r: ChangeRow, l: Any) 
     const gone = new Set((r.payload.remove as string[]).map(norm))
     const items = ((l.serviceItems ?? []) as Any[]).filter((x) => !gone.has(norm(serviceLabel(x, types))))
     const have = new Set(items.map((x) => norm(serviceLabel(x, types))))
+    for (const d of (r.payload.describe ?? []) as Any[]) {
+      const x = items.find((i) => norm(serviceLabel(i, types)) === norm(d.label))
+      const description = String(d.description ?? '').trim().slice(0, 300)
+      if (x?.freeFormServiceItem) x.freeFormServiceItem.label = { ...x.freeFormServiceItem.label, description }
+      else if (x?.structuredServiceItem) x.structuredServiceItem.description = description
+    }
     const catIds = cats(l).map((c) => String(c.name))
     for (const a of r.payload.add as Any[]) {
       if (have.has(norm(a.label))) continue

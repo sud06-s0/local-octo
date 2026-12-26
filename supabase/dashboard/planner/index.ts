@@ -329,7 +329,8 @@ function copyOf(l, place = {}) {
     categories: cats(l).map((c) => ({ id: String(c.name), name: String(c.displayName ?? "") })),
     services: (l.serviceItems ?? []).map((x) => {
       const id = x.structuredServiceItem?.serviceTypeId ? String(x.structuredServiceItem.serviceTypeId) : null;
-      return { label: serviceLabel(x, types), serviceTypeId: id, categoryId: id ? types.get(id)?.category ?? "" : String(x.freeFormServiceItem?.category ?? "") };
+      const description = String(x.freeFormServiceItem?.label?.description ?? x.structuredServiceItem?.description ?? "");
+      return { label: serviceLabel(x, types), description, serviceTypeId: id, categoryId: id ? types.get(id)?.category ?? "" : String(x.freeFormServiceItem?.category ?? "") };
     }).filter((s) => s.label),
     website: String(l.websiteUri ?? ""),
     description: String(l.profile?.description ?? ""),
@@ -369,7 +370,7 @@ function isLive(r, l, links = []) {
     const types = typesOf(l);
     const have = new Set((l.serviceItems ?? []).map((x) => norm(serviceLabel(x, types))));
     const ids = new Set((l.serviceItems ?? []).map((x) => String(x.structuredServiceItem?.serviceTypeId ?? "")));
-    return r.payload.add.every((a) => have.has(norm(a.label)) || a.serviceTypeId && ids.has(a.serviceTypeId)) && r.payload.remove.every((x) => !have.has(norm(x)));
+    return r.payload.add.every((a) => have.has(norm(a.label)) || a.serviceTypeId && ids.has(a.serviceTypeId)) && r.payload.remove.every((x) => !have.has(norm(x))) && (r.payload.describe ?? []).every((d) => (l.serviceItems ?? []).some((x) => norm(serviceLabel(x, types)) === norm(d.label) && String(x.freeFormServiceItem?.label?.description ?? x.structuredServiceItem?.description ?? "").trim() === String(d.description).trim().slice(0, 300)));
   }
   if (r.field === "description") return String(l.profile?.description ?? "").trim() === String(r.payload.text).trim();
   if (r.field === "website") return String(l.websiteUri ?? "").replace(/\/$/, "") === String(r.payload.url).replace(/\/$/, "");
@@ -445,6 +446,12 @@ async function send(loc, r, l) {
     const gone = new Set(r.payload.remove.map(norm));
     const items = (l.serviceItems ?? []).filter((x) => !gone.has(norm(serviceLabel(x, types))));
     const have = new Set(items.map((x) => norm(serviceLabel(x, types))));
+    for (const d of r.payload.describe ?? []) {
+      const x = items.find((i) => norm(serviceLabel(i, types)) === norm(d.label));
+      const description = String(d.description ?? "").trim().slice(0, 300);
+      if (x?.freeFormServiceItem) x.freeFormServiceItem.label = { ...x.freeFormServiceItem.label, description };
+      else if (x?.structuredServiceItem) x.structuredServiceItem.description = description;
+    }
     const catIds = cats(l).map((c) => String(c.name));
     for (const a of r.payload.add) {
       if (have.has(norm(a.label))) continue;

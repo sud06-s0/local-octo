@@ -163,7 +163,7 @@ export interface MapGroup {
 export interface TextData {
   description?: { current: string; value: string; use: boolean }
   links?: { id: string; label: string; current: string; value: string }[]
-  services?: ServiceText[] // suggested ones, and the description of every Core service that is added
+  services?: ServiceText[] // descriptions of the chosen services (see chosenServices)
   servicesDone?: boolean
   attributes?: { id: string; label: string; group: string; current: boolean | null; value: boolean | null }[]
   attributesDone?: boolean
@@ -171,8 +171,6 @@ export interface TextData {
 export interface ServiceText {
   label: string
   description: string
-  core: boolean // chosen on screen 4: always added
-  on: boolean
 }
 export interface OnbData {
   connect?: { ok?: boolean; noAccess?: boolean }
@@ -211,7 +209,7 @@ export interface Hour {
 export interface ProfileCopy {
   title: string
   categories: { id: string; name: string }[] // main first
-  services: { label: string; serviceTypeId: string | null; categoryId: string }[]
+  services: { label: string; serviceTypeId: string | null; categoryId: string; description?: string }[]
   website: string
   description: string
   address: string
@@ -701,6 +699,20 @@ export const contentKeyword = (g: MapGroup, items: KwItem[]) => {
 /* ---------------- screen 8: approval ---------------- */
 
 /** Every change to the Google profile, before and after. */
+/** The chosen services that are on Google after the launch: Core ones, and ticked ones already there. current = description on Google now. */
+export function chosenServices(d: OnbData, p: ProfileCopy): { label: string; current: string; isNew: boolean }[] {
+  const now = new Map(p.services.map((s) => [norm(s.label), s]))
+  const seen = new Set<string>()
+  const out: { label: string; current: string; isNew: boolean }[] = []
+  for (const s of [...cores(d), ...(d.services?.items ?? []).filter((x) => x.on && x.label !== 'core')]) {
+    const k = norm(s.name)
+    const g = now.get(k)
+    if (seen.has(k) || (!g && s.label !== 'core')) continue
+    seen.add(k)
+    out.push({ label: g?.label ?? s.name, current: g?.description ?? '', isNew: !g })
+  }
+  return out
+}
 export function buildChanges(d: OnbData, p: ProfileCopy): Change[] {
   const out: Change[] = []
   const h = d.health ?? {}
@@ -719,16 +731,12 @@ export function buildChanges(d: OnbData, p: ProfileCopy): Change[] {
     if (s.on && s.label === 'core' && !have.has(norm(s.name))) out.push({ id: `svc:add:${norm(s.name)}`, group: 'services', label: 'Service', before: 'Not on the profile', after: `Add ${s.name}` })
     if (!s.on && s.source === 'profile') out.push({ id: `svc:remove:${norm(s.name)}`, group: 'services', label: 'Service', before: s.name, after: 'Remove' })
   }
-  const adding = new Set(out.filter((c) => c.id.startsWith('svc:add:')).map((c) => c.id))
-  for (const s of d.text?.services ?? []) {
-    const id = `svc:add:${norm(s.label)}`
-    const text = s.description ? `Add ${s.label}\n${s.description}` : `Add ${s.label}`
-    const old = out.find((c) => c.id === id)
-    if (old) old.after = text
-    else if (s.on && !s.core && !have.has(norm(s.label)) && !adding.has(id)) {
-      adding.add(id)
-      out.push({ id, group: 'services', label: 'Service', before: 'Not on the profile', after: text })
-    }
+  for (const s of chosenServices(d, p)) {
+    const text = d.text?.services?.find((x) => norm(x.label) === norm(s.label))?.description.trim() ?? ''
+    if (!text || text === s.current.trim()) continue
+    const add = s.isNew ? out.find((c) => c.id === `svc:add:${norm(s.label)}`) : undefined
+    if (add) add.after = `Add ${s.label}\n${text}`
+    else if (!s.isNew) out.push({ id: `svc:text:${norm(s.label)}`, group: 'services', label: `Description of ${s.label}`, before: s.current || 'No description', after: text })
   }
   const yes = (v: boolean | null) => (v == null ? 'Not set' : v ? 'Yes' : 'No')
   for (const a of d.text?.attributes ?? []) if (a.value != null && a.value !== a.current) out.push({ id: `attr:${a.id}`, group: 'attributes', label: a.label, before: yes(a.current), after: yes(a.value) })

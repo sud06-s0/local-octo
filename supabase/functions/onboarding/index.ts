@@ -41,6 +41,7 @@ import {
   hasCity,
   DESCRIPTION_AIM,
   wholeSentences,
+  chosenServices,
   type ServiceText,
   groupOf,
   healthItems,
@@ -617,41 +618,36 @@ async function text(admin: SupabaseClient, r: Row) {
   await put(admin, r, { text: { ...r.data.text, description: { current: p.description, value: value || p.description, use: !!value }, links } })
 }
 
-/** Services worth adding, each with its description, and the yes/no attributes Google has for this business. Only picked here:
- *  they go to Google with the other changes after the approval. */
-async function extras(admin: SupabaseClient, r: Row) {
+/** A description for every chosen service, and the yes/no attributes Google has for this business. Only prepared here:
+ *  they go to Google with the other changes after the approval. again = write new texts (what Google has already stays). */
+async function extras(admin: SupabaseClient, r: Row, again: boolean) {
   const p = profileOf(r)
   if (!p) throw new Stop('Connect Google first')
   const w = where(r)
   const old = r.data.text
-  const all = r.data.services?.items ?? []
-  const onGoogle = new Set(p.services.map((s) => norm(s.label)))
-  const core = all.filter((s) => s.on && s.label === 'core' && !onGoogle.has(norm(s.name))).map((s) => s.name)
-  const no = all.filter((s) => !s.on).map((s) => s.name)
-  const picked = (old?.services ?? []).filter((s) => s.on && !s.core)
-  const want = Math.min(20, Math.max(0, 50 - p.services.length - core.length - picked.length))
+  const chosen = chosenServices(r.data, p).slice(0, 60)
+  const before = (label: string) => old?.services?.find((s) => norm(s.label) === norm(label))?.description ?? ''
+  const need = chosen.filter((s) => !s.current && (again || !before(s.label))).map((s) => s.label)
   const kws = (r.data.keywords?.items ?? []).filter((k) => k.selected && !isNearMe(k.text)).map((k) => k.text)
   const place = [w.area, w.city].filter(Boolean).join(', ')
-  const [ai, meta] = await Promise.all([
-    websiteTerms(w.website).then((terms) =>
-      groqJson(
-        [
-          `Business: "${r.data.health?.realName || p.title}"${place ? ` in ${place}` : ''}. It is: ${approvedCats(r.data).map((c) => c.name).join(', ')}.`,
-          `About: ${(old?.description?.use ? old.description.value : p.description).slice(0, 750) || 'nothing known'}`,
-          `Its main services: ${cores(r.data).map((s) => s.name).join(', ')}.`,
-          terms.length ? `Headings and menu of its website: ${terms.slice(0, 50).join(', ')}.` : '',
-          `Already on Google: ${p.services.map((s) => s.label).slice(0, 60).join(', ') || 'none'}.`,
-          no.length ? `The owner does NOT offer: ${no.slice(0, 60).join(', ')}. Never suggest these.` : '',
-          kws.length ? `Target keywords: ${kws.slice(0, 20).join(', ')}` : '',
-          core.length ? `1) describe: write a description for each of these exact names: ${JSON.stringify(core)}.` : '',
-          `2) suggest: up to ${want} more services for the Google profile that are not on it yet: target keywords written as a service with the area or city in natural words (e.g. "best preschool in hassan" → "Preschool in Hassan"), and programmes, features or steps that the facts above show (e.g. Admission Consultation).`,
-          'Never add anything the facts above don’t show: on Google it would be false. Fewer is fine. Names: 2–7 words, Title Case, no "near me", no "best", no duplicates.',
-          'Every description: 1–2 whole sentences, at most 240 characters, what the customer gets, the service named naturally; no prices, ages, phone numbers, links or made-up facts.',
-          'JSON: {"describe":[{"name":"","description":""}],"suggest":[{"name":"","description":""}]}',
-        ]
-          .filter(Boolean)
-          .join('\n'),
-        5000,
+  // 20 at a time: long answers get cut off
+  const parts = Array.from({ length: Math.ceil(need.length / 20) }, (_, i) => need.slice(i * 20, i * 20 + 20))
+  const [texts, meta] = await Promise.all([
+    Promise.all(
+      parts.map((names) =>
+        groqJson(
+          [
+            `Business: "${r.data.health?.realName || p.title}"${place ? ` in ${place}` : ''}. It is: ${approvedCats(r.data).map((c) => c.name).join(', ')}.`,
+            `About: ${(old?.description?.use ? old.description.value : p.description).slice(0, 750) || 'nothing known'}`,
+            kws.length ? `Target keywords, use one where it fits the service naturally: ${kws.slice(0, 20).join(', ')}` : '',
+            `Write the Google Business Profile description of each of these services, and of no others. Copy each name exactly: ${JSON.stringify(names)}.`,
+            'Each: 1–2 whole sentences, at most 240 characters, what the customer gets, the service named naturally. Only facts given above: no prices, ages, numbers, phone numbers, links, offers or made-up facts, no "near me", no "best".',
+            'JSON: {"describe":[{"name":"","description":""}]}',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          3000,
+        ),
       ),
     ),
     (async () => {
@@ -667,20 +663,8 @@ async function extras(admin: SupabaseClient, r: Row) {
       return out
     })().catch((e) => (console.error('attributes', String(e)), [] as Any[])),
   ])
-  const words = (x: Any) => ({ label: cut(x?.name, 120).replace(/\s+/g, ' '), description: wholeSentences(String(x?.description ?? ''), 300) })
-  const described = ((ai?.describe ?? []) as Any[]).map(words)
-  const services: ServiceText[] = [
-    ...core.map((label) => ({ label, description: old?.services?.find((s) => norm(s.label) === norm(label))?.description || described.find((x) => norm(x.label) === norm(label))?.description || '', core: true, on: true })),
-    ...picked.filter((s) => !core.some((c) => norm(c) === norm(s.label))),
-  ]
-  const taken = new Set([...onGoogle, ...all.map((s) => norm(s.name)), ...services.map((s) => norm(s.label))])
-  let left = want
-  for (const x of ((ai?.suggest ?? []) as Any[]).map(words)) {
-    if (!left || !x.label || !x.description || isNearMe(x.label) || taken.has(norm(x.label))) continue
-    taken.add(norm(x.label))
-    services.push({ ...x, core: false, on: false })
-    left--
-  }
+  const written = new Map(texts.flatMap((t) => (t?.describe ?? []) as Any[]).map((x) => [norm(cut(x?.name, 140)), wholeSentences(String(x?.description ?? ''), 300)]))
+  const services: ServiceText[] = chosen.map((s) => ({ label: s.label, description: (need.includes(s.label) ? written.get(norm(s.label)) : '') || before(s.label) || s.current }))
   const now = new Map(((r.original?.attributes ?? []) as Any[]).map((a) => [String(a.name), a.values?.[0]]))
   const attributes = (meta as Any[])
     .filter((m) => !m.deprecated && m.valueType === 'BOOL')
@@ -690,7 +674,7 @@ async function extras(admin: SupabaseClient, r: Row) {
       const current = typeof v === 'boolean' ? v : null
       return { id, label: String(m.displayName ?? id), group: String(m.groupDisplayName ?? ''), current, value: old?.attributes?.find((a) => a.id === id)?.value ?? current }
     })
-  await put(admin, r, { text: { ...r.data.text, services, attributes } })
+  await put(admin, r, { text: { ...r.data.text, services, servicesDone: !again && !!old?.servicesDone && !need.length, attributes: attributes.length ? attributes : (old?.attributes ?? []) } })
 }
 
 /** What the client sees and approves. */
@@ -988,7 +972,7 @@ Deno.serve(async (req) => {
         await contentMap(admin, r)
         break
       case 'extras':
-        await extras(admin, r)
+        await extras(admin, r, input.again === true)
         break
       case 'text':
         await text(admin, r)
