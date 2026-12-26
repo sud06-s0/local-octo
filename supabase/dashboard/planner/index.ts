@@ -380,10 +380,43 @@ function isLive(r, l, links = []) {
   return false;
 }
 var withHttp = (u) => u && !/^https?:\/\//i.test(u) ? `https://${u}` : u;
+var toCats = (r) => (r.categories ?? []).map((c) => ({ id: String(c.name), name: String(c.displayName ?? "") })).filter((c) => c.name);
+var FORMS = [(q) => `displayName=${q}`, (q) => `displayName="${q}"`];
+var form = 0;
+var lists = /* @__PURE__ */ new Map();
+function allCategories(token, region) {
+  const have = lists.get(region);
+  if (have) return have;
+  const load = (async () => {
+    const out = [];
+    let page = "";
+    for (let i = 0; i < 80; i++) {
+      const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=100${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`);
+      out.push(...toCats(r));
+      page = String(r.nextPageToken ?? "");
+      if (!page) break;
+    }
+    return out;
+  })();
+  lists.set(region, load);
+  load.catch(() => lists.delete(region));
+  return load;
+}
+async function findCategories(token, region, text) {
+  const q = text.replace(/["\\]/g, " ").replace(/\s+/g, " ").trim();
+  if (!q) return [];
+  for (; form < FORMS.length; form++) {
+    try {
+      return toCats(await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=30&filter=${encodeURIComponent(FORMS[form](q))}`));
+    } catch (e) {
+      if (!/invalid argument/i.test(String(e))) throw e;
+    }
+  }
+  const k = ` ${norm(q)}`;
+  return (await allCategories(token, region)).filter((c) => ` ${norm(c.name)}`.includes(k)).slice(0, 30);
+}
 async function officialCategory(token, region, name) {
-  const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=10&filter=${encodeURIComponent(`displayname=${name}`)}`);
-  const hit = (r.categories ?? []).find((c) => norm(String(c.displayName)) === norm(name));
-  return hit ? { id: String(hit.name), name: String(hit.displayName) } : null;
+  return (await findCategories(token, region, name)).find((c) => norm(c.name) === norm(name)) ?? null;
 }
 async function send(loc, r, l) {
   const patch = (mask, body) => gbp(loc.token, `${INFO}/${loc.name}?updateMask=${mask}`, { method: "PATCH", body: JSON.stringify(body) });
@@ -1333,7 +1366,7 @@ async function graph(path, init = {}) {
   if (!res.ok || body?.error) throw new Error(`Facebook: ${body?.error?.error_user_msg || body?.error?.message || `error ${res.status}`}`);
   return body;
 }
-var form = (o) => ({ method: "POST", body: new URLSearchParams(o) });
+var form2 = (o) => ({ method: "POST", body: new URLSearchParams(o) });
 function liHeaders(token, json2 = true) {
   return {
     Authorization: `Bearer ${token}`,
@@ -1380,24 +1413,24 @@ ${link}` : text.trim();
 async function postFacebook(conn, text, link, image) {
   const token = conn.page_token;
   if (image) {
-    const r2 = await graph(`/${conn.page_id}/photos`, form({ url: image, message: withLink(text, link), access_token: token }));
+    const r2 = await graph(`/${conn.page_id}/photos`, form2({ url: image, message: withLink(text, link), access_token: token }));
     return `https://www.facebook.com/${r2.post_id || r2.id}`;
   }
-  const r = await graph(`/${conn.page_id}/feed`, form({ message: text.trim(), ...link ? { link } : {}, access_token: token }));
+  const r = await graph(`/${conn.page_id}/feed`, form2({ message: text.trim(), ...link ? { link } : {}, access_token: token }));
   return `https://www.facebook.com/${r.id}`;
 }
 async function postInstagram(conn, text, image) {
   if (!conn.ig_id) throw new Error("No Instagram professional account is linked to this Facebook Page");
   if (!image) throw new Error("Instagram posts need a photo");
   const token = conn.page_token;
-  const c = await graph(`/${conn.ig_id}/media`, form({ image_url: image, caption: text.trim().slice(0, 2200), access_token: token }));
+  const c = await graph(`/${conn.ig_id}/media`, form2({ image_url: image, caption: text.trim().slice(0, 2200), access_token: token }));
   for (let i = 0; i < 10; i++) {
     const s = await graph(`/${c.id}?fields=status_code&access_token=${encodeURIComponent(token)}`).catch(() => ({}));
     if (s.status_code === "FINISHED") break;
     if (s.status_code === "ERROR" || s.status_code === "EXPIRED") throw new Error("Instagram could not use this photo (it needs a JPEG between 4:5 and 1.91:1)");
     await new Promise((r) => setTimeout(r, 2e3));
   }
-  const pub = await graph(`/${conn.ig_id}/media_publish`, form({ creation_id: c.id, access_token: token }));
+  const pub = await graph(`/${conn.ig_id}/media_publish`, form2({ creation_id: c.id, access_token: token }));
   const m = await graph(`/${pub.id}?fields=permalink&access_token=${encodeURIComponent(token)}`).catch(() => ({}));
   return String(m.permalink || `https://www.instagram.com/${conn.ig_username}/`);
 }

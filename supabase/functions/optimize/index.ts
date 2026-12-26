@@ -20,6 +20,7 @@
 //    keyword_city { city } (volume for another city), keyword_recheck { city? } (agency: new Maps scans) — see _shared/keywordResearch.ts; categories (current + recommended), save_categories { categories }
 // Google calls use the business's Google connection (business.manage). Replies are approved with google-business → reply.
 
+import { findCategories } from '../_shared/onboarding.ts'
 import { adminClient, canOnboard, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp, GoogleDisconnected } from '../_shared/gbp.ts'
@@ -539,10 +540,11 @@ async function categories(admin: SupabaseClient, businessId: string) {
   const found: { name: string; displayName: string }[] = []
   for (const n of names) {
     try {
-      const r = await gbp(loc.token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=5&filter=${encodeURIComponent(`displayname=${n}`)}`)
-      const hit = ((r.categories ?? []) as Any[]).find((c) => String(c.displayName).toLowerCase() === n.toLowerCase()) ?? (r.categories ?? [])[0]
-      if (hit && !found.some((f) => f.name === hit.name)) found.push({ name: String(hit.name), displayName: String(hit.displayName) })
-    } catch {
+      const list = await findCategories(loc.token, region, n)
+      const hit = list.find((c) => c.name.toLowerCase() === n.toLowerCase()) ?? list[0]
+      if (hit && !found.some((f) => f.name === hit.id)) found.push({ name: hit.id, displayName: hit.name })
+    } catch (e) {
+      console.error('category search', n, String(e))
       // skip names Google doesn't know
     }
   }
