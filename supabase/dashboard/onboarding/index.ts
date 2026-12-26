@@ -366,11 +366,11 @@ var GROUPS = [
     about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
     fields: [
       { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
-      { key: "maxKeywords", label: "Keywords: at most", type: "number", min: 3, max: 15 },
-      { key: "capOne", label: "1 Core service: most keywords", type: "number", min: 1, max: 15 },
-      { key: "capTwo", label: "2 Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capMany", label: "3 or more Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capManyTop", label: "3 or more: most for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords ticked by the app: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: keywords ticked by the app", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: ticked for the most valuable service", type: "number", min: 1, max: 10 },
       { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
@@ -975,11 +975,12 @@ var minNeeded = (coreList, L) => Math.min(L.minKeywords, Object.values(capsFor(c
 var hasCity = (text2, city) => cityNames(city).some((c) => ` ${norm(text2)} `.includes(` ${c} `));
 function preselect(items, coreList, L, city = "") {
   const caps = capsFor(coreList, L);
+  const most = Math.max(L.maxKeywords, coreList.length);
   const sorted = [...items].filter((k) => !k.wrongKind && caps[k.serviceId]).sort((a, b) => b.total - a.total || (a.rank ?? 99) - (b.rank ?? 99) || (b.volume ?? 0) - (a.volume ?? 0));
   const pick = /* @__PURE__ */ new Set();
   const used = {};
   const take = (k) => {
-    if (pick.has(k.text) || pick.size >= L.maxKeywords || (used[k.serviceId] ?? 0) >= caps[k.serviceId]) return;
+    if (pick.has(k.text) || pick.size >= most || (used[k.serviceId] ?? 0) >= caps[k.serviceId]) return;
     pick.add(k.text);
     used[k.serviceId] = (used[k.serviceId] ?? 0) + 1;
   };
@@ -996,15 +997,11 @@ function preselect(items, coreList, L, city = "") {
 }
 function keywordProblem(items, coreList, L) {
   const sel = items.filter((k) => k.selected);
-  const caps = capsFor(coreList, L);
   for (const s of coreList) {
-    const n = sel.filter((k) => k.serviceId === s.id).length;
-    if (n > caps[s.id]) return `${s.name}: ${n} keywords chosen, the limit is ${caps[s.id]}`;
-    if (n && !sel.some((k) => k.serviceId === s.id && !isNearMe(k.text))) return `${s.name}: add one keyword without \u201Cnear me\u201D (that one is only for tracking)`;
+    if (sel.some((k) => k.serviceId === s.id) && !sel.some((k) => k.serviceId === s.id && !isNearMe(k.text))) return `${s.name}: add one keyword without \u201Cnear me\u201D (that one is only for tracking)`;
   }
   const min = minNeeded(coreList, L);
   if (sel.length < min) return `Choose at least ${min} keywords`;
-  if (sel.length > L.maxKeywords) return `Choose at most ${L.maxKeywords} keywords`;
   const noReason = sel.find((k) => !k.auto && !k.reason?.trim());
   if (noReason) return `Write a short reason for choosing \u201C${noReason.text}\u201D`;
   return "";

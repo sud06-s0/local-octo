@@ -566,7 +566,7 @@ export function scoreKeywords(items: KwItem[], services: SvcItem[], L: OnbLogic)
   }
   return out.sort((a, b) => b.total - a.total || (a.rank ?? 99) - (b.rank ?? 99) || (b.volume ?? 0) - (a.volume ?? 0))
 }
-/** Most keywords per Core service: 1 service 5 · 2 services 4 · 3+ services 2, or 3 for the most valuable. */
+/** Ticked by the app per Core service (more can be ticked by hand): 1 service 5 · 2 services 4 · 3+ services 2, or 3 for the most valuable. */
 export function capsFor(coreList: SvcItem[], L: OnbLogic): Record<string, number> {
   const n = coreList.length
   if (n === 1) return { [coreList[0].id]: L.capOne }
@@ -578,14 +578,15 @@ export function capsFor(coreList: SvcItem[], L: OnbLogic): Record<string, number
 export const minNeeded = (coreList: SvcItem[], L: OnbLogic) => Math.min(L.minKeywords, Object.values(capsFor(coreList, L)).reduce((a, b) => a + b, 0))
 /** Does this keyword name the city ("… in bengaluru")? */
 export const hasCity = (text: string, city: string) => cityNames(city).some((c) => ` ${norm(text)} `.includes(` ${c} `))
-/** Preselects within the limits: one keyword with the city, one per Core service, then the best scores. */
+/** The app's own choice: one keyword with the city, one per Core service, then the best scores. */
 export function preselect(items: KwItem[], coreList: SvcItem[], L: OnbLogic, city = ''): KwItem[] {
   const caps = capsFor(coreList, L)
+  const most = Math.max(L.maxKeywords, coreList.length) // every Core service gets one
   const sorted = [...items].filter((k) => !k.wrongKind && caps[k.serviceId]).sort((a, b) => b.total - a.total || (a.rank ?? 99) - (b.rank ?? 99) || (b.volume ?? 0) - (a.volume ?? 0))
   const pick = new Set<string>()
   const used: Record<string, number> = {}
   const take = (k: KwItem) => {
-    if (pick.has(k.text) || pick.size >= L.maxKeywords || (used[k.serviceId] ?? 0) >= caps[k.serviceId]) return
+    if (pick.has(k.text) || pick.size >= most || (used[k.serviceId] ?? 0) >= caps[k.serviceId]) return
     pick.add(k.text)
     used[k.serviceId] = (used[k.serviceId] ?? 0) + 1
   }
@@ -601,18 +602,14 @@ export function preselect(items: KwItem[], coreList: SvcItem[], L: OnbLogic, cit
   sorted.forEach(take)
   return items.map((k) => ({ ...k, selected: pick.has(k.text), auto: pick.has(k.text) }))
 }
-/** '' when the ticked keywords are inside the limits, else what is wrong. */
+/** '' when the ticked keywords are fine, else what is wrong. There is no upper limit. */
 export function keywordProblem(items: KwItem[], coreList: SvcItem[], L: OnbLogic): string {
   const sel = items.filter((k) => k.selected)
-  const caps = capsFor(coreList, L)
   for (const s of coreList) {
-    const n = sel.filter((k) => k.serviceId === s.id).length
-    if (n > caps[s.id]) return `${s.name}: ${n} keywords chosen, the limit is ${caps[s.id]}`
-    if (n && !sel.some((k) => k.serviceId === s.id && !isNearMe(k.text))) return `${s.name}: add one keyword without “near me” (that one is only for tracking)`
+    if (sel.some((k) => k.serviceId === s.id) && !sel.some((k) => k.serviceId === s.id && !isNearMe(k.text))) return `${s.name}: add one keyword without “near me” (that one is only for tracking)`
   }
   const min = minNeeded(coreList, L)
   if (sel.length < min) return `Choose at least ${min} keywords`
-  if (sel.length > L.maxKeywords) return `Choose at most ${L.maxKeywords} keywords`
   const noReason = sel.find((k) => !k.auto && !k.reason?.trim())
   if (noReason) return `Write a short reason for choosing “${noReason.text}”`
   return ''

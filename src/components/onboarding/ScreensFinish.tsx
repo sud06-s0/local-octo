@@ -9,7 +9,7 @@ import { AreaPickerView, type GeoResult } from '../audit/AreaPicker'
 import { RankMap, rankText } from '../audit/RankMap'
 import { invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { approvedCats, buildChanges, capsFor, cores,  type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
+import { approvedCats, buildChanges, cores, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
 import { Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
 
 /* ---------------- 5. Keywords ---------------- */
@@ -18,7 +18,6 @@ export function Keywords({ c }: { c: Ctx }) {
   const d = c.v.data.keywords
   const items = d?.items ?? []
   const core = cores(c.v.data)
-  const caps = capsFor(core.length ? core : [{ id: '' } as never], c.v.logic)
   const [open, setOpen] = useState('')
   const [all, setAll] = useState<Record<string, boolean>>({})
   const [text, setText] = useState('')
@@ -111,7 +110,7 @@ export function Keywords({ c }: { c: Ctx }) {
             const top = all[s.id] ? list : list.filter((k, i) => i < 6 || k.selected || k.own)
             const n = list.filter((k) => k.selected).length
             return (
-              <Section key={s.id} title={s.name} right={<span className={cn('text-[15px] font-semibold', n > caps[s.id] ? 'text-red-800' : 'text-ink')}>{n} of at most {caps[s.id]}</span>}>
+              <Section key={s.id} title={s.name} right={<span className="text-[15px] font-semibold text-ink">{n} selected</span>}>
                 <Table min={820} head={<><Th className="w-[38%]">Keyword</Th><Th>Searches a month</Th><Th>Rank now</Th><Th>Score</Th><Th>Top 5</Th></>}>
                   {top.map((k) => (
                     <Fragment key={k.text}>
