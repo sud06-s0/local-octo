@@ -1,6 +1,6 @@
 // src/components/onboarding/ScreensFinish.tsx
 // Onboarding screens 5–9: Keywords, Areas, Content map, Approval, Launch.
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Check, CheckCircle2, ChevronDown, Copy, ExternalLink, Loader2, Plus, RefreshCw, Rocket, Send, X } from 'lucide-react'
 import { Button, Checkbox, Input, Textarea } from '../ui/primitives'
@@ -354,14 +354,21 @@ export function ContentMap({ c }: { c: Ctx }) {
 
 /* ---------------- 8. Approval ---------------- */
 
+/** A finished part, like on Profile optimization: heading, what is in it, green banner with its Edit button */
+function Done({ title, text, edit, onEdit, children }: { title: string; text: string; edit: string; onEdit: () => void; children: ReactNode }) {
+  return (
+    <Section title={title}>
+      <div className="-mt-3 mb-4 space-y-1 text-[16px] leading-relaxed text-ink/90">{children}</div>
+      <GreatWork text={text} edit={edit} onEdit={onEdit} />
+    </Section>
+  )
+}
 export function ApprovalScreen({ c }: { c: Ctx }) {
   const toast = useToast()
   const { v } = c
   const p = v.profile
   const t = v.data.text
-  const [name, setName] = useState('')
-  const [no, setNo] = useState<string[]>([])
-  const [method, setMethod] = useState<'link' | 'call'>('call')
+  const [editing, setEditing] = useState<'' | 'description' | 'links'>('')
   useEffect(() => {
     // Written when the screen opens; a text an earlier version chopped at the limit is written again
     if (p && (!t || isChopped(t.description?.value ?? '')) && !c.locked && !c.busy) void c.run('text')
@@ -369,23 +376,20 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
   }, [!!p, !!t])
   if (!p) return <><Title n={8}>Approval</Title><Note>Connect Google on screen 1 first. Approval needs the real profile to show what changes.</Note></>
   const changes = buildChanges(v.data, p)
-  const flip = (id: string) => setNo((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]))
-  // What is finished so far, one green card after another
-  const of = (...groups: string[]) =>
-    changes.filter((x) => groups.includes(x.group)).map((x) => ({ id: x.id, text: `${x.label}: ${x.id.includes(':remove:') ? `remove ${x.before}` : x.group === 'description' ? 'the new text above' : x.group === 'hours' ? 'the new hours above' : x.after}` }))
-  const kws = (v.data.keywords?.items ?? []).filter((k) => k.selected).map((k) => ({ id: `kw:${k.text}`, text: k.text }))
-  const areas = (v.data.areas?.items ?? []).map((a) => ({ id: `area:${a.name}`, text: a.name }))
+  const of = (g: string) => changes.filter((x) => x.group === g)
+  const adding = (g: string) => of(g).filter((x) => x.id.includes(':add:')).map((x) => x.after.replace(/^Add /, '')).join(', ')
+  const removing = (g: string) => of(g).filter((x) => x.id.includes(':remove:')).map((x) => x.before).join(', ')
+  const main = changes.find((x) => x.id === 'cat:main')
+  const kws = (v.data.keywords?.items ?? []).filter((k) => k.selected).map((k) => k.text)
+  const areas = (v.data.areas?.items ?? []).map((x) => x.name)
   const n = (k: number, one: string, many: string) => (k === 1 ? `1 ${one} is` : `${k} ${many} are`)
-  const done: { title: string; now?: string; items: { id: string; text: string }[]; rows?: boolean; edit?: string; screen?: number }[] = [
-    { title: 'your business details are checked!', now: of('name', 'hours', 'website').length ? '' : p.title, items: of('name', 'hours', 'website'), rows: true, edit: 'Edit Details', screen: 1 },
-    { title: 'your categories are ready!', now: approvedCats(v.data).map((x) => x.name).join(', '), items: of('categories'), rows: true, edit: 'Edit Categories', screen: 2 },
-    { title: 'your services are ready!', now: cores(v.data).map((x) => x.name).join(', '), items: of('services'), rows: true, edit: 'Edit Services', screen: 3 },
-    { title: `${n(kws.length, 'keyword', 'keywords')} ready!`, items: kws, edit: 'Edit Keywords', screen: 4 },
-    { title: `${n(areas.length, 'target area', 'target areas')} ready!`, items: areas, edit: 'Edit Areas', screen: 5 },
-    { title: 'your new description is ready!', items: of('description'), rows: true },
-    { title: 'your links are ready!', items: of('links'), rows: true },
-  ].filter((x) => x.items.length || x.now)
-  const tick = (id: string, label: string) => <Checkbox key={id} checked={!no.includes(id)} onChange={() => flip(id)} label={label} className="mr-5" />
+  const links = (t?.links ?? []).filter((l) => l.value.trim())
+  const lines = (g: string) => (
+    <>
+      {adding(g) && <p><b>Adding to Google:</b> {adding(g)}</p>}
+      {removing(g) && <p className="text-red-800"><b>Removing from Google:</b> {removing(g)}</p>}
+    </>
+  )
   return (
     <>
       <Title n={8}>
@@ -413,84 +417,93 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
               <Working>Writing a description and loading the profile links…</Working>
             </Section>
           )}
-          {t?.description && (
-            <Section title="Description">
-              <p className="text-[15px] font-semibold text-ink">Now</p>
-              <p className="mt-1 text-[15px] whitespace-pre-line text-ink/85">{t.description.current || 'No description yet.'}</p>
-              <Checkbox className="mt-4 font-semibold" checked={t.description.use} onChange={(use) => c.edit('text', { ...t, description: { ...t.description!, use } })} label="Change it to" />
-              <Textarea className="mt-2 min-h-40" value={t.description.value} maxLength={750} disabled={!t.description.use} aria-label="New description" onChange={(e) => c.edit('text', { ...t, description: { ...t.description!, value: e.target.value } })} />
-              <p className="text-right text-[14px] text-ink/75">{t.description.value.length}/750</p>
-            </Section>
-          )}
-          {!!t?.links?.length && (
-            <Section title="Social and booking links">
-              <div className="grid gap-3 md:grid-cols-2">
-                {t.links.map((l) => (
-                  <label key={l.id} className="block text-[15px] font-medium text-ink">
-                    {l.label}
-                    <Input className="mt-1" type="url" value={l.value} placeholder="https://" onChange={(e) => c.edit('text', { ...t, links: t.links!.map((x) => (x.id === l.id ? { ...x, value: e.target.value } : x)) })} />
-                  </label>
-                ))}
-              </div>
-            </Section>
-          )}
-          <Section title={`Changes to the Google profile (${changes.length})`}>
-            {changes.length ? (
-              <Table min={620} head={<><Th>What</Th><Th>Before</Th><Th>After</Th></>}>
-                {changes.map((x) => (
-                  <tr key={x.id}>
-                    <Td className="font-semibold">{x.label}</Td>
-                    <Td className="max-w-sm whitespace-pre-line">{x.before}</Td>
-                    <Td className="max-w-sm font-medium whitespace-pre-line">{x.after}</Td>
-                  </tr>
-                ))}
-              </Table>
+          <Done title="Business details" text="your business details are checked!" edit="Edit Details" onEdit={() => c.go(1)}>
+            {of('name').length ? <p><b>Business name:</b> {p.title} → {of('name')[0].after}</p> : <p>{p.title}</p>}
+            {of('website').map((x) => <p key={x.id}><b>Website link:</b> {x.before} → {x.after}</p>)}
+            {of('hours').map((x) => <div key={x.id}><b>New opening hours</b><p className="whitespace-pre-line">{x.after}</p></div>)}
+          </Done>
+          <Done title="Categories" text="your categories are ready!" edit="Edit Categories" onEdit={() => c.go(2)}>
+            <p>{approvedCats(v.data).map((x) => x.name).join(', ')}</p>
+            {main && <p><b>Main category:</b> {main.before} → {main.after}</p>}
+            {lines('categories')}
+          </Done>
+          <Done title="Services" text="your services are ready!" edit="Edit Services" onEdit={() => c.go(3)}>
+            <p>{cores(v.data).map((x) => x.name).join(', ')}</p>
+            {lines('services')}
+          </Done>
+          <Done title="Keywords" text={`${n(kws.length, 'keyword', 'keywords')} ready!`} edit="Edit Keywords" onEdit={() => c.go(4)}>
+            <p>{kws.join(', ')}</p>
+          </Done>
+          <Done title="Target areas" text={`${n(areas.length, 'target area', 'target areas')} ready!`} edit="Edit Areas" onEdit={() => c.go(5)}>
+            <p>{areas.join(', ')}</p>
+          </Done>
+          {t?.description &&
+            (editing === 'description' ? (
+              <Section title="Business description">
+                <p className="text-[15px] font-semibold text-ink">Now</p>
+                <p className="mt-1 text-[15px] whitespace-pre-line text-ink/85">{t.description.current || 'No description yet.'}</p>
+                <Checkbox className="mt-4 font-semibold" checked={t.description.use} onChange={(use) => c.edit('text', { ...t, description: { ...t.description!, use } })} label="Change it to" />
+                <Textarea className="mt-2 min-h-40" value={t.description.value} maxLength={750} disabled={!t.description.use} aria-label="New description" onChange={(e) => c.edit('text', { ...t, description: { ...t.description!, value: e.target.value } })} />
+                <p className="text-right text-[14px] text-ink/75">{t.description.value.length}/750</p>
+                <Button icon={Check} onClick={() => setEditing('')}>
+                  Done
+                </Button>
+              </Section>
             ) : (
-              <p className="text-[15px] text-ink">Nothing on the profile changes. The client approves the keywords and areas.</p>
-            )}
-          </Section>
-          <Section title="How does the client approve?">
-            <Choice label="How the client approves" value={method} options={[['call', 'Approve now on the call'], ['link', 'Send a private link']]} onChange={setMethod} />
-            {method === 'link' ? (
-              <div className="mt-4 space-y-3">
-                {v.approvalUrl ? (
-                  <>
-                    <div className="flex flex-wrap gap-2">
-                      <Input readOnly className="min-w-64 flex-1" value={v.approvalUrl} aria-label="Approval link" onFocus={(e) => e.target.select()} />
-                      <Button icon={Copy} onClick={() => navigator.clipboard.writeText(v.approvalUrl).then(() => toast('Link copied'), () => toast('Select the link and copy it', 'error'))}>
-                        Copy link
-                      </Button>
-                      <a href={`https://wa.me/?text=${encodeURIComponent(`Please check and approve your Google profile plan: ${v.approvalUrl}`)}`} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#c9c9d6] px-4 text-[15px] font-medium text-ink hover:bg-canvas">
-                        <ExternalLink className="size-4" /> WhatsApp
-                      </a>
-                    </div>
-                    <p className="flex items-center gap-2 text-[15px] text-ink">
-                      <Loader2 className="size-4 animate-spin text-brand-700" /> Waiting for the client. This page updates by itself.
-                    </p>
-                  </>
-                ) : (
-                  <Button size="lg" icon={c.busy === 'approval_link' ? Loader2 : Send} disabled={!!c.busy} onClick={() => c.run('approval_link')}>
-                    Create the approval link
-                  </Button>
-                )}
-              </div>
-            ) : (
-              <div className="mt-4 space-y-4">
-                {done.map((x) => (
-                  <GreatWork key={x.title} text={x.title} edit={x.edit} onEdit={x.screen == null ? undefined : () => c.go(x.screen!)}>
-                    {x.now && <p className={cn('font-semibold', x.items.length > 0 && 'mb-1.5')}>{x.now}</p>}
-                    {x.rows ? x.items.map((i) => <div key={i.id}>{tick(i.id, i.text)}</div>) : x.items.map((i) => tick(i.id, i.text))}
-                  </GreatWork>
-                ))}
-                <div className="flex flex-wrap items-end gap-2">
-                  <label className="text-[15px] font-medium text-ink">
-                    Client’s name
-                    <Input className="mt-1 block max-w-64" value={name} onChange={(e) => setName(e.target.value)} />
-                  </label>
-                  <Button size="lg" icon={c.busy === 'approve' ? Loader2 : Check} disabled={!!c.busy || name.trim().length < 2} onClick={() => c.run('approve', { name, rejected: no })}>
-                    Save approval
-                  </Button>
+              <Done title="Business description" text={of('description').length ? 'your new description is ready!' : 'your business description is ready!'} edit="Edit Description" onEdit={() => setEditing('description')}>
+                <p className="whitespace-pre-line">{of('description')[0]?.after ?? (t.description.current || 'No description yet.')}</p>
+              </Done>
+            ))}
+          {!!t?.links?.length &&
+            (editing === 'links' ? (
+              <Section title="Social and booking links">
+                <div className="grid gap-3 md:grid-cols-2">
+                  {t.links.map((l) => (
+                    <label key={l.id} className="block text-[15px] font-medium text-ink">
+                      {l.label}
+                      <Input className="mt-1" type="url" value={l.value} placeholder="https://" onChange={(e) => c.edit('text', { ...t, links: t.links!.map((x) => (x.id === l.id ? { ...x, value: e.target.value } : x)) })} />
+                    </label>
+                  ))}
                 </div>
+                <Button className="mt-4" icon={Check} onClick={() => setEditing('')}>
+                  Done
+                </Button>
+              </Section>
+            ) : links.length || of('links').length ? (
+              <Done title="Social and booking links" text="your links are ready!" edit="Edit Links" onEdit={() => setEditing('links')}>
+                {links.map((l) => <p key={l.id} className="break-words"><b>{l.label}:</b> {l.value}</p>)}
+                {of('links').filter((x) => x.after === 'Remove').map((x) => <p key={x.id} className="text-red-800"><b>Removing from Google:</b> {x.label}</p>)}
+              </Done>
+            ) : (
+              <Section title="Social and booking links" right={<Button variant="outline" icon={Plus} onClick={() => setEditing('links')}>Add links</Button>} >
+                <p className="text-[15px] text-ink">No links yet.</p>
+              </Section>
+            ))}
+          <Section title="Client approval">
+            <div className="flex flex-wrap gap-3">
+              <Button size="lg" icon={c.busy === 'approve' ? Loader2 : Check} disabled={!!c.busy || !t} onClick={() => c.run('approve', { name: 'The client', rejected: [] })}>
+                Client approved on the call
+              </Button>
+              {!v.approvalUrl && (
+                <Button size="lg" variant="outline" icon={c.busy === 'approval_link' ? Loader2 : Send} disabled={!!c.busy || !t} onClick={() => c.run('approval_link')}>
+                  Send a private link
+                </Button>
+              )}
+            </div>
+            {v.approvalUrl && (
+              <div className="mt-4 space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <Input readOnly className="min-w-64 flex-1" value={v.approvalUrl} aria-label="Approval link" onFocus={(e) => e.target.select()} />
+                  <Button variant="outline" icon={Copy} onClick={() => navigator.clipboard.writeText(v.approvalUrl).then(() => toast('Link copied'), () => toast('Select the link and copy it', 'error'))}>
+                    Copy link
+                  </Button>
+                  <a href={`https://wa.me/?text=${encodeURIComponent(`Please check and approve your Google profile plan: ${v.approvalUrl}`)}`} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#c9c9d6] px-4 text-[15px] font-medium text-ink hover:bg-canvas">
+                    <ExternalLink className="size-4" /> WhatsApp
+                  </a>
+                </div>
+                <p className="flex items-center gap-2 text-[15px] text-ink">
+                  <Loader2 className="size-4 animate-spin text-brand-700" /> Waiting for the client. This page updates by itself.
+                </p>
               </div>
             )}
           </Section>
