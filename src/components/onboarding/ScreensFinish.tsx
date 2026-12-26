@@ -9,7 +9,7 @@ import { AreaPickerView, type GeoResult } from '../audit/AreaPicker'
 import { RankMap, rankText } from '../audit/RankMap'
 import { invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { approvedCats, buildChanges, cores, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
+import { approvedCats, buildChanges, cores, isChopped, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
 import { Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
 
 /* ---------------- 5. Keywords ---------------- */
@@ -362,7 +362,8 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
   const [no, setNo] = useState<string[]>([])
   const [method, setMethod] = useState<'link' | 'call'>('call')
   useEffect(() => {
-    if (p && !t && !c.locked && !c.busy) void c.run('text')
+    // Written when the screen opens; a text an earlier version chopped at the limit is written again
+    if (p && (!t || isChopped(t.description?.value ?? '')) && !c.locked && !c.busy) void c.run('text')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [!!p, !!t])
   if (!p) return <><Title n={8}>Approval</Title><Note>Connect Google on screen 1 first. Approval needs the real profile to show what changes.</Note></>

@@ -704,6 +704,18 @@ var SCREENS = [
   { id: "approval", label: "Approval" },
   { id: "launch", label: "Launch" }
 ];
+var DESCRIPTION_AIM = 735;
+function wholeSentences(text2, max) {
+  const t = text2.trim();
+  if (t.length <= max) return t;
+  let out = "";
+  for (const m of t.matchAll(/(?:[a-z0-9)’”"]|[A-Z]{2})[.!?](?=\s|$)/g)) {
+    const end = m.index + m[0].length;
+    if (end > max) break;
+    out = t.slice(0, end);
+  }
+  return out;
+}
 var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 var ALIASES2 = { bangalore: "bengaluru", bombay: "mumbai", calcutta: "kolkata", madras: "chennai", gurgaon: "gurugram", mysore: "mysuru", trivandrum: "thiruvananthapuram", cochin: "kochi", baroda: "vadodara", poona: "pune" };
 var cityKey = (s) => ALIASES2[norm(s)] ?? norm(s);
@@ -1826,7 +1838,7 @@ async function text(admin, r) {
       `It is: ${approvedCats(r.data).map((c) => c.name).join(", ")}. Services: ${(r.data.services?.items ?? []).filter((s) => s.on && s.label !== "duplicate").map((s) => s.name).slice(0, 25).join(", ")}.`,
       p.description ? `Current description (keep its facts, improve it): ${p.description}` : "",
       kws.length ? `Search keywords, use 2 or 3 where they read naturally: ${kws.join(", ")}` : "",
-      'Rules: 500 to 740 characters, 2 short paragraphs, plain text. Only facts given above: no made-up awards, years, numbers, timings or prices. No links, phone numbers, offers, ALL CAPS or emojis. Never write "near me".',
+      'Rules: 80 to 100 words (500 to 680 characters), 2 short paragraphs, whole sentences, plain text. Only facts given above: no made-up awards, years, numbers, timings or prices. No links, phone numbers, offers, ALL CAPS or emojis. Never write "near me".',
       'JSON: {"description":"\u2026"}'
     ].filter(Boolean).join("\n"),
     1300
@@ -1842,7 +1854,16 @@ async function text(admin, r) {
       links.push({ id, label: String(m.displayName ?? id), current: now.get(id) ?? "", value: r.data.text?.links?.find((x) => x.id === id)?.value ?? now.get(id) ?? "" });
     }
   }
-  const value = cut(ai?.description, 750);
+  let value = String(ai?.description ?? "").trim();
+  if (value.length > DESCRIPTION_AIM) {
+    const again = await groqJson(`This Google Business Profile description has ${value.length} characters, too many. Rewrite it in 75 to 90 words, at most 650 characters, 2 short paragraphs, whole sentences. Keep its facts and wording, drop the least important details, add nothing.
+
+${value.slice(0, 3e3)}
+
+JSON: {"description":"\u2026"}`, 1300);
+    const short = String(again?.description ?? "").trim();
+    value = wholeSentences(short.length >= 200 && short.length < value.length ? short : value, DESCRIPTION_AIM);
+  }
   await put(admin, r, { text: { description: { current: p.description, value: value || p.description, use: !!value }, links } });
 }
 async function sheet(r) {

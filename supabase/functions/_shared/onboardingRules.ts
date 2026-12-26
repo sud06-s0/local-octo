@@ -174,6 +174,23 @@ export interface OnbData {
   map?: { groups: MapGroup[]; built?: boolean }
   text?: TextData
 }
+/** Google's limit for the description; the AI's text stays a little under it */
+export const DESCRIPTION_MAX = 750
+export const DESCRIPTION_AIM = 735
+/** Shortens a text to whole sentences ("J. P. Nagar" isn't the end of one). '' when not even the first fits. */
+export function wholeSentences(text: string, max: number): string {
+  const t = text.trim()
+  if (t.length <= max) return t
+  let out = ''
+  for (const m of t.matchAll(/(?:[a-z0-9)’”"]|[A-Z]{2})[.!?](?=\s|$)/g)) {
+    const end = m.index + m[0].length
+    if (end > max) break
+    out = t.slice(0, end)
+  }
+  return out
+}
+/** Chopped at the limit in the middle of a sentence */
+export const isChopped = (text: string) => text.trim().length >= DESCRIPTION_MAX - 2 && !/[.!?)”"]$/.test(text.trim())
 /** One opening time. close 24:00 = midnight; a close before the open is the next morning. */
 export interface Hour {
   day: string // MONDAY …

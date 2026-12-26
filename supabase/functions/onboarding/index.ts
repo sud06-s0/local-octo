@@ -39,6 +39,8 @@ import {
   cityKey,
   cores,
   hasCity,
+  DESCRIPTION_AIM,
+  wholeSentences,
   groupOf,
   healthItems,
   isNearMe,
@@ -586,7 +588,7 @@ async function text(admin: SupabaseClient, r: Row) {
       `It is: ${approvedCats(r.data).map((c) => c.name).join(', ')}. Services: ${(r.data.services?.items ?? []).filter((s) => s.on && s.label !== 'duplicate').map((s) => s.name).slice(0, 25).join(', ')}.`,
       p.description ? `Current description (keep its facts, improve it): ${p.description}` : '',
       kws.length ? `Search keywords, use 2 or 3 where they read naturally: ${kws.join(', ')}` : '',
-      'Rules: 500 to 740 characters, 2 short paragraphs, plain text. Only facts given above: no made-up awards, years, numbers, timings or prices. No links, phone numbers, offers, ALL CAPS or emojis. Never write "near me".',
+      'Rules: 80 to 100 words (500 to 680 characters), 2 short paragraphs, whole sentences, plain text. Only facts given above: no made-up awards, years, numbers, timings or prices. No links, phone numbers, offers, ALL CAPS or emojis. Never write "near me".',
       'JSON: {"description":"…"}',
     ]
       .filter(Boolean)
@@ -604,7 +606,13 @@ async function text(admin: SupabaseClient, r: Row) {
       links.push({ id, label: String(m.displayName ?? id), current: now.get(id) ?? '', value: r.data.text?.links?.find((x) => x.id === id)?.value ?? now.get(id) ?? '' })
     }
   }
-  const value = cut(ai?.description, 750)
+  let value = String(ai?.description ?? '').trim()
+  if (value.length > DESCRIPTION_AIM) {
+    // Too long: ask for a shorter one, and if it still is, keep only whole sentences
+    const again = await groqJson(`This Google Business Profile description has ${value.length} characters, too many. Rewrite it in 75 to 90 words, at most 650 characters, 2 short paragraphs, whole sentences. Keep its facts and wording, drop the least important details, add nothing.\n\n${value.slice(0, 3000)}\n\nJSON: {"description":"…"}`, 1300)
+    const short = String(again?.description ?? '').trim()
+    value = wholeSentences(short.length >= 200 && short.length < value.length ? short : value, DESCRIPTION_AIM)
+  }
   await put(admin, r, { text: { description: { current: p.description, value: value || p.description, use: !!value }, links } })
 }
 
