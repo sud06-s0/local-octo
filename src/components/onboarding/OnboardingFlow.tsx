@@ -93,6 +93,7 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
       later()
     },
     run,
+    go: (n) => void go(n),
     ask: (action, extra) => invokeFn('onboarding', { action, businessId: bid, ...extra }),
   }
 
@@ -109,7 +110,7 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
     return () => clearInterval(t)
   }, [waiting, call])
 
-  const go = async (n: number) => {
+  async function go(n: number) {
     setAt(n)
     window.scrollTo({ top: 0, behavior: 'smooth' })
     try {

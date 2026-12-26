@@ -55,6 +55,7 @@ export interface Ctx {
   locked: boolean // approved or finished: nothing on screens 1–7 can be edited
   edit: <S extends Section>(s: S, value: NonNullable<OnbData[S]>) => void
   run: (action: string, extra?: Any) => Promise<View | null>
+  go: (screen: number) => void // opens a screen (0–8)
   ask: <T>(action: string, extra?: Any) => Promise<T> // an answer that isn't the onboarding itself
 }
 

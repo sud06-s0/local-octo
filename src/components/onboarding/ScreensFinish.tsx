@@ -7,6 +7,7 @@ import { Button, Checkbox, Input, Textarea } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { AreaPickerView, type GeoResult } from '../audit/AreaPicker'
 import { RankMap, rankText } from '../audit/RankMap'
+import { GreatWork } from '../GreatWork'
 import { invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { approvedCats, buildChanges, cores, isChopped, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
@@ -369,6 +370,21 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
   if (!p) return <><Title n={8}>Approval</Title><Note>Connect Google on screen 1 first. Approval needs the real profile to show what changes.</Note></>
   const changes = buildChanges(v.data, p)
   const flip = (id: string) => setNo((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]))
+  // What is finished so far, one green card after another
+  const of = (...groups: string[]) =>
+    changes.filter((x) => groups.includes(x.group)).map((x) => ({ id: x.id, text: `${x.label}: ${x.id.includes(':remove:') ? `remove ${x.before}` : x.group === 'description' ? 'the new text above' : x.group === 'hours' ? 'the new hours above' : x.after}` }))
+  const kws = (v.data.keywords?.items ?? []).filter((k) => k.selected).map((k) => ({ id: `kw:${k.text}`, text: k.text }))
+  const areas = (v.data.areas?.items ?? []).map((a) => ({ id: `area:${a.name}`, text: a.name }))
+  const n = (k: number, one: string, many: string) => (k === 1 ? `1 ${one} is` : `${k} ${many} are`)
+  const done: { title: string; now?: string; items: { id: string; text: string }[]; rows?: boolean; edit?: string; screen?: number }[] = [
+    { title: 'your business details are checked!', now: of('name', 'hours', 'website').length ? '' : p.title, items: of('name', 'hours', 'website'), rows: true, edit: 'Edit Details', screen: 1 },
+    { title: 'your categories are ready!', now: approvedCats(v.data).map((x) => x.name).join(', '), items: of('categories'), rows: true, edit: 'Edit Categories', screen: 2 },
+    { title: 'your services are ready!', now: cores(v.data).map((x) => x.name).join(', '), items: of('services'), rows: true, edit: 'Edit Services', screen: 3 },
+    { title: `${n(kws.length, 'keyword', 'keywords')} ready!`, items: kws, edit: 'Edit Keywords', screen: 4 },
+    { title: `${n(areas.length, 'target area', 'target areas')} ready!`, items: areas, edit: 'Edit Areas', screen: 5 },
+    { title: 'your new description is ready!', items: of('description'), rows: true },
+    { title: 'your links are ready!', items: of('links'), rows: true },
+  ].filter((x) => x.items.length || x.now)
   const tick = (id: string, label: string) => <Checkbox key={id} checked={!no.includes(id)} onChange={() => flip(id)} label={label} className="mr-5" />
   return (
     <>
@@ -460,22 +476,12 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
               </div>
             ) : (
               <div className="mt-4 space-y-4">
-                                <div>
-                  <p className="font-semibold text-ink">Keywords</p>
-                  {(v.data.keywords?.items ?? []).filter((k) => k.selected).map((k) => tick(`kw:${k.text}`, k.text))}
-                </div>
-                <div>
-                  <p className="font-semibold text-ink">Target areas</p>
-                  {(v.data.areas?.items ?? []).map((a) => tick(`area:${a.name}`, a.name))}
-                </div>
-                {changes.length > 0 && (
-                  <div>
-                    <p className="font-semibold text-ink">Profile changes</p>
-                    {changes.map((x) => (
-                      <div key={x.id}>{tick(x.id, `${x.label}: ${x.id.includes(':remove:') ? `remove ${x.before}` : x.after.length > 90 ? 'the new text above' : x.after}`)}</div>
-                    ))}
-                  </div>
-                )}
+                {done.map((x) => (
+                  <GreatWork key={x.title} text={x.title} edit={x.edit} onEdit={x.screen == null ? undefined : () => c.go(x.screen!)}>
+                    {x.now && <p className={cn('font-semibold', x.items.length > 0 && 'mb-1.5')}>{x.now}</p>}
+                    {x.rows ? x.items.map((i) => <div key={i.id}>{tick(i.id, i.text)}</div>) : x.items.map((i) => tick(i.id, i.text))}
+                  </GreatWork>
+                ))}
                 <div className="flex flex-wrap items-end gap-2">
                   <label className="text-[15px] font-medium text-ink">
                     Client’s name
