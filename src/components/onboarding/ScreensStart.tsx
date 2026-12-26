@@ -1,6 +1,6 @@
 // src/components/onboarding/ScreensStart.tsx
 // Onboarding screens 1–4: Connect, Health check, Categories, Services.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ImagePlus, Link2, Loader2, MapPin, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Button, Checkbox, Input } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
@@ -122,6 +122,24 @@ const DECISIONS: ['fix' | 'confirm' | 'refused', string][] = [
   ['confirm', 'Client will confirm'],
   ['refused', 'Client refused'],
 ]
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+/** The week as Google shows it: 09:30–17:30, or Closed */
+function WeekHours({ hours }: { hours: { day: string; open: string; close: string }[] }) {
+  return (
+    <dl className="mb-3 grid w-fit grid-cols-[auto_auto] gap-x-12 gap-y-1.5 text-[16px] text-ink">
+      {DAYS.map((d) => {
+        const on = hours.filter((h) => h.day.toLowerCase() === d.toLowerCase()).sort((a, b) => a.open.localeCompare(b.open))
+        return (
+          <Fragment key={d}>
+            <dt>{d}</dt>
+            <dd className="font-medium">{on.length ? on.map((h) => (h.open === '00:00' && h.close === '24:00' ? 'Open 24 hours' : `${h.open}–${h.close}`)).join(', ') : 'Closed'}</dd>
+          </Fragment>
+        )
+      })}
+    </dl>
+  )
+}
+
 export function Health({ c }: { c: Ctx }) {
   const p = c.v.profile
   const h: HealthData = c.v.data.health ?? {}
@@ -150,13 +168,18 @@ export function Health({ c }: { c: Ctx }) {
         items.map((i) => {
           const d = h.decisions?.[i.key]
           return (
-            <Section key={i.key} title={i.label} right={<ColourTag colour={i.colour} />}>
-              <p className="text-[17px] font-medium break-words text-ink">{i.value}</p>
-              <p className="mt-1 text-[15px] text-ink/85">{i.note}</p>
-              {i.fix && (
-                <p className="mt-1 text-[15px] text-ink">
-                  <b>Suggested:</b> {i.fix}
-                </p>
+            <Section key={i.key} title={i.label} right={i.colour === 'red' ? <ColourTag colour="red" /> : undefined}>
+              {i.key === 'hours' && p.hours.length > 0 ? <WeekHours hours={p.hours} /> : <p className="text-[17px] font-medium break-words text-ink">{i.value}</p>}
+              {/* Hours: the week and the tick below say it all, unless something is wrong */}
+              {(i.key !== 'hours' || i.colour === 'red') && (
+                <>
+                  <p className="mt-1 text-[15px] text-ink/85">{i.note}</p>
+                  {i.fix && (
+                    <p className="mt-1 text-[15px] text-ink">
+                      <b>Suggested:</b> {i.fix}
+                    </p>
+                  )}
+                </>
               )}
 
               {i.key === 'name' && (
