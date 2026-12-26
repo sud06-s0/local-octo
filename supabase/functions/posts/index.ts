@@ -21,6 +21,7 @@ import { BRIEF_RULES, briefLines, checkDraft, pickBriefs, recordUses, type Brief
 import { istWeekStart, postSlots, postSlotsMixed, postsThisWeek } from '../_shared/plan.ts'
 import { extraRules, loadLogic, type Logic } from '../_shared/logic.ts'
 import { copyGooglePost, publishDueSocial } from '../_shared/social.ts'
+import { CONTENT_CLOSED, contentOpen } from '../_shared/onboarding.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -106,6 +107,7 @@ async function context(admin: SupabaseClient, businessId: string) {
 /* ---------------- generate ---------------- */
 
 async function generate(admin: SupabaseClient, businessId: string, userId: string | null, countIn?: number) {
+  if (!(await contentOpen(admin, businessId))) throw new Error(CONTENT_CLOSED) // new client, onboarding not finished
   const ctx = await context(admin, businessId)
   const s = ctx.settings
   const L = ctx.logic
@@ -274,6 +276,8 @@ Reply with JSON only: {"posts": ["...", "..."]}`
 /* ---------------- publish ---------------- */
 
 async function publish(admin: SupabaseClient, postId: string) {
+  const { data: owner } = await admin.from('business_posts').select('business_id').eq('id', postId).maybeSingle()
+  if (owner && !(await contentOpen(admin, owner.business_id))) return { ok: false, error: CONTENT_CLOSED }
   const { data: claimed } = await admin
     .from('business_posts')
     .update({ status: 'publishing', updated_at: new Date().toISOString() })
@@ -422,6 +426,7 @@ Deno.serve(async (req) => {
         const { data: perm } = await admin.from('user_permissions').select('permissions').eq('user_id', user.id).maybeSingle()
         if (((perm?.permissions ?? {}) as Any).automation !== 'edit') return json({ error: 'Needs Edit access to Automation to write offers' }, 403)
       }
+      if (!(await contentOpen(admin, businessId))) return json({ error: CONTENT_CLOSED }, 400)
       const o = (input.offer ?? {}) as Any
       const title = String(o.title ?? '').trim().slice(0, 58)
       const text = String(o.text ?? '').trim().slice(0, 1450)

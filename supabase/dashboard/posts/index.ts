@@ -182,7 +182,7 @@ async function loadProfile(admin, businessId) {
     website: String(t.website ?? "").trim().slice(0, 4e3),
     personality: Object.fromEntries(Object.entries(t.personality ?? {}).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v)))
   };
-  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
+  return { keywords: list(p.keywords), track: list(p.trackKeywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
 }
 function trainingLines(profile, areas = []) {
   const t = profile.training;
@@ -201,7 +201,8 @@ function trainingLines(profile, areas = []) {
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
   const out = [];
-  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  const only = new Set((profile.track ?? []).map((k) => k.toLowerCase()));
+  for (const k of [...profile.keywords, ...(auditKeywords ?? []).filter((x) => !only.has(x.toLowerCase()))]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
   return out.slice(0, max);
 }
 function rotate(keywords, start, n = 1) {
@@ -369,6 +370,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, maxExtraCats: 5, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -576,6 +578,29 @@ var GROUPS = [
     title: "Competition",
     about: "Competitors are ranked by their average position across all keywords and map points of the latest audit.",
     fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
+  },
+  {
+    id: "onboarding",
+    page: "logic",
+    title: "Onboarding",
+    about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
+    fields: [
+      { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: most keywords", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: most keywords each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: most keywords each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: most for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
+      { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
+      { key: "maxExtraCats", label: "Suggest extra categories: at most", type: "number", min: 0, max: 9 },
+      { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 15 },
+      { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
+      { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
+    ]
   },
   {
     id: "keywords",
@@ -993,6 +1018,17 @@ async function publishDueSocial(admin) {
   return { due: (due ?? []).length, ok };
 }
 
+// supabase/functions/_shared/onboardingRules.ts
+var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
+var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
+
+// supabase/functions/_shared/onboarding.ts
+async function contentOpen(admin, businessId) {
+  const { data, error } = await admin.from("onboardings").select("finished_at").eq("business_id", businessId).maybeSingle();
+  return !!error || !data || !!data.finished_at;
+}
+var CONTENT_CLOSED = "Finish onboarding first: content can be made after the client\u2019s approval and the launch.";
+
 // supabase/functions/posts/index.ts
 var CTA_TYPES = ["LEARN_MORE", "BOOK", "ORDER", "SHOP", "SIGN_UP", "CALL"];
 async function groq(prompt, maxTokens) {
@@ -1060,6 +1096,7 @@ async function context(admin, businessId) {
   };
 }
 async function generate(admin, businessId, userId, countIn) {
+  if (!await contentOpen(admin, businessId)) throw new Error(CONTENT_CLOSED);
   const ctx = await context(admin, businessId);
   const s = ctx.settings;
   const L = ctx.logic;
@@ -1182,6 +1219,8 @@ Reply with JSON only: {"posts": ["...", "..."]}`;
   return { posts: inserted };
 }
 async function publish(admin, postId) {
+  const { data: owner } = await admin.from("business_posts").select("business_id").eq("id", postId).maybeSingle();
+  if (owner && !await contentOpen(admin, owner.business_id)) return { ok: false, error: CONTENT_CLOSED };
   const { data: claimed } = await admin.from("business_posts").update({ status: "publishing", updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", postId).in("status", ["draft", "scheduled", "failed"]).select("*").maybeSingle();
   if (!claimed) return { ok: false, error: "This post is already published or being published" };
   try {
@@ -1298,6 +1337,7 @@ Deno.serve(async (req) => {
         const { data: perm } = await admin.from("user_permissions").select("permissions").eq("user_id", user.id).maybeSingle();
         if ((perm?.permissions ?? {}).automation !== "edit") return json({ error: "Needs Edit access to Automation to write offers" }, 403);
       }
+      if (!await contentOpen(admin, businessId)) return json({ error: CONTENT_CLOSED }, 400);
       const o = input.offer ?? {};
       const title = String(o.title ?? "").trim().slice(0, 58);
       const text = String(o.text ?? "").trim().slice(0, 1450);

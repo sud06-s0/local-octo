@@ -14,12 +14,15 @@
 //     automatic replies off too.
 //  5. Website widgets on clients' own websites (widget_connections): each page address is opened once a day to see
 //     that the widget code is still there (_shared/widgetCheck.ts).
+//  6. New clients (_shared/onboarding.ts): approved changes still waiting are sent to Google and checked; a service
+//     page that went live opens the blogs about it. No FAQ or blog before onboarding is finished.
 // Signed-in POST { action: 'blog', businessId } writes one article now ("Write one now" in Website & AI SEO → Blog).
 // See _shared/plan.ts for the plan. Secrets: CRON_SECRET, GROQ_API_KEY (+ the AI provider used for replies).
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { recordCron } from '../_shared/cronLog.ts'
 import { checkWidgetsDaily } from '../_shared/widgetCheck.ts'
+import { contentOpen, followUp, pagesNeeded } from '../_shared/onboarding.ts'
 import { postReply, syncReviews } from '../_shared/gbp.ts'
 import { draftReply } from '../_shared/replyAi.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
@@ -100,6 +103,7 @@ async function weeklyFaqs(admin: SupabaseClient) {
   let added = 0
   for (const b of biz ?? []) {
     if (added >= 10) break
+    if (!(await contentOpen(admin, b.id))) continue // new client, onboarding not finished
     // Day, hour and gap from Rules & Logic → Website FAQ (default Thursday from 10 AM, 6 days apart)
     const F = (await loadLogic(admin, b.id)).faq
     if (now.dow !== F.weekday || now.hour < F.hour) continue
@@ -252,6 +256,13 @@ async function blogPosts(admin: SupabaseClient) {
     if (!slot) continue
     const { count } = await admin.from('blog_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).gte('created_at', istAt(istDate(slot).y, istDate(slot).m, istDate(slot).d, 0).toISOString())
     if (count) continue
+    if (!(await contentOpen(admin, b.id))) continue // new client, onboarding not finished
+    // Every service still waits for its website page: no blog yet (Google posts go on)
+    const waits = await pagesNeeded(admin, b.id)
+    if (waits.size) {
+      const { count: rows } = await admin.from('content_map_rows').select('id', { count: 'exact', head: true }).eq('business_id', b.id)
+      if (waits.size >= (rows ?? 0)) continue
+    }
     try {
       await writeBlogPost(admin, b.id, true)
       written++
@@ -295,7 +306,9 @@ Deno.serve(async (req) => {
     const social = await publishDueSocial(admin).catch((e) => (console.error('planner social', String(e)), null))
     // Website widgets on clients' own websites: is the code still on the page? (each once a day)
     const widgets = await checkWidgetsDaily(admin0).catch((e) => ({ error: String(e) }))
-    return { replies, faqs, blog, synced, social, widgets }
+    // New clients: approved changes still on their way to Google, and pages that went live
+    const onboarding = await followUp(admin0).catch((e) => ({ error: String(e) }))
+    return { replies, faqs, blog, synced, social, widgets, onboarding }
   })
   const rt = (globalThis as Any).EdgeRuntime
   const logged = work.then((r) => console.log('cron', JSON.stringify(r))).catch((e) => console.error('cron', String(e)))

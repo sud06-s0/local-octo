@@ -36,7 +36,8 @@ const Business = lazyPage(() => import('./pages/Business'))
 const ProfileOptimize = lazyPage(() => import('./pages/ProfileOptimize'))
 const ContentMap = lazyPage(() => import('./pages/ContentMap'))
 const SetupSettings = lazyPage(() => import('./pages/SetupSettings'))
-const SetupWizard = lazyPage(() => import('./pages/SetupWizard'))
+const Setup = lazyPage(() => import('./pages/Setup'))
+const ApprovalPage = lazyPage(() => import('./pages/ApprovalPage'))
 const Businesses = lazyPage(() => import('./pages/Businesses'))
 const Users = lazyPage(() => import('./pages/Users'))
 const SettingsLayout = lazyPage(() => import('./pages/SettingsLayout'))
@@ -166,7 +167,7 @@ function Gate() {
         <Route path="business/optimize" element={<Screen id="business"><ProfileOptimize /></Screen>} />
         <Route path="business/content-map" element={<Screen id="business"><ContentMap /></Screen>} />
         <Route path="business/setup" element={<Screen id="business"><SetupSettings /></Screen>} />
-        <Route path="setup" element={<Screen id="business"><SetupWizard /></Screen>} />
+        <Route path="setup" element={<Screen id="business"><Setup /></Screen>} />
         <Route path="reports" element={<Screen id="reports"><Reports /></Screen>} />
         <Route path="competition" element={<Screen id="competition"><Competition /></Screen>} />
         {/* Settings: tabs Users, Integrations, Rules, Logic */}
@@ -192,7 +193,7 @@ export default function App() {
     return <ReviewPage />
   }
   // Review link with the business name on the review domain: give-review.com/<name> or /<name>/<contact code>
-  if (window.location.hostname === LINK_HOST && /^\/[a-z0-9_-]{1,60}(\/[a-z0-9]{4})?\/?$/i.test(window.location.pathname) && !/^\/(r|review|upload|connect|invite|audit-report|light-audit|login|assets)(\/|$)/i.test(window.location.pathname)) {
+  if (window.location.hostname === LINK_HOST && /^\/[a-z0-9_-]{1,60}(\/[a-z0-9]{4})?\/?$/i.test(window.location.pathname) && !/^\/(r|review|upload|connect|invite|audit-report|light-audit|approve|login|assets)(\/|$)/i.test(window.location.pathname)) {
     return <ReviewPage />
   }
   // Public light audit (no login, outside the app): /light-audit, and a saved report /light-audit/<token>
@@ -201,6 +202,15 @@ export default function App() {
     return (
       <Suspense fallback={<FullPageSpinner />}>
         <LightAudit token={light[1]} />
+      </Suspense>
+    )
+  }
+  // The client's onboarding approval page: /approve/<token>
+  const approve = window.location.pathname.match(/^\/approve\/([a-f0-9]{48})\/?$/)
+  if (approve) {
+    return (
+      <Suspense fallback={<FullPageSpinner />}>
+        <ApprovalPage token={approve[1]} />
       </Suspense>
     )
   }

@@ -272,6 +272,192 @@ async function postReply(admin, businessId, reviewRowId, comment) {
   return { at };
 }
 
+// supabase/functions/_shared/onboardingRules.ts
+var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
+var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
+
+// supabase/functions/_shared/onboarding.ts
+var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
+var MASK = "name,title,categories,serviceItems,regularHours,specialHours,moreHours,websiteUri,storefrontAddress,latlng,serviceArea,profile,phoneNumbers,openInfo,metadata";
+async function contentOpen(admin, businessId) {
+  const { data, error } = await admin.from("onboardings").select("finished_at").eq("business_id", businessId).maybeSingle();
+  return !!error || !data || !!data.finished_at;
+}
+var CONTENT_CLOSED = "Finish onboarding first: content can be made after the client\u2019s approval and the launch.";
+async function pagesNeeded(admin, businessId) {
+  const { data, error } = await admin.from("content_map_rows").select("id").eq("business_id", businessId).eq("page_status", "needed");
+  return new Set(error ? [] : (data ?? []).map((r) => String(r.id)));
+}
+async function location(admin, businessId) {
+  try {
+    const { token, conn } = await accessTokenFor(admin, businessId);
+    return conn.location_name ? { token, name: String(conn.location_name) } : null;
+  } catch (e) {
+    if (e instanceof GoogleDisconnected) return null;
+    throw e;
+  }
+}
+var readLocation = (loc) => gbp(loc.token, `${INFO}/${loc.name}?readMask=${MASK}`);
+var cats = (l) => [l.categories?.primaryCategory, ...l.categories?.additionalCategories ?? []].filter(Boolean);
+var typesOf = (l) => {
+  const m = /* @__PURE__ */ new Map();
+  for (const c of cats(l)) for (const t of c.serviceTypes ?? []) if (t.serviceTypeId) m.set(String(t.serviceTypeId), { name: String(t.displayName ?? ""), category: String(c.name) });
+  return m;
+};
+function serviceLabel(x, types) {
+  if (x.freeFormServiceItem) return String(x.freeFormServiceItem.label?.displayName ?? "");
+  const id = String(x.structuredServiceItem?.serviceTypeId ?? "");
+  return types.get(id)?.name ?? id.replace(/^job_type_id:/, "").replace(/_/g, " ");
+}
+async function addTasks(admin, businessId, list) {
+  if (!list.length) return;
+  const { error } = await admin.from("onboarding_tasks").upsert(
+    list.map((t) => ({ business_id: businessId, key: t.key.slice(0, 120), title: t.title.slice(0, 200), detail: (t.detail ?? "").slice(0, 1e3), link: t.link ?? "/business", due_on: new Date(Date.now() + (t.days ?? 0) * 864e5).toISOString().slice(0, 10) })),
+    { onConflict: "business_id,key", ignoreDuplicates: true }
+  );
+  if (error) throw new Error(error.message);
+}
+async function loadChanges(admin, businessId) {
+  const { data } = await admin.from("onboarding_changes").select("id, field, label, old_value, new_value, payload, position, status, reason, sent_at").eq("business_id", businessId).order("position");
+  return data ?? [];
+}
+var sameSet = (a, b) => a.length === b.length && [...a].sort().join("|") === [...b].sort().join("|");
+function isLive(r, l, links = []) {
+  if (r.field === "name") return String(l.title ?? "") === r.payload.title;
+  if (r.field === "categories") {
+    const now = cats(l).map((c) => String(c.name));
+    const want = r.payload.list.map((c) => String(c.id));
+    return now[0] === want[0] && sameSet(now, want);
+  }
+  if (r.field === "services") {
+    const types = typesOf(l);
+    const have = new Set((l.serviceItems ?? []).map((x) => norm(serviceLabel(x, types))));
+    const ids = new Set((l.serviceItems ?? []).map((x) => String(x.structuredServiceItem?.serviceTypeId ?? "")));
+    return r.payload.add.every((a) => have.has(norm(a.label)) || a.serviceTypeId && ids.has(a.serviceTypeId)) && r.payload.remove.every((x) => !have.has(norm(x)));
+  }
+  if (r.field === "description") return String(l.profile?.description ?? "").trim() === String(r.payload.text).trim();
+  if (r.field === "website") return String(l.websiteUri ?? "").replace(/\/$/, "") === String(r.payload.url).replace(/\/$/, "");
+  if (r.field === "links") {
+    const now = new Map(links.map((a) => [String(a.name), String(a.uriValues?.[0]?.uri ?? "")]));
+    return Object.entries(r.payload.values).every(([k, v]) => (now.get(k) ?? "").replace(/\/$/, "") === withHttp(v).replace(/\/$/, ""));
+  }
+  return false;
+}
+var withHttp = (u) => u && !/^https?:\/\//i.test(u) ? `https://${u}` : u;
+async function officialCategory(token, region, name) {
+  const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=10&filter=${encodeURIComponent(`displayname=${name}`)}`);
+  const hit = (r.categories ?? []).find((c) => norm(String(c.displayName)) === norm(name));
+  return hit ? { id: String(hit.name), name: String(hit.displayName) } : null;
+}
+async function send(loc, r, l) {
+  const patch = (mask, body) => gbp(loc.token, `${INFO}/${loc.name}?updateMask=${mask}`, { method: "PATCH", body: JSON.stringify(body) });
+  if (r.field === "name") await patch("title", { title: r.payload.title });
+  if (r.field === "categories") {
+    const list = r.payload.list;
+    for (const c of list) {
+      if (c.id) continue;
+      const o = await officialCategory(loc.token, String(l.storefrontAddress?.regionCode ?? "IN"), c.name);
+      if (!o) throw new Error(`\u201C${c.name}\u201D is not in Google\u2019s category list`);
+      c.id = o.id;
+    }
+    await patch("categories", { categories: { primaryCategory: { name: list[0].id }, additionalCategories: list.slice(1).map((c) => ({ name: c.id })) } });
+  }
+  if (r.field === "services") {
+    const types = typesOf(l);
+    const gone = new Set(r.payload.remove.map(norm));
+    const items = (l.serviceItems ?? []).filter((x) => !gone.has(norm(serviceLabel(x, types))));
+    const have = new Set(items.map((x) => norm(serviceLabel(x, types))));
+    const catIds = cats(l).map((c) => String(c.name));
+    for (const a of r.payload.add) {
+      if (have.has(norm(a.label))) continue;
+      if (a.serviceTypeId && types.has(a.serviceTypeId)) items.push({ structuredServiceItem: { serviceTypeId: a.serviceTypeId } });
+      else items.push({ freeFormServiceItem: { category: catIds.includes(a.categoryId) ? a.categoryId : catIds[0], label: { displayName: String(a.label).slice(0, 120), languageCode: "en" } } });
+    }
+    await patch("serviceItems", { serviceItems: items });
+  }
+  if (r.field === "description") await patch("profile.description", { profile: { description: r.payload.text } });
+  if (r.field === "website") await patch("websiteUri", { websiteUri: r.payload.url });
+  if (r.field === "links") {
+    const values = r.payload.values;
+    const names = Object.keys(values).filter((k) => /^attributes\/[a-z0-9_]+$/i.test(k));
+    await gbp(loc.token, `${INFO}/${loc.name}/attributes?attributeMask=${encodeURIComponent(names.join(","))}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: `${loc.name}/attributes`, attributes: names.filter((n) => values[n]).map((n) => ({ name: n, valueType: "URL", uriValues: [{ uri: withHttp(values[n]) }] })) })
+    });
+  }
+}
+async function runChanges(admin, businessId) {
+  const rows = await loadChanges(admin, businessId);
+  if (!rows.some((r) => r.status === "waiting" || r.status === "sent")) return rows;
+  const loc = await location(admin, businessId);
+  if (!loc) throw new GoogleDisconnected("Google Business Profile is not connected");
+  let l = await readLocation(loc);
+  const set = async (r, p) => {
+    Object.assign(r, p);
+    await admin.from("onboarding_changes").update({ ...p, payload: r.payload, checked_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", r.id);
+  };
+  const reject = async (r, reason) => {
+    await set(r, { status: "rejected", reason });
+    await addTasks(admin, businessId, [{ key: `rejected:${r.field}`, title: `Google did not accept: ${r.label}`, detail: `Wanted: ${r.new_value}. Kept: ${r.old_value || "as it was"}.${reason ? ` Google\u2019s reason: ${reason}` : ""}`, link: "/setup" }]);
+  };
+  const linksNow = async () => rows.some((r) => r.field === "links" && r.status !== "live") ? (await gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => ({}))).attributes ?? [] : [];
+  let links = await linksNow();
+  const check = async () => {
+    for (const r of rows.filter((x) => x.status === "sent")) {
+      const live = isLive(r, l, links);
+      if (live && !l.metadata?.hasPendingEdits) await set(r, { status: "live" });
+      else if (!live && !l.metadata?.hasPendingEdits && Date.now() - new Date(r.sent_at ?? 0).getTime() > 30 * 6e4) await reject(r, "");
+      else await set(r, {});
+    }
+  };
+  await check();
+  const name = rows.find((r) => r.field === "name");
+  let sent = 0;
+  for (const r of rows) {
+    if (r.status !== "waiting") continue;
+    if (r !== name && name && name.status !== "live" && name.status !== "rejected") continue;
+    try {
+      if (r.field === "services" && sent) l = await readLocation(loc);
+      await send(loc, r, l);
+      sent++;
+      await set(r, { status: "sent", sent_at: (/* @__PURE__ */ new Date()).toISOString(), reason: "" });
+    } catch (e) {
+      await reject(r, e instanceof Error ? e.message : String(e));
+    }
+  }
+  if (sent) {
+    l = await readLocation(loc);
+    links = await linksNow();
+    await check();
+  }
+  return rows;
+}
+async function pageOpens(url) {
+  try {
+    const u = new URL(url);
+    if (!/^https?:$/.test(u.protocol) || u.pathname.replace(/\/+$/, "") === "") return false;
+    const res = await fetch(u, { headers: { "User-Agent": "Mozilla/5.0 (compatible; LocalOcto/1.0)" }, redirect: "follow", signal: AbortSignal.timeout(12e3) });
+    return res.ok && new URL(res.url || url).pathname.replace(/\/+$/, "") !== "";
+  } catch {
+    return false;
+  }
+}
+async function followUp(admin) {
+  const { data: open } = await admin.from("onboarding_changes").select("business_id").in("status", ["waiting", "sent"]).limit(500);
+  const ids = [...new Set((open ?? []).map((r) => String(r.business_id)))].slice(0, 15);
+  for (const id of ids) await runChanges(admin, id).catch((e) => console.error("onboarding changes", id, String(e)));
+  const { data: rows } = await admin.from("content_map_rows").select("id, business_id, keyword, page_url").eq("page_status", "needed").neq("page_url", "").limit(60);
+  let opened = 0;
+  for (const r of rows ?? []) {
+    if (!await pageOpens(String(r.page_url))) continue;
+    await admin.from("content_map_rows").update({ page_status: "live", updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", r.id);
+    await admin.from("onboarding_tasks").update({ done_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("business_id", r.business_id).eq("key", `page:${r.id}`).is("done_at", null);
+    opened++;
+  }
+  return { checked: ids.length, opened };
+}
+
 // supabase/functions/_shared/logicSchema.ts
 var STYLES = [
   { id: "short", name: "Short & simple", text: "1 or 2 short sentences. Plain, everyday words." },
@@ -304,6 +490,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, maxExtraCats: 5, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -511,6 +698,29 @@ var GROUPS = [
     title: "Competition",
     about: "Competitors are ranked by their average position across all keywords and map points of the latest audit.",
     fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
+  },
+  {
+    id: "onboarding",
+    page: "logic",
+    title: "Onboarding",
+    about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
+    fields: [
+      { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: most keywords", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: most keywords each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: most keywords each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: most for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
+      { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
+      { key: "maxExtraCats", label: "Suggest extra categories: at most", type: "number", min: 0, max: 9 },
+      { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 15 },
+      { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
+      { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
+    ]
   },
   {
     id: "keywords",
@@ -772,7 +982,7 @@ async function loadProfile(admin, businessId) {
     website: String(t.website ?? "").trim().slice(0, 4e3),
     personality: Object.fromEntries(Object.entries(t.personality ?? {}).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v)))
   };
-  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
+  return { keywords: list(p.keywords), track: list(p.trackKeywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
 }
 function trainingLines(profile, areas = []) {
   const t = profile.training;
@@ -791,7 +1001,8 @@ function trainingLines(profile, areas = []) {
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
   const out = [];
-  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  const only = new Set((profile.track ?? []).map((k) => k.toLowerCase()));
+  for (const k of [...profile.keywords, ...(auditKeywords ?? []).filter((x) => !only.has(x.toLowerCase()))]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
   return out.slice(0, max);
 }
 function rotate(keywords, start, n = 1) {
@@ -915,7 +1126,7 @@ function istAt(y, m, d, hour2) {
 }
 
 // supabase/functions/_shared/blog.ts
-var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
+var INFO2 = "https://mybusinessbusinessinformation.googleapis.com/v1";
 var DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
 async function groq2(prompt2, maxTokens) {
   const key = Deno.env.get("GROQ_API_KEY");
@@ -944,12 +1155,12 @@ async function gbpFacts(admin, businessId, audit) {
   try {
     const { token, conn } = await accessTokenFor(admin, businessId);
     if (conn.location_name) {
-      const l = await gbp(token, `${INFO}/${conn.location_name}?readMask=title,categories,serviceItems,profile,phoneNumbers,regularHours,serviceArea,websiteUri,storefrontAddress`);
-      const cats = [l.categories?.primaryCategory, ...l.categories?.additionalCategories ?? []].filter(Boolean);
+      const l = await gbp(token, `${INFO2}/${conn.location_name}?readMask=title,categories,serviceItems,profile,phoneNumbers,regularHours,serviceArea,websiteUri,storefrontAddress`);
+      const cats2 = [l.categories?.primaryCategory, ...l.categories?.additionalCategories ?? []].filter(Boolean);
       const typeNames = /* @__PURE__ */ new Map();
-      for (const c of cats) for (const t of c?.serviceTypes ?? []) if (t.serviceTypeId) typeNames.set(t.serviceTypeId, t.displayName);
+      for (const c of cats2) for (const t of c?.serviceTypes ?? []) if (t.serviceTypeId) typeNames.set(t.serviceTypeId, t.displayName);
       const services = (l.serviceItems ?? []).map((s) => s.freeFormServiceItem ? String(s.freeFormServiceItem.label?.displayName ?? "") : String(typeNames.get(s.structuredServiceItem?.serviceTypeId ?? "") ?? "")).filter(Boolean);
-      if (cats.length) lines.push(`Google categories: ${cats.map((c) => c.displayName).filter(Boolean).join(", ")}`);
+      if (cats2.length) lines.push(`Google categories: ${cats2.map((c) => c.displayName).filter(Boolean).join(", ")}`);
       if (services.length) lines.push(`Services: ${[...new Set(services)].slice(0, 30).join(", ")}`);
       if (l.profile?.description) lines.push(`Business description: ${String(l.profile.description).slice(0, 750)}`);
       const a = l.storefrontAddress;
@@ -986,6 +1197,7 @@ async function writeBlogPost(admin, businessId, auto, opts = {}) {
     admin.from("business_photos").select("id, url, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(60)
   ]);
   if (!biz) throw new Error("Business not found");
+  if (!await contentOpen(admin, businessId)) throw new Error(CONTENT_CLOSED);
   const audit = auditRow?.report ?? null;
   const existing = posts ?? [];
   const keywords = pickKeywords(profile, auditRow?.keywords ?? null, 50);
@@ -993,6 +1205,11 @@ async function writeBlogPost(admin, businessId, auto, opts = {}) {
   for (const p of existing) used.set(String(p.keyword).toLowerCase(), (used.get(String(p.keyword).toLowerCase()) ?? 0) + 1);
   const service = String(opts.service ?? "").trim();
   const map = service ? null : await loadMap(admin, businessId).catch(() => null);
+  if (map) {
+    const waits = await pagesNeeded(admin, businessId);
+    map.rows = map.rows.filter((x) => !waits.has(x.id));
+    if (!map.rows.length) throw new Error("Blogs wait until a service page is live. Add the page in Business \u2192 Content Map.");
+  }
   const brief = map ? (await pickBriefs(admin, businessId, "blog", 1, map).catch(() => []))[0] ?? null : null;
   const rowItems = brief ? map.items.filter((i) => i.row_id === brief.row.id) : [];
   const svcWords = service.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
@@ -1261,6 +1478,7 @@ async function weeklyFaqs(admin) {
   let added = 0;
   for (const b of biz ?? []) {
     if (added >= 10) break;
+    if (!await contentOpen(admin, b.id)) continue;
     const F = (await loadLogic(admin, b.id)).faq;
     if (now.dow !== F.weekday || now.hour < F.hour) continue;
     const { data: faqs } = await admin.from("faqs").select("question, position, created_at").eq("business_id", b.id).order("position", { ascending: true }).limit(200);
@@ -1384,6 +1602,12 @@ async function blogPosts(admin) {
     if (!slot) continue;
     const { count } = await admin.from("blog_posts").select("id", { count: "exact", head: true }).eq("business_id", b.id).gte("created_at", istAt(istDate(slot).y, istDate(slot).m, istDate(slot).d, 0).toISOString());
     if (count) continue;
+    if (!await contentOpen(admin, b.id)) continue;
+    const waits = await pagesNeeded(admin, b.id);
+    if (waits.size) {
+      const { count: rows } = await admin.from("content_map_rows").select("id", { count: "exact", head: true }).eq("business_id", b.id);
+      if (waits.size >= (rows ?? 0)) continue;
+    }
     try {
       await writeBlogPost(admin, b.id, true);
       written++;
@@ -1421,7 +1645,8 @@ Deno.serve(async (req) => {
     const synced = await dailySync(admin).catch((e) => (console.error("planner daily sync", String(e)), 0));
     const social = await publishDueSocial(admin).catch((e) => (console.error("planner social", String(e)), null));
     const widgets = await checkWidgetsDaily(admin0).catch((e) => ({ error: String(e) }));
-    return { replies, faqs, blog, synced, social, widgets };
+    const onboarding = await followUp(admin0).catch((e) => ({ error: String(e) }));
+    return { replies, faqs, blog, synced, social, widgets, onboarding };
   });
   const rt = globalThis.EdgeRuntime;
   const logged = work.then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));

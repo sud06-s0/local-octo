@@ -182,7 +182,7 @@ function nameTokens(name: string) {
 
 /* ---------------- step 1 + 2: candidates ---------------- */
 
-async function websiteTerms(url: string): Promise<string[]> {
+export async function websiteTerms(url: string): Promise<string[]> {
   if (!url) return []
   try {
     const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (LocalOctoBot)' }, signal: AbortSignal.timeout(8000), redirect: 'follow' })

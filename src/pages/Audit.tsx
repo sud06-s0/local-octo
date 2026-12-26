@@ -147,7 +147,7 @@ export default function Audit() {
           .maybeSingle()
           .then(({ data: b }) => {
             if (off) return
-            const ps = (b?.profile_settings ?? {}) as { keywords?: string[]; area?: { lat: number; lng: number; areaKm: number; unit?: AreaUnit; shape?: AreaShape } }
+            const ps = (b?.profile_settings ?? {}) as { keywords?: string[]; trackKeywords?: string[]; area?: { lat: number; lng: number; areaKm: number; unit?: AreaUnit; shape?: AreaShape } }
             if (ps.area) {
               areaFromSaved.current = true
               setCenter({ lat: ps.area.lat, lng: ps.area.lng })
@@ -162,7 +162,9 @@ export default function Audit() {
               }
               if ((row?.report as { shape?: string } | undefined)?.shape === 'square') setShape('square')
             }
-            if (!row && ps.keywords?.length) setKeywords(ps.keywords.slice(0, MAX_KEYWORDS).map((k) => k.toLowerCase()))
+            // “near me” keywords of the new onboarding are tracked here too
+            const all = [...(ps.keywords ?? []), ...(ps.trackKeywords ?? [])]
+            if (!row && all.length) setKeywords(all.slice(0, MAX_KEYWORDS).map((k) => k.toLowerCase()))
           })
       })
     invokeFn<{ lat: number | null; lng: number | null }>('audit', { action: 'center', businessId: activeBusinessId })

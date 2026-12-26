@@ -24,6 +24,7 @@ import { uploadYoutube } from '../_shared/social.ts'
 import { extraRules, loadLogic } from '../_shared/logic.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { recordCron } from '../_shared/cronLog.ts'
+import { CONTENT_CLOSED, contentOpen } from '../_shared/onboarding.ts'
 import { loadProfile, pickKeywords, profileLines, randomStart, rotate } from '../_shared/profile.ts'
 import { BRIEF_RULES, briefLines, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
 
@@ -279,6 +280,7 @@ async function startRender(admin: SupabaseClient, videoId: string, music?: strin
 }
 
 async function planVideo(admin: SupabaseClient, businessId: string, userId: string | null) {
+  if (!(await contentOpen(admin, businessId))) throw new Error(CONTENT_CLOSED) // new client, onboarding not finished
   const ctx = await context(admin, businessId)
   await describeNew(admin, businessId, ctx.name, ctx.category)
   const { data } = await admin.from('business_photos').select('id, url, notes, last_used_at, created_at').eq('business_id', businessId).order('created_at', { ascending: false }).limit(400)

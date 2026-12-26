@@ -37,6 +37,7 @@ export interface Training {
 
 export interface Profile {
   keywords: string[]
+  track?: string[] // "near me" keywords: rank tracking only, never written into content (new onboarding)
   cities: string[]
   notes: string
   training: Training
@@ -54,7 +55,7 @@ export async function loadProfile(admin: SupabaseClient, businessId: string): Pr
     website: String(t.website ?? '').trim().slice(0, 4000),
     personality: Object.fromEntries(Object.entries((t.personality ?? {}) as Record<string, unknown>).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v))),
   }
-  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? '').trim().slice(0, 3000), training }
+  return { keywords: list(p.keywords), track: list(p.trackKeywords), cities: list(p.cities), notes: String(p.notes ?? '').trim().slice(0, 3000), training }
 }
 
 /** Website summary, personality and the owner's notes for these areas, as prompt lines ('' when none). */
@@ -80,7 +81,8 @@ export function trainingLines(profile: Profile, areas: TrainingArea[] = []): str
 /** Target keywords first, then the latest audit's keywords, no repeats. */
 export function pickKeywords(profile: Profile, auditKeywords: string[] | null | undefined, max = 5): string[] {
   const out: string[] = []
-  for (const k of [...profile.keywords, ...(auditKeywords ?? [])]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k)
+  const only = new Set((profile.track ?? []).map((k) => k.toLowerCase()))
+  for (const k of [...profile.keywords, ...(auditKeywords ?? []).filter((x) => !only.has(x.toLowerCase()))]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k)
   return out.slice(0, max)
 }
 

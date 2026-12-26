@@ -5,7 +5,7 @@
 
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { BarChart3, Loader2, Map as MapIcon, Pencil, Radar, Search, X } from 'lucide-react'
+import { BarChart3, ClipboardCheck, Loader2, Map as MapIcon, Pencil, Radar, Search, X } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
 import { GroupEditor, ScopeBar, show, type Scope } from '../components/logic/LogicEditor'
 import { GROUPS, useLogic, type GroupId } from '../lib/logic'
@@ -15,6 +15,7 @@ const META: Record<string, { icon: typeof MapIcon; to: string; link: string }> =
   contentMap: { icon: MapIcon, to: '/business/content-map', link: 'Open Content Map' },
   audit: { icon: Radar, to: '/audit', link: 'Open Audit' },
   competition: { icon: BarChart3, to: '/competition', link: 'Open Competition' },
+  onboarding: { icon: ClipboardCheck, to: '/setup', link: 'Open onboarding' },
   keywords: { icon: Search, to: '/setup', link: 'Open onboarding' },
 }
 

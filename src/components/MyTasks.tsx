@@ -4,6 +4,7 @@
 //   Approve Post         business_posts draft (waiting for approval)  — due its scheduled time
 //   Approve Review Replies  AI reply drafts on Reviews                 — due today
 //   Fix Website          failed rows in the last Website & AI SEO check — due today
+//   Setup tasks          from the new onboarding (onboarding_tasks), ticked Done here
 //   Write Offer          this month's offer (Rules → Offer day) while Automate Posting is on and none is written yet
 // Review switches to that business and opens the page where it's done.
 import { useEffect, useState } from 'react'
@@ -23,6 +24,7 @@ interface Task {
   businessId: string
   task: string
   to: string
+  done?: string // onboarding task: ticked here when finished
 }
 const DAY = 86_400_000
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate())
@@ -78,13 +80,14 @@ export function MyTasks() {
     if (!isLive || !ids.length) return setTasks([])
     let off = false
     ;(async () => {
-      const [videos, posts, drafts, biz, global, offers] = await Promise.all([
+      const [videos, posts, drafts, biz, global, offers, setup] = await Promise.all([
         db().from('business_videos').select('id, business_id, created_at').in('business_id', ids).eq('status', 'ready').limit(200),
         db().from('business_posts').select('id, business_id, scheduled_for, created_at').in('business_id', ids).eq('status', 'draft').limit(200),
         db().from('reviews').select('business_id').in('business_id', ids).eq('reply_source', 'draft').limit(2000),
         db().from('businesses').select('id, post_settings, video_settings, site_check, logic').in('id', ids),
         db().from('logic_settings').select('value').eq('id', 'global').maybeSingle(),
         db().from('business_posts').select('business_id').in('business_id', ids).eq('kind', 'offer').gte('scheduled_for', new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString()).limit(50),
+        db().from('onboarding_tasks').select('id, business_id, title, link, due_on').in('business_id', ids).is('done_at', null).limit(100),
       ])
       const out: Task[] = []
       const bizRows = (biz.data ?? []) as Any[]
@@ -111,6 +114,7 @@ export function MyTasks() {
         const rows = ((b.site_check?.report?.rows ?? []) as Any[]).filter((r) => r.status === 'fail')
         if (rows.length) out.push({ id: `w${b.id}`, due: new Date(), businessId: b.id, task: `Fix Website (${rows.length} issue${rows.length === 1 ? '' : 's'})`, to: '/automation/website' })
       }
+      for (const t of (setup.data ?? []) as Any[]) out.push({ id: `s${t.id}`, due: new Date(`${t.due_on}T12:00:00`), businessId: t.business_id, task: t.title, to: t.link, done: t.id })
       out.sort((a, z) => a.due.getTime() - z.due.getTime())
       if (off) return
       setLogos(new Map(bizRows.map((b) => [String(b.id), String(b.post_settings?.logoUrl || b.video_settings?.logoUrl || '')])))
@@ -158,7 +162,19 @@ export function MyTasks() {
                       </span>
                     </td>
                     <td className="px-4 py-3 text-ink/80">{t.task}</td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      {t.done && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const { error } = await db().from('onboarding_tasks').update({ done_at: new Date().toISOString() }).eq('id', t.done!)
+                            if (!error) setTasks((cur) => (cur ?? []).filter((x) => x.id !== t.id))
+                          }}
+                          className="mr-2 rounded-lg border border-line px-4 py-1.5 text-sm font-medium text-ink hover:bg-canvas"
+                        >
+                          Done
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

@@ -23,7 +23,7 @@ interface Row {
   google_review_count: number | null
   post_settings: { logoUrl?: string } | null
   video_settings: { logoUrl?: string } | null
-  profile_settings: { setupPending?: boolean } | null
+  profile_settings: { setupPending?: boolean; setupScreen?: number } | null
   created_at: string
 }
 
@@ -127,7 +127,7 @@ export default function Businesses() {
               <Card key={r.id} className={cn('flex flex-col p-4', pending(r) && 'ring-2 ring-brand-300')}>
                 {pending(r) && (
                   <span className="mb-3 inline-flex w-fit items-center gap-1 rounded-full bg-brand-100 px-2.5 py-1 text-sm font-semibold text-brand-900">
-                    <Sparkles className="size-3.5" /> New — onboarding not done
+                    <Sparkles className="size-3.5" /> {(r.profile_settings?.setupScreen ?? 1) > 1 ? `Onboarding stopped at screen ${r.profile_settings!.setupScreen} of 9` : 'New — onboarding not done'}
                   </span>
                 )}
                 {/* Logos are often wide: a wide box so they stay readable; the first letter when there's none or it fails to load */}
@@ -160,7 +160,7 @@ export default function Businesses() {
                 <div className="mt-auto border-t border-line pt-3 text-right">
                   {pending(r) ? (
                     <button type="button" onClick={() => open(r)} className="mt-1 inline-flex items-center gap-1 rounded-lg bg-brand-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-800">
-                      <Sparkles className="size-4" /> Start onboarding
+                      <Sparkles className="size-4" /> {(r.profile_settings?.setupScreen ?? 1) > 1 ? 'Continue onboarding' : 'Start onboarding'}
                     </button>
                   ) : (
                     <button type="button" onClick={() => open(r)} className="mt-1 text-sm font-medium text-brand-800 hover:underline">

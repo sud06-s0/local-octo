@@ -13,6 +13,7 @@ import { Dropdown, MenuItem } from '../components/layout/Dropdown'
 import { BusinessDetailsForm, businessDetailsValid, type BusinessDetails } from '../components/BusinessDetailsForm'
 import { AreaPicker, type AreaShape, type AreaUnit, type GeoResult, type LatLng } from '../components/audit/AreaPicker'
 import { useStore } from '../store/AppStore'
+import { useAuth } from '../store/AuthProvider'
 import { useToast } from '../components/ui/Toast'
 import { db, invokeFn } from '../lib/supabase'
 import { loadSetup } from '../lib/setup'
@@ -22,6 +23,7 @@ import { useReviewSlug } from '../components/ReviewSlugField'
 
 export interface ProfileSettings {
   keywords: string[]
+  keywordsLockedUntil?: string | null
   cities: string[]
   notes: string
   area: { lat: number; lng: number; areaKm: number; unit: AreaUnit; shape?: AreaShape } | null
@@ -183,6 +185,18 @@ export default function Business() {
     return true
   }
 
+  // Approved in the new onboarding: locked for 90 days (the database keeps them too)
+  const { isAgency } = useAuth()
+  const kwLocked = !!p.keywordsLockedUntil && new Date(p.keywordsLockedUntil).getTime() > Date.now()
+  const unlockKeywords = async () => {
+    if (!window.confirm('Unlock the keywords before the 90 days are over?')) return
+    try {
+      await invokeFn('onboarding', { action: 'unlock', businessId: activeBusinessId })
+      setP((cur) => ({ ...cur, keywordsLockedUntil: null }))
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not unlock', 'error')
+    }
+  }
   const addKeywords = (list: string[]) => {
     const out = [...p.keywords]
     for (const raw of list) {
@@ -474,10 +488,21 @@ export default function Business() {
             <Card className="p-5">
               <p className="text-lg font-semibold text-ink">Target keywords</p>
               <p className="mt-1 text-muted">We track your rank for these keywords and use them in posts, videos and the website.</p>
-              <Button size="lg" className="mt-4 w-full" icon={Plus} onClick={() => setKwOpen(!kwOpen)}>
-                Add Keywords
-              </Button>
-              {kwOpen && (
+              {kwLocked ? (
+                <div className="mt-4 rounded-lg bg-sky-50 px-4 py-3 text-[15px] text-sky-950 ring-1 ring-sky-300">
+                  The client approved these keywords. They are locked until {new Date(p.keywordsLockedUntil!).toLocaleDateString('en-IN', { dateStyle: 'medium' })}.
+                  {isAgency && (
+                    <button type="button" onClick={unlockKeywords} className="ml-2 font-semibold underline">
+                      Unlock early
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <Button size="lg" className="mt-4 w-full" icon={Plus} onClick={() => setKwOpen(!kwOpen)}>
+                  Add Keywords
+                </Button>
+              )}
+              {kwOpen && !kwLocked && (
                 <div className="mt-3 space-y-3 rounded-lg bg-canvas p-3 ring-1 ring-line">
                   <form
                     className="flex gap-2"
@@ -520,7 +545,7 @@ export default function Business() {
               )}
               <div className="mt-4 flex min-h-12 flex-wrap gap-2 rounded-lg p-2 ring-1 ring-line">
                 {p.keywords.length ? (
-                  p.keywords.map((k) => <Chip key={k} text={k} onRemove={() => save({ ...p, keywords: p.keywords.filter((x) => x !== k) })} />)
+                  p.keywords.map((k) => (kwLocked ? <span key={k} className="rounded-md bg-brand-50 px-2.5 py-1 text-sm text-brand-900">{k}</span> : <Chip key={k} text={k} onRemove={() => save({ ...p, keywords: p.keywords.filter((x) => x !== k) })} />))
                 ) : (
                   <span className="px-1 py-1 text-sm text-muted">No keywords yet</span>
                 )}

@@ -9,6 +9,7 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp } from './gbp.ts'
 import { loadProfile, pickKeywords, profileLines } from './profile.ts'
 import { loadMap, pickBriefs, recordUses } from './contentMap.ts'
+import { CONTENT_CLOSED, contentOpen, pagesNeeded } from './onboarding.ts'
 import { extraRules, loadLogic } from './logic.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -114,6 +115,7 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     admin.from('business_photos').select('id, url, notes').eq('business_id', businessId).order('created_at', { ascending: false }).limit(60),
   ])
   if (!biz) throw new Error('Business not found')
+  if (!(await contentOpen(admin, businessId))) throw new Error(CONTENT_CLOSED)
   const audit = (auditRow?.report as Any) ?? null
   const existing = posts ?? []
 
@@ -125,6 +127,12 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
   // questions, proof and page link. No map → the least-used chosen keyword, as before.
   const service = String(opts.service ?? '').trim()
   const map = service ? null : await loadMap(admin, businessId).catch(() => null)
+  // Services whose website page isn't built yet wait (new onboarding); their Google posts don't
+  if (map) {
+    const waits = await pagesNeeded(admin, businessId)
+    map.rows = map.rows.filter((x) => !waits.has(x.id))
+    if (!map.rows.length) throw new Error('Blogs wait until a service page is live. Add the page in Business → Content Map.')
+  }
   const brief = map ? ((await pickBriefs(admin, businessId, 'blog', 1, map).catch(() => []))[0] ?? null) : null
   const rowItems = brief ? map!.items.filter((i) => i.row_id === brief.row.id) : []
   // A service article: its focus is the chosen keyword that names the service (else the service itself)
