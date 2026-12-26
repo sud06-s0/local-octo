@@ -1373,7 +1373,7 @@ var Stop = class extends Error {
 };
 var APP = () => (Deno.env.get("APP_URL") || "https://review.localocto.com").replace(/\/+$/, "");
 var cut = (v, n) => String(v ?? "").trim().slice(0, n);
-async function groqJson(prompt, maxTokens) {
+async function groqJson(prompt, maxTokens, failed) {
   try {
     const key = Deno.env.get("GROQ_API_KEY");
     if (!key) throw new Error("GROQ_API_KEY is not set");
@@ -1389,6 +1389,7 @@ async function groqJson(prompt, maxTokens) {
     return JSON.parse(String(body?.choices?.[0]?.message?.content ?? "{}"));
   } catch (e) {
     console.error("onboarding ai", String(e));
+    failed?.(e instanceof Error ? e.message : String(e));
     return null;
   }
 }
@@ -1538,13 +1539,21 @@ async function categories(admin, r, L) {
   const loc = await location(admin, r.business_id).catch(() => null);
   const region = String(r.original?.storefrontAddress?.regionCode ?? "IN");
   const listed = /* @__PURE__ */ new Map();
+  const trouble = [];
+  const aiFailed = (e) => trouble.push(`The AI did not answer: ${cut(e, 220)}`);
+  if (!loc) trouble.push("Google is not connected, so its category list could not be read");
+  let looked = [];
   if (loc) {
     const plan = await groqJson(
       [...facts, 'Write up to 14 short search words (1\u20132 words each) to look up in the list of Google Business Profile categories: the kinds of business this is, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery".', 'Reply with JSON: {"search":["\u2026"]}'].join("\n"),
-      900
+      900,
+      aiFailed
     );
     const words = [...(plan?.search ?? []).map((x) => cut(x, 40)), sentence, mainName, ...plan ? [] : (p?.services ?? []).slice(0, 10).map((s) => s.label)];
-    const found = await Promise.all([...new Set(words.map((x) => x.toLowerCase().trim()).filter((x) => x.length > 2))].slice(0, 16).map((q) => findCategories(loc.token, region, q).catch((e) => (console.error("category search", q, String(e)), []))));
+    looked = [...new Set(words.map((x) => x.toLowerCase().trim()).filter((x) => x.length > 2))].slice(0, 16);
+    let searchError = "";
+    const found = await Promise.all(looked.map((q) => findCategories(loc.token, region, q).catch((e) => (searchError = e instanceof Error ? e.message : String(e), console.error("category search", q, String(e)), []))));
+    if (searchError) trouble.push(`Google\u2019s category search failed: ${cut(searchError, 220)}`);
     for (const c of found.flat()) if (listed.size < 160) listed.set(norm(c.name), c);
   }
   const ai = await groqJson(
@@ -1555,7 +1564,8 @@ async function categories(admin, r, L) {
       `Go through its own categories, the competitors\u2019${listed.size ? " and the official list" : " and other real Google Business Profile categories"}. Pick every category that completes the sentence "This business IS a \u2026" truthfully, judged ONLY from the facts above. Never pick one only because competitors use it, and never one for something the facts don't mention.`,
       `Reply with its own categories (fits true or false) and at most ${L.suggestCats} others that fit, best fit first. Copy each name exactly. reason: at most 8 words naming the fact, e.g. "day care is on the website". JSON: {"categories":[{"name":"exact category name","fits":true,"reason":"\u2026"}]}`
     ].filter(Boolean).join("\n"),
-    3e3
+    3e3,
+    aiFailed
   );
   const said = (ai?.categories ?? []).map((c) => ({ name: cut(c.name, 100), fits: c.fits === true, reason: cut(c.reason, 90) })).filter((c) => c.name);
   const official = [];
@@ -1577,7 +1587,10 @@ async function categories(admin, r, L) {
     L,
     r.data.categories?.items ?? []
   );
-  await put(admin, r, { categories: { sentence, items, built: true, incomplete } });
+  const picked = said.filter((c) => c.fits && !current.some((x) => norm(x.name) === norm(c.name))).map((c) => c.name);
+  const why = items.some((c) => c.suggested) ? "" : [...new Set(trouble)].join(". ") || `Looked up: ${looked.join(", ") || "nothing"}. Google has ${listed.size} categories for these words. ${picked.length ? `The AI chose ${picked.join(", ")}, but Google\u2019s list does not have them` : "The AI chose none of them"}`;
+  console.log("category suggestions", JSON.stringify({ looked, listed: [...listed.values()].map((c) => c.name).slice(0, 60), picked, trouble }));
+  await put(admin, r, { categories: { sentence, items, built: true, incomplete, why } });
 }
 async function services(admin, r) {
   const p = profileOf(r);

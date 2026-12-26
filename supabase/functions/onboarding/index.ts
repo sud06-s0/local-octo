@@ -96,7 +96,7 @@ class Stop extends Error {} // a message for the person, not a fault
 const APP = () => (Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')
 const cut = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n)
 
-async function groqJson(prompt: string, maxTokens: number): Promise<Any | null> {
+async function groqJson(prompt: string, maxTokens: number, failed?: (why: string) => void): Promise<Any | null> {
   try {
     const key = Deno.env.get('GROQ_API_KEY')
     if (!key) throw new Error('GROQ_API_KEY is not set')
@@ -113,6 +113,7 @@ async function groqJson(prompt: string, maxTokens: number): Promise<Any | null> 
   } catch (e) {
     // The screens work without it: suggestions are just simpler
     console.error('onboarding ai', String(e))
+    failed?.(e instanceof Error ? e.message : String(e))
     return null
   }
 }
@@ -287,13 +288,22 @@ async function categories(admin: SupabaseClient, r: Row, L: OnbLogic) {
   const region = String(r.original?.storefrontAddress?.regionCode ?? 'IN')
   // 1) What this business does → words to look up in Google's official list, so every suggestion is a real category
   const listed = new Map<string, { id: string; name: string }>()
+  // What went wrong, shown on the screen when nothing is suggested
+  const trouble: string[] = []
+  const aiFailed = (e: string) => trouble.push(`The AI did not answer: ${cut(e, 220)}`)
+  if (!loc) trouble.push('Google is not connected, so its category list could not be read')
+  let looked: string[] = []
   if (loc) {
     const plan = await groqJson(
       [...facts, 'Write up to 14 short search words (1–2 words each) to look up in the list of Google Business Profile categories: the kinds of business this is, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery".', 'Reply with JSON: {"search":["…"]}'].join('\n'),
       900,
+      aiFailed,
     )
     const words = [...((plan?.search ?? []) as unknown[]).map((x) => cut(x, 40)), sentence, mainName, ...(plan ? [] : (p?.services ?? []).slice(0, 10).map((s) => s.label))]
-    const found = await Promise.all([...new Set(words.map((x) => x.toLowerCase().trim()).filter((x) => x.length > 2))].slice(0, 16).map((q) => findCategories(loc.token, region, q).catch((e) => (console.error('category search', q, String(e)), []))))
+    looked = [...new Set(words.map((x) => x.toLowerCase().trim()).filter((x) => x.length > 2))].slice(0, 16)
+    let searchError = ''
+    const found = await Promise.all(looked.map((q) => findCategories(loc.token, region, q).catch((e) => ((searchError = e instanceof Error ? e.message : String(e)), console.error('category search', q, String(e)), []))))
+    if (searchError) trouble.push(`Google’s category search failed: ${cut(searchError, 220)}`)
     for (const c of found.flat()) if (listed.size < 160) listed.set(norm(c.name), c)
   }
   // 2) Which of them are true for this business
@@ -308,6 +318,7 @@ async function categories(admin: SupabaseClient, r: Row, L: OnbLogic) {
       .filter(Boolean)
       .join('\n'),
     3000,
+    aiFailed,
   )
   const said = ((ai?.categories ?? []) as Any[]).map((c) => ({ name: cut(c.name, 100), fits: c.fits === true, reason: cut(c.reason, 90) })).filter((c) => c.name)
   // Only names from Google's official list for the country, with their IDs
@@ -333,7 +344,10 @@ async function categories(admin: SupabaseClient, r: Row, L: OnbLogic) {
     L,
     r.data.categories?.items ?? [],
   )
-  await put(admin, r, { categories: { sentence, items, built: true, incomplete } })
+  const picked = said.filter((c) => c.fits && !current.some((x) => norm(x.name) === norm(c.name))).map((c) => c.name)
+  const why = items.some((c) => c.suggested) ? '' : [...new Set(trouble)].join('. ') || `Looked up: ${looked.join(', ') || 'nothing'}. Google has ${listed.size} categories for these words. ${picked.length ? `The AI chose ${picked.join(', ')}, but Google’s list does not have them` : 'The AI chose none of them'}`
+  console.log('category suggestions', JSON.stringify({ looked, listed: [...listed.values()].map((c) => c.name).slice(0, 60), picked, trouble }))
+  await put(admin, r, { categories: { sentence, items, built: true, incomplete, why } })
 }
 
 /* ---------------- screen 4 ---------------- */

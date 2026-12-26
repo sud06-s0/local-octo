@@ -431,6 +431,11 @@ export function Categories({ c }: { c: Ctx }) {
       )}
       {!working && d?.built && (
         <Section title="Categories">
+          {!items.some((x) => x.suggested) && (
+            <div className="mb-4">
+              <Note>{d.why === undefined ? 'This list is from before the update. Press “Check again”. If this message stays, the old onboarding function is still in Supabase.' : `No suggestions. ${d.why}.`}</Note>
+            </div>
+          )}
           {d.incomplete && (
             <div className="mb-4">
               <Note>The competitor check did not finish, so some counts are missing. You can go on, or check again.</Note>

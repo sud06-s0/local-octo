@@ -171,7 +171,7 @@ export interface TextData {
 export interface OnbData {
   connect?: { ok?: boolean; noAccess?: boolean }
   health?: HealthData
-  categories?: { sentence?: string; items: CatItem[]; built?: boolean; incomplete?: boolean }
+  categories?: { sentence?: string; items: CatItem[]; built?: boolean; incomplete?: boolean; why?: string }
   services?: { items: SvcItem[]; built?: boolean; stale?: boolean }
   keywords?: { city?: string; items: KwItem[]; built?: boolean; stale?: boolean; volumeError?: string }
   areas?: { items: AreaItem[]; audit?: { lat: number; lng: number; areaKm: number; unit: 'km' | 'mi'; shape: 'circle' | 'square' } }
