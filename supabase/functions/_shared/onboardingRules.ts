@@ -163,6 +163,16 @@ export interface MapGroup {
 export interface TextData {
   description?: { current: string; value: string; use: boolean }
   links?: { id: string; label: string; current: string; value: string }[]
+  services?: ServiceText[] // suggested ones, and the description of every Core service that is added
+  servicesDone?: boolean
+  attributes?: { id: string; label: string; group: string; current: boolean | null; value: boolean | null }[]
+  attributesDone?: boolean
+}
+export interface ServiceText {
+  label: string
+  description: string
+  core: boolean // chosen on screen 4: always added
+  on: boolean
 }
 export interface OnbData {
   connect?: { ok?: boolean; noAccess?: boolean }
@@ -216,7 +226,7 @@ export interface ProfileCopy {
 }
 export interface Change {
   id: string
-  group: 'name' | 'hours' | 'categories' | 'services' | 'description' | 'links' | 'website'
+  group: 'name' | 'hours' | 'categories' | 'services' | 'description' | 'attributes' | 'links' | 'website'
   label: string
   before: string
   after: string
@@ -709,6 +719,19 @@ export function buildChanges(d: OnbData, p: ProfileCopy): Change[] {
     if (s.on && s.label === 'core' && !have.has(norm(s.name))) out.push({ id: `svc:add:${norm(s.name)}`, group: 'services', label: 'Service', before: 'Not on the profile', after: `Add ${s.name}` })
     if (!s.on && s.source === 'profile') out.push({ id: `svc:remove:${norm(s.name)}`, group: 'services', label: 'Service', before: s.name, after: 'Remove' })
   }
+  const adding = new Set(out.filter((c) => c.id.startsWith('svc:add:')).map((c) => c.id))
+  for (const s of d.text?.services ?? []) {
+    const id = `svc:add:${norm(s.label)}`
+    const text = s.description ? `Add ${s.label}\n${s.description}` : `Add ${s.label}`
+    const old = out.find((c) => c.id === id)
+    if (old) old.after = text
+    else if (s.on && !s.core && !have.has(norm(s.label)) && !adding.has(id)) {
+      adding.add(id)
+      out.push({ id, group: 'services', label: 'Service', before: 'Not on the profile', after: text })
+    }
+  }
+  const yes = (v: boolean | null) => (v == null ? 'Not set' : v ? 'Yes' : 'No')
+  for (const a of d.text?.attributes ?? []) if (a.value != null && a.value !== a.current) out.push({ id: `attr:${a.id}`, group: 'attributes', label: a.label, before: yes(a.current), after: yes(a.value) })
   const t = d.text?.description
   if (t?.use && t.value.trim() && t.value.trim() !== p.description.trim()) out.push({ id: 'description', group: 'description', label: 'Description', before: p.description || 'No description', after: t.value.trim() })
   for (const l of d.text?.links ?? []) if (l.value.trim() !== l.current.trim()) out.push({ id: `link:${l.id}`, group: 'links', label: l.label, before: l.current || 'Not set', after: l.value.trim() || 'Remove' })

@@ -1086,6 +1086,20 @@ function buildChanges(d, p) {
     if (s.on && s.label === "core" && !have.has(norm(s.name))) out.push({ id: `svc:add:${norm(s.name)}`, group: "services", label: "Service", before: "Not on the profile", after: `Add ${s.name}` });
     if (!s.on && s.source === "profile") out.push({ id: `svc:remove:${norm(s.name)}`, group: "services", label: "Service", before: s.name, after: "Remove" });
   }
+  const adding = new Set(out.filter((c) => c.id.startsWith("svc:add:")).map((c) => c.id));
+  for (const s of d.text?.services ?? []) {
+    const id = `svc:add:${norm(s.label)}`;
+    const text2 = s.description ? `Add ${s.label}
+${s.description}` : `Add ${s.label}`;
+    const old = out.find((c) => c.id === id);
+    if (old) old.after = text2;
+    else if (s.on && !s.core && !have.has(norm(s.label)) && !adding.has(id)) {
+      adding.add(id);
+      out.push({ id, group: "services", label: "Service", before: "Not on the profile", after: text2 });
+    }
+  }
+  const yes = (v) => v == null ? "Not set" : v ? "Yes" : "No";
+  for (const a of d.text?.attributes ?? []) if (a.value != null && a.value !== a.current) out.push({ id: `attr:${a.id}`, group: "attributes", label: a.label, before: yes(a.current), after: yes(a.value) });
   const t = d.text?.description;
   if (t?.use && t.value.trim() && t.value.trim() !== p.description.trim()) out.push({ id: "description", group: "description", label: "Description", before: p.description || "No description", after: t.value.trim() });
   for (const l of d.text?.links ?? []) if (l.value.trim() !== l.current.trim()) out.push({ id: `link:${l.id}`, group: "links", label: l.label, before: l.current || "Not set", after: l.value.trim() || "Remove" });
@@ -1223,7 +1237,7 @@ async function addTasks(admin, businessId, list) {
   );
   if (error) throw new Error(error.message);
 }
-var ORDER = ["name", "hours", "categories", "services", "description", "links", "website"];
+var ORDER = ["name", "hours", "categories", "services", "description", "attributes", "links", "website"];
 async function startChanges(admin, businessId, d, p, approval) {
   const no = new Set(approval.rejected);
   const list = buildChanges(d, p).filter((c) => !no.has(c.id));
@@ -1240,11 +1254,15 @@ async function startChanges(admin, businessId, d, p, approval) {
     }
     if (g === "services") {
       const items = d.services?.items ?? [];
-      const add = items.filter((s) => mine.some((c) => c.id === `svc:add:${norm(s.name)}`)).map((s) => ({ label: s.name, serviceTypeId: s.serviceTypeId ?? null, categoryId: s.categoryId }));
+      const add = items.filter((s) => mine.some((c) => c.id === `svc:add:${norm(s.name)}`)).map((s) => ({ label: s.name, serviceTypeId: s.serviceTypeId ?? null, categoryId: s.categoryId, description: "" }));
+      const texts = d.text?.services ?? [];
+      for (const a of add) a.description = texts.find((x) => norm(x.label) === norm(a.label))?.description ?? "";
+      for (const x of texts) if (x.on && !add.some((a) => norm(a.label) === norm(x.label)) && mine.some((c) => c.id === `svc:add:${norm(x.label)}`)) add.push({ label: x.label, serviceTypeId: null, categoryId: "", description: x.description });
       const remove = items.filter((s) => mine.some((c) => c.id === `svc:remove:${norm(s.name)}`)).map((s) => s.name);
       row("Services", remove.length ? `Remove: ${remove.join(", ")}` : "", add.length ? `Add: ${add.map((a) => a.label).join(", ")}` : "", { add, remove });
     }
     if (g === "description") row("Description", p.description, mine[0].after, { text: mine[0].after });
+    if (g === "attributes") row("Attributes", mine.map((c) => `${c.label}: ${c.before}`).join(" \xB7 "), mine.map((c) => `${c.label}: ${c.after}`).join(" \xB7 "), { values: Object.fromEntries((d.text?.attributes ?? []).filter((a) => mine.some((c) => c.id === `attr:${a.id}`)).map((a) => [a.id, a.value])) });
     if (g === "links") row("Links", mine.map((c) => `${c.label}: ${c.before}`).join(" \xB7 "), mine.map((c) => `${c.label}: ${c.after}`).join(" \xB7 "), { values: Object.fromEntries((d.text?.links ?? []).filter((l) => mine.some((c) => c.id === `link:${l.id}`)).map((l) => [l.id, l.value.trim()])) });
     if (g === "website") row("Website link", p.website, mine[0].after, { url: mine[0].after });
   }
@@ -1274,6 +1292,10 @@ function isLive(r, l, links = []) {
   }
   if (r.field === "description") return String(l.profile?.description ?? "").trim() === String(r.payload.text).trim();
   if (r.field === "website") return String(l.websiteUri ?? "").replace(/\/$/, "") === String(r.payload.url).replace(/\/$/, "");
+  if (r.field === "attributes") {
+    const now = new Map(links.map((a) => [String(a.name), a.values?.[0]]));
+    return Object.entries(r.payload.values).every(([k, v]) => now.get(k) === v);
+  }
   if (r.field === "links") {
     const now = new Map(links.map((a) => [String(a.name), String(a.uriValues?.[0]?.uri ?? "")]));
     return Object.entries(r.payload.values).every(([k, v]) => (now.get(k) ?? "").replace(/\/$/, "") === withHttp(v).replace(/\/$/, ""));
@@ -1345,13 +1367,23 @@ async function send(loc, r, l) {
     const catIds = cats(l).map((c) => String(c.name));
     for (const a of r.payload.add) {
       if (have.has(norm(a.label))) continue;
-      if (a.serviceTypeId && types.has(a.serviceTypeId)) items.push({ structuredServiceItem: { serviceTypeId: a.serviceTypeId } });
-      else items.push({ freeFormServiceItem: { category: catIds.includes(a.categoryId) ? a.categoryId : catIds[0], label: { displayName: String(a.label).slice(0, 120), languageCode: "en" } } });
+      const d = String(a.description ?? "").trim().slice(0, 300);
+      const about = d ? { description: d } : {};
+      if (a.serviceTypeId && types.has(a.serviceTypeId)) items.push({ structuredServiceItem: { serviceTypeId: a.serviceTypeId, ...about } });
+      else items.push({ freeFormServiceItem: { category: catIds.includes(a.categoryId) ? a.categoryId : catIds[0], label: { displayName: String(a.label).slice(0, 120), ...about, languageCode: "en" } } });
     }
     await patch("serviceItems", { serviceItems: items });
   }
   if (r.field === "description") await patch("profile.description", { profile: { description: r.payload.text } });
   if (r.field === "website") await patch("websiteUri", { websiteUri: r.payload.url });
+  if (r.field === "attributes") {
+    const values = r.payload.values;
+    const names = Object.keys(values).filter((k) => /^attributes\/[a-z0-9_]+$/i.test(k));
+    await gbp(loc.token, `${INFO}/${loc.name}/attributes?attributeMask=${encodeURIComponent(names.join(","))}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: `${loc.name}/attributes`, attributes: names.map((n) => ({ name: n, valueType: "BOOL", values: [values[n]] })) })
+    });
+  }
   if (r.field === "links") {
     const values = r.payload.values;
     const names = Object.keys(values).filter((k) => /^attributes\/[a-z0-9_]+$/i.test(k));
@@ -1375,7 +1407,7 @@ async function runChanges(admin, businessId) {
     await set(r, { status: "rejected", reason });
     await addTasks(admin, businessId, [{ key: `rejected:${r.field}`, title: `Google did not accept: ${r.label}`, detail: `Wanted: ${r.new_value}. Kept: ${r.old_value || "as it was"}.${reason ? ` Google\u2019s reason: ${reason}` : ""}`, link: "/setup" }]);
   };
-  const linksNow = async () => rows.some((r) => r.field === "links" && r.status !== "live") ? (await gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => ({}))).attributes ?? [] : [];
+  const linksNow = async () => rows.some((r) => (r.field === "links" || r.field === "attributes") && r.status !== "live") ? (await gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => ({}))).attributes ?? [] : [];
   let links = await linksNow();
   const check = async () => {
     for (const r of rows.filter((x) => x.status === "sent")) {
@@ -1864,7 +1896,76 @@ JSON: {"description":"\u2026"}`, 1300);
     const short = String(again?.description ?? "").trim();
     value = wholeSentences(short.length >= 200 && short.length < value.length ? short : value, DESCRIPTION_AIM);
   }
-  await put(admin, r, { text: { description: { current: p.description, value: value || p.description, use: !!value }, links } });
+  await put(admin, r, { text: { ...r.data.text, description: { current: p.description, value: value || p.description, use: !!value }, links } });
+}
+async function extras(admin, r) {
+  const p = profileOf(r);
+  if (!p) throw new Stop("Connect Google first");
+  const w = where(r);
+  const old = r.data.text;
+  const all = r.data.services?.items ?? [];
+  const onGoogle = new Set(p.services.map((s) => norm(s.label)));
+  const core = all.filter((s) => s.on && s.label === "core" && !onGoogle.has(norm(s.name))).map((s) => s.name);
+  const no = all.filter((s) => !s.on).map((s) => s.name);
+  const picked = (old?.services ?? []).filter((s) => s.on && !s.core);
+  const want = Math.min(20, Math.max(0, 50 - p.services.length - core.length - picked.length));
+  const kws = (r.data.keywords?.items ?? []).filter((k) => k.selected && !isNearMe(k.text)).map((k) => k.text);
+  const place = [w.area, w.city].filter(Boolean).join(", ");
+  const [ai, meta] = await Promise.all([
+    websiteTerms(w.website).then(
+      (terms) => groqJson(
+        [
+          `Business: "${r.data.health?.realName || p.title}"${place ? ` in ${place}` : ""}. It is: ${approvedCats(r.data).map((c) => c.name).join(", ")}.`,
+          `About: ${(old?.description?.use ? old.description.value : p.description).slice(0, 750) || "nothing known"}`,
+          `Its main services: ${cores(r.data).map((s) => s.name).join(", ")}.`,
+          terms.length ? `Headings and menu of its website: ${terms.slice(0, 50).join(", ")}.` : "",
+          `Already on Google: ${p.services.map((s) => s.label).slice(0, 60).join(", ") || "none"}.`,
+          no.length ? `The owner does NOT offer: ${no.slice(0, 60).join(", ")}. Never suggest these.` : "",
+          kws.length ? `Target keywords: ${kws.slice(0, 20).join(", ")}` : "",
+          core.length ? `1) describe: write a description for each of these exact names: ${JSON.stringify(core)}.` : "",
+          `2) suggest: up to ${want} more services for the Google profile that are not on it yet: target keywords written as a service with the area or city in natural words (e.g. "best preschool in hassan" \u2192 "Preschool in Hassan"), and programmes, features or steps that the facts above show (e.g. Admission Consultation).`,
+          'Never add anything the facts above don\u2019t show: on Google it would be false. Fewer is fine. Names: 2\u20137 words, Title Case, no "near me", no "best", no duplicates.',
+          "Every description: 1\u20132 whole sentences, at most 240 characters, what the customer gets, the service named naturally; no prices, ages, phone numbers, links or made-up facts.",
+          'JSON: {"describe":[{"name":"","description":""}],"suggest":[{"name":"","description":""}]}'
+        ].filter(Boolean).join("\n"),
+        5e3
+      )
+    ),
+    (async () => {
+      const loc = await location(admin, r.business_id);
+      const out = [];
+      let page = "";
+      for (let i = 0; loc && i < 5; i++) {
+        const x = await gbp(loc.token, `${INFO}/attributes?parent=${loc.name}&pageSize=200${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`);
+        out.push(...x.attributeMetadata ?? []);
+        page = String(x.nextPageToken ?? "");
+        if (!page) break;
+      }
+      return out;
+    })().catch((e) => (console.error("attributes", String(e)), []))
+  ]);
+  const words = (x) => ({ label: cut(x?.name, 120).replace(/\s+/g, " "), description: wholeSentences(String(x?.description ?? ""), 300) });
+  const described = (ai?.describe ?? []).map(words);
+  const services2 = [
+    ...core.map((label) => ({ label, description: old?.services?.find((s) => norm(s.label) === norm(label))?.description || described.find((x) => norm(x.label) === norm(label))?.description || "", core: true, on: true })),
+    ...picked.filter((s) => !core.some((c) => norm(c) === norm(s.label)))
+  ];
+  const taken = /* @__PURE__ */ new Set([...onGoogle, ...all.map((s) => norm(s.name)), ...services2.map((s) => norm(s.label))]);
+  let left = want;
+  for (const x of (ai?.suggest ?? []).map(words)) {
+    if (!left || !x.label || !x.description || isNearMe(x.label) || taken.has(norm(x.label))) continue;
+    taken.add(norm(x.label));
+    services2.push({ ...x, core: false, on: false });
+    left--;
+  }
+  const now = new Map((r.original?.attributes ?? []).map((a) => [String(a.name), a.values?.[0]]));
+  const attributes = meta.filter((m) => !m.deprecated && m.valueType === "BOOL").map((m) => {
+    const id = String(m.parent);
+    const v = now.get(id);
+    const current = typeof v === "boolean" ? v : null;
+    return { id, label: String(m.displayName ?? id), group: String(m.groupDisplayName ?? ""), current, value: old?.attributes?.find((a) => a.id === id)?.value ?? current };
+  });
+  await put(admin, r, { text: { ...r.data.text, services: services2, attributes } });
 }
 async function sheet(r) {
   const p = profileOf(r);
@@ -2121,6 +2222,9 @@ Deno.serve(async (req) => {
         break;
       case "map":
         await contentMap(admin, r);
+        break;
+      case "extras":
+        await extras(admin, r);
         break;
       case "text":
         await text(admin, r);

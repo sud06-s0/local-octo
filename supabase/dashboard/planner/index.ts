@@ -373,6 +373,10 @@ function isLive(r, l, links = []) {
   }
   if (r.field === "description") return String(l.profile?.description ?? "").trim() === String(r.payload.text).trim();
   if (r.field === "website") return String(l.websiteUri ?? "").replace(/\/$/, "") === String(r.payload.url).replace(/\/$/, "");
+  if (r.field === "attributes") {
+    const now = new Map(links.map((a) => [String(a.name), a.values?.[0]]));
+    return Object.entries(r.payload.values).every(([k, v]) => now.get(k) === v);
+  }
   if (r.field === "links") {
     const now = new Map(links.map((a) => [String(a.name), String(a.uriValues?.[0]?.uri ?? "")]));
     return Object.entries(r.payload.values).every(([k, v]) => (now.get(k) ?? "").replace(/\/$/, "") === withHttp(v).replace(/\/$/, ""));
@@ -444,13 +448,23 @@ async function send(loc, r, l) {
     const catIds = cats(l).map((c) => String(c.name));
     for (const a of r.payload.add) {
       if (have.has(norm(a.label))) continue;
-      if (a.serviceTypeId && types.has(a.serviceTypeId)) items.push({ structuredServiceItem: { serviceTypeId: a.serviceTypeId } });
-      else items.push({ freeFormServiceItem: { category: catIds.includes(a.categoryId) ? a.categoryId : catIds[0], label: { displayName: String(a.label).slice(0, 120), languageCode: "en" } } });
+      const d = String(a.description ?? "").trim().slice(0, 300);
+      const about = d ? { description: d } : {};
+      if (a.serviceTypeId && types.has(a.serviceTypeId)) items.push({ structuredServiceItem: { serviceTypeId: a.serviceTypeId, ...about } });
+      else items.push({ freeFormServiceItem: { category: catIds.includes(a.categoryId) ? a.categoryId : catIds[0], label: { displayName: String(a.label).slice(0, 120), ...about, languageCode: "en" } } });
     }
     await patch("serviceItems", { serviceItems: items });
   }
   if (r.field === "description") await patch("profile.description", { profile: { description: r.payload.text } });
   if (r.field === "website") await patch("websiteUri", { websiteUri: r.payload.url });
+  if (r.field === "attributes") {
+    const values = r.payload.values;
+    const names = Object.keys(values).filter((k) => /^attributes\/[a-z0-9_]+$/i.test(k));
+    await gbp(loc.token, `${INFO}/${loc.name}/attributes?attributeMask=${encodeURIComponent(names.join(","))}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: `${loc.name}/attributes`, attributes: names.map((n) => ({ name: n, valueType: "BOOL", values: [values[n]] })) })
+    });
+  }
   if (r.field === "links") {
     const values = r.payload.values;
     const names = Object.keys(values).filter((k) => /^attributes\/[a-z0-9_]+$/i.test(k));
@@ -474,7 +488,7 @@ async function runChanges(admin, businessId) {
     await set(r, { status: "rejected", reason });
     await addTasks(admin, businessId, [{ key: `rejected:${r.field}`, title: `Google did not accept: ${r.label}`, detail: `Wanted: ${r.new_value}. Kept: ${r.old_value || "as it was"}.${reason ? ` Google\u2019s reason: ${reason}` : ""}`, link: "/setup" }]);
   };
-  const linksNow = async () => rows.some((r) => r.field === "links" && r.status !== "live") ? (await gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => ({}))).attributes ?? [] : [];
+  const linksNow = async () => rows.some((r) => (r.field === "links" || r.field === "attributes") && r.status !== "live") ? (await gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => ({}))).attributes ?? [] : [];
   let links = await linksNow();
   const check = async () => {
     for (const r of rows.filter((x) => x.status === "sent")) {
@@ -563,7 +577,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
-  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 15, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -779,18 +793,18 @@ var GROUPS = [
     about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
     fields: [
       { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
-      { key: "maxKeywords", label: "Keywords: at most", type: "number", min: 3, max: 15 },
-      { key: "capOne", label: "1 Core service: most keywords", type: "number", min: 1, max: 15 },
-      { key: "capTwo", label: "2 Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capMany", label: "3 or more Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capManyTop", label: "3 or more: most for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords ticked by the app: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: keywords ticked by the app", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: ticked for the most valuable service", type: "number", min: 1, max: 10 },
       { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
       { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
       { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
       { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
-      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 15 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 30 },
       { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
       { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
     ]

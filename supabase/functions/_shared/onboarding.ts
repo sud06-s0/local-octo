@@ -106,7 +106,7 @@ export interface ChangeRow {
   reason: string
   sent_at: string | null
 }
-const ORDER: Change['group'][] = ['name', 'hours', 'categories', 'services', 'description', 'links', 'website']
+const ORDER: Change['group'][] = ['name', 'hours', 'categories', 'services', 'description', 'attributes', 'links', 'website']
 
 /** Writes the change log from what was approved (once). Categories go as one change, services as one, links as one. */
 export async function startChanges(admin: SupabaseClient, businessId: string, d: OnbData, p: ProfileCopy, approval: Approval) {
@@ -125,11 +125,15 @@ export async function startChanges(admin: SupabaseClient, businessId: string, d:
     }
     if (g === 'services') {
       const items = d.services?.items ?? []
-      const add = items.filter((s) => mine.some((c) => c.id === `svc:add:${norm(s.name)}`)).map((s) => ({ label: s.name, serviceTypeId: s.serviceTypeId ?? null, categoryId: s.categoryId }))
+      const add = items.filter((s) => mine.some((c) => c.id === `svc:add:${norm(s.name)}`)).map((s) => ({ label: s.name, serviceTypeId: s.serviceTypeId ?? null, categoryId: s.categoryId, description: '' }))
+      const texts = d.text?.services ?? []
+      for (const a of add) a.description = texts.find((x) => norm(x.label) === norm(a.label))?.description ?? ''
+      for (const x of texts) if (x.on && !add.some((a) => norm(a.label) === norm(x.label)) && mine.some((c) => c.id === `svc:add:${norm(x.label)}`)) add.push({ label: x.label, serviceTypeId: null, categoryId: '', description: x.description })
       const remove = items.filter((s) => mine.some((c) => c.id === `svc:remove:${norm(s.name)}`)).map((s) => s.name)
       row('Services', remove.length ? `Remove: ${remove.join(', ')}` : '', add.length ? `Add: ${add.map((a) => a.label).join(', ')}` : '', { add, remove })
     }
     if (g === 'description') row('Description', p.description, mine[0].after, { text: mine[0].after })
+    if (g === 'attributes') row('Attributes', mine.map((c) => `${c.label}: ${c.before}`).join(' · '), mine.map((c) => `${c.label}: ${c.after}`).join(' · '), { values: Object.fromEntries((d.text?.attributes ?? []).filter((a) => mine.some((c) => c.id === `attr:${a.id}`)).map((a) => [a.id, a.value])) })
     if (g === 'links') row('Links', mine.map((c) => `${c.label}: ${c.before}`).join(' · '), mine.map((c) => `${c.label}: ${c.after}`).join(' · '), { values: Object.fromEntries((d.text?.links ?? []).filter((l) => mine.some((c) => c.id === `link:${l.id}`)).map((l) => [l.id, l.value.trim()])) })
     if (g === 'website') row('Website link', p.website, mine[0].after, { url: mine[0].after })
   }
@@ -162,6 +166,10 @@ export function isLive(r: Pick<ChangeRow, 'field' | 'payload'>, l: Any, links: A
   }
   if (r.field === 'description') return String(l.profile?.description ?? '').trim() === String(r.payload.text).trim()
   if (r.field === 'website') return String(l.websiteUri ?? '').replace(/\/$/, '') === String(r.payload.url).replace(/\/$/, '')
+  if (r.field === 'attributes') {
+    const now = new Map(links.map((a) => [String(a.name), a.values?.[0]]))
+    return Object.entries(r.payload.values as Record<string, boolean>).every(([k, v]) => now.get(k) === v)
+  }
   if (r.field === 'links') {
     const now = new Map(links.map((a) => [String(a.name), String(a.uriValues?.[0]?.uri ?? '')]))
     return Object.entries(r.payload.values as Record<string, string>).every(([k, v]) => (now.get(k) ?? '').replace(/\/$/, '') === withHttp(v).replace(/\/$/, ''))
@@ -242,13 +250,23 @@ async function send(loc: { token: string; name: string }, r: ChangeRow, l: Any) 
     const catIds = cats(l).map((c) => String(c.name))
     for (const a of r.payload.add as Any[]) {
       if (have.has(norm(a.label))) continue
-      if (a.serviceTypeId && types.has(a.serviceTypeId)) items.push({ structuredServiceItem: { serviceTypeId: a.serviceTypeId } })
-      else items.push({ freeFormServiceItem: { category: catIds.includes(a.categoryId) ? a.categoryId : catIds[0], label: { displayName: String(a.label).slice(0, 120), languageCode: 'en' } } })
+      const d = String(a.description ?? '').trim().slice(0, 300)
+      const about = d ? { description: d } : {}
+      if (a.serviceTypeId && types.has(a.serviceTypeId)) items.push({ structuredServiceItem: { serviceTypeId: a.serviceTypeId, ...about } })
+      else items.push({ freeFormServiceItem: { category: catIds.includes(a.categoryId) ? a.categoryId : catIds[0], label: { displayName: String(a.label).slice(0, 120), ...about, languageCode: 'en' } } })
     }
     await patch('serviceItems', { serviceItems: items })
   }
   if (r.field === 'description') await patch('profile.description', { profile: { description: r.payload.text } })
   if (r.field === 'website') await patch('websiteUri', { websiteUri: r.payload.url })
+  if (r.field === 'attributes') {
+    const values = r.payload.values as Record<string, boolean>
+    const names = Object.keys(values).filter((k) => /^attributes\/[a-z0-9_]+$/i.test(k))
+    await gbp(loc.token, `${INFO}/${loc.name}/attributes?attributeMask=${encodeURIComponent(names.join(','))}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name: `${loc.name}/attributes`, attributes: names.map((n) => ({ name: n, valueType: 'BOOL', values: [values[n]] })) }),
+    })
+  }
   if (r.field === 'links') {
     const values = r.payload.values as Record<string, string>
     const names = Object.keys(values).filter((k) => /^attributes\/[a-z0-9_]+$/i.test(k))
@@ -274,7 +292,7 @@ export async function runChanges(admin: SupabaseClient, businessId: string): Pro
     await set(r, { status: 'rejected', reason })
     await addTasks(admin, businessId, [{ key: `rejected:${r.field}`, title: `Google did not accept: ${r.label}`, detail: `Wanted: ${r.new_value}. Kept: ${r.old_value || 'as it was'}.${reason ? ` Google’s reason: ${reason}` : ''}`, link: '/setup' }])
   }
-  const linksNow = async () => (rows.some((r) => r.field === 'links' && r.status !== 'live') ? (((await gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => ({}))) as Any).attributes ?? []) : [])
+  const linksNow = async () => (rows.some((r) => (r.field === 'links' || r.field === 'attributes') && r.status !== 'live') ? (((await gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => ({}))) as Any).attributes ?? []) : [])
   let links = await linksNow()
   const check = async () => {
     for (const r of rows.filter((x) => x.status === 'sent')) {

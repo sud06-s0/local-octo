@@ -1,9 +1,9 @@
 // src/components/onboarding/ScreensFinish.tsx
 // Onboarding screens 5–9: Keywords, Areas, Content map, Approval, Launch.
-import { Fragment, useEffect, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Check, CheckCircle2, ChevronDown, Copy, ExternalLink, Loader2, Plus, RefreshCw, Rocket, Send, X } from 'lucide-react'
-import { Button, Checkbox, Input, Textarea } from '../ui/primitives'
+import { Button, Checkbox, Input, Textarea, Toggle } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { AreaPickerView, type GeoResult } from '../audit/AreaPicker'
 import { RankMap, rankText } from '../audit/RankMap'
@@ -374,16 +374,30 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
     if (p && (!t || isChopped(t.description?.value ?? '')) && !c.locked && !c.busy) void c.run('text')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [!!p, !!t])
+  // Suggested services and attributes, once the description is there; again when a new Core service has no description yet
+  const tried = useRef('')
+  const missingText = p && t ? buildChanges(v.data, p).filter((x) => x.id.startsWith('svc:add:') && !t.services?.some((y) => x.after.startsWith(`Add ${y.label}`))).map((x) => x.id).join('|') : ''
+  const need = !!p && !!t && (!t.services || !!missingText)
+  useEffect(() => {
+    const key = missingText || 'first'
+    if (!need || c.locked || c.busy || tried.current === key) return
+    tried.current = key
+    void c.run('extras')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [need, missingText, c.busy, c.locked])
   if (!p) return <><Title n={8}>Approval</Title><Note>Connect Google on screen 1 first. Approval needs the real profile to show what changes.</Note></>
   const changes = buildChanges(v.data, p)
   const of = (g: string) => changes.filter((x) => x.group === g)
-  const adding = (g: string) => of(g).filter((x) => x.id.includes(':add:')).map((x) => x.after.replace(/^Add /, '')).join(', ')
+  const adding = (g: string) => of(g).filter((x) => x.id.includes(':add:')).map((x) => x.after.split('\n')[0].replace(/^Add /, '')).join(', ')
   const removing = (g: string) => of(g).filter((x) => x.id.includes(':remove:')).map((x) => x.before).join(', ')
   const main = changes.find((x) => x.id === 'cat:main')
   const kws = (v.data.keywords?.items ?? []).filter((k) => k.selected).map((k) => k.text)
   const areas = (v.data.areas?.items ?? []).map((x) => x.name)
   const n = (k: number, one: string, many: string) => (k === 1 ? `1 ${one} is` : `${k} ${many} are`)
   const links = (t?.links ?? []).filter((l) => l.value.trim())
+  const picks = t?.services ?? []
+  const attrs = t?.attributes ?? []
+  const editText = (x: Partial<NonNullable<typeof t>>) => t && c.edit('text', { ...t, ...x })
   const lines = (g: string) => (
     <>
       {adding(g) && <p><b>Adding to Google:</b> {adding(g)}</p>}
@@ -403,7 +417,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
               <b>{v.approval.by}</b> approved {v.approval.approved.length} items {v.approval.how === 'link' ? 'with the private link' : 'on the call'} on {new Date(v.approval.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}.
             </span>
           </p>
-          {v.approval.rejected.length > 0 && <p className="mt-3 text-[15px] text-ink">Rejected: {v.approval.rejected.map((x) => x.replace(/^(kw|area):/, '').replace(/^(cat|svc):(add|remove|main):?/, (_, a, b) => `${b} ${a === 'cat' ? 'category' : 'service'} `)).join(', ')}</p>}
+          {v.approval.rejected.length > 0 && <p className="mt-3 text-[15px] text-ink">Rejected: {v.approval.rejected.map((x) => (x.startsWith('attr:') ? (attrs.find((y) => `attr:${y.id}` === x)?.label ?? 'attribute') : x).replace(/^(kw|area):/, '').replace(/^(cat|svc):(add|remove|main):?/, (_, a, b) => `${b} ${a === 'cat' ? 'category' : 'service'} `)).join(', ')}</p>}
           {!v.finished_at && !v.changes.length && (
             <Button variant="outline" className="mt-4" disabled={!!c.busy} onClick={() => window.confirm('Reopen? The client has to approve again.') && void c.run('reopen')}>
               Change something (needs a new approval)
@@ -431,6 +445,83 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
             <p>{cores(v.data).map((x) => x.name).join(', ')}</p>
             {lines('services')}
           </Done>
+          {c.busy === 'extras' && !t?.services && (
+            <Section title="Services with descriptions">
+              <Working>Writing services with descriptions and loading the attributes…</Working>
+            </Section>
+          )}
+          {t?.services &&
+            (t.servicesDone ? (
+              <Done title="Services with descriptions" text={`${n(picks.filter((x) => x.on).length, 'service with a description', 'services with descriptions')} ready!`} edit="Edit Service Descriptions" onEdit={() => editText({ servicesDone: false })}>
+                <p>{picks.filter((x) => x.on).map((x) => x.label).join(', ') || 'No services to add.'}</p>
+              </Done>
+            ) : (
+              <Section
+                title="Services with descriptions"
+                right={
+                  <Button variant="outline" icon={c.busy === 'extras' ? Loader2 : RefreshCw} disabled={!!c.busy} onClick={() => c.run('extras')}>
+                    Suggest again
+                  </Button>
+                }
+              >
+                {picks.length ? (
+                  <ul className="divide-y divide-line rounded-lg border border-line">
+                    {picks.map((x) => (
+                      <li key={x.label} className={cn('flex items-center gap-4 px-4 py-3', x.on && 'bg-brand-50')}>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[16px] font-semibold text-ink">{x.label}</p>
+                          <p className="mt-0.5 text-[15px] text-ink/85">{x.description || 'No description yet. Press “Suggest again”.'}</p>
+                        </div>
+                        {x.core ? (
+                          <span className="shrink-0 text-[15px] font-semibold text-brand-800">Core service</span>
+                        ) : (
+                          <Button variant={x.on ? 'soft' : 'outline'} icon={x.on ? Check : undefined} aria-pressed={x.on} onClick={() => editText({ services: picks.map((y) => (y === x ? { ...y, on: !y.on } : y)) })}>
+                            {x.on ? 'Added' : 'Add'}
+                          </Button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-[15px] text-ink">No suggestions came back. Press “Suggest again”.</p>
+                )}
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Button icon={Check} onClick={() => editText({ servicesDone: true })}>
+                    Done
+                  </Button>
+                  {picks.some((x) => !x.on) && (
+                    <Button variant="outline" icon={Plus} onClick={() => editText({ services: picks.map((x) => ({ ...x, on: true })) })}>
+                      Add all
+                    </Button>
+                  )}
+                </div>
+              </Section>
+            ))}
+          {attrs.length > 0 &&
+            (t?.attributesDone ? (
+              <Done title="Attributes" text="your attributes are ready!" edit="Edit Attributes" onEdit={() => editText({ attributesDone: false })}>
+                <p>{attrs.filter((x) => x.value).map((x) => x.label).join(', ') || 'None turned on.'}</p>
+                {of('attributes').length > 0 && <p><b>Changing on Google:</b> {of('attributes').map((x) => `${x.label}: ${x.after}`).join(', ')}</p>}
+              </Done>
+            ) : (
+              <Section title="Attributes">
+                <div className="grid gap-x-6 gap-y-4 rounded-xl bg-canvas p-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {attrs.map((x) => (
+                    <div key={x.id} className="flex items-center gap-3">
+                      {/* Turned off again = back to what Google has; a No is only sent for something that is Yes there now */}
+                      <Toggle checked={!!x.value} label={x.label} onChange={(on) => editText({ attributes: attrs.map((y) => (y === x ? { ...y, value: on ? true : y.current == null ? null : false } : y)) })} />
+                      <span className="text-[15px] text-ink">
+                        {x.label}
+                        {x.group && <span className="block text-[14px] text-ink/75">{x.group}</span>}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <Button className="mt-4" icon={Check} onClick={() => editText({ attributesDone: true })}>
+                  Done
+                </Button>
+              </Section>
+            ))}
           <Done title="Keywords" text={`${n(kws.length, 'keyword', 'keywords')} ready!`} edit="Edit Keywords" onEdit={() => c.go(4)}>
             <p>{kws.join(', ')}</p>
           </Done>
