@@ -78,6 +78,7 @@ export interface HealthData {
   realName?: string
   signboardPhoto?: string
   hoursOk?: boolean
+  newHours?: Hour[] | null // changed on the call; goes to Google after approval
   serviceHours?: ServiceHour[] // found on the website / profile, or typed in
   pin?: 'right' | 'wrong' | ''
   website?: { url: string; match: PageMatch; detail: string; home: boolean } | null
@@ -177,6 +178,12 @@ export interface OnbData {
   map?: { groups: MapGroup[]; built?: boolean }
   text?: TextData
 }
+/** One opening time. close 24:00 = midnight; a close before the open is the next morning. */
+export interface Hour {
+  day: string // MONDAY …
+  open: string // HH:MM
+  close: string
+}
 /** The parts of the untouched Google copy the rules need. */
 export interface ProfileCopy {
   title: string
@@ -189,14 +196,14 @@ export interface ProfileCopy {
   area: string // neighbourhood
   pin: string // postal code
   phone: string
-  hours: { day: string; open: string; close: string }[]
+  hours: Hour[]
   hasHolidayHours: boolean
   lat: number | null
   lng: number | null
 }
 export interface Change {
   id: string
-  group: 'name' | 'categories' | 'services' | 'description' | 'links' | 'website'
+  group: 'name' | 'hours' | 'categories' | 'services' | 'description' | 'links' | 'website'
   label: string
   before: string
   after: string
@@ -239,6 +246,30 @@ export const clock = (t: string) => {
 export const isNearMe = (k: string) => /\bnear (me|by)\b|\bnearby\b/i.test(k)
 
 /* ---------------- screen 2: health check ---------------- */
+
+export const WEEK = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY']
+const byDay = (list: Hour[], day: string) => list.filter((x) => x.day === day).sort((a, b) => mins(a.open) - mins(b.open))
+export const dayHours = (list: Hour[], day: string) =>
+  byDay(list, day)
+    .map((x) => (x.open === '00:00' && x.close === '24:00' ? 'Open 24 hours' : `${x.open}–${x.close}`))
+    .join(', ') || 'Closed'
+export const dayName = (day: string) => day[0] + day.slice(1).toLowerCase()
+export const hoursText = (list: Hour[]) => (list.length ? WEEK.map((d) => `${dayName(d)}: ${dayHours(list, d)}`).join('\n') : 'No hours')
+export const sameHours = (a: Hour[], b: Hour[]) => hoursText(a) === hoursText(b)
+/** What is wrong with typed hours ('' = fine) */
+export function hoursProblem(list: Hour[]): string {
+  if (!list.length) return 'Open at least one day'
+  for (const day of WEEK) {
+    const mine = byDay(list, day)
+    for (const [i, x] of mine.entries()) {
+      if (!/^\d\d:\d\d$/.test(x.open) || !/^\d\d:\d\d$/.test(x.close)) return `${dayName(day)}: fill in both times`
+      if (x.open === x.close) return `${dayName(day)}: opening and closing time are the same`
+      const next = mine[i + 1]
+      if (next && (mins(x.close) < mins(x.open) || mins(next.open) < mins(x.close))) return `${dayName(day)}: the times overlap`
+    }
+  }
+  return ''
+}
 
 /** What in the name isn't part of a real-world name. The name is only flagged, never changed by itself. */
 export function nameFlags(name: string, keywords: string[] = []): string[] {
@@ -326,13 +357,15 @@ export function healthItems(p: ProfileCopy, h: HealthData, L: OnbLogic, now = Da
   else name('amber', 'Not confirmed yet.', 'Ask what exactly is written on the signboard.')
 
   // Opening hours
-  const closes = p.hours.map((x) => x.close)
+  const week = h.newHours ?? p.hours
+  // Open past midnight counts as the latest
+  const closes = week.map((x) => (mins(x.close) < mins(x.open) ? '24:00' : x.close))
   const latest = closes.sort((a, b) => mins(b) - mins(a))[0] ?? ''
   const clash = latest ? (h.serviceHours ?? []).find((s) => s.close && mins(s.close) > mins(latest)) : undefined
-  const hoursText = p.hours.length ? `Closes at ${clock(latest)}, ${new Set(p.hours.map((x) => x.day)).size} days a week` : 'No hours on Google'
-  const hours = (colour: Colour, note: string, fix: string) => out.push({ key: 'hours', label: 'Opening hours', value: hoursText, colour, note, fix })
-  if (!p.hours.length) hours('red', 'Opening hours are missing.', 'Add the real opening hours.')
-  else if (clash) hours('red', `Google says it closes at ${clock(latest)}, but ${clash.service} runs until ${clock(clash.close)}.`, `Set the closing time to ${clock(clash.close)}, or add separate hours for ${clash.service}.`)
+  const closesAt = week.length ? `Closes at ${clock(latest)}, ${new Set(week.map((x) => x.day)).size} days a week` : 'No hours on Google'
+  const hours = (colour: Colour, note: string, fix: string) => out.push({ key: 'hours', label: 'Opening hours', value: closesAt, colour, note, fix })
+  if (!week.length) hours('red', 'Opening hours are missing.', 'Add the real opening hours.')
+  else if (clash) hours('red', `${h.newHours ? 'The new hours close' : 'Google says it closes'} at ${clock(latest)}, but ${clash.service} runs until ${clock(clash.close)}.`, `Set the closing time to ${clock(clash.close)}, or add separate hours for ${clash.service}.`)
   else if (!h.hoursOk) hours('amber', 'The client has not confirmed them.', 'Read the hours out and ask the client to confirm.')
   else if (!p.hasHolidayHours) hours('amber', 'Confirmed, but there are no holiday hours.', 'Add hours for the next holidays.')
   else hours('green', 'Confirmed by the client.', '')
@@ -655,6 +688,7 @@ export function buildChanges(d: OnbData, p: ProfileCopy): Change[] {
   const h = d.health ?? {}
   const real = (h.realName ?? '').trim()
   if (h.signboard === 'shorter' && real && real !== p.title && h.decisions?.name?.decision === 'fix') out.push({ id: 'name', group: 'name', label: 'Business name', before: p.title, after: real })
+  if (h.newHours?.length && !sameHours(h.newHours, p.hours)) out.push({ id: 'hours', group: 'hours', label: 'Opening hours', before: hoursText(p.hours), after: hoursText(h.newHours) })
   const items = d.categories?.items ?? []
   const main = items.find((c) => c.decision === 'main')
   if (main && !main.main) out.push({ id: 'cat:main', group: 'categories', label: 'Main category', before: p.categories[0]?.name ?? 'None', after: main.name })
@@ -717,7 +751,7 @@ export function missing(id: ScreenKey, s: Progress, L: OnbLogic): string {
     case 'health': {
       if (!s.profile) return d.connect?.noAccess ? '' : 'Connect Google first'
       const h = d.health ?? {}
-      const open = healthItems(s.profile, h, L).filter((i) => i.colour === 'red' && !h.decisions?.[i.key]?.decision)
+      const open = healthItems(s.profile, h, L).filter((i) => i.colour === 'red' && i.key !== 'reviews' && !h.decisions?.[i.key]?.decision)
       if (open.length) return `Choose what to do about: ${open.map((i) => i.label.toLowerCase()).join(', ')}`
       if (h.signboard === 'shorter' && h.decisions?.name?.decision === 'fix' && !h.realName?.trim()) return 'Type the name shown on the signboard'
       return ''

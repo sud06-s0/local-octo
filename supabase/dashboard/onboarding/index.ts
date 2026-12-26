@@ -722,6 +722,12 @@ var clock = (t) => {
   return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
 };
 var isNearMe = (k) => /\bnear (me|by)\b|\bnearby\b/i.test(k);
+var WEEK = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+var byDay = (list, day2) => list.filter((x) => x.day === day2).sort((a, b) => mins(a.open) - mins(b.open));
+var dayHours = (list, day2) => byDay(list, day2).map((x) => x.open === "00:00" && x.close === "24:00" ? "Open 24 hours" : `${x.open}\u2013${x.close}`).join(", ") || "Closed";
+var dayName = (day2) => day2[0] + day2.slice(1).toLowerCase();
+var hoursText = (list) => list.length ? WEEK.map((d) => `${dayName(d)}: ${dayHours(list, d)}`).join("\n") : "No hours";
+var sameHours = (a, b) => hoursText(a) === hoursText(b);
 function nameFlags(name, keywords2 = []) {
   const out = [];
   if (name.includes("|")) out.push("a \u201C|\u201D symbol");
@@ -793,13 +799,14 @@ function healthItems(p, h, L, now = Date.now()) {
   else if (h.signboard === "shorter") name("red", `The signboard shows a shorter name${h.realName ? `: \u201C${h.realName}\u201D` : ""}.`, "Use the real name and get the client\u2019s written approval.");
   else if (flags.length) name("red", `The name has ${flags.join(", ")}. Extra words can lead to suspension.`, "Ask for a photo of the signboard and use the name on it.");
   else name("amber", "Not confirmed yet.", "Ask what exactly is written on the signboard.");
-  const closes = p.hours.map((x) => x.close);
+  const week = h.newHours ?? p.hours;
+  const closes = week.map((x) => mins(x.close) < mins(x.open) ? "24:00" : x.close);
   const latest = closes.sort((a, b) => mins(b) - mins(a))[0] ?? "";
   const clash = latest ? (h.serviceHours ?? []).find((s) => s.close && mins(s.close) > mins(latest)) : void 0;
-  const hoursText = p.hours.length ? `Closes at ${clock(latest)}, ${new Set(p.hours.map((x) => x.day)).size} days a week` : "No hours on Google";
-  const hours = (colour, note, fix) => out.push({ key: "hours", label: "Opening hours", value: hoursText, colour, note, fix });
-  if (!p.hours.length) hours("red", "Opening hours are missing.", "Add the real opening hours.");
-  else if (clash) hours("red", `Google says it closes at ${clock(latest)}, but ${clash.service} runs until ${clock(clash.close)}.`, `Set the closing time to ${clock(clash.close)}, or add separate hours for ${clash.service}.`);
+  const closesAt = week.length ? `Closes at ${clock(latest)}, ${new Set(week.map((x) => x.day)).size} days a week` : "No hours on Google";
+  const hours = (colour, note, fix) => out.push({ key: "hours", label: "Opening hours", value: closesAt, colour, note, fix });
+  if (!week.length) hours("red", "Opening hours are missing.", "Add the real opening hours.");
+  else if (clash) hours("red", `${h.newHours ? "The new hours close" : "Google says it closes"} at ${clock(latest)}, but ${clash.service} runs until ${clock(clash.close)}.`, `Set the closing time to ${clock(clash.close)}, or add separate hours for ${clash.service}.`);
   else if (!h.hoursOk) hours("amber", "The client has not confirmed them.", "Read the hours out and ask the client to confirm.");
   else if (!p.hasHolidayHours) hours("amber", "Confirmed, but there are no holiday hours.", "Add hours for the next holidays.");
   else hours("green", "Confirmed by the client.", "");
@@ -1057,6 +1064,7 @@ function buildChanges(d, p) {
   const h = d.health ?? {};
   const real = (h.realName ?? "").trim();
   if (h.signboard === "shorter" && real && real !== p.title && h.decisions?.name?.decision === "fix") out.push({ id: "name", group: "name", label: "Business name", before: p.title, after: real });
+  if (h.newHours?.length && !sameHours(h.newHours, p.hours)) out.push({ id: "hours", group: "hours", label: "Opening hours", before: hoursText(p.hours), after: hoursText(h.newHours) });
   const items = d.categories?.items ?? [];
   const main = items.find((c) => c.decision === "main");
   if (main && !main.main) out.push({ id: "cat:main", group: "categories", label: "Main category", before: p.categories[0]?.name ?? "None", after: main.name });
@@ -1104,7 +1112,7 @@ function missing(id, s, L) {
     case "health": {
       if (!s.profile) return d.connect?.noAccess ? "" : "Connect Google first";
       const h = d.health ?? {};
-      const open = healthItems(s.profile, h, L).filter((i) => i.colour === "red" && !h.decisions?.[i.key]?.decision);
+      const open = healthItems(s.profile, h, L).filter((i) => i.colour === "red" && i.key !== "reviews" && !h.decisions?.[i.key]?.decision);
       if (open.length) return `Choose what to do about: ${open.map((i) => i.label.toLowerCase()).join(", ")}`;
       if (h.signboard === "shorter" && h.decisions?.name?.decision === "fix" && !h.realName?.trim()) return "Type the name shown on the signboard";
       return "";
@@ -1208,7 +1216,7 @@ async function addTasks(admin, businessId, list) {
   );
   if (error) throw new Error(error.message);
 }
-var ORDER = ["name", "categories", "services", "description", "links", "website"];
+var ORDER = ["name", "hours", "categories", "services", "description", "links", "website"];
 async function startChanges(admin, businessId, d, p, approval) {
   const no = new Set(approval.rejected);
   const list = buildChanges(d, p).filter((c) => !no.has(c.id));
@@ -1218,6 +1226,7 @@ async function startChanges(admin, businessId, d, p, approval) {
     if (!mine.length) continue;
     const row = (label, old_value, new_value, payload) => rows.push({ business_id: businessId, field: g, label, old_value, new_value, payload, position: ORDER.indexOf(g) });
     if (g === "name") row("Business name", mine[0].before, mine[0].after, { title: mine[0].after });
+    if (g === "hours") row("Opening hours", mine[0].before, mine[0].after, { hours: d.health?.newHours ?? [] });
     if (g === "categories") {
       const next = finalCategories(d, p, approval.rejected);
       row("Categories", p.categories.map((c) => c.name).join(", "), next.map((c) => c.name).join(", "), { list: next });
@@ -1244,6 +1253,7 @@ async function loadChanges(admin, businessId) {
 var sameSet = (a, b) => a.length === b.length && [...a].sort().join("|") === [...b].sort().join("|");
 function isLive(r, l, links = []) {
   if (r.field === "name") return String(l.title ?? "") === r.payload.title;
+  if (r.field === "hours") return sameHours(copyOf(l).hours, r.payload.hours);
   if (r.field === "categories") {
     const now = cats(l).map((c) => String(c.name));
     const want = r.payload.list.map((c) => String(c.id));
@@ -1272,6 +1282,11 @@ async function officialCategory(token, region, name) {
 async function send(loc, r, l) {
   const patch = (mask, body) => gbp(loc.token, `${INFO}/${loc.name}?updateMask=${mask}`, { method: "PATCH", body: JSON.stringify(body) });
   if (r.field === "name") await patch("title", { title: r.payload.title });
+  if (r.field === "hours") {
+    const time = (t) => ({ hours: Number(t.slice(0, 2)), minutes: Number(t.slice(3)) });
+    const periods = r.payload.hours.map((x) => ({ openDay: x.day, openTime: time(x.open), closeDay: x.close < x.open ? WEEK[(WEEK.indexOf(x.day) + 1) % 7] : x.day, closeTime: time(x.close) }));
+    await patch("regularHours", { regularHours: { periods } });
+  }
   if (r.field === "categories") {
     const list = r.payload.list;
     for (const c of list) {
@@ -1897,11 +1912,12 @@ async function finish(admin, r, L) {
     if (error2) throw new Error(error2.message);
     if (!live) tasks.push({ key: `page:${row.id}`, title: `Build the ${g.service} page`, detail: `Blogs about ${g.service} wait until this page is live. When it is, add its address in Business \u2192 Content Map.`, link: "/business/content-map", days: 7 });
   }
-  const h = r.data.health ?? {};
+  const h = { ...r.data.health ?? {}, ...no.has("hours") ? { newHours: null } : {} };
   for (const i of healthItems(profileOf(r), h, L)) {
     const d = h.decisions?.[i.key];
     if (i.key === "reviews" && i.colour === "red") tasks.push({ key: "reviews", title: `Reach ${L.minReviews} reviews`, detail: `First growth task: ${i.value} now.`, link: "/contacts", days: 30 });
     if (i.key === "name" || i.key === "reviews" || i.key === "website" && d?.decision === "fix" && h.newWebsite) continue;
+    if (i.key === "hours" && h.newHours && i.colour !== "red") continue;
     if (d?.decision === "fix") tasks.push({ key: `fix:${i.key}`, title: `Fix: ${i.label.toLowerCase()}`, detail: `${i.fix}${d.note ? ` Note: ${d.note}` : ""}`, days: 2 });
     if (d?.decision === "confirm") tasks.push({ key: `ask:${i.key}`, title: `Client will confirm: ${i.label.toLowerCase()}`, detail: `${i.note}${d.note ? ` Note: ${d.note}` : ""}`, days: 2 });
   }

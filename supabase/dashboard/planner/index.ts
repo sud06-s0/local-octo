@@ -274,6 +274,16 @@ async function postReply(admin, businessId, reviewRowId, comment) {
 
 // supabase/functions/_shared/onboardingRules.ts
 var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+var mins = (t) => {
+  const [h, m] = t.split(":").map(Number);
+  return (h || 0) * 60 + (m || 0);
+};
+var WEEK = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+var byDay = (list, day2) => list.filter((x) => x.day === day2).sort((a, b) => mins(a.open) - mins(b.open));
+var dayHours = (list, day2) => byDay(list, day2).map((x) => x.open === "00:00" && x.close === "24:00" ? "Open 24 hours" : `${x.open}\u2013${x.close}`).join(", ") || "Closed";
+var dayName = (day2) => day2[0] + day2.slice(1).toLowerCase();
+var hoursText = (list) => list.length ? WEEK.map((d) => `${dayName(d)}: ${dayHours(list, d)}`).join("\n") : "No hours";
+var sameHours = (a, b) => hoursText(a) === hoursText(b);
 var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
 var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
 
@@ -310,6 +320,30 @@ function serviceLabel(x, types) {
   const id = String(x.structuredServiceItem?.serviceTypeId ?? "");
   return types.get(id)?.name ?? id.replace(/^job_type_id:/, "").replace(/_/g, " ");
 }
+var hm = (t) => `${String(t?.hours ?? 0).padStart(2, "0")}:${String(t?.minutes ?? 0).padStart(2, "0")}`;
+function copyOf(l, place = {}) {
+  const a = l.storefrontAddress ?? {};
+  const types = typesOf(l);
+  return {
+    title: String(l.title ?? ""),
+    categories: cats(l).map((c) => ({ id: String(c.name), name: String(c.displayName ?? "") })),
+    services: (l.serviceItems ?? []).map((x) => {
+      const id = x.structuredServiceItem?.serviceTypeId ? String(x.structuredServiceItem.serviceTypeId) : null;
+      return { label: serviceLabel(x, types), serviceTypeId: id, categoryId: id ? types.get(id)?.category ?? "" : String(x.freeFormServiceItem?.category ?? "") };
+    }).filter((s) => s.label),
+    website: String(l.websiteUri ?? ""),
+    description: String(l.profile?.description ?? ""),
+    address: [...a.addressLines ?? [], a.sublocality, a.locality, a.postalCode].filter(Boolean).join(", "),
+    locality: place.city || String(a.locality ?? ""),
+    area: place.area || String(a.sublocality ?? ""),
+    pin: String(a.postalCode ?? ""),
+    phone: String(l.phoneNumbers?.primaryPhone ?? ""),
+    hours: (l.regularHours?.periods ?? []).map((p) => ({ day: String(p.openDay ?? ""), open: hm(p.openTime), close: hm(p.closeTime) === "00:00" ? "24:00" : hm(p.closeTime) })),
+    hasHolidayHours: (l.specialHours?.specialHourPeriods ?? []).length > 0,
+    lat: place.lat ?? l.latlng?.latitude ?? null,
+    lng: place.lng ?? l.latlng?.longitude ?? null
+  };
+}
 async function addTasks(admin, businessId, list) {
   if (!list.length) return;
   const { error } = await admin.from("onboarding_tasks").upsert(
@@ -325,6 +359,7 @@ async function loadChanges(admin, businessId) {
 var sameSet = (a, b) => a.length === b.length && [...a].sort().join("|") === [...b].sort().join("|");
 function isLive(r, l, links = []) {
   if (r.field === "name") return String(l.title ?? "") === r.payload.title;
+  if (r.field === "hours") return sameHours(copyOf(l).hours, r.payload.hours);
   if (r.field === "categories") {
     const now = cats(l).map((c) => String(c.name));
     const want = r.payload.list.map((c) => String(c.id));
@@ -353,6 +388,11 @@ async function officialCategory(token, region, name) {
 async function send(loc, r, l) {
   const patch = (mask, body) => gbp(loc.token, `${INFO}/${loc.name}?updateMask=${mask}`, { method: "PATCH", body: JSON.stringify(body) });
   if (r.field === "name") await patch("title", { title: r.payload.title });
+  if (r.field === "hours") {
+    const time = (t) => ({ hours: Number(t.slice(0, 2)), minutes: Number(t.slice(3)) });
+    const periods = r.payload.hours.map((x) => ({ openDay: x.day, openTime: time(x.open), closeDay: x.close < x.open ? WEEK[(WEEK.indexOf(x.day) + 1) % 7] : x.day, closeTime: time(x.close) }));
+    await patch("regularHours", { regularHours: { periods } });
+  }
   if (r.field === "categories") {
     const list = r.payload.list;
     for (const c of list) {
@@ -490,7 +530,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
-  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, maxExtraCats: 5, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -715,7 +755,7 @@ var GROUPS = [
       { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
       { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
-      { key: "maxExtraCats", label: "Suggest extra categories: at most", type: "number", min: 0, max: 9 },
+      { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
       { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
       { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 15 },
       { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },

@@ -9,7 +9,7 @@
 //   followUp        — hourly: carries on with changes that are still waiting, and opens blogs for pages that went live
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp, GoogleDisconnected } from './gbp.ts'
-import { buildChanges, finalCategories, norm, type Approval, type Change, type OnbData, type ProfileCopy } from './onboardingRules.ts'
+import { buildChanges, finalCategories, norm, type Approval, type Change, type OnbData, type ProfileCopy, sameHours, type Hour, WEEK } from './onboardingRules.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 export const INFO = 'https://mybusinessbusinessinformation.googleapis.com/v1'
@@ -106,7 +106,7 @@ export interface ChangeRow {
   reason: string
   sent_at: string | null
 }
-const ORDER: Change['group'][] = ['name', 'categories', 'services', 'description', 'links', 'website']
+const ORDER: Change['group'][] = ['name', 'hours', 'categories', 'services', 'description', 'links', 'website']
 
 /** Writes the change log from what was approved (once). Categories go as one change, services as one, links as one. */
 export async function startChanges(admin: SupabaseClient, businessId: string, d: OnbData, p: ProfileCopy, approval: Approval) {
@@ -118,6 +118,7 @@ export async function startChanges(admin: SupabaseClient, businessId: string, d:
     if (!mine.length) continue
     const row = (label: string, old_value: string, new_value: string, payload: Any) => rows.push({ business_id: businessId, field: g, label, old_value, new_value, payload, position: ORDER.indexOf(g) })
     if (g === 'name') row('Business name', mine[0].before, mine[0].after, { title: mine[0].after })
+    if (g === 'hours') row('Opening hours', mine[0].before, mine[0].after, { hours: d.health?.newHours ?? [] })
     if (g === 'categories') {
       const next = finalCategories(d, p, approval.rejected)
       row('Categories', p.categories.map((c) => c.name).join(', '), next.map((c) => c.name).join(', '), { list: next })
@@ -147,6 +148,7 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].so
 /** Does the Google profile show this change now? */
 export function isLive(r: Pick<ChangeRow, 'field' | 'payload'>, l: Any, links: Any[] = []): boolean {
   if (r.field === 'name') return String(l.title ?? '') === r.payload.title
+  if (r.field === 'hours') return sameHours(copyOf(l).hours, r.payload.hours as Hour[])
   if (r.field === 'categories') {
     const now = cats(l).map((c) => String(c.name))
     const want = (r.payload.list as Any[]).map((c) => String(c.id))
@@ -178,6 +180,12 @@ export async function officialCategory(token: string, region: string, name: stri
 async function send(loc: { token: string; name: string }, r: ChangeRow, l: Any) {
   const patch = (mask: string, body: Any) => gbp(loc.token, `${INFO}/${loc.name}?updateMask=${mask}`, { method: 'PATCH', body: JSON.stringify(body) })
   if (r.field === 'name') await patch('title', { title: r.payload.title })
+  if (r.field === 'hours') {
+    const time = (t: string) => ({ hours: Number(t.slice(0, 2)), minutes: Number(t.slice(3)) })
+    // Closing after midnight: the next day
+    const periods = (r.payload.hours as Hour[]).map((x) => ({ openDay: x.day, openTime: time(x.open), closeDay: x.close < x.open ? WEEK[(WEEK.indexOf(x.day) + 1) % 7] : x.day, closeTime: time(x.close) }))
+    await patch('regularHours', { regularHours: { periods } })
+  }
   if (r.field === 'categories') {
     const list = r.payload.list as { id: string; name: string }[]
     for (const c of list) {

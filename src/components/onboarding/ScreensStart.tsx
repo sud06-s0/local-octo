@@ -1,7 +1,7 @@
 // src/components/onboarding/ScreensStart.tsx
 // Onboarding screens 1–4: Connect, Health check, Categories, Services.
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ImagePlus, Link2, Loader2, MapPin, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Check, ImagePlus, Link2, Loader2, MapPin, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Button, Checkbox, Input } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { openGooglePicker } from '../GoogleConnectFlow'
@@ -9,7 +9,7 @@ import { useStore } from '../../store/AppStore'
 import { db } from '../../lib/supabase'
 import { uploadFile } from '../../lib/storage'
 import { cn } from '../../lib/utils'
-import { catOn, clock, cores, healthItems, suggestName, type CatItem, type HealthData, type HealthKey, type SvcItem } from '../../../supabase/functions/_shared/onboardingRules'
+import { catOn, clock, cores, healthItems, suggestName, type CatItem, type HealthData, type HealthKey, type SvcItem, dayHours, dayName, hoursProblem, sameHours, WEEK, type Hour } from '../../../supabase/functions/_shared/onboardingRules'
 import { Choice, ColourTag, Note, Section, Table, Td, Th, Title, Working, type Any, type Ctx } from './ui'
 
 function Upload({ bid, name, label, onDone }: { bid: string; name: string; label: string; onDone: (url: string) => void }) {
@@ -122,25 +122,75 @@ const DECISIONS: ['fix' | 'confirm' | 'refused', string][] = [
   ['confirm', 'Client will confirm'],
   ['refused', 'Client refused'],
 ]
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 /** The week as Google shows it: 09:30–17:30, or Closed */
-function WeekHours({ hours }: { hours: { day: string; open: string; close: string }[] }) {
+function WeekHours({ hours }: { hours: Hour[] }) {
   return (
     <dl className="mb-3 grid w-fit grid-cols-[auto_auto] gap-x-12 gap-y-1.5 text-[16px] text-ink">
-      {DAYS.map((d) => {
-        const on = hours.filter((h) => h.day.toLowerCase() === d.toLowerCase()).sort((a, b) => a.open.localeCompare(b.open))
-        return (
-          <Fragment key={d}>
-            <dt>{d}</dt>
-            <dd className="font-medium">{on.length ? on.map((h) => (h.open === '00:00' && h.close === '24:00' ? 'Open 24 hours' : `${h.open}–${h.close}`)).join(', ') : 'Closed'}</dd>
-          </Fragment>
-        )
-      })}
+      {WEEK.map((d) => (
+        <Fragment key={d}>
+          <dt>{dayName(d)}</dt>
+          <dd className="font-medium">{dayHours(hours, d)}</dd>
+        </Fragment>
+      ))}
     </dl>
+  )
+}
+/** Change the week, day by day. Midnight is typed as 00:00. */
+function EditHours({ hours, onSave, onCancel }: { hours: Hour[]; onSave: (h: Hour[]) => void; onCancel: () => void }) {
+  const [week, setWeek] = useState<Hour[][]>(() => WEEK.map((d) => hours.filter((h) => h.day === d).sort((a, b) => a.open.localeCompare(b.open))))
+  const put = (n: number, list: Hour[]) => setWeek(week.map((x, i) => (i === n ? list : x)))
+  const list = week.flat()
+  const problem = hoursProblem(list)
+  return (
+    <div className="mb-3 space-y-3">
+      <ul className="divide-y divide-line rounded-lg border border-line">
+        {WEEK.map((d, n) => {
+          const last = week.slice(0, n).reverse().find((x) => x.length) // opens like the day above
+          return (
+            <li key={d} className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3">
+              <Checkbox className="w-36 pt-2 font-medium" checked={week[n].length > 0} onChange={(on) => put(n, on ? (last ?? [{ day: d, open: '09:30', close: '17:30' }]).map((x) => ({ ...x, day: d })) : [])} label={dayName(d)} />
+              {!week[n].length ? (
+                <p className="pt-2 text-[15px] text-ink">Closed</p>
+              ) : (
+                <div className="space-y-2">
+                  {week[n].map((x, i) => (
+                    <div key={i} className="grid grid-cols-[8.5rem_auto_8.5rem_auto] items-center gap-2 max-sm:grid-cols-[7.5rem_auto_7.5rem_auto]">
+                      <Input type="time" value={x.open} onChange={(e) => put(n, week[n].map((y, j) => (j === i ? { ...y, open: e.target.value } : y)))} aria-label={`${dayName(d)} opens`} />
+                      <span className="text-ink">to</span>
+                      <Input type="time" value={x.close === '24:00' ? '00:00' : x.close} onChange={(e) => put(n, week[n].map((y, j) => (j === i ? { ...y, close: e.target.value === '00:00' ? '24:00' : e.target.value } : y)))} aria-label={`${dayName(d)} closes`} />
+                      {i > 0 && (
+                        <button type="button" aria-label={`Remove ${dayName(d)} second time`} onClick={() => put(n, week[n].filter((_, j) => j !== i))} className="rounded p-1.5 text-red-700 hover:bg-red-50">
+                          <Trash2 className="size-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {week[n].length > 0 && week[n].length < 3 && (
+                <button type="button" onClick={() => put(n, [...week[n], { day: d, open: '', close: '' }])} className="mt-2 rounded px-1 text-[15px] font-medium text-brand-800 hover:underline">
+                  Add another time
+                </button>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button icon={Check} disabled={!!problem} onClick={() => onSave(list)}>
+          Save hours
+        </Button>
+        <Button variant="outline" onClick={onCancel}>
+          Cancel
+        </Button>
+        {problem && <p className="text-[15px] font-medium text-red-800">{problem}</p>}
+      </div>
+    </div>
   )
 }
 
 export function Health({ c }: { c: Ctx }) {
+  const [editing, setEditing] = useState(false) // opening hours
   const p = c.v.profile
   const h: HealthData = c.v.data.health ?? {}
   const checked = h.reviewCount != null
@@ -169,7 +219,35 @@ export function Health({ c }: { c: Ctx }) {
           const d = h.decisions?.[i.key]
           return (
             <Section key={i.key} title={i.label} right={i.colour === 'red' ? <ColourTag colour="red" /> : undefined}>
-              {i.key === 'hours' && p.hours.length > 0 ? <WeekHours hours={p.hours} /> : <p className="text-[17px] font-medium break-words text-ink">{i.value}</p>}
+              {i.key === 'hours' && editing ? (
+                <EditHours
+                  hours={h.newHours ?? p.hours}
+                  onCancel={() => setEditing(false)}
+                  onSave={(list) => {
+                    set({ newHours: sameHours(list, p.hours) ? null : list, hoursOk: true })
+                    setEditing(false)
+                  }}
+                />
+              ) : i.key === 'hours' ? (
+                <>
+                  {(h.newHours ?? p.hours).length > 0 ? <WeekHours hours={h.newHours ?? p.hours} /> : <p className="mb-3 text-[17px] font-medium text-ink">{i.value}</p>}
+                  {!c.locked && (
+                    <div className="mb-3 flex flex-wrap items-center gap-2">
+                      <Button variant="outline" icon={Pencil} onClick={() => setEditing(true)}>
+                        Change hours
+                      </Button>
+                      {h.newHours && (
+                        <Button variant="outline" onClick={() => set({ newHours: null, hoursOk: false })}>
+                          Undo
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {h.newHours && <p className="mb-3 text-[15px] font-medium text-brand-800">New hours: sent to Google after the client approves</p>}
+                </>
+              ) : (
+                <p className="text-[17px] font-medium break-words text-ink">{i.value}</p>
+              )}
               {/* Hours: the week and the tick below say it all, unless something is wrong */}
               {(i.key !== 'hours' || i.colour === 'red') && (
                 <>
@@ -205,7 +283,7 @@ export function Health({ c }: { c: Ctx }) {
               )}
               {i.key === 'hours' && (
                 <div className="mt-4 space-y-3 rounded-lg bg-canvas p-4">
-                  {p.hours.length > 0 && <Checkbox checked={!!h.hoursOk} onChange={(hoursOk) => set({ hoursOk })} label="The client confirmed these hours" />}
+                  {(h.newHours ?? p.hours).length > 0 && <Checkbox checked={!!h.hoursOk} onChange={(hoursOk) => set({ hoursOk })} label="The client confirmed these hours" />}
                   <p className="text-[15px] font-semibold text-ink">Services that run at other times</p>
                   {(h.serviceHours ?? []).map((s, n) => (
                     <p key={n} className="flex items-center gap-2 text-[15px] text-ink">
@@ -235,7 +313,7 @@ export function Health({ c }: { c: Ctx }) {
                 </div>
               )}
 
-              {(i.colour === 'red' || d?.decision) && (
+              {i.key !== 'reviews' && (i.colour === 'red' || (d?.decision && !(i.key === 'hours' && h.newHours))) && (
                 <div className="mt-4 space-y-2 border-t border-line pt-4">
                   <div className="flex flex-wrap items-center gap-3">
                     <p className="text-[15px] font-semibold text-ink">Decision</p>

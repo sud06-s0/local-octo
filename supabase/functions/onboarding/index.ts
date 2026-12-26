@@ -714,11 +714,12 @@ async function finish(admin: SupabaseClient, r: Row, L: OnbLogic) {
   }
 
   // Setup tasks from the health check
-  const h = r.data.health ?? {}
+  const h = { ...(r.data.health ?? {}), ...(no.has('hours') ? { newHours: null } : {}) }
   for (const i of healthItems(profileOf(r)!, h, L)) {
     const d = h.decisions?.[i.key]
     if (i.key === 'reviews' && i.colour === 'red') tasks.push({ key: 'reviews', title: `Reach ${L.minReviews} reviews`, detail: `First growth task: ${i.value} now.`, link: '/contacts', days: 30 })
     if (i.key === 'name' || i.key === 'reviews' || (i.key === 'website' && d?.decision === 'fix' && h.newWebsite)) continue // sent to Google at launch
+    if (i.key === 'hours' && h.newHours && i.colour !== 'red') continue
     if (d?.decision === 'fix') tasks.push({ key: `fix:${i.key}`, title: `Fix: ${i.label.toLowerCase()}`, detail: `${i.fix}${d.note ? ` Note: ${d.note}` : ''}`, days: 2 })
     if (d?.decision === 'confirm') tasks.push({ key: `ask:${i.key}`, title: `Client will confirm: ${i.label.toLowerCase()}`, detail: `${i.note}${d.note ? ` Note: ${d.note}` : ''}`, days: 2 })
   }
