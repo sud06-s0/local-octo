@@ -699,15 +699,15 @@ export const contentKeyword = (g: MapGroup, items: KwItem[]) => {
 /* ---------------- screen 8: approval ---------------- */
 
 /** Every change to the Google profile, before and after. */
-/** The chosen services that are on Google after the launch: Core ones, and ticked ones already there. current = description on Google now. */
+/** The services that get a description: the Core ones, the same list as the Services card. current = description on Google now. */
 export function chosenServices(d: OnbData, p: ProfileCopy): { label: string; current: string; isNew: boolean }[] {
   const now = new Map(p.services.map((s) => [norm(s.label), s]))
   const seen = new Set<string>()
   const out: { label: string; current: string; isNew: boolean }[] = []
-  for (const s of [...cores(d), ...(d.services?.items ?? []).filter((x) => x.on && x.label !== 'core')]) {
+  for (const s of cores(d)) {
     const k = norm(s.name)
     const g = now.get(k)
-    if (seen.has(k) || (!g && s.label !== 'core')) continue
+    if (seen.has(k)) continue
     seen.add(k)
     out.push({ label: g?.label ?? s.name, current: g?.description ?? '', isNew: !g })
   }

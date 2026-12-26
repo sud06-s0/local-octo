@@ -1072,10 +1072,10 @@ function chosenServices(d, p) {
   const now = new Map(p.services.map((s) => [norm(s.label), s]));
   const seen = /* @__PURE__ */ new Set();
   const out = [];
-  for (const s of [...cores(d), ...(d.services?.items ?? []).filter((x) => x.on && x.label !== "core")]) {
+  for (const s of cores(d)) {
     const k = norm(s.name);
     const g = now.get(k);
-    if (seen.has(k) || !g && s.label !== "core") continue;
+    if (seen.has(k)) continue;
     seen.add(k);
     out.push({ label: g?.label ?? s.name, current: g?.description ?? "", isNew: !g });
   }
