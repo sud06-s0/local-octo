@@ -50,7 +50,7 @@ export default function ApprovalPage({ token }: { token: string }) {
   const card = 'rounded-xl border border-line bg-white p-5 sm:p-6'
 
   return (
-    <div className="min-h-screen bg-canvas px-4 py-8 text-ink sm:py-12">
+    <div className="onboarding-theme min-h-screen bg-canvas px-4 py-8 text-ink sm:py-12">
       <main className="mx-auto max-w-2xl space-y-5">
         {!s ? (
           <p className="flex items-center justify-center gap-3 py-24 text-center text-[18px]">{error || <><Loader2 className="size-6 animate-spin text-brand-700" /> Opening…</>}</p>
@@ -144,7 +144,7 @@ export default function ApprovalPage({ token }: { token: string }) {
                   <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required minLength={2} className="mt-2 h-12 w-full rounded-lg border border-[#c9c9d6] px-4 text-[17px] font-normal outline-none focus:border-brand-600 focus:ring-3 focus:ring-brand-100" />
                 </label>
                 {error && <p className="mt-3 rounded-lg bg-red-50 px-4 py-3 text-[16px] text-red-950 ring-1 ring-red-300">{error}</p>}
-                <button type="submit" disabled={busy || name.trim().length < 2} className="mt-4 flex h-13 w-full items-center justify-center gap-2 rounded-lg bg-brand-800 text-[18px] font-semibold text-white hover:bg-brand-900 disabled:opacity-50">
+                <button type="submit" disabled={busy || name.trim().length < 2} className="mt-4 flex h-13 w-full items-center justify-center gap-2 rounded-lg bg-brand-700 text-[18px] font-semibold text-white hover:bg-brand-800 disabled:opacity-50">
                   {busy && <Loader2 className="size-5 animate-spin" />} {no.length ? `Approve ${total - no.length} of ${total} items` : 'Approve everything'}
                 </button>
               </form>

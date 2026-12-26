@@ -90,3 +90,20 @@ body {
   @page { size: A4; margin: 12mm; }
   html, body { background: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* Onboarding only: the colours of the Local Octo icon (purple to pink) */
+.onboarding-theme {
+  --color-brand-50: #f8f2ff;
+  --color-brand-100: #f0e4ff;
+  --color-brand-200: #e2ccff;
+  --color-brand-300: #cba3fd;
+  --color-brand-400: #b377fb;
+  --color-brand-500: #a55cfa;
+  --color-brand-600: #9950fa;
+  --color-brand-700: #944af8;
+  --color-brand-800: #8a3ff0;
+  --color-brand-900: #8a3ff0;
+}
+.onboarding-gradient {
+  background: linear-gradient(110deg, #944af8 0%, #b74ff0 55%, #e14ee1 100%);
+}

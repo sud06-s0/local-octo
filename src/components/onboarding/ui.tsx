@@ -121,7 +121,7 @@ export function Choice<T extends string>({ value, options, onChange, disabled, l
           onClick={() => onChange(id)}
           className={cn(
             'min-h-9 rounded-lg border px-3 text-[15px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 disabled:cursor-not-allowed',
-            value === id ? 'border-brand-800 bg-brand-800 text-white' : 'border-[#c9c9d6] bg-white text-ink hover:bg-brand-50 disabled:opacity-60',
+            value === id ? 'border-brand-700 bg-brand-700 text-white' : 'border-[#c9c9d6] bg-white text-ink hover:bg-brand-50 disabled:opacity-60',
           )}
         >
           {text}

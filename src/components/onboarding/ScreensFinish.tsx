@@ -75,7 +75,7 @@ export function Keywords({ c }: { c: Ctx }) {
           >
             <div className="flex flex-wrap gap-2">
               {sel.map((k) => (
-                <span key={k.text} className="inline-flex items-center gap-1.5 rounded-lg bg-brand-900 px-3 py-1.5 text-[15px] font-medium text-white">
+                <span key={k.text} className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-3 py-1.5 text-[15px] font-medium text-white">
                   {k.text}
                   {!c.locked && (
                     <button type="button" onClick={() => toggle(k)} aria-label={`Remove ${k.text}`} className="rounded p-0.5 hover:bg-white/20">
@@ -545,7 +545,7 @@ export function Launch({ c }: { c: Ctx }) {
   }
   const step = (n: number, done: boolean, title: string) => (
     <span className="flex items-center gap-3">
-      <span className={cn('flex size-8 items-center justify-center rounded-full text-[15px] font-bold', done ? 'bg-emerald-700 text-white' : 'bg-brand-900 text-white')}>{done ? <Check className="size-5" /> : n}</span>
+      <span className={cn('flex size-8 items-center justify-center rounded-full text-[15px] font-bold', done ? 'bg-emerald-700 text-white' : 'bg-brand-700 text-white')}>{done ? <Check className="size-5" /> : n}</span>
       {title}
     </span>
   )
