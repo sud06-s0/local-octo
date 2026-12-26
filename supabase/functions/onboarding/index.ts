@@ -249,6 +249,12 @@ async function fullCategories(token: string, region: string, ids: string[]): Pro
   return out
 }
 
+/** Google's official categories with these words in the name. */
+async function findCategories(token: string, region: string, q: string): Promise<{ id: string; name: string }[]> {
+  const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=20&filter=${encodeURIComponent(`displayname=${q}`)}`)
+  return ((r.categories ?? []) as Any[]).map((c) => ({ id: String(c.name), name: String(c.displayName ?? '') })).filter((c) => c.name)
+}
+
 async function categories(admin: SupabaseClient, r: Row, L: OnbLogic) {
   const p = profileOf(r)
   const w = where(r)
@@ -269,32 +275,54 @@ async function categories(admin: SupabaseClient, r: Row, L: OnbLogic) {
   const terms = await websiteTerms(w.website)
   const current = p?.categories ?? (mainName ? [{ id: '', name: mainName }] : [])
   const names = [...new Set(hits.slice(0, 20).flatMap((h) => [h.category, ...h.others]).filter(Boolean))]
+  const facts = [
+    `Business: "${w.name}"${w.area || w.city ? ` in ${[w.area, w.city].filter(Boolean).join(', ')}` : ''}.`,
+    sentence ? `The owner says: "We are a ${sentence}".` : '',
+    p?.description ? `About: ${p.description.slice(0, 600)}` : '',
+    `Services on its profile: ${p?.services.map((s) => s.label).slice(0, 40).join(', ') || 'none'}.`,
+    terms.length ? `Headings and menu of its website: ${terms.slice(0, 50).join(', ')}.` : '',
+    `Its Google categories now: ${current.map((c) => c.name).join(', ') || 'none'}.`,
+  ].filter(Boolean)
+  const loc = await location(admin, r.business_id).catch(() => null)
+  const region = String(r.original?.storefrontAddress?.regionCode ?? 'IN')
+  // 1) What this business does → words to look up in Google's official list, so every suggestion is a real category
+  const listed = new Map<string, { id: string; name: string }>()
+  if (loc) {
+    const plan = await groqJson(
+      [...facts, 'Write up to 14 short search words (1–2 words each) to look up in the list of Google Business Profile categories: the kinds of business this is, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery".', 'Reply with JSON: {"search":["…"]}'].join('\n'),
+      900,
+    )
+    const words = [...((plan?.search ?? []) as unknown[]).map((x) => cut(x, 40)), sentence, mainName, ...(plan ? [] : (p?.services ?? []).slice(0, 10).map((s) => s.label))]
+    const found = await Promise.all([...new Set(words.map((x) => x.toLowerCase().trim()).filter((x) => x.length > 2))].slice(0, 16).map((q) => findCategories(loc.token, region, q).catch((e) => (console.error('category search', q, String(e)), []))))
+    for (const c of found.flat()) if (listed.size < 160) listed.set(norm(c.name), c)
+  }
+  // 2) Which of them are true for this business
   const ai = await groqJson(
     [
-      `Business: "${w.name}"${w.area || w.city ? ` in ${[w.area, w.city].filter(Boolean).join(', ')}` : ''}.`,
-      sentence ? `The owner says: "We are a ${sentence}".` : '',
-      p?.description ? `About: ${p.description.slice(0, 600)}` : '',
-      `Services on its profile: ${p?.services.map((s) => s.label).slice(0, 40).join(', ') || 'none'}.`,
-      terms.length ? `Headings and menu of its website: ${terms.slice(0, 50).join(', ')}.` : '',
-      `Its Google categories now: ${current.map((c) => c.name).join(', ') || 'none'}.`,
+      ...facts,
       `Categories used by nearby competitors: ${names.join(', ') || 'unknown'}.`,
-      'For each category (its own, the competitors’, and at most 3 more real Google Business Profile categories that fit), decide if it completes the sentence "This business IS a …" truthfully, judged ONLY from the facts above. Never say yes only because competitors use it.',
-      'reason: at most 8 words naming the fact, e.g. "day care is on the website". Reply with JSON: {"categories":[{"name":"exact category name","fits":true,"reason":"…"}]}',
+      listed.size ? `Google's official categories to choose from: ${[...listed.values()].map((c) => c.name).join(', ')}.` : '',
+      `Go through its own categories, the competitors’${listed.size ? ' and the official list' : ' and other real Google Business Profile categories'}. Pick every category that completes the sentence "This business IS a …" truthfully, judged ONLY from the facts above. Never pick one only because competitors use it, and never one for something the facts don't mention.`,
+      `Reply with its own categories (fits true or false) and at most ${L.suggestCats} others that fit, best fit first. Copy each name exactly. reason: at most 8 words naming the fact, e.g. "day care is on the website". JSON: {"categories":[{"name":"exact category name","fits":true,"reason":"…"}]}`,
     ]
       .filter(Boolean)
       .join('\n'),
-    1800,
+    3000,
   )
   const said = ((ai?.categories ?? []) as Any[]).map((c) => ({ name: cut(c.name, 100), fits: c.fits === true, reason: cut(c.reason, 90) })).filter((c) => c.name)
-  const loc = await location(admin, r.business_id).catch(() => null)
-  const region = String(r.original?.storefrontAddress?.regionCode ?? 'IN')
   // Only names from Google's official list for the country, with their IDs
   const official: { id: string; name: string; googleServices: number; reason: string; fits: boolean }[] = []
   if (loc) {
-    const known = new Map(current.map((c) => [norm(c.name), c.id]))
-    const ok = await Promise.all(said.filter((c) => c.fits || known.has(norm(c.name))).slice(0, 14).map(async (c) => ({ c, o: known.get(norm(c.name)) ? { id: known.get(norm(c.name))!, name: c.name } : await officialCategory(loc.token, region, c.name).catch(() => null) })))
+    const known = new Map([...listed].map(([k, c]) => [k, c.id]))
+    for (const c of current) if (c.id) known.set(norm(c.name), c.id)
+    const ok = await Promise.all(
+      said
+        .filter((c) => c.fits || current.some((x) => norm(x.name) === norm(c.name)))
+        .slice(0, 30)
+        .map(async (c) => ({ c, o: known.get(norm(c.name)) ? { id: known.get(norm(c.name))!, name: c.name } : await officialCategory(loc.token, region, c.name).catch(() => null) })),
+    )
     const full = await fullCategories(loc.token, region, [...current.map((c) => c.id), ...ok.map((x) => x.o?.id ?? '')]).catch(() => new Map())
-    for (const x of ok) if (x.o) official.push({ id: x.o.id, name: x.o.name, googleServices: full.get(x.o.id)?.types.length ?? 0, reason: x.c.reason, fits: x.c.fits })
+    for (const x of ok) if (x.o && !official.some((o) => o.id === x.o!.id)) official.push({ id: x.o.id, name: listed.get(norm(x.o.name))?.name ?? x.o.name, googleServices: full.get(x.o.id)?.types.length ?? 0, reason: x.c.reason, fits: x.c.fits })
     for (const c of current) if (!official.some((o) => o.id === c.id)) official.push({ id: c.id, name: c.name, googleServices: full.get(c.id)?.types.length ?? 0, reason: '', fits: !ai })
   } else for (const c of said.filter((x) => x.fits)) official.push({ id: '', name: c.name, googleServices: 0, reason: c.reason, fits: true })
   const rivals: Rival[] = hits.map(({ placeId: _p, ...h }) => h)
@@ -814,8 +842,7 @@ Deno.serve(async (req) => {
       const loc = await location(admin, businessId)
       if (!loc) return json({ list: [] })
       const q = cut(input.q, 60)
-      const res = await gbp(loc.token, `${INFO}/categories?regionCode=${String(r.original?.storefrontAddress?.regionCode ?? 'IN')}&languageCode=en&view=BASIC&pageSize=10&filter=${encodeURIComponent(`displayname=${q}`)}`)
-      return json({ list: ((res.categories ?? []) as Any[]).map((c) => ({ id: String(c.name), name: String(c.displayName) })) })
+      return json({ list: await findCategories(loc.token, String(r.original?.storefrontAddress?.regionCode ?? 'IN'), q) })
     }
     if (action === 'area_find') return json(await areaFind(r, L, cut(input.name, 80)))
     if (action === 'heatmap') return done((await heatmap(admin, r, L, String(input.keyword ?? ''), input.force === true)) ?? {})

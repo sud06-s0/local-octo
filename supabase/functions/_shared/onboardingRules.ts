@@ -27,7 +27,7 @@ export interface OnbLogic {
   midRank: number // chance 2 points: up to this
   minReviews: number
   reviewDays: number
-  maxExtraCats: number
+  suggestCats: number
   minAreas: number
   maxAreas: number
   lockDays: number
@@ -44,7 +44,7 @@ export const DEFAULT_ONB: OnbLogic = {
   midRank: 20,
   minReviews: 10,
   reviewDays: 14,
-  maxExtraCats: 5,
+  suggestCats: 12,
   minAreas: 3,
   maxAreas: 5,
   lockDays: 90,
@@ -367,6 +367,8 @@ export function healthItems(p: ProfileCopy, h: HealthData, L: OnbLogic, now = Da
 
 /* ---------------- screen 3: categories ---------------- */
 
+/** Google's own limit: 1 main + 9 extra */
+export const MAX_CATS = 10
 export const catOn = (c: CatItem) => c.decision === 'keep' || c.decision === 'add' || c.decision === 'main'
 export const approvedCats = (d: OnbData) => {
   const on = (d.categories?.items ?? []).filter(catOn)
@@ -400,11 +402,10 @@ export function buildCats(
     by: old.get(norm(c.name))?.by,
     at: old.get(norm(c.name))?.at,
   }))
-  // A category must say what the business IS: never suggested only because competitors have it
+  // A category must say what the business IS: never suggested only because competitors have it. Best fit first
   const extra = official
     .filter((o) => o.fits && !out.some((c) => norm(c.name) === norm(o.name)))
-    .sort((a, b) => uses(b.name) - uses(a.name) || b.googleServices - a.googleServices)
-    .slice(0, L.maxExtraCats)
+    .slice(0, L.suggestCats)
     .map((o): CatItem => ({
       id: o.id,
       name: o.name,
@@ -724,7 +725,9 @@ export function missing(id: ScreenKey, s: Progress, L: OnbLogic): string {
     case 'categories': {
       const items = d.categories?.items ?? []
       if (items.filter((c) => c.decision === 'main').length !== 1) return 'Choose the main category'
-      const left = items.filter((c) => !c.decision).length
+      // A suggestion nobody chose is simply not added; categories on Google now need a decision
+      const left = items.filter((c) => c.current && !c.decision).length
+      if (items.filter(catOn).length > MAX_CATS) return `Google allows ${MAX_CATS} categories. Remove ${items.filter(catOn).length - MAX_CATS}`
       return left ? `${left} categor${left === 1 ? 'y needs' : 'ies need'} a decision` : ''
     }
     case 'services': {

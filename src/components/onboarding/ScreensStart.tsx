@@ -1,7 +1,7 @@
 // src/components/onboarding/ScreensStart.tsx
 // Onboarding screens 1–4: Connect, Health check, Categories, Services.
-import { useEffect, useMemo, useState } from 'react'
-import { ImagePlus, Link2, Loader2, MapPin, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Check, ImagePlus, Link2, Loader2, MapPin, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Button, Checkbox, Input } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { openGooglePicker } from '../GoogleConnectFlow'
@@ -10,7 +10,7 @@ import { db } from '../../lib/supabase'
 import { uploadFile } from '../../lib/storage'
 import { cn } from '../../lib/utils'
 import { catOn, clock, cores, healthItems, suggestName, type CatItem, type HealthData, type HealthKey, type SvcItem } from '../../../supabase/functions/_shared/onboardingRules'
-import { Ask, Choice, ColourTag, Note, Section, Table, Td, Th, Title, Working, type Any, type Ctx } from './ui'
+import { Choice, ColourTag, Note, Section, Table, Td, Th, Title, Working, type Any, type Ctx } from './ui'
 
 function Upload({ bid, name, label, onDone }: { bid: string; name: string; label: string; onDone: (url: string) => void }) {
   const toast = useToast()
@@ -64,7 +64,7 @@ export function Connect({ c, logo, onLogo }: { c: Ctx; logo: string; onLogo: (ur
   }
   return (
     <>
-      <Title n={1} sub="Link the client’s Google profile. A copy of it is kept as it is today, so every later change can be compared.">
+      <Title n={1}>
         Connect
       </Title>
       <Section title="Google profile">
@@ -105,7 +105,7 @@ export function Connect({ c, logo, onLogo }: { c: Ctx; logo: string; onLogo: (ur
           </div>
         )}
       </Section>
-      <Section title="Logo" sub="Used on posts and videos. PNG with a transparent background is best. You can add it later.">
+      <Section title="Logo">
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex h-24 w-48 items-center justify-center overflow-hidden rounded-lg border border-line bg-canvas p-2">{logo ? <img src={logo} alt="Logo" className="max-h-full max-w-full object-contain" /> : <ImagePlus className="size-8 text-muted" />}</div>
           <Upload bid={c.bid} name="logo" label={logo ? 'Change logo' : 'Upload logo'} onDone={saveLogo} />
@@ -137,10 +137,9 @@ export function Health({ c }: { c: Ctx }) {
   const items = p ? healthItems(p, h, c.v.logic) : []
   return (
     <>
-      <Title n={2} sub="Go through each item with the client. Every red item needs a decision.">
+      <Title n={2}>
         Health check
       </Title>
-      <Ask q={['What exactly is written on your signboard? Please send a photo.', 'What are your real opening hours, for each service?']} />
       {!p ? (
         <Note>Connect Google to check the profile. You can go on and come back to this.</Note>
       ) : !checked ? (
@@ -175,7 +174,7 @@ export function Health({ c }: { c: Ctx }) {
                         <Input className="mt-1 block max-w-lg" value={h.realName ?? ''} disabled={c.locked} onChange={(e) => set({ realName: e.target.value })} />
                       </label>
                       <Note tone="blue">
-                        Tell the client before changing it: rank can fall for the removed words, and Google may ask them to verify the business again. The name changes after the first heatmap; everything else waits until the new name is live.
+                        Rank can fall for the removed words, and Google may ask to verify the business again.
                       </Note>
                     </>
                   )}
@@ -240,7 +239,7 @@ export function Categories({ c }: { c: Ctx }) {
   const d = c.v.data.categories
   const items = d?.items ?? []
   const [q, setQ] = useState('')
-  const [found, setFound] = useState<{ id: string; name: string }[] | null>(null)
+  const [found, setFound] = useState<{ id: string; name: string }[] | string | null>(null)
   const put = (next: CatItem[]) => c.edit('categories', { ...d, items: next })
   const decide = (it: CatItem, decision: CatItem['decision']) =>
     put(
@@ -248,18 +247,41 @@ export function Categories({ c }: { c: Ctx }) {
         x === it ? { ...x, decision } : decision === 'main' && x.decision === 'main' ? { ...x, decision: x.current ? 'keep' : 'add' } : x,
       ),
     )
+  const same = (x: string, y: string) => x.trim().toLowerCase() === y.trim().toLowerCase()
   const addOne = (x: { id: string; name: string }) => {
-    setFound(null)
-    setQ('')
-    if (!items.some((i) => i.name.toLowerCase() === x.name.toLowerCase())) put([...items, { ...x, main: false, current: false, suggested: false, reason: 'Added by you', usedBy: 0, of: 0, googleServices: 0, onProfile: 0, decision: 'add' }])
+    if (!x.id) setQ('')
+    const have = items.find((i) => same(i.name, x.name))
+    if (have) return catOn(have) ? undefined : decide(have, have.current ? 'keep' : 'add')
+    put([...items, { ...x, main: false, current: false, suggested: false, reason: 'Added by you', usedBy: 0, of: 0, googleServices: 0, onProfile: 0, decision: 'add' }])
   }
+  // Google's own list, while typing
+  const latest = useRef('')
+  const look = async (text: string) => {
+    latest.current = text
+    try {
+      const { list } = await c.ask<{ list: { id: string; name: string }[] }>('category_find', { q: text })
+      if (latest.current === text) setFound(list.length ? list : 'Google has no category with these words.')
+    } catch (e) {
+      if (latest.current === text) setFound(e instanceof Error ? e.message : 'Google’s list did not open. Try again.')
+    }
+  }
+  useEffect(() => {
+    const text = q.trim()
+    if (!c.v.profile || text.length < 3) {
+      latest.current = ''
+      setFound(null)
+      return
+    }
+    const t = setTimeout(() => void look(text), 400)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q])
   const working = c.busy === 'categories'
   return (
     <>
-      <Title n={3} sub="Categories decide which services Google suggests, so they come first. Use as few as possible.">
+      <Title n={3}>
         Categories
       </Title>
-      <Ask q={['Complete this sentence: We are a …', 'We found these other categories. Which of them are you really?']} />
       <Section title="The client’s own words">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[16px] font-medium text-ink">We are a</span>
@@ -275,7 +297,39 @@ export function Categories({ c }: { c: Ctx }) {
         </Section>
       )}
       {!working && d?.built && (
-        <Section title="Decide each category" sub="A category must be true in the sentence “This business is a …”. Nothing is sent to Google until the launch.">
+        <Section title="Add a category">
+          <form
+            className="flex flex-wrap gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!c.v.profile) return addOne({ id: '', name: q.trim() }) // checked against Google's list once it is connected
+              void look(q.trim())
+            }}
+          >
+            <Input className="max-w-md" value={q} disabled={c.locked} onChange={(e) => setQ(e.target.value)} placeholder="Type a category, e.g. day care" aria-label="Add a category" />
+            {!c.v.profile && (
+              <Button type="submit" variant="outline" icon={Plus} disabled={q.trim().length < 3 || c.locked}>
+                Add
+              </Button>
+            )}
+          </form>
+          {found && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {typeof found === 'string' ? (
+                <p className="text-[15px] text-ink">{found}</p>
+              ) : (
+                found.map((f) => (
+                  <Button key={f.id} size="sm" variant="soft" icon={items.some((i) => catOn(i) && same(i.name, f.name)) ? Check : Plus} onClick={() => addOne(f)}>
+                    {f.name}
+                  </Button>
+                ))
+              )}
+            </div>
+          )}
+        </Section>
+      )}
+      {!working && d?.built && (
+        <Section title="Categories">
           {d.incomplete && (
             <div className="mb-4">
               <Note>The competitor check did not finish, so some counts are missing. You can go on, or check again.</Note>
@@ -294,7 +348,7 @@ export function Categories({ c }: { c: Ctx }) {
                   {x.current && !x.main && x.onProfile === 0 && <span className="mt-1 block font-semibold text-amber-900">No services under it on the profile</span>}
                 </Td>
                 <Td>{x.of ? `${x.usedBy} of ${x.of}` : '–'}</Td>
-                <Td>{x.googleServices || (x.id ? '0' : '–')}</Td>
+                <Td>{x.current || x.suggested ? x.googleServices : '–'}</Td>
                 <Td>
                   <Choice
                     label={`${x.name} decision`}
@@ -307,25 +361,6 @@ export function Categories({ c }: { c: Ctx }) {
               </tr>
             ))}
           </Table>
-          {items.filter((x) => catOn(x) && x.decision !== 'main').length > c.v.logic.maxExtraCats && <p className="mt-3 text-[15px] font-semibold text-amber-900">That is more than {c.v.logic.maxExtraCats} extra categories. Google advises as few as possible.</p>}
-          <form
-            className="mt-4 flex flex-wrap gap-2"
-            onSubmit={async (e) => {
-              e.preventDefault()
-              if (!c.v.profile) return addOne({ id: '', name: q.trim() }) // checked against Google's list once it is connected
-              setFound((await c.ask<{ list: { id: string; name: string }[] }>('category_find', { q }).catch(() => ({ list: [] }))).list)
-            }}
-          >
-            <Input className="max-w-xs" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Another Google category" aria-label="Another Google category" />
-            <Button type="submit" variant="outline" disabled={q.trim().length < 3 || c.locked}>
-              {c.v.profile ? 'Search Google’s list' : 'Add'}
-            </Button>
-          </form>
-          {found && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              {found.length ? found.map((f) => <Button key={f.id} size="sm" variant="soft" icon={Plus} onClick={() => addOne(f)}>{f.name}</Button>) : <p className="text-[15px] text-ink/80">Google has no category with that name.</p>}
-            </div>
-          )}
         </Section>
       )}
     </>
@@ -387,17 +422,16 @@ export function Services({ c }: { c: Ctx }) {
   )
   return (
     <>
-      <Title n={4} sub="Tick only what the client really offers, then choose 3 to 5 Core services: things a customer can buy or enrol in.">
+      <Title n={4}>
         Services
       </Title>
-      <Ask q={['Which 3 to 5 things do customers buy from you?', 'Which one earns the most, and which has room for more customers?']} />
       {working || !d?.built ? (
         <Section>
           <Working>Collecting services from the profile, Google’s suggestions and the website…</Working>
         </Section>
       ) : (
         <>
-          <Section title={`Core services (${core.length})`} sub="Rate each one with the client. The most valuable service gets more keywords.">
+          <Section title={`Core services (${core.length})`}>
             {!core.length ? (
               <p className="text-[15px] text-ink/80">None yet. Mark services as Core in the lists below.</p>
             ) : (
@@ -424,7 +458,7 @@ export function Services({ c }: { c: Ctx }) {
             const main = all.filter((s) => s.on || s.source !== 'google')
             const more = all.filter((s) => !s.on && s.source === 'google')
             return (
-              <Section key={k} title={`${k} (${all.length})`} sub={`${all.filter((s) => s.source === 'profile').length} on the profile · ${all.filter((s) => s.source === 'google').length} suggested by Google · ${all.filter((s) => s.source === 'website').length} on the website`}>
+              <Section key={k} title={`${k} (${all.length})`}>
                 <Table min={700} head={<><Th className="w-[42%]">Client offers it</Th><Th>Found</Th><Th>What it is</Th></>}>
                   {main.map(row)}
                   {(open[k] ? more : more.slice(0, main.length ? 4 : 10)).map(row)}
@@ -437,7 +471,7 @@ export function Services({ c }: { c: Ctx }) {
               </Section>
             )
           })}
-          <Section title="Something missing?" sub="Add a custom service only when nothing above fits.">
+          <Section title="Add a service">
             <form
               className="flex flex-wrap gap-2"
               onSubmit={(e) => {

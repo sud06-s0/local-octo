@@ -39,7 +39,7 @@ export const DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: '' },
   audit: { circleGrid: 9, squareGrid: 7, shape: 'circle', areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
-  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, maxExtraCats: 5, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -289,7 +289,7 @@ export const GROUPS: Group[] = [
       { key: 'midRank', label: 'Chance of winning 2 points: rank up to', type: 'number', min: 1, max: 20 },
       { key: 'minReviews', label: 'Health check: red under', type: 'number', min: 0, max: 100, unit: 'reviews' },
       { key: 'reviewDays', label: 'Health check: a new review within', type: 'number', min: 1, max: 90, unit: 'days' },
-      { key: 'maxExtraCats', label: 'Suggest extra categories: at most', type: 'number', min: 0, max: 9 },
+      { key: 'suggestCats', label: 'Suggest categories: at most', type: 'number', min: 0, max: 20 },
       { key: 'minAreas', label: 'Target areas: at least', type: 'number', min: 1, max: 10 },
       { key: 'maxAreas', label: 'Target areas: at most', type: 'number', min: 1, max: 15 },
       { key: 'lockDays', label: 'Lock the approved keywords for', type: 'number', min: 0, max: 365, unit: 'days' },

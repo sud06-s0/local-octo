@@ -9,8 +9,8 @@ import { AreaPickerView, type GeoResult } from '../audit/AreaPicker'
 import { RankMap, rankText } from '../audit/RankMap'
 import { invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { approvedCats, buildChanges, capsFor, cores, isNearMe, minNeeded, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
-import { Ask, Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
+import { approvedCats, buildChanges, capsFor, cores,  type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
+import { Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
 
 /* ---------------- 5. Keywords ---------------- */
 
@@ -46,10 +46,9 @@ export function Keywords({ c }: { c: Ctx }) {
   const review = [...new Set(sel.map((k) => k.otherCat).filter(Boolean))]
   return (
     <>
-      <Title n={5} sub={`The best ${minNeeded(core, c.v.logic)} to ${c.v.logic.maxKeywords} searches to rank for. Score = business value × demand × chance of winning, highest 27.`}>
+      <Title n={5}>
         Keywords
       </Title>
-      <Ask q={['What do customers call this service in their own words?']} />
       {c.busy === 'keywords' || !d?.built ? (
         <Section>
           <Working>Finding searches and how often people make them in the city…</Working>
@@ -68,7 +67,6 @@ export function Keywords({ c }: { c: Ctx }) {
           {review.length > 0 && <Note>Review categories: most top results for a chosen keyword are “{review.join('”, “')}”, which is not approved on screen 3.</Note>}
           <Section
             title={`${sel.length} selected`}
-            sub={`Searches per month in ${d.city || 'the city'}. Similar keywords can share one combined figure, so never add them together.`}
             right={
               <Button variant="outline" icon={RefreshCw} disabled={!!c.busy || !!ranking || c.locked} onClick={build}>
                 Find again
@@ -101,7 +99,6 @@ export function Keywords({ c }: { c: Ctx }) {
                         <Td>
                           <Checkbox checked={k.selected} onChange={() => !c.locked && !k.wrongKind && toggle(k)} label={<b className={cn(!k.selected && 'font-medium')}>{k.text}</b>} className={cn('items-start', k.wrongKind && 'opacity-60')} />
                           {k.wrongKind && <p className="mt-1 text-[14px] font-medium text-red-800">Rejected: the top results are a different kind of business</p>}
-                          {isNearMe(k.text) && k.selected && <p className="mt-1 text-[14px] text-ink/75">For tracking only, never written into content</p>}
                           {(k.found != null || k.low) && <p className="mt-1 text-[14px] text-ink/75">People already find the business with it{k.low ? ' (low)' : `, about ${k.found} times a month`}</p>}
                           {k.selected && !k.auto && <Input className="mt-2 max-w-xs" value={k.reason ?? ''} disabled={c.locked} onChange={(e) => put(items.map((x) => (x.text === k.text ? { ...x, reason: e.target.value } : x)))} placeholder="Why this one? (needed)" aria-label={`Reason for ${k.text}`} />}
                         </Td>
@@ -112,10 +109,7 @@ export function Keywords({ c }: { c: Ctx }) {
                         <Td>{rankLabel(k)}</Td>
                         <Td>
                           <b className="text-[17px]">{k.total}</b>
-                          <span className="block text-[14px] text-ink/75">
-                            {k.sV} × {k.sD} × {k.sC}
-                            {!k.ranked || k.failed ? ' (incomplete)' : ''}
-                          </span>
+                          {(!k.ranked || k.failed) && <span className="block text-[14px] text-ink/75">Incomplete</span>}
                         </Td>
                         <Td>
                           {k.rivals?.length ? (
@@ -202,14 +196,13 @@ export function Areas({ c }: { c: Ctx }) {
   const audit = d?.audit ?? (at ? { ...at, areaKm: 6, unit: 'km' as const, shape: 'square' as const } : undefined)
   const put = (next: AreaItem[]) => c.edit('areas', { ...d, items: next, audit })
   const setAudit = (x: Partial<NonNullable<typeof audit>>) => audit && !c.locked && c.edit('areas', { items, audit: { ...audit, ...x } })
-  const { minAreas, maxAreas } = c.v.logic
+  const { maxAreas } = c.v.logic
   return (
     <>
-      <Title n={6} sub={`Choose ${minAreas} to ${maxAreas} areas where current customers live. A whole city can’t be a target area.`}>
+      <Title n={6}>
         Areas
       </Title>
-      <Ask q={['Which areas do your current customers come from?']} />
-      <Section title={`Target areas (${items.length} of ${maxAreas})`} sub="This is not Google’s service area field. That one only shows customers where the business travels to.">
+      <Section title={`Target areas (${items.length} of ${maxAreas})`}>
         <form
           className="flex flex-wrap gap-2"
           onSubmit={async (e) => {
@@ -245,7 +238,7 @@ export function Areas({ c }: { c: Ctx }) {
         </ul>
       </Section>
       {audit && (
-        <Section title="Ranking map area" sub="The first heatmap and later audits measure this area. Keep it the same so results stay comparable.">
+        <Section title="Ranking map area">
           <AreaPickerView
             grids={{ circle: Number(c.v.logic.grid), square: Number(c.v.logic.grid) }}
             center={{ lat: audit.lat, lng: audit.lng }}
@@ -303,10 +296,9 @@ export function ContentMap({ c }: { c: Ctx }) {
   const cats = approvedCats(c.v.data)
   return (
     <>
-      <Title n={7} sub="Each group of keywords gets one website page. No page yet? Google posts still go out; blogs about it wait until the page is live.">
+      <Title n={7}>
         Content map
       </Title>
-      <Ask q={['Which website page is for this branch, and who can edit it?']} />
       {c.busy === 'map' || !d?.built ? (
         <Section>
           <Working>Looking for the right page of the website for each service…</Working>
@@ -390,21 +382,20 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
   const t = v.data.text
   const [name, setName] = useState('')
   const [no, setNo] = useState<string[]>([])
-  const [method, setMethod] = useState<'link' | 'call'>('link')
+  const [method, setMethod] = useState<'link' | 'call'>('call')
   useEffect(() => {
     if (p && !t && !c.locked && !c.busy) void c.run('text')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [!!p, !!t])
-  if (!p) return <><Title n={8} sub="The client agrees to everything before anything goes to Google.">Approval</Title><Note>Connect Google on screen 1 first. Approval needs the real profile to show what changes.</Note></>
+  if (!p) return <><Title n={8}>Approval</Title><Note>Connect Google on screen 1 first. Approval needs the real profile to show what changes.</Note></>
   const changes = buildChanges(v.data, p)
   const flip = (id: string) => setNo((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]))
   const tick = (id: string, label: string) => <Checkbox key={id} checked={!no.includes(id)} onChange={() => flip(id)} label={label} className="mr-5" />
   return (
     <>
-      <Title n={8} sub="The client sees the keywords, areas and every profile change, before and after, and can reject single items.">
+      <Title n={8}>
         Approval
       </Title>
-      <Ask q={['Who approves changes and content from now on?']} />
       {v.approval ? (
         <Section title="Approved">
           <p className="flex items-start gap-2 text-[17px] text-ink">
@@ -428,7 +419,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
             </Section>
           )}
           {t?.description && (
-            <Section title="Description" sub="Optional. Part of what the client approves.">
+            <Section title="Description">
               <p className="text-[15px] font-semibold text-ink">Now</p>
               <p className="mt-1 text-[15px] whitespace-pre-line text-ink/85">{t.description.current || 'No description yet.'}</p>
               <Checkbox className="mt-4 font-semibold" checked={t.description.use} onChange={(use) => c.edit('text', { ...t, description: { ...t.description!, use } })} label="Change it to" />
@@ -437,7 +428,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
             </Section>
           )}
           {!!t?.links?.length && (
-            <Section title="Social and booking links" sub="Optional.">
+            <Section title="Social and booking links">
               <div className="grid gap-3 md:grid-cols-2">
                 {t.links.map((l) => (
                   <label key={l.id} className="block text-[15px] font-medium text-ink">
@@ -464,7 +455,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
             )}
           </Section>
           <Section title="How does the client approve?">
-            <Choice label="How the client approves" value={method} options={[['link', 'Send a private link'], ['call', 'Approve now on the call']]} onChange={setMethod} />
+            <Choice label="How the client approves" value={method} options={[['call', 'Approve now on the call'], ['link', 'Send a private link']]} onChange={setMethod} />
             {method === 'link' ? (
               <div className="mt-4 space-y-3">
                 {v.approvalUrl ? (
@@ -490,8 +481,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
               </div>
             ) : (
               <div className="mt-4 space-y-4">
-                <p className="text-[15px] text-ink">Read each item to the client and untick what they reject.</p>
-                <div>
+                                <div>
                   <p className="font-semibold text-ink">Keywords</p>
                   {(v.data.keywords?.items ?? []).filter((k) => k.selected).map((k) => tick(`kw:${k.text}`, k.text))}
                 </div>
@@ -559,16 +549,16 @@ export function Launch({ c }: { c: Ctx }) {
       {title}
     </span>
   )
-  if (!v.approval) return <><Title n={9} sub="The first heatmap, then the approved changes.">Launch</Title><Note>The client has not approved yet.</Note></>
+  if (!v.approval) return <><Title n={9}>Launch</Title><Note>The client has not approved yet.</Note></>
   return (
     <>
-      <Title n={9} sub="The heatmap runs before any change, so every later rise or drop can be measured.">
+      <Title n={9}>
         Launch
       </Title>
-      <Section title={step(1, !left.length, 'First heatmap')} sub={`${kws.length - left.length} of ${kws.length} keywords saved. Run it while the business is open.`}>
+      <Section title={step(1, !left.length, 'First heatmap')} sub={`${kws.length - left.length} of ${kws.length} keywords saved`}>
         {closed && (
           <div className="mb-4 space-y-3">
-            <Note>The business is closed now, and Google shows closed businesses lower. Run it during opening hours for a fair start.</Note>
+            <Note>The business is closed now, and Google shows closed businesses lower.</Note>
             <Button variant="outline" onClick={() => heat(true)}>
               Run it anyway
             </Button>
@@ -601,7 +591,6 @@ export function Launch({ c }: { c: Ctx }) {
       </Section>
       <Section
         title={step(2, v.sent && !open, 'Changes on Google')}
-        sub="Order: business name first, then categories and services once the new name is live. “Sent” does not mean “live”: Google reviews edits."
         right={
           v.changes.length > 0 && open ? (
             <Button variant="outline" icon={c.busy === 'status' ? Loader2 : RefreshCw} disabled={!!c.busy} onClick={() => c.run('status')}>
@@ -663,7 +652,7 @@ export function Launch({ c }: { c: Ctx }) {
           </div>
         </Section>
       ) : (
-        <Section title={step(3, false, 'Finish')} sub={`Creates the setup tasks, opens content and locks the keywords for ${v.logic.lockDays} days. Blogs about services without a page wait.`}>
+        <Section title={step(3, false, 'Finish')} sub={`Locks the keywords for ${v.logic.lockDays} days.`}>
           <Button size="lg" icon={c.busy === 'finish' ? Loader2 : CheckCircle2} disabled={!!c.busy || left.length > 0 || !v.sent} onClick={() => c.run('finish')}>
             Finish onboarding
           </Button>

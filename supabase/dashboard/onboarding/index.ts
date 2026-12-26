@@ -150,7 +150,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
-  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, maxExtraCats: 5, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -375,7 +375,7 @@ var GROUPS = [
       { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
       { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
-      { key: "maxExtraCats", label: "Suggest extra categories: at most", type: "number", min: 0, max: 9 },
+      { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
       { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
       { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 15 },
       { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
@@ -825,6 +825,7 @@ function healthItems(p, h, L, now = Date.now()) {
   else rev("green", `New review in the last ${L.reviewDays} days.`, "");
   return out;
 }
+var MAX_CATS = 10;
 var catOn = (c) => c.decision === "keep" || c.decision === "add" || c.decision === "main";
 var approvedCats = (d) => {
   const on = (d.categories?.items ?? []).filter(catOn);
@@ -851,7 +852,7 @@ function buildCats(current, official, rivals, L, before = []) {
     by: old.get(norm(c.name))?.by,
     at: old.get(norm(c.name))?.at
   }));
-  const extra = official.filter((o) => o.fits && !out.some((c) => norm(c.name) === norm(o.name))).sort((a, b) => uses(b.name) - uses(a.name) || b.googleServices - a.googleServices).slice(0, L.maxExtraCats).map((o) => ({
+  const extra = official.filter((o) => o.fits && !out.some((c) => norm(c.name) === norm(o.name))).slice(0, L.suggestCats).map((o) => ({
     id: o.id,
     name: o.name,
     googleServices: o.googleServices,
@@ -1111,7 +1112,8 @@ function missing(id, s, L) {
     case "categories": {
       const items = d.categories?.items ?? [];
       if (items.filter((c) => c.decision === "main").length !== 1) return "Choose the main category";
-      const left = items.filter((c) => !c.decision).length;
+      const left = items.filter((c) => c.current && !c.decision).length;
+      if (items.filter(catOn).length > MAX_CATS) return `Google allows ${MAX_CATS} categories. Remove ${items.filter(catOn).length - MAX_CATS}`;
       return left ? `${left} categor${left === 1 ? "y needs" : "ies need"} a decision` : "";
     }
     case "services": {
@@ -1490,6 +1492,10 @@ async function fullCategories(token, region, ids) {
     out.set(String(c.name), { id: String(c.name), name: String(c.displayName ?? ""), types: (c.serviceTypes ?? []).filter((t) => t.serviceTypeId).map((t) => ({ id: String(t.serviceTypeId), name: String(t.displayName ?? "") })) });
   return out;
 }
+async function findCategories(token, region, q) {
+  const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=20&filter=${encodeURIComponent(`displayname=${q}`)}`);
+  return (r.categories ?? []).map((c) => ({ id: String(c.name), name: String(c.displayName ?? "") })).filter((c) => c.name);
+}
 async function categories(admin, r, L) {
   const p = profileOf(r);
   const w = where(r);
@@ -1506,29 +1512,46 @@ async function categories(admin, r, L) {
   const terms = await websiteTerms(w.website);
   const current = p?.categories ?? (mainName ? [{ id: "", name: mainName }] : []);
   const names = [...new Set(hits.slice(0, 20).flatMap((h) => [h.category, ...h.others]).filter(Boolean))];
-  const ai = await groqJson(
-    [
-      `Business: "${w.name}"${w.area || w.city ? ` in ${[w.area, w.city].filter(Boolean).join(", ")}` : ""}.`,
-      sentence ? `The owner says: "We are a ${sentence}".` : "",
-      p?.description ? `About: ${p.description.slice(0, 600)}` : "",
-      `Services on its profile: ${p?.services.map((s) => s.label).slice(0, 40).join(", ") || "none"}.`,
-      terms.length ? `Headings and menu of its website: ${terms.slice(0, 50).join(", ")}.` : "",
-      `Its Google categories now: ${current.map((c) => c.name).join(", ") || "none"}.`,
-      `Categories used by nearby competitors: ${names.join(", ") || "unknown"}.`,
-      'For each category (its own, the competitors\u2019, and at most 3 more real Google Business Profile categories that fit), decide if it completes the sentence "This business IS a \u2026" truthfully, judged ONLY from the facts above. Never say yes only because competitors use it.',
-      'reason: at most 8 words naming the fact, e.g. "day care is on the website". Reply with JSON: {"categories":[{"name":"exact category name","fits":true,"reason":"\u2026"}]}'
-    ].filter(Boolean).join("\n"),
-    1800
-  );
-  const said = (ai?.categories ?? []).map((c) => ({ name: cut(c.name, 100), fits: c.fits === true, reason: cut(c.reason, 90) })).filter((c) => c.name);
+  const facts = [
+    `Business: "${w.name}"${w.area || w.city ? ` in ${[w.area, w.city].filter(Boolean).join(", ")}` : ""}.`,
+    sentence ? `The owner says: "We are a ${sentence}".` : "",
+    p?.description ? `About: ${p.description.slice(0, 600)}` : "",
+    `Services on its profile: ${p?.services.map((s) => s.label).slice(0, 40).join(", ") || "none"}.`,
+    terms.length ? `Headings and menu of its website: ${terms.slice(0, 50).join(", ")}.` : "",
+    `Its Google categories now: ${current.map((c) => c.name).join(", ") || "none"}.`
+  ].filter(Boolean);
   const loc = await location(admin, r.business_id).catch(() => null);
   const region = String(r.original?.storefrontAddress?.regionCode ?? "IN");
+  const listed = /* @__PURE__ */ new Map();
+  if (loc) {
+    const plan = await groqJson(
+      [...facts, 'Write up to 14 short search words (1\u20132 words each) to look up in the list of Google Business Profile categories: the kinds of business this is, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery".', 'Reply with JSON: {"search":["\u2026"]}'].join("\n"),
+      900
+    );
+    const words = [...(plan?.search ?? []).map((x) => cut(x, 40)), sentence, mainName, ...plan ? [] : (p?.services ?? []).slice(0, 10).map((s) => s.label)];
+    const found = await Promise.all([...new Set(words.map((x) => x.toLowerCase().trim()).filter((x) => x.length > 2))].slice(0, 16).map((q) => findCategories(loc.token, region, q).catch((e) => (console.error("category search", q, String(e)), []))));
+    for (const c of found.flat()) if (listed.size < 160) listed.set(norm(c.name), c);
+  }
+  const ai = await groqJson(
+    [
+      ...facts,
+      `Categories used by nearby competitors: ${names.join(", ") || "unknown"}.`,
+      listed.size ? `Google's official categories to choose from: ${[...listed.values()].map((c) => c.name).join(", ")}.` : "",
+      `Go through its own categories, the competitors\u2019${listed.size ? " and the official list" : " and other real Google Business Profile categories"}. Pick every category that completes the sentence "This business IS a \u2026" truthfully, judged ONLY from the facts above. Never pick one only because competitors use it, and never one for something the facts don't mention.`,
+      `Reply with its own categories (fits true or false) and at most ${L.suggestCats} others that fit, best fit first. Copy each name exactly. reason: at most 8 words naming the fact, e.g. "day care is on the website". JSON: {"categories":[{"name":"exact category name","fits":true,"reason":"\u2026"}]}`
+    ].filter(Boolean).join("\n"),
+    3e3
+  );
+  const said = (ai?.categories ?? []).map((c) => ({ name: cut(c.name, 100), fits: c.fits === true, reason: cut(c.reason, 90) })).filter((c) => c.name);
   const official = [];
   if (loc) {
-    const known = new Map(current.map((c) => [norm(c.name), c.id]));
-    const ok = await Promise.all(said.filter((c) => c.fits || known.has(norm(c.name))).slice(0, 14).map(async (c) => ({ c, o: known.get(norm(c.name)) ? { id: known.get(norm(c.name)), name: c.name } : await officialCategory(loc.token, region, c.name).catch(() => null) })));
+    const known = new Map([...listed].map(([k, c]) => [k, c.id]));
+    for (const c of current) if (c.id) known.set(norm(c.name), c.id);
+    const ok = await Promise.all(
+      said.filter((c) => c.fits || current.some((x) => norm(x.name) === norm(c.name))).slice(0, 30).map(async (c) => ({ c, o: known.get(norm(c.name)) ? { id: known.get(norm(c.name)), name: c.name } : await officialCategory(loc.token, region, c.name).catch(() => null) }))
+    );
     const full = await fullCategories(loc.token, region, [...current.map((c) => c.id), ...ok.map((x) => x.o?.id ?? "")]).catch(() => /* @__PURE__ */ new Map());
-    for (const x of ok) if (x.o) official.push({ id: x.o.id, name: x.o.name, googleServices: full.get(x.o.id)?.types.length ?? 0, reason: x.c.reason, fits: x.c.fits });
+    for (const x of ok) if (x.o && !official.some((o) => o.id === x.o.id)) official.push({ id: x.o.id, name: listed.get(norm(x.o.name))?.name ?? x.o.name, googleServices: full.get(x.o.id)?.types.length ?? 0, reason: x.c.reason, fits: x.c.fits });
     for (const c of current) if (!official.some((o) => o.id === c.id)) official.push({ id: c.id, name: c.name, googleServices: full.get(c.id)?.types.length ?? 0, reason: "", fits: !ai });
   } else for (const c of said.filter((x) => x.fits)) official.push({ id: "", name: c.name, googleServices: 0, reason: c.reason, fits: true });
   const rivals = hits.map(({ placeId: _p, ...h }) => h);
@@ -1986,8 +2009,7 @@ Deno.serve(async (req) => {
       const loc = await location(admin, businessId);
       if (!loc) return json({ list: [] });
       const q = cut(input.q, 60);
-      const res = await gbp(loc.token, `${INFO}/categories?regionCode=${String(r.original?.storefrontAddress?.regionCode ?? "IN")}&languageCode=en&view=BASIC&pageSize=10&filter=${encodeURIComponent(`displayname=${q}`)}`);
-      return json({ list: (res.categories ?? []).map((c) => ({ id: String(c.name), name: String(c.displayName) })) });
+      return json({ list: await findCategories(loc.token, String(r.original?.storefrontAddress?.regionCode ?? "IN"), q) });
     }
     if (action === "area_find") return json(await areaFind(r, L, cut(input.name, 80)));
     if (action === "heatmap") return done(await heatmap(admin, r, L, String(input.keyword ?? ""), input.force === true) ?? {});

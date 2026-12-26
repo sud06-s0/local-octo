@@ -1,7 +1,7 @@
 // src/components/onboarding/ui.tsx
 // Onboarding: the shared state the 9 screens get, and the small pieces they are built from (large text, strong contrast).
 import type { ReactNode } from 'react'
-import { AlertTriangle, CheckCircle2, Loader2, MessageCircleQuestion, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import type { Approval, Colour, OnbData, OnbLogic, ProfileCopy } from '../../../supabase/functions/_shared/onboardingRules'
 
@@ -58,13 +58,12 @@ export interface Ctx {
   ask: <T>(action: string, extra?: Any) => Promise<T> // an answer that isn't the onboarding itself
 }
 
-export function Title({ n, children, sub }: { n: number; children: ReactNode; sub: ReactNode }) {
+export function Title({ n, children }: { n: number; children: ReactNode }) {
   return (
     <div>
       <h2 className="text-[24px] leading-tight font-semibold text-ink">
         {n}. {children}
       </h2>
-      <p className="mt-1.5 max-w-3xl text-[16px] text-ink/80">{sub}</p>
     </div>
   )
 }
@@ -82,22 +81,6 @@ export function Section({ title, sub, right, children, className }: { title?: Re
       )}
       {children}
     </section>
-  )
-}
-/** The question to ask the client on this screen */
-export function Ask({ q }: { q: string[] }) {
-  return (
-    <div className="flex gap-3 rounded-xl bg-brand-900 px-5 py-4 text-white">
-      <MessageCircleQuestion className="mt-0.5 size-6 shrink-0 text-brand-300" />
-      <div>
-        <p className="text-[14px] font-semibold text-brand-200">Ask the client</p>
-        {q.map((x) => (
-          <p key={x} className="mt-0.5 text-[17px] font-medium">
-            “{x}”
-          </p>
-        ))}
-      </div>
-    </div>
   )
 }
 export function Working({ children }: { children: ReactNode }) {
