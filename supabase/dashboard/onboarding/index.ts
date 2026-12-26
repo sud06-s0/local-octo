@@ -1545,7 +1545,7 @@ async function categories(admin, r, L) {
   let looked = [];
   if (loc) {
     const plan = await groqJson(
-      [...facts, 'Write up to 14 short search words (1\u20132 words each) to look up in the list of Google Business Profile categories: the kinds of business this is, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery".', 'Reply with JSON: {"search":["\u2026"]}'].join("\n"),
+      [...facts, 'Write up to 14 searches for the list of Google Business Profile categories: single words and real category names for the kinds of business this is and for what it sells, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery school", "child care agency". Example for a shop that sells and repairs phones: "phone", "cell phone store", "mobile phone repair shop", "electronics store".', 'Reply with JSON: {"search":["\u2026"]}'].join("\n"),
       900,
       aiFailed
     );
@@ -1561,8 +1561,9 @@ async function categories(admin, r, L) {
       ...facts,
       `Categories used by nearby competitors: ${names.join(", ") || "unknown"}.`,
       listed.size ? `Google's official categories to choose from: ${[...listed.values()].map((c) => c.name).join(", ")}.` : "",
-      `Go through its own categories, the competitors\u2019${listed.size ? " and the official list" : " and other real Google Business Profile categories"}. Pick every category that completes the sentence "This business IS a \u2026" truthfully, judged ONLY from the facts above. Never pick one only because competitors use it, and never one for something the facts don't mention.`,
-      `Reply with its own categories (fits true or false) and at most ${L.suggestCats} others that fit, best fit first. Copy each name exactly. reason: at most 8 words naming the fact, e.g. "day care is on the website". JSON: {"categories":[{"name":"exact category name","fits":true,"reason":"\u2026"}]}`
+      '1) Its own categories now: for each, fits = true when it completes "This business IS a \u2026" truthfully, else false.',
+      `2) Suggest ${Math.min(5, L.suggestCats)} to ${L.suggestCats} MORE categories${listed.size ? " from the official list" : " (real Google Business Profile categories)"} for the owner to choose from, closest first, with fits = true. A category belongs here when it names this kind of business or something the facts say it sells or does; a wider or a more specific name for the same work is fine. Leave out lines of business the facts don't mention, and never add one only because competitors use it. Give fewer only when the list really has no more that belong.`,
+      'Copy each name exactly. reason: at most 8 words naming the fact, e.g. "day care is on the website". Reply with JSON: {"categories":[{"name":"exact category name","fits":true,"reason":"\u2026"}]}'
     ].filter(Boolean).join("\n"),
     3e3,
     aiFailed
