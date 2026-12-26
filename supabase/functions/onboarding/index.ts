@@ -366,7 +366,7 @@ async function services(admin: SupabaseClient, r: Row) {
     const k = norm(s.name)
     if (!k || items.some((x) => norm(x.name) === k)) return
     const old = before.get(k)
-    items.push({ on: false, label: '', ...s, ...(old ? { on: old.on, label: old.label, parent: old.parent, value: old.value, room: old.room } : {}), id: old?.id ?? crypto.randomUUID().slice(0, 8) })
+    items.push({ on: false, label: '', ...s, ...(old ? { on: old.on, label: old.label, parent: old.parent, value: old.value } : {}), id: old?.id ?? crypto.randomUUID().slice(0, 8) })
   }
   const catOf = (id: string) => cats.find((c) => c.id && c.id === id) ?? cats[0]
   for (const s of p?.services ?? []) add({ name: s.label, category: catOf(s.categoryId).name, categoryId: catOf(s.categoryId).id, serviceTypeId: s.serviceTypeId, source: 'profile', on: true })

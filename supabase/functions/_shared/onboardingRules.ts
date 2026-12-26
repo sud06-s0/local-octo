@@ -114,7 +114,6 @@ export interface SvcItem {
   label: 'core' | 'duplicate' | 'feature' | ''
   parent?: string // duplicate: id of the Core service
   value?: 1 | 2 | 3 | 0
-  room?: boolean | null
   mergeWith?: string // suggestion: id of the service it looks the same as
 }
 export interface Rival {
@@ -553,8 +552,7 @@ export function scoreKeywords(items: KwItem[], services: SvcItem[], L: OnbLogic)
   for (const sid of [...new Set(items.map((k) => k.serviceId))]) {
     const s = byId.get(sid)
     const list = items.filter((k) => k.serviceId === sid)
-    let value = Number(s?.value) || 1
-    if (s?.room === false) value = Math.max(1, value - 1) // no room for more customers
+    const value = Number(s?.value) || 1
     const vols = list.map((k) => k.volume ?? 0).filter((v) => v > 0).sort((a, b) => b - a)
     for (const k of list) {
       const v = k.volume ?? 0
@@ -767,8 +765,8 @@ export function missing(id: ScreenKey, s: Progress, L: OnbLogic): string {
     case 'services': {
       const c = cores(d)
       if (!c.length) return 'Mark at least one service as Core'
-      const un = c.find((x) => !x.value || x.room == null)
-      if (un) return `Rate “${un.name}” and say if there is room for more customers`
+      const un = c.find((x) => !x.value)
+      if (un) return `Choose the value of “${un.name}”`
       const lost = (d.services?.items ?? []).find((x) => x.on && x.label === 'duplicate' && !c.some((y) => y.id === x.parent))
       if (lost) return `Choose which Core service “${lost.name}” belongs to`
       const no = (d.services?.items ?? []).find((x) => x.on && !x.label)

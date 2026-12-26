@@ -541,7 +541,7 @@ export function Services({ c }: { c: Ctx }) {
             {!core.length ? (
               <p className="text-[15px] text-ink/80">None yet. Mark services as Core in the lists below.</p>
             ) : (
-              <Table min={640} head={<><Th>Service</Th><Th>Value to the business</Th><Th>Room for more customers?</Th></>}>
+              <Table min={640} head={<><Th>Service</Th><Th>Value to the business</Th></>}>
                 {core.map((s) => (
                   <tr key={s.id}>
                     <Td>
@@ -550,9 +550,6 @@ export function Services({ c }: { c: Ctx }) {
                     </Td>
                     <Td>
                       <Choice label={`${s.name} value`} value={s.value ? (String(s.value) as '1' | '2' | '3') : ''} disabled={c.locked} options={[['1', '1 Low'], ['2', '2 Medium'], ['3', '3 Highest']]} onChange={(v) => set(s.id, { value: Number(v) as 1 | 2 | 3 })} />
-                    </Td>
-                    <Td>
-                      <Choice label={`${s.name} room`} value={s.room == null ? '' : s.room ? 'yes' : 'no'} disabled={c.locked} options={[['yes', 'Yes'], ['no', 'Full']]} onChange={(v) => set(s.id, { room: v === 'yes' })} />
                     </Td>
                   </tr>
                 ))}

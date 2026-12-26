@@ -950,8 +950,7 @@ function scoreKeywords(items, services2, L) {
   for (const sid of [...new Set(items.map((k) => k.serviceId))]) {
     const s = byId.get(sid);
     const list = items.filter((k) => k.serviceId === sid);
-    let value = Number(s?.value) || 1;
-    if (s?.room === false) value = Math.max(1, value - 1);
+    const value = Number(s?.value) || 1;
     const vols = list.map((k) => k.volume ?? 0).filter((v) => v > 0).sort((a, b) => b - a);
     for (const k of list) {
       const v = k.volume ?? 0;
@@ -1127,8 +1126,8 @@ function missing(id, s, L) {
     case "services": {
       const c = cores(d);
       if (!c.length) return "Mark at least one service as Core";
-      const un = c.find((x) => !x.value || x.room == null);
-      if (un) return `Rate \u201C${un.name}\u201D and say if there is room for more customers`;
+      const un = c.find((x) => !x.value);
+      if (un) return `Choose the value of \u201C${un.name}\u201D`;
       const lost = (d.services?.items ?? []).find((x) => x.on && x.label === "duplicate" && !c.some((y) => y.id === x.parent));
       if (lost) return `Choose which Core service \u201C${lost.name}\u201D belongs to`;
       const no = (d.services?.items ?? []).find((x) => x.on && !x.label);
@@ -1638,7 +1637,7 @@ async function services(admin, r) {
     const k = norm(s.name);
     if (!k || items.some((x) => norm(x.name) === k)) return;
     const old = before.get(k);
-    items.push({ on: false, label: "", ...s, ...old ? { on: old.on, label: old.label, parent: old.parent, value: old.value, room: old.room } : {}, id: old?.id ?? crypto.randomUUID().slice(0, 8) });
+    items.push({ on: false, label: "", ...s, ...old ? { on: old.on, label: old.label, parent: old.parent, value: old.value } : {}, id: old?.id ?? crypto.randomUUID().slice(0, 8) });
   };
   const catOf = (id) => cats2.find((c) => c.id && c.id === id) ?? cats2[0];
   for (const s of p?.services ?? []) add({ name: s.label, category: catOf(s.categoryId).name, categoryId: catOf(s.categoryId).id, serviceTypeId: s.serviceTypeId, source: "profile", on: true });
