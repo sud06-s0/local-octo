@@ -170,11 +170,49 @@ export function isLive(r: Pick<ChangeRow, 'field' | 'payload'>, l: Any, links: A
 }
 const withHttp = (u: string) => (u && !/^https?:\/\//i.test(u) ? `https://${u}` : u)
 
+type Cat = { id: string; name: string }
+const toCats = (r: Any): Cat[] => ((r.categories ?? []) as Any[]).map((c) => ({ id: String(c.name), name: String(c.displayName ?? '') })).filter((c) => c.name)
+// How this Google API takes a name with spaces isn't documented, so the first form it accepts is kept
+const FORMS = [(q: string) => `displayName=${q}`, (q: string) => `displayName="${q}"`]
+let form = 0
+const lists = new Map<string, Promise<Cat[]>>()
+/** Google's whole category list for a country (about 40 pages), kept while the function is warm. */
+function allCategories(token: string, region: string): Promise<Cat[]> {
+  const have = lists.get(region)
+  if (have) return have
+  const load = (async () => {
+    const out: Cat[] = []
+    let page = ''
+    for (let i = 0; i < 80; i++) {
+      const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=100${page ? `&pageToken=${encodeURIComponent(page)}` : ''}`)
+      out.push(...toCats(r))
+      page = String(r.nextPageToken ?? '')
+      if (!page) break
+    }
+    return out
+  })()
+  lists.set(region, load)
+  load.catch(() => lists.delete(region))
+  return load
+}
+/** Google's official categories whose name starts with these words (Google only matches the start of a name). */
+export async function findCategories(token: string, region: string, text: string): Promise<Cat[]> {
+  const q = text.replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!q) return []
+  for (; form < FORMS.length; form++) {
+    try {
+      return toCats(await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=30&filter=${encodeURIComponent(FORMS[form](q))}`))
+    } catch (e) {
+      if (!/invalid argument/i.test(String(e))) throw e
+    }
+  }
+  const k = ` ${norm(q)}`
+  return (await allCategories(token, region)).filter((c) => ` ${norm(c.name)}`.includes(k)).slice(0, 30)
+}
+
 /** An approved category added by hand (before Google access) gets its official id here. */
-export async function officialCategory(token: string, region: string, name: string): Promise<{ id: string; name: string } | null> {
-  const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=10&filter=${encodeURIComponent(`displayname=${name}`)}`)
-  const hit = ((r.categories ?? []) as Any[]).find((c) => norm(String(c.displayName)) === norm(name))
-  return hit ? { id: String(hit.name), name: String(hit.displayName) } : null
+export async function officialCategory(token: string, region: string, name: string): Promise<Cat | null> {
+  return (await findCategories(token, region, name)).find((c) => norm(c.name) === norm(name)) ?? null
 }
 
 async function send(loc: { token: string; name: string }, r: ChangeRow, l: Any) {

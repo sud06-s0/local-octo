@@ -27,7 +27,7 @@ import { cityVolume, clean, websiteTerms } from '../_shared/keywordResearch.ts'
 import { mapsSearch, type MapsHit } from '../_shared/mapsSearch.ts'
 import { places, rankKeywordSquare } from '../_shared/rankGrid.ts'
 import { publicPageUrl } from '../_shared/widgetCheck.ts'
-import { addTasks, copyOf, INFO, loadChanges, location, officialCategory, readLocation, runChanges, startChanges } from '../_shared/onboarding.ts'
+import { addTasks, copyOf, INFO, loadChanges, location, officialCategory, readLocation, runChanges, startChanges, findCategories } from '../_shared/onboarding.ts'
 import {
   approvalIds,
   approvedCats,
@@ -250,10 +250,11 @@ async function fullCategories(token: string, region: string, ids: string[]): Pro
   return out
 }
 
-/** Google's official categories with these words in the name. */
-async function findCategories(token: string, region: string, q: string): Promise<{ id: string; name: string }[]> {
-  const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=20&filter=${encodeURIComponent(`displayname=${q}`)}`)
-  return ((r.categories ?? []) as Any[]).map((c) => ({ id: String(c.name), name: String(c.displayName ?? '') })).filter((c) => c.name)
+const COMMON = new Set('the and for with our your best top near google business online local services service agency company'.split(' '))
+/** The words themselves, and each telling word alone: "digital marketing" finds nothing, "marketing" finds "Marketing agency" */
+const starts = (list: string[]) => {
+  const whole = list.map((x) => norm(x)).filter((x) => x.length > 2)
+  return [...new Set([...whole, ...whole.flatMap((x) => x.split(' ')).filter((x) => x.length > 2 && !COMMON.has(x))])]
 }
 
 async function categories(admin: SupabaseClient, r: Row, L: OnbLogic) {
@@ -295,16 +296,17 @@ async function categories(admin: SupabaseClient, r: Row, L: OnbLogic) {
   let looked: string[] = []
   if (loc) {
     const plan = await groqJson(
-      [...facts, 'Write up to 14 searches for the list of Google Business Profile categories: single words and real category names for the kinds of business this is and for what it sells, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery school", "child care agency". Example for a shop that sells and repairs phones: "phone", "cell phone store", "mobile phone repair shop", "electronics store".', 'Reply with JSON: {"search":["…"]}'].join('\n'),
+      [...facts, 'Write up to 16 searches for the list of Google Business Profile categories. The list only matches the START of a category name, so write real category names or their first word, for the kinds of business this is and for what it sells, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery school", "child care agency". Example for a shop that sells and repairs phones: "phone", "cell phone store", "mobile phone repair shop", "electronics store".', 'Reply with JSON: {"search":["…"]}'].join('\n'),
       900,
       aiFailed,
     )
     const words = [...((plan?.search ?? []) as unknown[]).map((x) => cut(x, 40)), sentence, mainName, ...(plan ? [] : (p?.services ?? []).slice(0, 10).map((s) => s.label))]
-    looked = [...new Set(words.map((x) => x.toLowerCase().trim()).filter((x) => x.length > 2))].slice(0, 16)
+    looked = starts(words).slice(0, 40)
+    await findCategories(loc.token, region, looked[0] ?? 'store').catch(() => null) // settles the request form before the rest go together
     let searchError = ''
     const found = await Promise.all(looked.map((q) => findCategories(loc.token, region, q).catch((e) => ((searchError = e instanceof Error ? e.message : String(e)), console.error('category search', q, String(e)), []))))
     if (searchError) trouble.push(`Google’s category search failed: ${cut(searchError, 220)}`)
-    for (const c of found.flat()) if (listed.size < 160) listed.set(norm(c.name), c)
+    for (const c of found.flat()) if (listed.size < 220) listed.set(norm(c.name), c)
   }
   // 2) Which of them are true for this business
   const ai = await groqJson(
@@ -858,7 +860,11 @@ Deno.serve(async (req) => {
       const loc = await location(admin, businessId)
       if (!loc) return json({ list: [] })
       const q = cut(input.q, 60)
-      return json({ list: await findCategories(loc.token, String(r.original?.storefrontAddress?.regionCode ?? 'IN'), q) })
+      const region = String(r.original?.storefrontAddress?.regionCode ?? 'IN')
+      const list = await findCategories(loc.token, region, q)
+      // Nothing starts with the whole text: try its words
+      const more = list.length ? [] : (await Promise.all(starts([q]).slice(1, 5).map((x) => findCategories(loc.token, region, x)))).flat()
+      return json({ list: [...new Map([...list, ...more].map((c) => [c.id, c])).values()].slice(0, 30) })
     }
     if (action === 'area_find') return json(await areaFind(r, L, cut(input.name, 80)))
     if (action === 'heatmap') return done((await heatmap(admin, r, L, String(input.keyword ?? ''), input.force === true)) ?? {})

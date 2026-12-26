@@ -1274,10 +1274,43 @@ function isLive(r, l, links = []) {
   return false;
 }
 var withHttp = (u) => u && !/^https?:\/\//i.test(u) ? `https://${u}` : u;
+var toCats = (r) => (r.categories ?? []).map((c) => ({ id: String(c.name), name: String(c.displayName ?? "") })).filter((c) => c.name);
+var FORMS = [(q) => `displayName=${q}`, (q) => `displayName="${q}"`];
+var form = 0;
+var lists = /* @__PURE__ */ new Map();
+function allCategories(token, region) {
+  const have = lists.get(region);
+  if (have) return have;
+  const load2 = (async () => {
+    const out = [];
+    let page = "";
+    for (let i = 0; i < 80; i++) {
+      const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=100${page ? `&pageToken=${encodeURIComponent(page)}` : ""}`);
+      out.push(...toCats(r));
+      page = String(r.nextPageToken ?? "");
+      if (!page) break;
+    }
+    return out;
+  })();
+  lists.set(region, load2);
+  load2.catch(() => lists.delete(region));
+  return load2;
+}
+async function findCategories(token, region, text2) {
+  const q = text2.replace(/["\\]/g, " ").replace(/\s+/g, " ").trim();
+  if (!q) return [];
+  for (; form < FORMS.length; form++) {
+    try {
+      return toCats(await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=30&filter=${encodeURIComponent(FORMS[form](q))}`));
+    } catch (e) {
+      if (!/invalid argument/i.test(String(e))) throw e;
+    }
+  }
+  const k = ` ${norm(q)}`;
+  return (await allCategories(token, region)).filter((c) => ` ${norm(c.name)}`.includes(k)).slice(0, 30);
+}
 async function officialCategory(token, region, name) {
-  const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=10&filter=${encodeURIComponent(`displayname=${name}`)}`);
-  const hit = (r.categories ?? []).find((c) => norm(String(c.displayName)) === norm(name));
-  return hit ? { id: String(hit.name), name: String(hit.displayName) } : null;
+  return (await findCategories(token, region, name)).find((c) => norm(c.name) === norm(name)) ?? null;
 }
 async function send(loc, r, l) {
   const patch = (mask, body) => gbp(loc.token, `${INFO}/${loc.name}?updateMask=${mask}`, { method: "PATCH", body: JSON.stringify(body) });
@@ -1508,10 +1541,11 @@ async function fullCategories(token, region, ids) {
     out.set(String(c.name), { id: String(c.name), name: String(c.displayName ?? ""), types: (c.serviceTypes ?? []).filter((t) => t.serviceTypeId).map((t) => ({ id: String(t.serviceTypeId), name: String(t.displayName ?? "") })) });
   return out;
 }
-async function findCategories(token, region, q) {
-  const r = await gbp(token, `${INFO}/categories?regionCode=${region}&languageCode=en&view=BASIC&pageSize=20&filter=${encodeURIComponent(`displayname=${q}`)}`);
-  return (r.categories ?? []).map((c) => ({ id: String(c.name), name: String(c.displayName ?? "") })).filter((c) => c.name);
-}
+var COMMON = new Set("the and for with our your best top near google business online local services service agency company".split(" "));
+var starts = (list) => {
+  const whole = list.map((x) => norm(x)).filter((x) => x.length > 2);
+  return [.../* @__PURE__ */ new Set([...whole, ...whole.flatMap((x) => x.split(" ")).filter((x) => x.length > 2 && !COMMON.has(x))])];
+};
 async function categories(admin, r, L) {
   const p = profileOf(r);
   const w = where(r);
@@ -1545,16 +1579,17 @@ async function categories(admin, r, L) {
   let looked = [];
   if (loc) {
     const plan = await groqJson(
-      [...facts, 'Write up to 14 searches for the list of Google Business Profile categories: single words and real category names for the kinds of business this is and for what it sells, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery school", "child care agency". Example for a shop that sells and repairs phones: "phone", "cell phone store", "mobile phone repair shop", "electronics store".', 'Reply with JSON: {"search":["\u2026"]}'].join("\n"),
+      [...facts, 'Write up to 16 searches for the list of Google Business Profile categories. The list only matches the START of a category name, so write real category names or their first word, for the kinds of business this is and for what it sells, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery school", "child care agency". Example for a shop that sells and repairs phones: "phone", "cell phone store", "mobile phone repair shop", "electronics store".', 'Reply with JSON: {"search":["\u2026"]}'].join("\n"),
       900,
       aiFailed
     );
     const words = [...(plan?.search ?? []).map((x) => cut(x, 40)), sentence, mainName, ...plan ? [] : (p?.services ?? []).slice(0, 10).map((s) => s.label)];
-    looked = [...new Set(words.map((x) => x.toLowerCase().trim()).filter((x) => x.length > 2))].slice(0, 16);
+    looked = starts(words).slice(0, 40);
+    await findCategories(loc.token, region, looked[0] ?? "store").catch(() => null);
     let searchError = "";
     const found = await Promise.all(looked.map((q) => findCategories(loc.token, region, q).catch((e) => (searchError = e instanceof Error ? e.message : String(e), console.error("category search", q, String(e)), []))));
     if (searchError) trouble.push(`Google\u2019s category search failed: ${cut(searchError, 220)}`);
-    for (const c of found.flat()) if (listed.size < 160) listed.set(norm(c.name), c);
+    for (const c of found.flat()) if (listed.size < 220) listed.set(norm(c.name), c);
   }
   const ai = await groqJson(
     [
@@ -2039,7 +2074,10 @@ Deno.serve(async (req) => {
       const loc = await location(admin, businessId);
       if (!loc) return json({ list: [] });
       const q = cut(input.q, 60);
-      return json({ list: await findCategories(loc.token, String(r.original?.storefrontAddress?.regionCode ?? "IN"), q) });
+      const region = String(r.original?.storefrontAddress?.regionCode ?? "IN");
+      const list = await findCategories(loc.token, region, q);
+      const more = list.length ? [] : (await Promise.all(starts([q]).slice(1, 5).map((x) => findCategories(loc.token, region, x)))).flat();
+      return json({ list: [...new Map([...list, ...more].map((c) => [c.id, c])).values()].slice(0, 30) });
     }
     if (action === "area_find") return json(await areaFind(r, L, cut(input.name, 80)));
     if (action === "heatmap") return done(await heatmap(admin, r, L, String(input.keyword ?? ""), input.force === true) ?? {});
