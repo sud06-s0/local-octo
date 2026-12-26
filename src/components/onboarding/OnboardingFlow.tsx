@@ -66,15 +66,19 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
   }, [flush, toast])
   useEffect(() => () => void (dirty.current.size && flush().catch(() => {})), [flush])
 
+  const [failed, setFailed] = useState<Ctx['failed']>(null)
   const run: Ctx['run'] = async (action, extra) => {
     setBusy(action)
+    setFailed(null)
     try {
       await flush()
       const r = await call(action, extra)
       if (action === 'finish' && r.finished_at) window.dispatchEvent(new Event('lo:setup-done'))
       return r
     } catch (e) {
-      toast(e instanceof Error ? e.message : 'Something went wrong', 'error')
+      const message = e instanceof Error ? e.message : 'Something went wrong'
+      setFailed({ action, message })
+      toast(message, 'error')
       return null
     } finally {
       setBusy('')
@@ -85,6 +89,7 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
     v,
     bid,
     busy,
+    failed,
     locked,
     edit: (s, value) => {
       if (locked) return

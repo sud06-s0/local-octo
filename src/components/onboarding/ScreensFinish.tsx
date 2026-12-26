@@ -450,6 +450,25 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
               <Working>Writing services with descriptions and loading the attributes…</Working>
             </Section>
           )}
+          {t && !t.services && c.busy !== 'extras' && (
+            <Section title="Services with descriptions and attributes">
+              <Note>
+                {c.failed?.action !== 'extras'
+                  ? 'Not loaded yet.'
+                  : /unknown action/i.test(c.failed.message)
+                    ? 'The old onboarding function is still in Supabase. Replace it with supabase/dashboard/onboarding/index.ts, then press “Load again”.'
+                    : `Could not load: ${c.failed.message}`}
+              </Note>
+              <Button className="mt-4" icon={RefreshCw} disabled={!!c.busy} onClick={() => c.run('extras')}>
+                Load again
+              </Button>
+            </Section>
+          )}
+          {t?.services && !attrs.length && (
+            <Section title="Attributes">
+              <p className="text-[15px] text-ink">Google sent no yes/no attributes for this business. Press “Suggest again” to ask once more.</p>
+            </Section>
+          )}
           {t?.services &&
             (t.servicesDone ? (
               <Done title="Services with descriptions" text={`${n(picks.filter((x) => x.on).length, 'service with a description', 'services with descriptions')} ready!`} edit="Edit Service Descriptions" onEdit={() => editText({ servicesDone: false })}>

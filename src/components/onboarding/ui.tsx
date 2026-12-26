@@ -51,6 +51,7 @@ type Section = 'connect' | 'health' | 'categories' | 'services' | 'keywords' | '
 export interface Ctx {
   v: View
   bid: string
+  failed: { action: string; message: string } | null // the last run that failed
   busy: string // the action that is running ('' = none)
   locked: boolean // approved or finished: nothing on screens 1–7 can be edited
   edit: <S extends Section>(s: S, value: NonNullable<OnbData[S]>) => void
