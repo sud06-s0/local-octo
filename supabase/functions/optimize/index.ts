@@ -20,6 +20,7 @@
 //    keyword_city { city } (volume for another city), keyword_recheck { city? } (agency: new Maps scans) — see _shared/keywordResearch.ts; categories (current + recommended), save_categories { categories }
 // Google calls use the business's Google connection (business.manage). Replies are approved with google-business → reply.
 
+import { DESCRIPTION_AIM, isChopped, wholeSentences } from '../_shared/onboardingRules.ts'
 import { findCategories } from '../_shared/onboarding.ts'
 import { adminClient, canOnboard, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
@@ -353,7 +354,8 @@ async function description(admin: SupabaseClient, businessId: string, refresh: b
   const ok = !!current && keywords.slice(0, 3).some((k) => usesKeyword(current, k))
 
   let suggested = String(opt.description?.text ?? '')
-  if (!suggested || refresh) {
+  // A saved text that an earlier version chopped at the limit is written again
+  if (!suggested || refresh || isChopped(suggested)) {
     const cats = [l.categories?.primaryCategory?.displayName, ...((l.categories?.additionalCategories ?? []) as Any[]).map((c) => c.displayName)].filter(Boolean)
     const services = ((l.serviceItems ?? []) as Any[])
       .map((s) => s.freeFormServiceItem?.label?.displayName ?? s.structuredServiceItem?.description ?? '')
@@ -368,7 +370,7 @@ async function description(admin: SupabaseClient, businessId: string, refresh: b
         current ? `Current description (keep its facts, improve it): ${current}` : '',
         keywords.length ? `Search keywords: ${keywords.join(', ')}` : '',
         profileLines(profile),
-        `Rules: 600 to 740 characters, 2 or 3 short paragraphs, plain text. Include ${keywords.length ? `at least 3 of the search keywords word for word (start with "${keywords[0]}") and ` : ''}the city naturally.`,
+        `Rules: 85 to 105 words (550 to 690 characters), 2 or 3 short paragraphs, whole sentences, plain text. Include ${keywords.length ? `at least 3 of the search keywords word for word (start with "${keywords[0]}") and ` : ''}the city naturally.`,
         'Say what the business does, who it is for and why choose it. Only facts given above — no made-up awards, years, numbers or prices.',
         'Google does not allow links, phone numbers, emails, offers, ALL CAPS or emojis in the description. Reply with the description only.',
       ]
@@ -377,7 +379,19 @@ async function description(admin: SupabaseClient, businessId: string, refresh: b
       1200,
       0.6,
     )
-    suggested = suggested.replace(/^["']|["']$/g, '').trim().slice(0, 750)
+    const tidy = (x: string) => x.replace(/^["']|["']$/g, '').trim()
+    suggested = tidy(suggested)
+    if (suggested.length > DESCRIPTION_AIM) {
+      // Too long: ask for a shorter one, and if it still is, keep only whole sentences
+      const again = tidy(
+        await groq(
+          `This Google Business Profile description has ${suggested.length} characters, too many. Rewrite it in 75 to 90 words, at most 650 characters, 2 short paragraphs, whole sentences. Keep its facts${keywords.length ? `, the words "${keywords.slice(0, 3).join('", "')}" where they are used` : ''} and its wording, drop the least important details, add nothing. Reply with the description only.\n\n${suggested.slice(0, 3000)}`,
+          1200,
+          0.3,
+        ).catch(() => ''),
+      )
+      suggested = wholeSentences(again.length >= 200 && again.length < suggested.length ? again : suggested, DESCRIPTION_AIM)
+    }
     await saveOptimize(admin, businessId, { description: { text: suggested, at: new Date().toISOString() }, descriptionOk: ok })
   } else if (opt.descriptionOk !== ok) await saveOptimize(admin, businessId, { descriptionOk: ok })
   return { connected: true, current, suggested, keywords, ok }

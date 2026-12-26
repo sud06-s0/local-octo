@@ -1,5 +1,24 @@
 // supabase/dashboard/optimize/index.ts
 // @ts-nocheck
+// supabase/functions/_shared/onboardingRules.ts
+var DESCRIPTION_MAX = 750;
+var DESCRIPTION_AIM = 735;
+function wholeSentences(text, max) {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  let out = "";
+  for (const m of t.matchAll(/(?:[a-z0-9)’”"]|[A-Z]{2})[.!?](?=\s|$)/g)) {
+    const end = m.index + m[0].length;
+    if (end > max) break;
+    out = t.slice(0, end);
+  }
+  return out;
+}
+var isChopped = (text) => text.trim().length >= DESCRIPTION_MAX - 2 && !/[.!?)”"]$/.test(text.trim());
+var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
+var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
+
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -97,11 +116,6 @@ async function gbp(token, url, init = {}) {
   if (!res.ok) throw new Error(body?.error?.message || `Google Business Profile HTTP ${res.status}`);
   return body;
 }
-
-// supabase/functions/_shared/onboardingRules.ts
-var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
-var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
-var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
 
 // supabase/functions/_shared/onboarding.ts
 var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
@@ -257,7 +271,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
-  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 15, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -473,18 +487,18 @@ var GROUPS = [
     about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
     fields: [
       { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
-      { key: "maxKeywords", label: "Keywords: at most", type: "number", min: 3, max: 15 },
-      { key: "capOne", label: "1 Core service: most keywords", type: "number", min: 1, max: 15 },
-      { key: "capTwo", label: "2 Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capMany", label: "3 or more Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capManyTop", label: "3 or more: most for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords ticked by the app: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: keywords ticked by the app", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: ticked for the most valuable service", type: "number", min: 1, max: 10 },
       { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
       { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
       { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
       { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
-      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 15 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 30 },
       { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
       { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
     ]
@@ -1780,7 +1794,7 @@ async function description(admin, businessId, refresh) {
   const opt = b?.optimize ?? {};
   const ok = !!current && keywords.slice(0, 3).some((k) => usesKeyword(current, k));
   let suggested = String(opt.description?.text ?? "");
-  if (!suggested || refresh) {
+  if (!suggested || refresh || isChopped(suggested)) {
     const cats = [l.categories?.primaryCategory?.displayName, ...(l.categories?.additionalCategories ?? []).map((c) => c.displayName)].filter(Boolean);
     const services2 = (l.serviceItems ?? []).map((s) => s.freeFormServiceItem?.label?.displayName ?? s.structuredServiceItem?.description ?? "").filter(Boolean).slice(0, 30);
     const city = String(l.storefrontAddress?.locality ?? "");
@@ -1792,14 +1806,27 @@ async function description(admin, businessId, refresh) {
         current ? `Current description (keep its facts, improve it): ${current}` : "",
         keywords.length ? `Search keywords: ${keywords.join(", ")}` : "",
         profileLines(profile),
-        `Rules: 600 to 740 characters, 2 or 3 short paragraphs, plain text. Include ${keywords.length ? `at least 3 of the search keywords word for word (start with "${keywords[0]}") and ` : ""}the city naturally.`,
+        `Rules: 85 to 105 words (550 to 690 characters), 2 or 3 short paragraphs, whole sentences, plain text. Include ${keywords.length ? `at least 3 of the search keywords word for word (start with "${keywords[0]}") and ` : ""}the city naturally.`,
         "Say what the business does, who it is for and why choose it. Only facts given above \u2014 no made-up awards, years, numbers or prices.",
         "Google does not allow links, phone numbers, emails, offers, ALL CAPS or emojis in the description. Reply with the description only."
       ].filter(Boolean).join("\n"),
       1200,
       0.6
     );
-    suggested = suggested.replace(/^["']|["']$/g, "").trim().slice(0, 750);
+    const tidy = (x) => x.replace(/^["']|["']$/g, "").trim();
+    suggested = tidy(suggested);
+    if (suggested.length > DESCRIPTION_AIM) {
+      const again = tidy(
+        await groq3(
+          `This Google Business Profile description has ${suggested.length} characters, too many. Rewrite it in 75 to 90 words, at most 650 characters, 2 short paragraphs, whole sentences. Keep its facts${keywords.length ? `, the words "${keywords.slice(0, 3).join('", "')}" where they are used` : ""} and its wording, drop the least important details, add nothing. Reply with the description only.
+
+${suggested.slice(0, 3e3)}`,
+          1200,
+          0.3
+        ).catch(() => "")
+      );
+      suggested = wholeSentences(again.length >= 200 && again.length < suggested.length ? again : suggested, DESCRIPTION_AIM);
+    }
     await saveOptimize(admin, businessId, { description: { text: suggested, at: (/* @__PURE__ */ new Date()).toISOString() }, descriptionOk: ok });
   } else if (opt.descriptionOk !== ok) await saveOptimize(admin, businessId, { descriptionOk: ok });
   return { connected: true, current, suggested, keywords, ok };
