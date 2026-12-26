@@ -150,7 +150,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
-  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 15, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -377,7 +377,7 @@ var GROUPS = [
       { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
       { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
       { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
-      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 15 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 30 },
       { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
       { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
     ]
@@ -933,13 +933,14 @@ function keywordIdeas(service, names, local, area, city) {
   const main = uniq[0];
   const a = norm(area);
   const c = norm(city);
+  if (main && c) out.push(main, `${main} in ${c}`);
   for (const s of uniq) {
     out.push(s, `${s} near me`);
     if (a) out.push(`${s} in ${a}`);
   }
   if (main) {
     if (a) out.push(`best ${main} in ${a}`);
-    if (c) out.push(`${main} in ${c}`, `best ${main} in ${c}`);
+    if (c) out.push(`best ${main} in ${c}`);
     out.push(`best ${main} near me`);
   }
   return [...new Set(out)].slice(0, 15);
@@ -971,7 +972,8 @@ function capsFor(coreList, L) {
   return Object.fromEntries(coreList.map((s) => [s.id, s === top ? L.capManyTop : L.capMany]));
 }
 var minNeeded = (coreList, L) => Math.min(L.minKeywords, Object.values(capsFor(coreList, L)).reduce((a, b) => a + b, 0));
-function preselect(items, coreList, L) {
+var hasCity = (text2, city) => cityNames(city).some((c) => ` ${norm(text2)} `.includes(` ${c} `));
+function preselect(items, coreList, L, city = "") {
   const caps = capsFor(coreList, L);
   const sorted = [...items].filter((k) => !k.wrongKind && caps[k.serviceId]).sort((a, b) => b.total - a.total || (a.rank ?? 99) - (b.rank ?? 99) || (b.volume ?? 0) - (a.volume ?? 0));
   const pick = /* @__PURE__ */ new Set();
@@ -981,7 +983,11 @@ function preselect(items, coreList, L) {
     pick.add(k.text);
     used[k.serviceId] = (used[k.serviceId] ?? 0) + 1;
   };
+  const local = city ? sorted.filter((k) => hasCity(k.text, city) && !isNearMe(k.text)) : [];
+  const cityKw = local.find((k) => !/^best /.test(k.text)) ?? local[0];
+  if (cityKw) take(cityKw);
   for (const s of [...coreList].sort((a, b) => (Number(b.value) || 0) - (Number(a.value) || 0))) {
+    if (used[s.id]) continue;
     const first = sorted.find((k) => k.serviceId === s.id && !isNearMe(k.text)) ?? sorted.find((k) => k.serviceId === s.id);
     if (first) take(first);
   }
@@ -1016,7 +1022,7 @@ function judgeRivals(rivals, cats2) {
 function areaProblem(name, p, have, L) {
   const n = norm(name);
   if (n.length < 3) return "Type the name of an area";
-  if (cityNames(p.locality).includes(n) || cityNames(p.locality).some((c) => n === `${c} city` || n === `all ${c}` || n === `all of ${c}`) || Object.keys(ALIASES2).includes(n) || Object.values(ALIASES2).includes(n)) return `${name.trim()} is a whole city. Choose the areas customers come from.`;
+  if (cityNames(p.locality).includes(n) || cityNames(p.locality).some((c) => n === `${c} city` || n === `all ${c}` || n === `all of ${c}`)) return `${name.trim()} is already the main city`;
   if (have.some((x) => norm(x.name) === n)) return `${name.trim()} is already added`;
   if (have.length >= L.maxAreas) return `Choose at most ${L.maxAreas} areas`;
   return "";
@@ -1440,7 +1446,8 @@ var profileOf = (r) => r.original ? copyOf(r.original, r.data.place ?? {}) : nul
 var where = (r) => {
   const p = profileOf(r);
   const pl = r.data.place;
-  return { city: p?.locality || pl?.city || "", state: pl?.state ?? "", area: p?.area || pl?.area || "", lat: p?.lat ?? pl?.lat ?? null, lng: p?.lng ?? pl?.lng ?? null, name: p?.title || pl?.name || "", website: p?.website || pl?.website || "", placeId: pl?.id ?? "" };
+  const own = r.data.keywords?.cityName?.trim();
+  return { city: own || p?.locality || pl?.city || "", state: own ? "" : pl?.state ?? "", area: p?.area || pl?.area || "", lat: p?.lat ?? pl?.lat ?? null, lng: p?.lng ?? pl?.lng ?? null, name: p?.title || pl?.name || "", website: p?.website || pl?.website || "", placeId: pl?.id ?? "" };
 };
 var progress = (r, sent) => ({ data: r.data, profile: profileOf(r), approval: r.approval, heatmaps: Object.keys(r.heatmap ?? {}), sent });
 async function view(admin, r, L) {
@@ -1703,7 +1710,12 @@ async function realSearches(admin, businessId) {
   return (r.searchKeywordsCounts ?? []).map((k) => ({ text: clean(String(k.searchKeyword ?? "")), count: k.insightsValue?.value ? Math.round(Number(k.insightsValue.value) / 3) : null, low: !k.insightsValue?.value })).filter((k) => k.text);
 }
 var blank = (text2, serviceId) => ({ text: text2, serviceId, volume: null, rank: null, ranked: false, sV: 0, sD: 0, sC: 0, total: 0, selected: false });
-async function keywords(admin, r, L) {
+async function keywords(admin, r, L, typed) {
+  if (typed != null) {
+    const t = cut(typed, 60).replace(/\s+/g, " ");
+    const google = profileOf(r)?.locality || r.data.place?.city || "";
+    r.data = { ...r.data, keywords: { items: [], ...r.data.keywords, cityName: cityKey(t) === cityKey(google) ? "" : t } };
+  }
   const core = cores(r.data);
   if (!core.length) throw new Stop("Mark at least one service as Core first");
   const all = r.data.services?.items ?? [];
@@ -1750,13 +1762,13 @@ async function keywords(admin, r, L) {
   } catch (e) {
     volumeError = e instanceof Error ? e.message : "Search volume is not available";
   }
-  await put(admin, r, { keywords: { city: label, items: preselect(scoreKeywords(items, all, L), core, L), built: true, stale: false, volumeError } });
+  await put(admin, r, { keywords: { cityName: r.data.keywords?.cityName ?? "", city: label, items: preselect(scoreKeywords(items, all, L), core, L, w.city), built: true, stale: false, volumeError } });
 }
-function toRank(items) {
+function toRank(items, city) {
   const by = [...items].sort((a, b) => Number(!!b.own) - Number(!!a.own) || (b.volume ?? 0) - (a.volume ?? 0) || a.text.length - b.text.length);
   const pick = by.slice(0, 4);
-  const area = items.find((k) => / in /.test(k.text) && !/^best /.test(k.text));
-  if (area && !pick.some((k) => / in /.test(k.text))) pick[pick.length - 1] = area;
+  const area = items.find((k) => city && hasCity(k.text, city) && !/^best /.test(k.text)) ?? items.find((k) => / in /.test(k.text) && !/^best /.test(k.text));
+  if (area && !pick.includes(area)) pick[pick.length - 1] = area;
   return pick;
 }
 async function rankOne(r, k) {
@@ -1775,11 +1787,11 @@ async function rank(admin, r, L, serviceId) {
   const all = r.data.keywords?.items ?? [];
   const mine = all.filter((k) => k.serviceId === serviceId);
   if (!mine.length) return;
-  const done = await Promise.all(toRank(mine).map((k) => rankOne(r, k)));
+  const done = await Promise.all(toRank(mine, where(r).city).map((k) => rankOne(r, k)));
   const byText = new Map(done.map((k) => [k.text, k]));
   const scored = scoreKeywords(all.map((k) => byText.get(k.text) ?? k), r.data.services?.items ?? [], L);
   const touched = all.some((k) => k.reason || k.selected !== !!k.auto);
-  await put(admin, r, { keywords: { ...r.data.keywords, items: touched ? scored : preselect(scored, cores(r.data), L) } });
+  await put(admin, r, { keywords: { ...r.data.keywords, items: touched ? scored : preselect(scored, cores(r.data), L, where(r).city) } });
 }
 async function keywordAdd(admin, r, L, input) {
   const text2 = clean(cut(input.text, 80));
@@ -1797,15 +1809,17 @@ async function areaFind(r, L, name) {
   const w = where(r);
   const wrong = areaProblem(name, { locality: w.city }, r.data.areas?.items ?? [], L);
   if (wrong) throw new Stop(wrong);
-  const q = [name.trim(), w.city].filter(Boolean).join(", ");
-  const body = await places("places:searchText", "places.displayName,places.location,places.types", {
+  const find = async (q) => ((await places("places:searchText", "places.displayName,places.location,places.types", {
     method: "POST",
     body: JSON.stringify({ textQuery: q, languageCode: "en", regionCode: "IN", pageSize: 1, ...w.lat != null ? { locationBias: { circle: { center: { latitude: w.lat, longitude: w.lng }, radius: 3e4 } } } : {} })
-  }).catch(() => ({}));
-  const hit = (body.places ?? [])[0];
-  const again = hit && (hit.types ?? []).some((t) => t === "locality" || t.startsWith("administrative_area")) ? areaProblem(String(hit.displayName?.text ?? ""), { locality: w.city }, [], L) : "";
+  }).catch(() => ({}))).places ?? [])[0];
+  const isCity = (h) => (h?.types ?? []).some((t) => t === "locality" || t.startsWith("administrative_area"));
+  const away = (h) => h?.location && w.lat != null && w.lng != null ? kmBetween({ lat: w.lat, lng: w.lng }, { lat: h.location.latitude, lng: h.location.longitude }) : null;
+  let hit = await find(name.trim());
+  if (w.city && (!hit || !isCity(hit) && (away(hit) ?? 0) > 60)) hit = await find(`${name.trim()}, ${w.city}`) ?? hit;
+  const again = isCity(hit) ? areaProblem(String(hit.displayName?.text ?? ""), { locality: w.city }, [], L) : "";
   if (again) throw new Stop(again);
-  return { name: name.trim().replace(/\s+/g, " "), km: hit?.location && w.lat != null && w.lng != null ? kmBetween({ lat: w.lat, lng: w.lng }, { lat: hit.location.latitude, lng: hit.location.longitude }) : null };
+  return { name: name.trim().replace(/\s+/g, " "), km: away(hit) };
 }
 async function sitePages(website) {
   if (!publicPageUrl(website)) return [];
@@ -1982,7 +1996,7 @@ async function finish(admin, r, L) {
       setupScreen: void 0,
       keywords: kws.filter((k) => !isNearMe(k.text)).map((k) => k.text),
       trackKeywords: kws.filter((k) => isNearMe(k.text)).map((k) => k.text),
-      cities: cur.cities?.length ? cur.cities : w.city ? [w.city] : [],
+      cities: r.data.keywords?.cityName ? [.../* @__PURE__ */ new Set([w.city, ...cur.cities ?? []])] : cur.cities?.length ? cur.cities : w.city ? [w.city] : [],
       ...r.data.areas?.audit ? { area: r.data.areas.audit } : {},
       keywordsLockedUntil: L.lockDays > 0 ? lock : null,
       setupPending: false
@@ -2128,7 +2142,7 @@ Deno.serve(async (req) => {
         await services(admin, r);
         break;
       case "keywords":
-        await keywords(admin, r, L);
+        await keywords(admin, r, L, typeof input.city === "string" ? input.city : void 0);
         break;
       case "rank":
         await rank(admin, r, L, String(input.serviceId ?? ""));

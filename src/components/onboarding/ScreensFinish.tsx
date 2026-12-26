@@ -25,9 +25,13 @@ export function Keywords({ c }: { c: Ctx }) {
   const [svc, setSvc] = useState('')
   const [reason, setReason] = useState('')
   const [ranking, setRanking] = useState('')
+  const google = c.v.profile?.locality || c.v.data.place?.city || ''
+  const saved = d?.cityName || google
+  const [city, setCity] = useState(saved)
   const build = async () => {
-    const r = await c.run('keywords')
+    const r = await c.run('keywords', { city: city.trim() || google })
     if (!r) return
+    setCity(r.data.keywords?.cityName || google)
     // One service at a time, so the call goes on while the rest loads
     for (const s of cores(r.data)) {
       setRanking(s.name)
@@ -65,6 +69,22 @@ export function Keywords({ c }: { c: Ctx }) {
           {items.some((k) => k.failed) && <Note>Google Maps could not be checked for some keywords, so their score is incomplete. You can go on, or find the keywords again.</Note>}
           {!ranking && checked.length > 0 && checked.every((k) => k.rank == null) && <Note tone="red">This business is not in the top 20 for any keyword. Go back to Categories and check the main one, then check the name and address.</Note>}
           {review.length > 0 && <Note>Review categories: most top results for a chosen keyword are “{review.join('”, “')}”, which is not approved on screen 3.</Note>}
+          <Section title="City">
+            <form
+              className="flex flex-wrap items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void build()
+              }}
+            >
+              <Input className="max-w-xs" value={city} disabled={c.locked} onChange={(e) => setCity(e.target.value)} placeholder="City, e.g. Bengaluru" aria-label="City" />
+              {!!city.trim() && city.trim().toLowerCase() !== saved.toLowerCase() && (
+                <Button type="submit" disabled={!!c.busy || !!ranking || c.locked}>
+                  Find keywords for {city.trim()}
+                </Button>
+              )}
+            </form>
+          </Section>
           <Section
             title={`${sel.length} selected`}
             right={
@@ -202,7 +222,7 @@ export function Areas({ c }: { c: Ctx }) {
       <Title n={6}>
         Areas
       </Title>
-      <Section title={`Target areas (${items.length} of ${maxAreas})`}>
+      <Section title={`Target areas (${items.length})`}>
         <form
           className="flex flex-wrap gap-2"
           onSubmit={async (e) => {
@@ -219,7 +239,7 @@ export function Areas({ c }: { c: Ctx }) {
             }
           }}
         >
-          <Input className="max-w-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder="Area, e.g. JP Nagar" aria-label="Area" />
+          <Input className="max-w-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder="Area or city, e.g. JP Nagar" aria-label="Area" />
           <Button type="submit" icon={busy ? Loader2 : Plus} disabled={!name.trim() || busy || c.locked || items.length >= maxAreas}>
             Add area
           </Button>

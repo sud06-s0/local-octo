@@ -36,7 +36,9 @@ import {
   buildChanges,
   buildGroups,
   contentKeyword,
+  cityKey,
   cores,
+  hasCity,
   groupOf,
   healthItems,
   isNearMe,
@@ -137,7 +139,8 @@ const profileOf = (r: Row): ProfileCopy | null => (r.original ? copyOf(r.origina
 const where = (r: Row) => {
   const p = profileOf(r)
   const pl = r.data.place
-  return { city: p?.locality || pl?.city || '', state: pl?.state ?? '', area: p?.area || pl?.area || '', lat: p?.lat ?? pl?.lat ?? null, lng: p?.lng ?? pl?.lng ?? null, name: p?.title || pl?.name || '', website: p?.website || pl?.website || '', placeId: pl?.id ?? '' }
+  const own = r.data.keywords?.cityName?.trim() // typed on the Keywords screen
+  return { city: own || p?.locality || pl?.city || '', state: own ? '' : (pl?.state ?? ''), area: p?.area || pl?.area || '', lat: p?.lat ?? pl?.lat ?? null, lng: p?.lng ?? pl?.lng ?? null, name: p?.title || pl?.name || '', website: p?.website || pl?.website || '', placeId: pl?.id ?? '' }
 }
 const progress = (r: Row, sent: boolean): Progress => ({ data: r.data, profile: profileOf(r), approval: r.approval, heatmaps: Object.keys(r.heatmap ?? {}), sent })
 
@@ -442,7 +445,13 @@ async function realSearches(admin: SupabaseClient, businessId: string): Promise<
 
 const blank = (text: string, serviceId: string): KwItem => ({ text, serviceId, volume: null, rank: null, ranked: false, sV: 0, sD: 0, sC: 0, total: 0, selected: false })
 
-async function keywords(admin: SupabaseClient, r: Row, L: OnbLogic) {
+async function keywords(admin: SupabaseClient, r: Row, L: OnbLogic, typed?: string) {
+  // A city typed by hand; the profile's own city is the default
+  if (typed != null) {
+    const t = cut(typed, 60).replace(/\s+/g, ' ')
+    const google = profileOf(r)?.locality || r.data.place?.city || ''
+    r.data = { ...r.data, keywords: { items: [], ...r.data.keywords, cityName: cityKey(t) === cityKey(google) ? '' : t } }
+  }
   const core = cores(r.data)
   if (!core.length) throw new Stop('Mark at least one service as Core first')
   const all = r.data.services?.items ?? []
@@ -490,15 +499,15 @@ async function keywords(admin: SupabaseClient, r: Row, L: OnbLogic) {
   } catch (e) {
     volumeError = e instanceof Error ? e.message : 'Search volume is not available'
   }
-  await put(admin, r, { keywords: { city: label, items: preselect(scoreKeywords(items, all, L), core, L), built: true, stale: false, volumeError } })
+  await put(admin, r, { keywords: { cityName: r.data.keywords?.cityName ?? '', city: label, items: preselect(scoreKeywords(items, all, L), core, L, w.city), built: true, stale: false, volumeError } })
 }
 
 /** The best 4 of a service are checked on Google Maps: the most searched ones, always one with the area. */
-function toRank(items: KwItem[]): KwItem[] {
+function toRank(items: KwItem[], city: string): KwItem[] {
   const by = [...items].sort((a, b) => Number(!!b.own) - Number(!!a.own) || (b.volume ?? 0) - (a.volume ?? 0) || a.text.length - b.text.length)
   const pick = by.slice(0, 4)
-  const area = items.find((k) => / in /.test(k.text) && !/^best /.test(k.text))
-  if (area && !pick.some((k) => / in /.test(k.text))) pick[pick.length - 1] = area
+  const area = items.find((k) => city && hasCity(k.text, city) && !/^best /.test(k.text)) ?? items.find((k) => / in /.test(k.text) && !/^best /.test(k.text))
+  if (area && !pick.includes(area)) pick[pick.length - 1] = area
   return pick
 }
 async function rankOne(r: Row, k: KwItem): Promise<KwItem> {
@@ -517,12 +526,12 @@ async function rank(admin: SupabaseClient, r: Row, L: OnbLogic, serviceId: strin
   const all = r.data.keywords?.items ?? []
   const mine = all.filter((k) => k.serviceId === serviceId)
   if (!mine.length) return
-  const done = await Promise.all(toRank(mine).map((k) => rankOne(r, k)))
+  const done = await Promise.all(toRank(mine, where(r).city).map((k) => rankOne(r, k)))
   const byText = new Map(done.map((k) => [k.text, k]))
   const scored = scoreKeywords(all.map((k) => byText.get(k.text) ?? k), r.data.services?.items ?? [], L)
   // Until the manager changes something, the system's choice follows the scores
   const touched = all.some((k) => k.reason || k.selected !== !!k.auto)
-  await put(admin, r, { keywords: { ...r.data.keywords!, items: touched ? scored : preselect(scored, cores(r.data), L) } })
+  await put(admin, r, { keywords: { ...r.data.keywords!, items: touched ? scored : preselect(scored, cores(r.data), L, where(r).city) } })
 }
 async function keywordAdd(admin: SupabaseClient, r: Row, L: OnbLogic, input: Any) {
   const text = clean(cut(input.text, 80))
@@ -543,15 +552,21 @@ async function areaFind(r: Row, L: OnbLogic, name: string) {
   const w = where(r)
   const wrong = areaProblem(name, { locality: w.city }, r.data.areas?.items ?? [], L)
   if (wrong) throw new Stop(wrong)
-  const q = [name.trim(), w.city].filter(Boolean).join(', ')
-  const body = await places('places:searchText', 'places.displayName,places.location,places.types', {
-    method: 'POST',
-    body: JSON.stringify({ textQuery: q, languageCode: 'en', regionCode: 'IN', pageSize: 1, ...(w.lat != null ? { locationBias: { circle: { center: { latitude: w.lat, longitude: w.lng }, radius: 30_000 } } } : {}) }),
-  }).catch(() => ({}) as Any)
-  const hit = (body.places ?? [])[0] as Any
-  const again = hit && ((hit.types ?? []) as string[]).some((t) => t === 'locality' || t.startsWith('administrative_area')) ? areaProblem(String(hit.displayName?.text ?? ''), { locality: w.city }, [], L) : ''
+  const find = async (q: string) =>
+    ((
+      (await places('places:searchText', 'places.displayName,places.location,places.types', {
+        method: 'POST',
+        body: JSON.stringify({ textQuery: q, languageCode: 'en', regionCode: 'IN', pageSize: 1, ...(w.lat != null ? { locationBias: { circle: { center: { latitude: w.lat, longitude: w.lng }, radius: 30_000 } } } : {}) }),
+      }).catch(() => ({}))) as Any
+    ).places ?? [])[0] as Any
+  const isCity = (h: Any) => ((h?.types ?? []) as string[]).some((t) => t === 'locality' || t.startsWith('administrative_area'))
+  const away = (h: Any) => (h?.location && w.lat != null && w.lng != null ? kmBetween({ lat: w.lat, lng: w.lng }, { lat: h.location.latitude, lng: h.location.longitude }) : null)
+  // Another city is found by its name alone; a far-away area of the same name means the one in this city was meant
+  let hit = await find(name.trim())
+  if (w.city && (!hit || (!isCity(hit) && (away(hit) ?? 0) > 60))) hit = (await find(`${name.trim()}, ${w.city}`)) ?? hit
+  const again = isCity(hit) ? areaProblem(String(hit.displayName?.text ?? ''), { locality: w.city }, [], L) : ''
   if (again) throw new Stop(again)
-  return { name: name.trim().replace(/\s+/g, ' '), km: hit?.location && w.lat != null && w.lng != null ? kmBetween({ lat: w.lat, lng: w.lng }, { lat: hit.location.latitude, lng: hit.location.longitude }) : null }
+  return { name: name.trim().replace(/\s+/g, ' '), km: away(hit) }
 }
 
 /** Pages of the website: its sitemap, else the links on the homepage. */
@@ -757,7 +772,7 @@ async function finish(admin: SupabaseClient, r: Row, L: OnbLogic) {
         setupScreen: undefined,
         keywords: kws.filter((k) => !isNearMe(k.text)).map((k) => k.text),
         trackKeywords: kws.filter((k) => isNearMe(k.text)).map((k) => k.text),
-        cities: cur.cities?.length ? cur.cities : w.city ? [w.city] : [],
+        cities: r.data.keywords?.cityName ? [...new Set([w.city, ...((cur.cities ?? []) as string[])])] : cur.cities?.length ? cur.cities : w.city ? [w.city] : [],
         ...(r.data.areas?.audit ? { area: r.data.areas.audit } : {}),
         keywordsLockedUntil: L.lockDays > 0 ? lock : null,
         setupPending: false,
@@ -921,7 +936,7 @@ Deno.serve(async (req) => {
         await services(admin, r)
         break
       case 'keywords':
-        await keywords(admin, r, L)
+        await keywords(admin, r, L, typeof input.city === 'string' ? input.city : undefined)
         break
       case 'rank':
         await rank(admin, r, L, String(input.serviceId ?? ''))

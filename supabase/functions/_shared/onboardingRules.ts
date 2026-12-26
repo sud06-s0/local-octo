@@ -46,7 +46,7 @@ export const DEFAULT_ONB: OnbLogic = {
   reviewDays: 14,
   suggestCats: 12,
   minAreas: 3,
-  maxAreas: 5,
+  maxAreas: 15,
   lockDays: 90,
   grid: 5,
 }
@@ -172,7 +172,7 @@ export interface OnbData {
   health?: HealthData
   categories?: { sentence?: string; items: CatItem[]; built?: boolean; incomplete?: boolean; why?: string }
   services?: { items: SvcItem[]; built?: boolean; stale?: boolean }
-  keywords?: { city?: string; items: KwItem[]; built?: boolean; stale?: boolean; volumeError?: string }
+  keywords?: { cityName?: string /* typed by hand; empty = the city on the Google profile */; city?: string; items: KwItem[]; built?: boolean; stale?: boolean; volumeError?: string }
   areas?: { items: AreaItem[]; audit?: { lat: number; lng: number; areaKm: number; unit: 'km' | 'mi'; shape: 'circle' | 'square' } }
   map?: { groups: MapGroup[]; built?: boolean }
   text?: TextData
@@ -533,13 +533,14 @@ export function keywordIdeas(service: string, names: string[], local: string[], 
   const main = uniq[0]
   const a = norm(area)
   const c = norm(city)
+  if (main && c) out.push(main, `${main} in ${c}`) // the city first, so a long list never cuts it off
   for (const s of uniq) {
     out.push(s, `${s} near me`)
     if (a) out.push(`${s} in ${a}`)
   }
   if (main) {
     if (a) out.push(`best ${main} in ${a}`)
-    if (c) out.push(`${main} in ${c}`, `best ${main} in ${c}`)
+    if (c) out.push(`best ${main} in ${c}`)
     out.push(`best ${main} near me`)
   }
   return [...new Set(out)].slice(0, 15)
@@ -575,8 +576,10 @@ export function capsFor(coreList: SvcItem[], L: OnbLogic): Record<string, number
 }
 /** The fewest keywords needed: 5, or fewer when the services can't hold 5. */
 export const minNeeded = (coreList: SvcItem[], L: OnbLogic) => Math.min(L.minKeywords, Object.values(capsFor(coreList, L)).reduce((a, b) => a + b, 0))
-/** Preselects within the limits: one per Core service first, then the best scores. */
-export function preselect(items: KwItem[], coreList: SvcItem[], L: OnbLogic): KwItem[] {
+/** Does this keyword name the city ("… in bengaluru")? */
+export const hasCity = (text: string, city: string) => cityNames(city).some((c) => ` ${norm(text)} `.includes(` ${c} `))
+/** Preselects within the limits: one keyword with the city, one per Core service, then the best scores. */
+export function preselect(items: KwItem[], coreList: SvcItem[], L: OnbLogic, city = ''): KwItem[] {
   const caps = capsFor(coreList, L)
   const sorted = [...items].filter((k) => !k.wrongKind && caps[k.serviceId]).sort((a, b) => b.total - a.total || (a.rank ?? 99) - (b.rank ?? 99) || (b.volume ?? 0) - (a.volume ?? 0))
   const pick = new Set<string>()
@@ -586,7 +589,11 @@ export function preselect(items: KwItem[], coreList: SvcItem[], L: OnbLogic): Kw
     pick.add(k.text)
     used[k.serviceId] = (used[k.serviceId] ?? 0) + 1
   }
+  const local = city ? sorted.filter((k) => hasCity(k.text, city) && !isNearMe(k.text)) : []
+  const cityKw = local.find((k) => !/^best /.test(k.text)) ?? local[0]
+  if (cityKw) take(cityKw)
   for (const s of [...coreList].sort((a, b) => (Number(b.value) || 0) - (Number(a.value) || 0))) {
+    if (used[s.id]) continue
     // The first keyword of a service is one that can be written into content ("near me" is only for tracking)
     const first = sorted.find((k) => k.serviceId === s.id && !isNearMe(k.text)) ?? sorted.find((k) => k.serviceId === s.id)
     if (first) take(first)
@@ -627,7 +634,7 @@ export function judgeRivals(rivals: Rival[], cats: { name: string }[]): { wrongK
 export function areaProblem(name: string, p: Pick<ProfileCopy, 'locality'>, have: AreaItem[], L: OnbLogic): string {
   const n = norm(name)
   if (n.length < 3) return 'Type the name of an area'
-  if (cityNames(p.locality).includes(n) || cityNames(p.locality).some((c) => n === `${c} city` || n === `all ${c}` || n === `all of ${c}`) || Object.keys(ALIASES).includes(n) || Object.values(ALIASES).includes(n)) return `${name.trim()} is a whole city. Choose the areas customers come from.`
+  if (cityNames(p.locality).includes(n) || cityNames(p.locality).some((c) => n === `${c} city` || n === `all ${c}` || n === `all of ${c}`)) return `${name.trim()} is already the main city`
   if (have.some((x) => norm(x.name) === n)) return `${name.trim()} is already added`
   if (have.length >= L.maxAreas) return `Choose at most ${L.maxAreas} areas`
   return ''
