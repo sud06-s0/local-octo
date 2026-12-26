@@ -767,7 +767,6 @@ export function missing(id: ScreenKey, s: Progress, L: OnbLogic): string {
     case 'services': {
       const c = cores(d)
       if (!c.length) return 'Mark at least one service as Core'
-      if (c.length > 5) return 'Choose 3 to 5 Core services'
       const un = c.find((x) => !x.value || x.room == null)
       if (un) return `Rate “${un.name}” and say if there is room for more customers`
       const lost = (d.services?.items ?? []).find((x) => x.on && x.label === 'duplicate' && !c.some((y) => y.id === x.parent))
