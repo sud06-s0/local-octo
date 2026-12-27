@@ -44,6 +44,25 @@ const searchBody = (keyword: string, p: { lat: number; lng: number }, radiusM: n
   JSON.stringify({ textQuery: keyword, languageCode: 'en', regionCode: 'IN', pageSize: 20, locationBias: { circle: { center: { latitude: p.lat, longitude: p.lng }, radius: radiusM } } })
 const biasRadius = (stepKm: number) => Math.round(Math.min(50_000, Math.max(500, stepKm * 750)))
 
+/** Who ranks at ONE dot (names only: the cheaper Google price): one search, plus a lookup for each saved business it doesn't
+ *  return. ids = the order the audit saw there; without it, the order Google gives now. */
+export async function rankAtDot(h: { keyword: string; lat: number; lng: number; size: number; stepKm: number; radiusM?: number }, i: number, ids: string[] | null, placeId: string) {
+  const body = await places('places:searchText', 'places.id,places.displayName', { method: 'POST', body: searchBody(h.keyword, gridPoints(h.lat, h.lng, h.size, h.stepKm)[i], h.radiusM ?? biasRadius(h.stepKm)) })
+  const now = (body.places ?? []) as Any[]
+  const names = new Map<string, string>(now.map((p) => [String(p.id), String(p.displayName?.text ?? '')]))
+  const order = (ids ?? now.map((p) => String(p.id))).slice(0, 20)
+  await Promise.all(
+    order
+      .filter((id) => !names.has(id))
+      .map(async (id) => {
+        const p = await places(`places/${encodeURIComponent(id)}?languageCode=en`, 'id,displayName').catch(() => null)
+        if (p) names.set(id, String(p.displayName?.text ?? ''))
+      }),
+  )
+  const at = order.indexOf(placeId)
+  return { rows: order.map((id, n) => ({ rank: n + 1, name: names.get(id) || 'Unknown business', rating: null, reviews: null, you: id === placeId })), yourRank: at < 0 ? NOT_FOUND : at + 1 }
+}
+
 export interface Nearby {
   placeId: string
   name: string

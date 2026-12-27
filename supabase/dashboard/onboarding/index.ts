@@ -632,6 +632,20 @@ function gridPoints(lat, lng, size, stepKm) {
 }
 var searchBody = (keyword, p, radiusM) => JSON.stringify({ textQuery: keyword, languageCode: "en", regionCode: "IN", pageSize: 20, locationBias: { circle: { center: { latitude: p.lat, longitude: p.lng }, radius: radiusM } } });
 var biasRadius = (stepKm) => Math.round(Math.min(5e4, Math.max(500, stepKm * 750)));
+async function rankAtDot(h, i, ids, placeId) {
+  const body = await places("places:searchText", "places.id,places.displayName", { method: "POST", body: searchBody(h.keyword, gridPoints(h.lat, h.lng, h.size, h.stepKm)[i], h.radiusM ?? biasRadius(h.stepKm)) });
+  const now = body.places ?? [];
+  const names = new Map(now.map((p) => [String(p.id), String(p.displayName?.text ?? "")]));
+  const order = (ids ?? now.map((p) => String(p.id))).slice(0, 20);
+  await Promise.all(
+    order.filter((id) => !names.has(id)).map(async (id) => {
+      const p = await places(`places/${encodeURIComponent(id)}?languageCode=en`, "id,displayName").catch(() => null);
+      if (p) names.set(id, String(p.displayName?.text ?? ""));
+    })
+  );
+  const at = order.indexOf(placeId);
+  return { rows: order.map((id, n) => ({ rank: n + 1, name: names.get(id) || "Unknown business", rating: null, reviews: null, you: id === placeId })), yourRank: at < 0 ? NOT_FOUND : at + 1 };
+}
 async function rankKeywordSquare(keyword, placeId, lat, lng, stepKm, size) {
   const radiusM = biasRadius(stepKm);
   const pts = gridPoints(lat, lng, size, stepKm);
@@ -2015,8 +2029,23 @@ async function heatmap(admin, r, L, keyword, force) {
   const km = a?.areaKm ?? 6;
   const g = Number(L.grid);
   const h = await rankKeywordSquare(keyword, w.placeId, a?.lat ?? w.lat, a?.lng ?? w.lng, km / (g - 1), g);
-  const { ids: _i, nearby, impressions: _m, ...keep } = h;
+  const { ids, nearby, impressions: _m, ...keep } = h;
   await write(admin, r, { heatmap: { ...r.heatmap ?? {}, [keyword]: { ...keep, lat: a?.lat ?? w.lat, lng: a?.lng ?? w.lng, top: nearby.slice(0, 5).map((n) => ({ name: n.name, rank: n.rank, rating: n.rating, reviews: n.reviews })), at: (/* @__PURE__ */ new Date()).toISOString() } } });
+  const { error } = await admin.from("onboarding_dots").upsert(ids.map((list, i) => ({ business_id: r.business_id, keyword, point_idx: i, ids: list ?? [], results: null })), { onConflict: "business_id,keyword,point_idx" });
+  if (error) console.error("onboarding dots", error.message);
+}
+async function dot(admin, r, keyword, i) {
+  const h = r.heatmap?.[keyword];
+  if (!h || !Number.isInteger(i) || i < 0 || i >= h.size * h.size) throw new Stop("Dot not found");
+  const placeId = where(r).placeId;
+  if (!placeId) throw new Stop("The business has no Google Maps position yet");
+  const { data: saved, error } = await admin.from("onboarding_dots").select("ids, results").eq("business_id", r.business_id).eq("keyword", keyword).eq("point_idx", i).maybeSingle();
+  if (error) throw new Stop("Run the SQL 20261227000002 first");
+  if (saved?.results) return saved.results;
+  const ids = saved?.ids ?? null;
+  const results = { ...await rankAtDot({ ...h, keyword }, i, ids, placeId), ...ids ? {} : { today: (/* @__PURE__ */ new Date()).toISOString() } };
+  await admin.from("onboarding_dots").upsert({ business_id: r.business_id, keyword, point_idx: i, ids, results }, { onConflict: "business_id,keyword,point_idx" });
+  return results;
 }
 async function sendChanges(admin, r) {
   const p = profileOf(r);
@@ -2161,6 +2190,7 @@ Deno.serve(async (req) => {
     }
     if (action === "area_find") return json(await areaFind(r, L, cut(input.name, 80)));
     if (action === "heatmap") return done(await heatmap(admin, r, L, String(input.keyword ?? ""), input.force === true) ?? {});
+    if (action === "dot") return json(await dot(admin, r, String(input.keyword ?? ""), Number(input.i)));
     if (action === "send") {
       await sendChanges(admin, r);
       return done();

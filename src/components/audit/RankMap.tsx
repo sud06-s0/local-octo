@@ -1,7 +1,8 @@
 // src/components/audit/RankMap.tsx
 // Rank heatmap: the grid's ranks as pins on a Google map (Map Tiles API), or OpenStreetMap if no Google key is set.
 // Laid out in % of a square box, so it fills the card at any width — on screen and in the PDF.
-// With `drill`, clicking a dot opens the Competition Drilldown (top 5 businesses at that point) from the audit-drill function.
+// With `drill`, clicking a dot opens the Competition Drilldown (top 20 businesses at that point) from the audit-drill function,
+// or from `drill.load` (onboarding's baseline audit). Only the clicked dot is loaded.
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Loader2, X } from 'lucide-react'
@@ -85,9 +86,11 @@ interface DrillRow {
   reviews: number | null
   you: boolean
 }
-interface DrillResult {
+export interface DrillResult {
   rows: DrillRow[]
   yourRank: number
+  /** Set when the audit's own list wasn't saved: these are the rankings of this day; the dot keeps the audit's rank. */
+  today?: string
 }
 const drillCache = new Map<string, DrillResult>()
 
@@ -108,7 +111,7 @@ export function RankMap({
   size: number
   stepKm: number
   grid: number[]
-  drill?: { token: string; keywordIndex: number }
+  drill?: { token: string; keywordIndex: number } | { id: string; load: (i: number) => Promise<DrillResult> }
   /** Business location, when the grid centre is somewhere else */
   marker?: { lat: number; lng: number }
   /** false = map only (e.g. behind "Your next heatmap audit will show up here") */
@@ -125,6 +128,7 @@ export function RankMap({
   const [rows, setRows] = useState<DrillRow[] | null>(null)
   // Rank from the live drilldown search, shown on the dot so the dot and the list always agree
   const [live, setLive] = useState<Record<number, number>>({})
+  const [today, setToday] = useState('')
   const [drillError, setDrillError] = useState('')
 
   const close = () => {
@@ -137,15 +141,23 @@ export function RankMap({
     selRef.current = i
     setSel(i)
     setDrillError('')
-    const key = `${drill.token}:${drill.keywordIndex}:${i}`
+    const key = 'load' in drill ? `${drill.id}:${i}` : `${drill.token}:${drill.keywordIndex}:${i}`
     const show = (d: DrillResult) => {
-      setLive((cur) => ({ ...cur, [i]: d.yourRank }))
-      if (selRef.current === i) setRows(d.rows)
+      if (!d.today) setLive((cur) => ({ ...cur, [i]: d.yourRank }))
+      if (selRef.current === i) {
+        setRows(d.rows)
+        setToday(d.today ?? '')
+      }
     }
     const hit = drillCache.get(key)
     if (hit) return show(hit)
     setRows(null)
     try {
+      if ('load' in drill) {
+        const d = await drill.load(i)
+        drillCache.set(key, d)
+        return show(d)
+      }
       const res = await fetch(`${DRILL_API}?t=${drill.token}&k=${drill.keywordIndex}&i=${i}`, { headers: { apikey: API_KEY } })
       const body = await res.json().catch(() => ({}))
       if (!res.ok || !Array.isArray(body?.rows)) throw new Error(body?.error ?? 'Could not load')
@@ -279,7 +291,12 @@ export function RankMap({
                 </ol>
               )}
             </div>
-            {rows && sel != null && live[sel] != null && (
+            {rows && today && (
+              <p className="border-t border-line bg-canvas px-4 py-2 text-sm font-medium text-ink">
+                Ranking on {new Date(today).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}. The dot shows the baseline rank.
+              </p>
+            )}
+            {rows && !today && sel != null && live[sel] != null && (
               <p className="border-t border-line bg-canvas px-4 py-2 text-sm font-medium text-ink">
                 {live[sel] > 20 ? 'You: not in the top 20 here' : `You: #${live[sel]} here`}
               </p>

@@ -15,7 +15,7 @@
 //   map                         one group of keywords per Core service
 //   text                        description suggestion + profile links · extras  services with descriptions + attributes
 //   approval_link · approve { name, rejected } · reopen
-//   heatmap { keyword, force? } first heatmap of one keyword · send · status · finish · unlock
+//   heatmap { keyword, force? } first heatmap of one keyword · dot { keyword, i } who ranks at one clicked dot (looked up once) · send · status · finish · unlock
 // Public (the approval link's token is the key):
 //   approval_view { token } · approval_submit { token, name, rejected, hash }
 // Secrets: GOOGLE_PLACES_API_KEY, DATAFORSEO_LOGIN, DATAFORSEO_PASSWORD, GROQ_API_KEY, Google OAuth.
@@ -25,7 +25,7 @@ import { gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import { loadLogic } from '../_shared/logic.ts'
 import { cityVolume, clean, websiteTerms } from '../_shared/keywordResearch.ts'
 import { mapsSearch, type MapsHit } from '../_shared/mapsSearch.ts'
-import { places, rankKeywordSquare } from '../_shared/rankGrid.ts'
+import { places, rankAtDot, rankKeywordSquare } from '../_shared/rankGrid.ts'
 import { publicPageUrl } from '../_shared/widgetCheck.ts'
 import { addTasks, copyOf, INFO, loadChanges, location, officialCategory, readLocation, runChanges, startChanges, findCategories } from '../_shared/onboarding.ts'
 import {
@@ -733,8 +733,26 @@ async function heatmap(admin: SupabaseClient, r: Row, L: OnbLogic, keyword: stri
   const km = a?.areaKm ?? 6
   const g = Number(L.grid)
   const h = await rankKeywordSquare(keyword, w.placeId, a?.lat ?? w.lat, a?.lng ?? w.lng, km / (g - 1), g)
-  const { ids: _i, nearby, impressions: _m, ...keep } = h
+  const { ids, nearby, impressions: _m, ...keep } = h
   await write(admin, r, { heatmap: { ...(r.heatmap ?? {}), [keyword]: { ...keep, lat: a?.lat ?? w.lat, lng: a?.lng ?? w.lng, top: nearby.slice(0, 5).map((n) => ({ name: n.name, rank: n.rank, rating: n.rating, reviews: n.reviews })), at: new Date().toISOString() } } })
+  // Who was seen at each dot (already in hand, no extra Google calls): names are looked up when a dot is clicked
+  const { error } = await admin.from('onboarding_dots').upsert(ids.map((list, i) => ({ business_id: r.business_id, keyword, point_idx: i, ids: list ?? [], results: null })), { onConflict: 'business_id,keyword,point_idx' })
+  if (error) console.error('onboarding dots', error.message)
+}
+
+async function dot(admin: SupabaseClient, r: Row, keyword: string, i: number) {
+  const h = r.heatmap?.[keyword]
+  if (!h || !Number.isInteger(i) || i < 0 || i >= h.size * h.size) throw new Stop('Dot not found')
+  const placeId = where(r).placeId
+  if (!placeId) throw new Stop('The business has no Google Maps position yet')
+  const { data: saved, error } = await admin.from('onboarding_dots').select('ids, results').eq('business_id', r.business_id).eq('keyword', keyword).eq('point_idx', i).maybeSingle()
+  // Without the table every click would be paid for again
+  if (error) throw new Stop('Run the SQL 20261227000002 first')
+  if (saved?.results) return saved.results
+  const ids = (saved?.ids ?? null) as string[] | null
+  const results = { ...(await rankAtDot({ ...(h as { lat: number; lng: number; size: number; stepKm: number; radiusM?: number }), keyword }, i, ids, placeId)), ...(ids ? {} : { today: new Date().toISOString() }) }
+  await admin.from('onboarding_dots').upsert({ business_id: r.business_id, keyword, point_idx: i, ids, results }, { onConflict: 'business_id,keyword,point_idx' })
+  return results
 }
 
 async function sendChanges(admin: SupabaseClient, r: Row) {
@@ -907,6 +925,7 @@ Deno.serve(async (req) => {
     }
     if (action === 'area_find') return json(await areaFind(r, L, cut(input.name, 80)))
     if (action === 'heatmap') return done((await heatmap(admin, r, L, String(input.keyword ?? ''), input.force === true)) ?? {})
+    if (action === 'dot') return json(await dot(admin, r, String(input.keyword ?? ''), Number(input.i)))
     if (action === 'send') {
       await sendChanges(admin, r)
       return done()

@@ -6,7 +6,7 @@ import { Check, CheckCircle2, ChevronDown, Copy, ExternalLink, Loader2, Plus, Re
 import { Button, Checkbox, Input, Textarea, Toggle } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { AreaPickerView, type GeoResult } from '../audit/AreaPicker'
-import { RankMap, rankText } from '../audit/RankMap'
+import { RankMap, rankText, type DrillResult } from '../audit/RankMap'
 import { GreatWork } from '../GreatWork'
 import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
@@ -682,6 +682,14 @@ export function Launch({ c }: { c: Ctx }) {
     }
     setNow('')
   }
+  // One clicked dot = one lookup, also when it is clicked again while it loads
+  const loading = useRef(new Map<string, Promise<DrillResult>>())
+  const dot = (keyword: string, i: number) => {
+    const key = `${keyword}:${i}`
+    const p = loading.current.get(key) ?? c.ask<DrillResult>('dot', { keyword, i }).finally(() => loading.current.delete(key))
+    loading.current.set(key, p)
+    return p
+  }
   const step = (n: number, done: boolean, title: string) => (
     <span className="flex items-center gap-3">
       <span className={cn('flex size-8 items-center justify-center rounded-full text-[15px] font-bold', done ? 'bg-emerald-700 text-white' : 'bg-brand-700 text-white')}>{done ? <Check className="size-5" /> : n}</span>
@@ -731,7 +739,7 @@ export function Launch({ c }: { c: Ctx }) {
                   <p className="mb-2 text-[15px] text-ink/80">
                     Average {h.average > 20 ? '20+' : h.average} · #{rankText(h.center)} at the centre · found at {h.foundIn} of {h.points} spots
                   </p>
-                  <RankMap lat={h.lat} lng={h.lng} size={h.size} stepKm={h.stepKm} grid={h.grid} spread={0.62} />
+                  <RankMap lat={h.lat} lng={h.lng} size={h.size} stepKm={h.stepKm} grid={h.grid} spread={0.62} drill={{ id: `${c.bid}:${k}:${h.at ?? ''}`, load: (i) => dot(k, i) }} />
                 </div>
               )
             })}
