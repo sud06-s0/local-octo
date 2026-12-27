@@ -507,9 +507,11 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
           <Loader2 className="size-7 animate-spin text-brand-700" />
         </div>
       ) : (
-        <div className="grid gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <div className="space-y-6">
+          {/* Keywords and cities first, then the metres, 4 in a row */}
+          <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0 [&>#biz-cities>*]:h-full">{keywordCards}</div>
           <div className="min-w-0 space-y-6">
-            <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               <Card className="flex flex-col p-5">
                 <p className="text-lg font-semibold text-ink">Content Map</p>
                 <p className="mt-1 text-muted">Each keyword tied to a service, a page, areas, facts and customer questions</p>
@@ -582,10 +584,6 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
                 <p className="mt-3 text-sm text-muted">New audits start from this area. Drag the map or search a place to move it.</p>
               </Card>
             </div>
-          </div>
-
-          <div className="min-w-0 space-y-6">
-            {keywordCards}
           </div>
         </div>
       )}
