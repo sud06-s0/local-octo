@@ -9,7 +9,7 @@
 //     Pages: /  /about /services /gallery /service-areas /reviews /faqs /news /contact (each menu item, shown sections only)
 //            one page per service: /<slug> once it has a page from the Content Map (site_pages), until then
 //            /services/<slug>, which then 301-redirects to /<slug> (src/lib/site/services.ts)
-//            /<slug> (pages added in the editor, content.customPages)  /privacy-policy (policy.ts)  /blog  /blog/<slug>  /robots.txt  /sitemap.xml
+//            /<slug> (pages added in the editor, content.customPages)  /policies (policy.ts)  /blog  /blog/<slug>  /robots.txt  /sitemap.xml
 //     (anything else → 404 page in the site's template). Photos go through Cloudflare image resizing when the
 //     secret SITES_IMAGE_RESIZING=on (Images → Transformations enabled for localoctosites.com).
 //   POST { action: 'enquiry', host, name, phone, email, message, page, company } — the contact form (Worker path /__enquiry):
@@ -44,7 +44,7 @@ import { siteLiveSync, syncSite } from '../_shared/siteLive.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { PAGE_SLUG, renderSite, sectionForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
 import { serviceLinks } from '../../../src/lib/site/services.ts'
-import { POLICY_SLUG, policyOf } from '../../../src/lib/site/policy.ts'
+import { hasPolicies, OLD_POLICY_SLUG, POLICY_SLUG } from '../../../src/lib/site/policy.ts'
 import { checkDraft } from '../_shared/contentMap.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
@@ -246,7 +246,7 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
 
   // Each menu item's own page (only sections that are shown)
   const sectionPages = content.order.filter((id) => id !== 'hero' && !content.hidden.includes(id)).map((id) => PAGE_SLUG[id as keyof typeof PAGE_SLUG])
-  const ownPages = [...links.map((l) => l.href.slice(1)), ...(content.customPages ?? []).map((p) => p.slug), ...(policyOf(content) ? [POLICY_SLUG] : [])]
+  const ownPages = [...links.map((l) => l.href.slice(1)), ...(content.customPages ?? []).map((p) => p.slug), ...(hasPolicies(content) ? [POLICY_SLUG] : [])]
   if (path === '/sitemap.xml') {
     const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...ownPages.map((s) => `${origin}/${s}`), ...(hasBlog ? [`${origin}/blog`] : []), ...posts.map((p) => `${origin}/blog/${p.slug}`)]
     const first = 1 + sectionPages.length + ownPages.length + (hasBlog ? 1 : 0)
@@ -277,7 +277,8 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
     const page = await servicePage(admin, site.business_id, content, links.map((l) => l.title), link.title, row)
     return html(renderSite(content, { ...opts, page: { kind: 'service', index: link.index, page }, canonical: `${origin}${link.href}` }), 200, robotsHeader)
   }
-  if (at === `/${POLICY_SLUG}` && policyOf(content)) return html(renderSite(content, { ...opts, page: { kind: 'policy' }, canonical: `${origin}/${POLICY_SLUG}` }), 200, robotsHeader)
+  if (at === `/${OLD_POLICY_SLUG}` && hasPolicies(content)) return { status: 301, location: `${origin}/${POLICY_SLUG}` }
+  if (at === `/${POLICY_SLUG}` && hasPolicies(content)) return html(renderSite(content, { ...opts, page: { kind: 'policy' }, canonical: `${origin}/${POLICY_SLUG}` }), 200, robotsHeader)
   if (path === '/' || path === '/index.html') return html(renderSite(content, { ...opts, canonical: `${origin}/` }), 200, robotsHeader)
   if (path === '/blog' || path === '/blog/') return html(renderSite(content, { ...opts, page: { kind: 'blog', posts }, canonical: `${origin}/blog` }), 200, robotsHeader)
   const m = path.match(/^\/blog\/([a-z0-9-]{1,90})\/?$/)

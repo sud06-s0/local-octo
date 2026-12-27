@@ -4,7 +4,7 @@
 // Undo / Redo, template + colour, section order and visibility, SEO title and description. Saves automatically.
 // Page picker: the home page, each menu item's own page (/about, /services …), each service's page (/services/<slug>)
 // pages added here one at a time ("Add page": title, your own text, a photo, in the menu or not — /<slug>)
-// the Privacy policy, services that are only in the Content Map (map:<slug>), and the blog (articles from blog_posts).
+// the Policies page, services that are only in the Content Map (map:<slug>), and the blog (articles from blog_posts).
 // The website also updates by itself (hosting live-sync): updates made while it is open here are merged before saving. When the menu pages' extra text is missing, it is written on open (site 'pages').
 // Links clicked in the preview open the matching page here.
 
@@ -20,7 +20,8 @@ import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
 import { SECTION_LABELS, needsPages, type Img, type CustomPage, type SectionId, type SiteContent, type TemplateId } from '../../lib/site/types'
 import { writePageText } from '../../lib/site/write'
 import { mergeLive } from '../../lib/site/live'
-import { POLICY_SLUG, policyOf } from '../../lib/site/policy'
+import { hasPolicies, OLD_POLICY_SLUG, policiesOf, POLICY_LABEL, POLICY_SLUG, policyTaken } from '../../lib/site/policy'
+import { PolicyModal } from './PolicyModal'
 import { serviceLinks, type MapPage } from '../../lib/site/services'
 import { FieldEditor, ImagePicker } from './FieldEditor'
 import { cn } from '../../lib/utils'
@@ -220,6 +221,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
       .eq('business_id', businessId)
       .then(({ data }) => setMapSlugs((data ?? []).map((r: Any) => String(r.slug))))
   }, [businessId])
+  const [policyOpen, setPolicyOpen] = useState(false)
   const [pageForm, setPageForm] = useState<(Omit<CustomPage, 'slug'> & { slug: string | null }) | null>(null)
 
   const change = useCallback(
@@ -275,7 +277,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         else if ((contentRef.current.customPages ?? []).some((p) => `/${p.slug}` === h.replace(/\/$/, ''))) setView(`page:${h.replace(/^\/|\/$/g, '')}`)
         else if (serviceIndexForPath(contentRef.current, h) >= 0) setView(`svc:${serviceIndexForPath(contentRef.current, h)}`)
         else if (sec) setView(sec)
-        else if (h.replace(/\/$/, '') === `/${POLICY_SLUG}`) setView('policy')
+        else if ([`/${POLICY_SLUG}`, `/${OLD_POLICY_SLUG}`].includes(h.replace(/\/$/, '')) && !policyTaken(contentRef.current)) setView('policy')
         else {
           const l = linksRef.current.find((x) => x.href === h.replace(/\/$/, ''))
           if (l) setView(l.index >= 0 ? `svc:${l.index}` : `map:${l.href.slice(1)}`)
@@ -373,16 +375,10 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
 
   // Pages added here
   const currentCustom = view.startsWith('page:') ? (content.customPages ?? []).find((p) => p.slug === view.slice(5)) : undefined
-  const isPolicy = view === 'policy' && pageForm?.slug === POLICY_SLUG
   const savePage = () => {
     if (!pageForm) return
     const title = pageForm.title.trim()
     if (!title) return toast('Give the page a title', 'error')
-    if (pageForm.slug === POLICY_SLUG && view === 'policy') {
-      change({ ...content, policy: { title, body: pageForm.body.trim() } })
-      setPageForm(null)
-      return
-    }
     const list = content.customPages ?? []
     const page: CustomPage = { slug: '', title, body: pageForm.body.trim(), image: pageForm.image, inMenu: pageForm.inMenu }
     if (pageForm.slug) {
@@ -397,7 +393,6 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     setPageForm(null)
     setView(`page:${page.slug}`)
   }
-  const policy = policyOf(content)
   // Menu & footer: which links the header and the footer show (pages stay either way)
   const navCfg = content.nav ?? NAV_DEFAULT
   const setNav = (where: 'hideHeader' | 'hideFooter', key: string, show: boolean) => {
@@ -419,7 +414,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
       setHeader: (v: boolean) => change({ ...content, customPages: (content.customPages ?? []).map((x) => (x.slug === p.slug ? { ...x, inMenu: v } : x)) }),
     })),
     ...(posts.length ? [{ key: 'blog', label: 'Blog', header: !navCfg.hideHeader.includes('blog'), footer: !navCfg.hideFooter.includes('blog') }] : []),
-    ...(policy ? [{ key: 'policy', label: policy.title, header: null, footer: !navCfg.hideFooter.includes('policy') }] : []),
+    ...(hasPolicies(content) ? [{ key: 'policy', label: POLICY_LABEL, header: null, footer: !navCfg.hideFooter.includes('policy') }] : []),
     ...(mapSlugs.length ? [{ key: 'svc-col', label: 'Services with a Content Map page (Services column)', header: null, footer: !navCfg.hideFooter.includes('svc-col') }] : []),
   ]
   const menuBlock = (
@@ -500,7 +495,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
                 Service: {l.title} ({l.href}) · from the Content Map
               </option>
             ))}
-          {policy && <option value="policy">Page: {policy.title} (/{POLICY_SLUG})</option>}
+          {!policyTaken(content) && <option value="policy">Page: {POLICY_LABEL} (/{POLICY_SLUG}){hasPolicies(content) ? '' : ' · empty, not shown yet'}</option>}
           {(content.customPages ?? []).map((p) => (
             <option key={`page:${p.slug}`} value={`page:${p.slug}`}>
               Page: {p.title} (/{p.slug})
@@ -516,9 +511,9 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         <Button variant="outline" size="sm" icon={FilePlus2} onClick={() => setPageForm({ slug: null, title: '', body: '', image: null, inMenu: true })}>
           Add page
         </Button>
-        {view === 'policy' && policy && (
-          <Button variant="outline" size="sm" icon={Pencil} onClick={() => setPageForm({ slug: POLICY_SLUG, title: policy.title, body: policy.body, image: null, inMenu: false })}>
-            Edit page
+        {view === 'policy' && (
+          <Button variant="outline" size="sm" icon={Pencil} onClick={() => setPolicyOpen(true)}>
+            {policiesOf(content).length ? 'Edit policies' : 'Add policies'}
           </Button>
         )}
         {currentCustom && (
@@ -746,16 +741,24 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
               <Textarea id="pg-body" rows={12} value={pageForm.body} onChange={(e) => setPageForm({ ...pageForm, body: e.target.value })} placeholder={'Paste your text.\n\nA blank line starts a new paragraph.\n## A line like this becomes a heading\n- A line like this becomes a bullet point\n1. A line like this becomes a numbered point'} />
               <p className="mt-1 text-xs text-muted">Shown exactly as you write it, line breaks included. Blank line = new paragraph, "## " = heading, "- " = bullet, "1. " = numbered point (each on its own line).</p>
             </div>
-            {!isPolicy && (
             <div>
               <Label>Photo (optional)</Label>
               <ImagePicker value={pageForm.image} library={allImages} onChange={(v) => setPageForm({ ...pageForm, image: v ? { ...v, alt: v.alt || pageForm.title } : null })} />
             </div>
-            )}
-            {!isPolicy && <Checkbox checked={pageForm.inMenu} onChange={(v) => setPageForm({ ...pageForm, inMenu: v })} label="Show in the top menu (it's always in the footer links)" />}
+            <Checkbox checked={pageForm.inMenu} onChange={(v) => setPageForm({ ...pageForm, inMenu: v })} label="Show in the top menu (it's always in the footer links)" />
           </div>
         )}
       </Modal>
+      {policyOpen && (
+        <PolicyModal
+          policies={policiesOf(content)}
+          onClose={() => setPolicyOpen(false)}
+          onSave={(policies) => {
+            change({ ...content, policies })
+            setPolicyOpen(false)
+          }}
+        />
+      )}
     </div>
   )
 }

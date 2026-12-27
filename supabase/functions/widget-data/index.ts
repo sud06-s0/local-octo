@@ -101,7 +101,7 @@ Deno.serve(async (req) => {
       const lib = await library(admin, b.id)
       for (const l of links) if (l.index < 0 && l.map) l.map.photo = serviceData(c, titles, l.title, lib).photos[0] ?? null
     }
-    const part = renderPart(c, { page: found.page, services: maps, canonical: theirs(page) ? page : undefined, ownSite: true, links: pageLinks(c, maps, at), siteFont: ((b.widget_settings as Any) ?? {}).pages?.font === 'site' })
+    const part = renderPart(c, { page: found.page, services: maps, canonical: theirs(page) ? page : undefined, links: pageLinks(c, maps, at), siteFont: ((b.widget_settings as Any) ?? {}).pages?.font === 'site' })
     return json({ part }, 200, cache)
   }
 

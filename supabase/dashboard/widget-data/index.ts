@@ -320,37 +320,12 @@ var THEMES = {
 var TEMPLATE_IDS = Object.keys(THEMES);
 
 // src/lib/site/policy.ts
-var POLICY_SLUG = "privacy-policy";
-var ownPage = (c) => (c.customPages ?? []).some((p) => /privacy/i.test(p.slug) || /privacy/i.test(p.title));
-function standardPolicy(c, ownSite = false) {
-  const b = c.brand;
-  const reach = [b.phone && `call ${b.phone}`, b.email && `write to ${b.email}`, b.address && `visit us at ${b.address}`].filter(Boolean).join(", or ");
-  return `This page explains what ${b.name} does with the details you share on this website.
-
-## What we collect
-When you fill in the contact form, we receive your name, phone number, email address (if you give it) and your message, and which page you sent it from. If you call us from the website, we receive your phone number as with any call.
-
-## Why we collect it
-We use these details to reply to you and to help with the service you asked about.
-
-## Who can see it
-- The team at ${b.name} that handles enquiries.
-${ownSite ? "- Local Octo, which provides the contact form and parts of this website. It stores the enquiry and sends it to us by email." : "- Local Octo, the company that runs this website for us. It stores the enquiry and sends it to us by email."}
-- The hosting services that deliver this website. Like any website, they process technical details such as your IP address and browser to show the pages and keep them safe.
-
-## Google content on this website
-The map loads from Google when you tap it. Some photos and customer reviews come from our Google Business Profile. Fonts load from Google Fonts. Google's own privacy policy applies to these.
-
-## Your details, your choice
-You can ask us what details we hold about you, ask us to correct them, or ask us to delete them.${reach ? ` To do so, ${reach}.` : ""}
-
-## Changes
-If this policy changes, the new version is shown on this page.`;
-}
-function policyOf(c, ownSite = false) {
-  if (ownPage(c)) return null;
-  return { title: c.policy?.title?.trim() || "Privacy policy", body: c.policy?.body?.trim() || standardPolicy(c, ownSite) };
-}
+var POLICY_SLUG = "policies";
+var POLICY_LABEL = "Policies";
+var OLD_POLICY_SLUG = "privacy-policy";
+var policiesOf = (c) => (c.policies ?? (c.policy?.body?.trim() ? [c.policy] : [])).filter((p) => p.title.trim() || p.body.trim());
+var policyTaken = (c) => (c.customPages ?? []).some((p) => p.slug === POLICY_SLUG);
+var hasPolicies = (c) => !policyTaken(c) && policiesOf(c).length > 0;
 
 // src/lib/site/render.ts
 var esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -528,7 +503,7 @@ var PAGE_SLUG = {
   contact: "contact"
 };
 var NAV_DEFAULT = { hideHeader: [], hideFooter: ["svc-pages"] };
-var RESERVED_SLUGS = ["blog", "services", "robots-txt", "sitemap-xml", "enquiry", "index", ...Object.values(PAGE_SLUG)];
+var RESERVED_SLUGS = ["blog", POLICY_SLUG, "services", "robots-txt", "sitemap-xml", "enquiry", "index", ...Object.values(PAGE_SLUG)];
 var slugify = (t) => String(t ?? "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "service";
 var serviceSlugs = (c) => {
   const seen = /* @__PURE__ */ new Map();
@@ -872,12 +847,13 @@ ${others.length ? block(`${head({ title: "Our other services" })}<ul class="chip
       }
     );
     if (faqs.length) extraLd.push({ "@context": "https://schema.org", "@type": "FAQPage", mainEntity: faqs.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) });
-  } else if (page.kind === "policy" && policyOf(c, opts.ownSite)) {
-    const po = policyOf(c, opts.ownSite);
-    title = `${po.title} | ${b.name}`;
-    description = `How ${b.name} uses the details you share on this website.`;
-    body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A <span>${esc(po.title)}</span></nav><h1>${esc(po.title)}</h1></div></section>
-<section class="svc-sec" style="padding-top:24px"><div class="wrap article">${articleBody(po.body, true)}</div></section>`;
+  } else if (page.kind === "policy") {
+    const list = policiesOf(c);
+    title = `${POLICY_LABEL} | ${b.name}`;
+    description = list.length ? `${list.map((p) => p.title).join(", ")} of ${b.name}.`.slice(0, 155) : "";
+    body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A <span>${POLICY_LABEL}</span></nav><h1>${POLICY_LABEL}</h1>${list.length > 1 ? `<ul class="chips svc-links" style="margin-top:18px">${list.map((p, k) => `<li><a href="#policy-${k + 1}">${esc(p.title)}</a></li>`).join("")}</ul>` : ""}</div></section>
+<section class="svc-sec" style="padding-top:24px"><div class="wrap article">${// Headings inside a policy are one level below the policy's name
+    list.map((p, k) => `<h2 id="policy-${k + 1}" style="scroll-margin-top:96px">${esc(p.title)}</h2>${articleBody(p.body, true).replace(/<(\/?)h2>/g, "<$1h3>")}`).join("") || (ed ? '<p class="muted">No policies yet. Click \u201CAdd policies\u201D above.</p>' : "")}</div></section>`;
   } else if (page.kind === "blog") {
     title = `Blog | ${b.name}`;
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ""}.`;
@@ -911,13 +887,13 @@ ${others.length ? block(`${head({ title: "Our other services" })}<ul class="chip
     ["Instagram", b.socials.instagram],
     ["YouTube", b.socials.youtube]
   ].filter(([, u]) => u);
-  const policy = policyOf(c, opts.ownSite);
+  const policy = hasPolicies(c);
   const mapLinks = inFooter("svc-col") && svcLinks.some((l) => l.map) ? svcLinks : [];
   const footer = `<footer data-section="footer">${editBtn("footer")}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ""}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ""}${b.address ? `<li>${esc(b.address)}</li>` : ""}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join("")}</ul></div>
 ${mapLinks.length ? `<div><b>Services</b><ul style="margin-top:10px">${mapLinks.map((l) => `<li><a href="${esc(l.href)}">${esc(l.title)}</a></li>`).join("")}</ul></div>` : ""}
 <div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== "hero" && inFooter(id)).map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join("")}${inFooter("svc-pages") ? svcLinks.filter((l) => !mapLinks.includes(l)).map((l) => `<li><a href="${esc(l.href)}">${esc(l.title)}</a></li>`).join("") : ""}${(c.customPages ?? []).filter((p) => inFooter(`page:${p.slug}`)).map((p) => `<li><a href="/${esc(p.slug)}">${esc(p.title)}</a></li>`).join("")}${opts.hasBlog && inFooter("blog") ? '<li><a href="/blog">Blog</a></li>' : ""}</ul></div></div>
-<div class="copy">\xA9 ${(/* @__PURE__ */ new Date()).getFullYear()} ${esc(b.name)}. All rights reserved.${policy && inFooter("policy") ? ` \xB7 <a href="/${POLICY_SLUG}">${esc(policy.title)}</a>` : ""}</div></div></footer>`;
+<div class="copy">\xA9 ${(/* @__PURE__ */ new Date()).getFullYear()} ${esc(b.name)}. All rights reserved.${policy && inFooter("policy") ? ` \xB7 <a href="/${POLICY_SLUG}">${POLICY_LABEL}</a>` : ""}</div></div></footer>`;
   const schema = {
     "@context": "https://schema.org",
     "@type": "LocalBusiness",
@@ -956,7 +932,7 @@ function pageOfCode(c, maps, path) {
   const id = SECTION_PAGES.find((x) => PAGE_SLUG[x] === at);
   if (id) return { page: { kind: "section", id } };
   if ((c.customPages ?? []).some((p) => p.slug === at)) return { page: { kind: "custom", slug: at } };
-  if (at === POLICY_SLUG) return policyOf(c, true) ? { page: { kind: "policy" } } : null;
+  if (at === POLICY_SLUG || at === OLD_POLICY_SLUG) return { page: { kind: "policy" } };
   const { links, forward } = serviceLinks(c, maps, serviceSlugs(c));
   const href = forward[`/${at}`] ?? `/${at}`;
   const w = serviceWords(at.replace(/^services\//, "").replace(/-/g, " "));
@@ -1042,7 +1018,7 @@ Deno.serve(async (req) => {
       const lib = await library(admin, b.id);
       for (const l of links) if (l.index < 0 && l.map) l.map.photo = serviceData(c, titles, l.title, lib).photos[0] ?? null;
     }
-    const part = renderPart(c, { page: found.page, services: maps, canonical: theirs(page) ? page : void 0, ownSite: true, links: pageLinks(c, maps, at), siteFont: (b.widget_settings ?? {}).pages?.font === "site" });
+    const part = renderPart(c, { page: found.page, services: maps, canonical: theirs(page) ? page : void 0, links: pageLinks(c, maps, at), siteFont: (b.widget_settings ?? {}).pages?.font === "site" });
     return json({ part }, 200, cache);
   }
   if (w === "faq") {

@@ -7,7 +7,7 @@
 import type { Img, SectionId, SiteContent } from './types'
 import { SECTION_LABELS } from './types'
 import { THEMES, type Theme } from './themes'
-import { POLICY_SLUG, policyOf } from './policy'
+import { hasPolicies, policiesOf, POLICY_LABEL, POLICY_SLUG } from './policy'
 import { serviceLinks, type MapPage } from './services'
 
 const esc = (s: unknown) =>
@@ -247,7 +247,7 @@ export const PAGE_SLUG: Record<Exclude<SectionId, 'hero'>, string> = {
 /** Before any change in Menu & footer: everything shows, except the service pages in the footer (as before) */
 export const NAV_DEFAULT = { hideHeader: [] as string[], hideFooter: ['svc-pages'] }
 /** Addresses a page added in the editor can't use */
-export const RESERVED_SLUGS = ['blog', 'services', 'robots-txt', 'sitemap-xml', 'enquiry', 'index', ...Object.values(PAGE_SLUG)]
+export const RESERVED_SLUGS = ['blog', POLICY_SLUG, 'services', 'robots-txt', 'sitemap-xml', 'enquiry', 'index', ...Object.values(PAGE_SLUG)]
 /** A free address for a new page from its title */
 export const customSlug = (title: string, taken: string[]) => {
   const base = slugify(title)
@@ -300,8 +300,6 @@ export interface RenderOpts {
   posts?: { slug: string; title: string }[]
   /** Pages written from the Content Map: a service's page has their address (services.ts). */
   services?: MapPage[]
-  /** Shown on the client's own website (page codes), not on one we host. */
-  ownSite?: boolean
   /** Cloudflare image resizing is on for this site: smaller, modern-format photos. */
   resize?: boolean
 }
@@ -734,12 +732,17 @@ ${others.length ? block(`${head({ title: 'Our other services' })}<ul class="chip
       },
     )
     if (faqs.length) extraLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: faqs.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) })
-  } else if (page.kind === 'policy' && policyOf(c, opts.ownSite)) {
-    const po = policyOf(c, opts.ownSite)!
-    title = `${po.title} | ${b.name}`
-    description = `How ${b.name} uses the details you share on this website.`
-    body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${esc(po.title)}</span></nav><h1>${esc(po.title)}</h1></div></section>
-<section class="svc-sec" style="padding-top:24px"><div class="wrap article">${articleBody(po.body, true)}</div></section>`
+  } else if (page.kind === 'policy') {
+    const list = policiesOf(c)
+    title = `${POLICY_LABEL} | ${b.name}`
+    description = list.length ? `${list.map((p) => p.title).join(', ')} of ${b.name}.`.slice(0, 155) : ''
+    body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${POLICY_LABEL}</span></nav><h1>${POLICY_LABEL}</h1>${
+      list.length > 1 ? `<ul class="chips svc-links" style="margin-top:18px">${list.map((p, k) => `<li><a href="#policy-${k + 1}">${esc(p.title)}</a></li>`).join('')}</ul>` : ''
+    }</div></section>
+<section class="svc-sec" style="padding-top:24px"><div class="wrap article">${
+      // Headings inside a policy are one level below the policy's name
+      list.map((p, k) => `<h2 id="policy-${k + 1}" style="scroll-margin-top:96px">${esc(p.title)}</h2>${articleBody(p.body, true).replace(/<(\/?)h2>/g, '<$1h3>')}`).join('') || (ed ? '<p class="muted">No policies yet. Click “Add policies” above.</p>' : '')
+    }</div></section>`
   } else if (page.kind === 'blog') {
     title = `Blog | ${b.name}`
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ''}.`
@@ -784,13 +787,13 @@ ${others.length ? block(`${head({ title: 'Our other services' })}<ul class="chip
     ['Instagram', b.socials.instagram],
     ['YouTube', b.socials.youtube],
   ].filter(([, u]) => u)
-  const policy = policyOf(c, opts.ownSite)
+  const policy = hasPolicies(c)
   const mapLinks = inFooter('svc-col') && svcLinks.some((l) => l.map) ? svcLinks : [] // every service, once
   const footer = `<footer data-section="footer">${editBtn('footer')}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ''}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ''}${b.address ? `<li>${esc(b.address)}</li>` : ''}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join('')}</ul></div>
 ${mapLinks.length ? `<div><b>Services</b><ul style="margin-top:10px">${mapLinks.map((l) => `<li><a href="${esc(l.href)}">${esc(l.title)}</a></li>`).join('')}</ul></div>` : ''}
 <div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero' && inFooter(id)).map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}${inFooter('svc-pages') ? svcLinks.filter((l) => !mapLinks.includes(l)).map((l) => `<li><a href="${esc(l.href)}">${esc(l.title)}</a></li>`).join('') : ''}${(c.customPages ?? []).filter((p) => inFooter(`page:${p.slug}`)).map((p) => `<li><a href="/${esc(p.slug)}">${esc(p.title)}</a></li>`).join('')}${opts.hasBlog && inFooter('blog') ? '<li><a href="/blog">Blog</a></li>' : ''}</ul></div></div>
-<div class="copy">© ${new Date().getFullYear()} ${esc(b.name)}. All rights reserved.${policy && inFooter('policy') ? ` · <a href="/${POLICY_SLUG}">${esc(policy.title)}</a>` : ''}</div></div></footer>`
+<div class="copy">© ${new Date().getFullYear()} ${esc(b.name)}. All rights reserved.${policy && inFooter('policy') ? ` · <a href="/${POLICY_SLUG}">${POLICY_LABEL}</a>` : ''}</div></div></footer>`
 
   const schema = {
     '@context': 'https://schema.org',

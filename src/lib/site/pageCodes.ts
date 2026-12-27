@@ -3,7 +3,7 @@
 //   <div data-localocto="page" data-page="<path>" data-key="…"></div> + widget.js
 // A path never changes once pasted: services keep /services/<slug> also after they got a Content Map page (services.ts).
 import { norm, serviceWords } from '../../../supabase/functions/_shared/onboardingRules'
-import { policyOf, POLICY_SLUG } from './policy'
+import { OLD_POLICY_SLUG, POLICY_LABEL, POLICY_SLUG, policyTaken } from './policy'
 import { PAGE_SLUG, serviceSlugs, type SitePage } from './render'
 import { serviceLinks, type MapPage, type ServiceLink } from './services'
 import { SECTION_LABELS, type SiteContent } from './types'
@@ -19,11 +19,10 @@ const SECTION_PAGES = ['about', 'services', 'areas', 'news', 'contact'] as const
 export function pageCodes(c: SiteContent, maps: MapPage[]): PageCode[] {
   const { links } = serviceLinks(c, maps, serviceSlugs(c))
   const has: Record<(typeof SECTION_PAGES)[number], boolean> = { about: c.about.paragraphs.length > 0, services: links.length > 0, areas: c.areas.places.length > 0, news: c.news.items.length > 0, contact: true }
-  const policy = policyOf(c, true)
   return [
     ...SECTION_PAGES.filter((id) => has[id]).map((id): PageCode => ({ path: PAGE_SLUG[id], label: id === 'news' ? 'Latest updates' : SECTION_LABELS[id], group: 'pages' })),
     ...(c.customPages ?? []).map((p): PageCode => ({ path: p.slug, label: p.title, group: 'pages' })),
-    ...(policy ? [{ path: POLICY_SLUG, label: policy.title, group: 'pages' } as PageCode] : []),
+    ...(!policyTaken(c) ? [{ path: POLICY_SLUG, label: POLICY_LABEL, group: 'pages' } as PageCode] : []),
     ...links.map((l): PageCode => ({ path: codePath(c, l), label: l.title, group: 'services' })),
   ]
 }
@@ -35,7 +34,7 @@ export function pageOfCode(c: SiteContent, maps: MapPage[], path: string): { pag
   const id = SECTION_PAGES.find((x) => PAGE_SLUG[x] === at)
   if (id) return { page: { kind: 'section', id } }
   if ((c.customPages ?? []).some((p) => p.slug === at)) return { page: { kind: 'custom', slug: at } }
-  if (at === POLICY_SLUG) return policyOf(c, true) ? { page: { kind: 'policy' } } : null
+  if (at === POLICY_SLUG || at === OLD_POLICY_SLUG) return { page: { kind: 'policy' } }
   const { links, forward } = serviceLinks(c, maps, serviceSlugs(c))
   const href = forward[`/${at}`] ?? `/${at}`
   // A service renamed a little after its code was pasted: found again by its words

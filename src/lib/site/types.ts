@@ -72,7 +72,9 @@ export interface SiteContent {
    *  'svc-pages' (the service pages under Services), 'blog', 'page:<slug>' (footer only; the header uses inMenu),
    *  'svc-col' (the footer's Services column). */
   nav?: { hideHeader: string[]; hideFooter: string[] }
-  /** The Privacy policy page's own text; without it the standard text shows (policy.ts). */
+  /** The Policies page (policy.ts), empty until some are added */
+  policies?: { title: string; body: string }[]
+  /** One policy saved before there could be several */
   policy?: { title: string; body: string }
 }
 
