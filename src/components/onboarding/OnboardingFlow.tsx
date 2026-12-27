@@ -165,7 +165,7 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
         </ol>
       </nav>
 
-      {locked && !v.finished_at && cur < 7 && <p className="rounded-lg bg-sky-50 px-4 py-3 text-[15px] text-sky-950 ring-1 ring-sky-300">The client has approved this, so it can’t be edited. Reopen it on the Approval screen to change something.</p>}
+      {locked && !v.finished_at && cur < 7 && <p className="rounded-lg bg-sky-50 px-4 py-3 text-[15px] text-sky-950 ring-1 ring-sky-300">This is approved, so it can’t be edited. Reopen it on the Approval screen to change something.</p>}
 
       {cur === 0 && <Connect c={c} logo={logo} onLogo={setLogo} />}
       {cur === 1 && <Health c={c} />}
@@ -181,7 +181,7 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
         <Button variant="outline" size="lg" icon={ArrowLeft} disabled={cur === 0} onClick={() => go(cur - 1)}>
           Back
         </Button>
-        <p className="min-w-0 flex-1 text-right text-[15px] font-medium text-ink">{cur < 8 && why}</p>
+        <p className="min-w-0 flex-1 text-right text-[15px] font-medium text-ink">{cur < 8 && (cur === 7 && why && v.profile ? 'Waiting for approval' : why)}</p>
         {cur < 8 && (
           <Button size="lg" icon={busy ? Loader2 : ArrowRight} disabled={!!why || !!busy} onClick={() => go(cur + 1)}>
             Next: {SCREENS[cur + 1].label}

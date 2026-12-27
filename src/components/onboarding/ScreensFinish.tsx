@@ -8,7 +8,8 @@ import { useToast } from '../ui/Toast'
 import { AreaPickerView, type GeoResult } from '../audit/AreaPicker'
 import { RankMap, rankText } from '../audit/RankMap'
 import { GreatWork } from '../GreatWork'
-import { invokeFn } from '../../lib/supabase'
+import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
+import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { approvedCats, buildChanges, chosenServices, cores, isChopped, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
 import { Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
@@ -369,6 +370,32 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
   const p = v.profile
   const t = v.data.text
   const [editing, setEditing] = useState<'' | 'description' | 'links'>('')
+  // Local Octo website or their own: the same answer as on Website & AI SEO (widget_settings.websiteMode)
+  const [site, setSite] = useState<WebsiteMode | null | undefined>(undefined) // undefined = loading
+  const [siteBusy, setSiteBusy] = useState<WebsiteMode | null>(null)
+  useEffect(() => {
+    let off = false
+    Promise.all([
+      db().from('businesses').select('widget_settings').eq('id', c.bid).maybeSingle(),
+      db().from('business_sites').select('business_id').eq('business_id', c.bid).maybeSingle(),
+    ]).then(([b, built]) => {
+      if (off) return
+      const m = (b.data?.widget_settings as Record<string, unknown> | null)?.websiteMode
+      setSite(m === 'own' || m === 'localocto' ? m : built.data ? 'localocto' : null)
+    }, () => !off && setSite(null))
+    return () => {
+      off = true
+    }
+  }, [c.bid])
+  const pickSite = async (m: WebsiteMode) => {
+    setSiteBusy(m)
+    // The other widget settings stay as they are
+    const { data, error: e1 } = await db().from('businesses').select('widget_settings').eq('id', c.bid).maybeSingle()
+    const { error } = e1 ? { error: e1 } : await db().from('businesses').update({ widget_settings: { ...((data?.widget_settings as Record<string, unknown>) ?? {}), websiteMode: m } }).eq('id', c.bid)
+    setSiteBusy(null)
+    if (error) return toast(error.message, 'error')
+    setSite(m)
+  }
   useEffect(() => {
     // Written when the screen opens; a text an earlier version chopped at the limit is written again
     if (p && (!t || isChopped(t.description?.value ?? '')) && !c.locked && !c.busy) void c.run('text')
@@ -417,12 +444,13 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
           <p className="flex items-start gap-2 text-[17px] text-ink">
             <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-emerald-700" />
             <span>
-              <b>{v.approval.by}</b> approved {v.approval.approved.length} items {v.approval.how === 'link' ? 'with the private link' : 'on the call'} on {new Date(v.approval.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}.
+              {v.approval.how === 'link' && <><b>{v.approval.by}</b> approved with the private link. </>}
+              <b>{v.approval.approved.length} items</b> approved on {new Date(v.approval.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}.
             </span>
           </p>
           {v.approval.rejected.length > 0 && <p className="mt-3 text-[15px] text-ink">Rejected: {v.approval.rejected.map((x) => (x.startsWith('attr:') ? (attrs.find((y) => `attr:${y.id}` === x)?.label ?? 'attribute') : x).replace(/^(kw|area):/, '').replace(/^(cat|svc):(add|remove|main|text):?/, (_, a, b) => `${b} ${a === 'cat' ? 'category' : 'service'} `)).join(', ')}</p>}
           {!v.finished_at && !v.changes.length && (
-            <Button variant="outline" className="mt-4" disabled={!!c.busy} onClick={() => window.confirm('Reopen? The client has to approve again.') && void c.run('reopen')}>
+            <Button variant="outline" className="mt-4" disabled={!!c.busy} onClick={() => window.confirm('Reopen? It has to be approved again.') && void c.run('reopen')}>
               Change something (needs a new approval)
             </Button>
           )}
@@ -582,10 +610,19 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
                 <p className="text-[15px] text-ink">No links yet.</p>
               </Section>
             ))}
-          <Section title="Client approval">
+          {site === null ? (
+            <WebsiteQuestion busy={siteBusy} onPick={pickSite} />
+          ) : (
+            site && (
+              <Done title="Website" text="your website choice is saved!" edit="Edit Website" onEdit={() => setSite(null)}>
+                <p>{site === 'own' ? 'Their own website' : 'Local Octo website'}</p>
+              </Done>
+            )
+          )}
+          <Section title="Approval">
             <div className="flex flex-wrap gap-3">
-              <Button size="lg" icon={c.busy === 'approve' ? Loader2 : Check} disabled={!!c.busy || !t} onClick={() => c.run('approve', { name: 'The client', rejected: [] })}>
-                Client approved on the call
+              <Button size="lg" icon={c.busy === 'approve' ? Loader2 : Check} disabled={!!c.busy || !t || !site} onClick={async () => (await c.run('approve', { name: 'The client', rejected: [] }))?.approval && c.go(8)}>
+                Approve
               </Button>
               {!v.approvalUrl && (
                 <Button size="lg" variant="outline" icon={c.busy === 'approval_link' ? Loader2 : Send} disabled={!!c.busy || !t} onClick={() => c.run('approval_link')}>
@@ -593,6 +630,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
                 </Button>
               )}
             </div>
+            {site === null && <p className="mt-3 text-[15px] font-medium text-ink">Choose the website first.</p>}
             {v.approvalUrl && (
               <div className="mt-4 space-y-3">
                 <div className="flex flex-wrap gap-2">
@@ -650,13 +688,22 @@ export function Launch({ c }: { c: Ctx }) {
       {title}
     </span>
   )
-  if (!v.approval) return <><Title n={9}>Launch</Title><Note>The client has not approved yet.</Note></>
+  // The baseline audit (one heatmap per approved keyword) starts by itself after the approval
+  const started = useRef(false)
+  const start = !!v.approval && !v.finished_at && !v.sent && left.length > 0
+  useEffect(() => {
+    if (!start || started.current || c.busy) return
+    started.current = true
+    void heat(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [start, c.busy])
+  if (!v.approval) return <><Title n={9}>Launch</Title><Note>Not approved yet.</Note></>
   return (
     <>
       <Title n={9}>
         Launch
       </Title>
-      <Section title={step(1, !left.length, 'First heatmap')} sub={`${kws.length - left.length} of ${kws.length} keywords saved`}>
+      <Section title={step(1, !left.length, 'Baseline audit')} sub={`${kws.length - left.length} of ${kws.length} keywords`}>
         {closed && (
           <div className="mb-4 space-y-3">
             <Note>The business is closed now, and Google shows closed businesses lower.</Note>
@@ -670,7 +717,7 @@ export function Launch({ c }: { c: Ctx }) {
             <Working>Checking “{now}”…</Working>
           ) : (
             <Button size="lg" icon={Rocket} disabled={!!c.busy} onClick={() => heat(false)}>
-              Run the first heatmap
+              Run the baseline audit
             </Button>
           ))}
         <div className="grid gap-6 xl:grid-cols-2">
@@ -690,74 +737,78 @@ export function Launch({ c }: { c: Ctx }) {
             })}
         </div>
       </Section>
-      <Section
-        title={step(2, v.sent && !open, 'Changes on Google')}
-        right={
-          v.changes.length > 0 && open ? (
-            <Button variant="outline" icon={c.busy === 'status' ? Loader2 : RefreshCw} disabled={!!c.busy} onClick={() => c.run('status')}>
-              Check now
-            </Button>
-          ) : undefined
-        }
-      >
-        {v.changes.length ? (
-          <>
-            <Table min={760} head={<><Th>Change</Th><Th>Old</Th><Th>New</Th><Th>Status</Th></>}>
-              {v.changes.map((x) => (
-                <tr key={x.id}>
-                  <Td className="font-semibold">{x.label}</Td>
-                  <Td className="max-w-xs whitespace-pre-line">{x.old_value || '–'}</Td>
-                  <Td className="max-w-xs whitespace-pre-line">{x.new_value || '–'}</Td>
-                  <Td>
-                    <span className={cn('inline-block rounded-full px-3 py-1 text-[14px] font-semibold', STATUS[x.status][1])}>{STATUS[x.status][0]}</span>
-                    {x.reason && <p className="mt-1 text-[14px] text-red-900">{x.reason}</p>}
-                  </Td>
-                </tr>
-              ))}
-            </Table>
-            {open && <p className="mt-3 text-[15px] text-ink">You can finish now. The rest is sent and checked by itself every hour.</p>}
-          </>
-        ) : v.sent ? (
-          <p className="text-[15px] text-ink">Nothing on the profile changes.</p>
-        ) : (
-          <Button size="lg" icon={c.busy === 'send' ? Loader2 : Send} disabled={!!c.busy || left.length > 0} onClick={() => c.run('send')}>
-            Send the approved changes to Google
-          </Button>
-        )}
-      </Section>
-      {v.finished_at ? (
-        <Section title={step(3, true, 'Onboarding is finished')}>
-          <p className="text-[16px] text-ink">Content can be made now. Turn on the automations you want for this client.</p>
-          {v.tasks.length > 0 && (
-            <>
-              <p className="mt-4 text-[16px] font-semibold text-ink">Setup tasks (also in Dashboard → My Tasks)</p>
-              <ul className="mt-2 divide-y divide-line rounded-lg border border-line">
-                {v.tasks.map((t) => (
-                  <li key={t.id} className="px-4 py-3">
-                    <Link to={t.link} className={cn('text-[16px] font-medium text-brand-800 hover:underline', t.done_at && 'text-ink/60 line-through')}>
-                      {t.title}
-                    </Link>
-                    {t.detail && <p className="text-[15px] text-ink/80">{t.detail}</p>}
-                  </li>
-                ))}
-              </ul>
-            </>
+      {(!left.length || v.sent) && (
+        <>
+          <Section
+            title={step(2, v.sent && !open, 'Changes on Google')}
+            right={
+              v.changes.length > 0 && open ? (
+                <Button variant="outline" icon={c.busy === 'status' ? Loader2 : RefreshCw} disabled={!!c.busy} onClick={() => c.run('status')}>
+                  Check now
+                </Button>
+              ) : undefined
+            }
+          >
+            {v.changes.length ? (
+              <>
+                <Table min={760} head={<><Th>Change</Th><Th>Old</Th><Th>New</Th><Th>Status</Th></>}>
+                  {v.changes.map((x) => (
+                    <tr key={x.id}>
+                      <Td className="font-semibold">{x.label}</Td>
+                      <Td className="max-w-xs whitespace-pre-line">{x.old_value || '–'}</Td>
+                      <Td className="max-w-xs whitespace-pre-line">{x.new_value || '–'}</Td>
+                      <Td>
+                        <span className={cn('inline-block rounded-full px-3 py-1 text-[14px] font-semibold', STATUS[x.status][1])}>{STATUS[x.status][0]}</span>
+                        {x.reason && <p className="mt-1 text-[14px] text-red-900">{x.reason}</p>}
+                      </Td>
+                    </tr>
+                  ))}
+                </Table>
+                {open && <p className="mt-3 text-[15px] text-ink">You can finish now. The rest is sent and checked by itself every hour.</p>}
+              </>
+            ) : v.sent ? (
+              <p className="text-[15px] text-ink">Nothing on the profile changes.</p>
+            ) : (
+              <Button size="lg" icon={c.busy === 'send' ? Loader2 : Send} disabled={!!c.busy || left.length > 0} onClick={() => c.run('send')}>
+                Send the approved changes to Google
+              </Button>
+            )}
+          </Section>
+          {v.finished_at ? (
+            <Section title={step(3, true, 'Onboarding is finished')}>
+              <p className="text-[16px] text-ink">Content can be made now. Turn on the automations you want for this client.</p>
+              {v.tasks.length > 0 && (
+                <>
+                  <p className="mt-4 text-[16px] font-semibold text-ink">Setup tasks (also in Dashboard → My Tasks)</p>
+                  <ul className="mt-2 divide-y divide-line rounded-lg border border-line">
+                    {v.tasks.map((t) => (
+                      <li key={t.id} className="px-4 py-3">
+                        <Link to={t.link} className={cn('text-[16px] font-medium text-brand-800 hover:underline', t.done_at && 'text-ink/60 line-through')}>
+                          {t.title}
+                        </Link>
+                        {t.detail && <p className="text-[15px] text-ink/80">{t.detail}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              <div className="mt-5 flex flex-wrap gap-3">
+                <Link to="/automation" className="inline-flex h-11 items-center rounded-lg bg-brand-700 px-5 text-[15px] font-medium text-white hover:bg-brand-800">
+                  Set up automations
+                </Link>
+                <Link to="/business" className="inline-flex h-11 items-center rounded-lg border border-line px-5 text-[15px] font-medium text-ink hover:bg-canvas">
+                  Go to Business
+                </Link>
+              </div>
+            </Section>
+          ) : (
+            <Section title={step(3, false, 'Finish')} sub={`Locks the keywords for ${v.logic.lockDays} days.`}>
+              <Button size="lg" icon={c.busy === 'finish' ? Loader2 : CheckCircle2} disabled={!!c.busy || left.length > 0 || !v.sent} onClick={() => c.run('finish')}>
+                Finish onboarding
+              </Button>
+            </Section>
           )}
-          <div className="mt-5 flex flex-wrap gap-3">
-            <Link to="/automation" className="inline-flex h-11 items-center rounded-lg bg-brand-700 px-5 text-[15px] font-medium text-white hover:bg-brand-800">
-              Set up automations
-            </Link>
-            <Link to="/business" className="inline-flex h-11 items-center rounded-lg border border-line px-5 text-[15px] font-medium text-ink hover:bg-canvas">
-              Go to Business
-            </Link>
-          </div>
-        </Section>
-      ) : (
-        <Section title={step(3, false, 'Finish')} sub={`Locks the keywords for ${v.logic.lockDays} days.`}>
-          <Button size="lg" icon={c.busy === 'finish' ? Loader2 : CheckCircle2} disabled={!!c.busy || left.length > 0 || !v.sent} onClick={() => c.run('finish')}>
-            Finish onboarding
-          </Button>
-        </Section>
+        </>
       )}
     </>
   )
