@@ -184,6 +184,15 @@ function profileLines(profile, ...areas) {
   ].filter(Boolean).join("\n");
 }
 
+// supabase/functions/_shared/chosenAreas.ts
+async function chosenAreas(admin, businessId) {
+  const { data, error } = await admin.from("onboardings").select("data, approval").eq("business_id", businessId).maybeSingle();
+  if (error) throw new Error(error.message);
+  const no = new Set(data?.approval?.rejected ?? []);
+  const names = (data?.data?.areas?.items ?? []).map((a) => String(a.name ?? "")).filter((n) => n.trim() && !no.has(`area:${n}`));
+  return [...new Set(names.map((n) => n.trim()))];
+}
+
 // supabase/functions/_shared/logicSchema.ts
 var STYLES = [
   { id: "short", name: "Short & simple", text: "1 or 2 short sentences. Plain, everyday words." },
@@ -988,6 +997,8 @@ async function gather(admin, businessId) {
     const i = parts.findIndex((p) => /\d{6}/.test(p) || /karnataka|maharashtra|tamil nadu|kerala|telangana|gujarat|delhi|west bengal|india/i.test(p));
     info.city = i > 0 ? parts[i - 1].replace(/\d+/g, "").trim() : "";
   }
+  const chosen = await chosenAreas(admin, businessId).catch((e) => (console.error("site areas", String(e)), []));
+  if (chosen.length) info.areas = chosen;
   const library = (photos ?? []).filter((p) => p.notes?.usable !== false).map((p) => ({ url: p.seo_url || p.url, alt: p.seo_description || p.notes?.caption || info.name }));
   const imgs = [...library, ...info.gbpPhotos.filter((g) => !library.some((l) => l.url === g.url))];
   return {
@@ -1022,7 +1033,7 @@ City: ${i.city} \xB7 Address: ${i.address}
 Google profile description: ${i.description || "(none)"}
 Services on Google: ${svcSource.map((s2) => s2.name + (s2.description ? ` \u2014 ${s2.description}` : "")).join(" | ") || "(none)"}
 Search keywords: ${g.keywords.join(", ") || "(none)"}
-${g.extra ? g.extra + "\n" : ""}Service areas on Google: ${i.areas.join(", ") || "(none)"}
+${g.extra ? g.extra + "\n" : ""}Service areas: ${i.areas.join(", ") || "(none)"}
 What customers say: ${g.reviews.slice(0, 5).map((r) => r.text.slice(0, 200)).join(" | ") || "(none)"}
 Recent Google posts: ${i.posts.map((p) => p.summary.slice(0, 160)).join(" | ") || "(none)"}
 Existing FAQs: ${g.faqs.length ? "yes, keep them" : "none"}

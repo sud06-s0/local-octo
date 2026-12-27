@@ -19,6 +19,7 @@ import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import { DEFAULT_ORDER, mergePages, type Img, type PagesText, type SectionId, type SiteContent, type TemplateId } from '../../../src/lib/site/types.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
+import { chosenAreas } from '../_shared/chosenAreas.ts'
 import { writeBlogPost } from '../_shared/blog.ts'
 
 // deno-lint-ignore no-explicit-any
@@ -173,6 +174,10 @@ async function gather(admin: SupabaseClient, businessId: string) {
     info.city = i > 0 ? parts[i - 1].replace(/\d+/g, '').trim() : ''
   }
 
+  // The areas chosen in onboarding, else the ones on Google
+  const chosen = await chosenAreas(admin, businessId).catch((e) => (console.error('site areas', String(e)), [] as string[]))
+  if (chosen.length) info.areas = chosen
+
   const library: Img[] = (photos ?? [])
     .filter((p: Any) => p.notes?.usable !== false)
     .map((p: Any) => ({ url: p.seo_url || p.url, alt: p.seo_description || p.notes?.caption || info.name }))
@@ -215,7 +220,7 @@ City: ${i.city} · Address: ${i.address}
 Google profile description: ${i.description || '(none)'}
 Services on Google: ${svcSource.map((s: Any) => s.name + (s.description ? ` — ${s.description}` : '')).join(' | ') || '(none)'}
 Search keywords: ${g.keywords.join(', ') || '(none)'}
-${g.extra ? g.extra + '\n' : ''}Service areas on Google: ${i.areas.join(', ') || '(none)'}
+${g.extra ? g.extra + '\n' : ''}Service areas: ${i.areas.join(', ') || '(none)'}
 What customers say: ${g.reviews.slice(0, 5).map((r) => r.text.slice(0, 200)).join(' | ') || '(none)'}
 Recent Google posts: ${i.posts.map((p: Any) => p.summary.slice(0, 160)).join(' | ') || '(none)'}
 Existing FAQs: ${g.faqs.length ? 'yes, keep them' : 'none'}

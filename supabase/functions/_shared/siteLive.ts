@@ -4,11 +4,13 @@
 //   Gallery ← photos on the Google profile (without logo / profile / cover photos; photos the library knows use our own copy)
 //   News    ← posts on the Google profile (offers and events leave when they are over)
 //   Reviews ← Google reviews of 4 and 5 stars with text, plus the rating and the number of reviews
+//   Areas   ← the service areas chosen in onboarding (the page and the home page's list)
 //   FAQs    ← answered questions of the Content Map and the website FAQ list
 // Clients' own websites are left alone. business_sites.live keeps what was written; live_synced_at = last run.
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp } from './gbp.ts'
-import { LIVE, syncPart, type LivePart, type LiveState, type Source } from '../../../src/lib/site/live.ts'
+import { chosenAreas } from './chosenAreas.ts'
+import { LIVE, syncAreas, syncPart, type LivePart, type LiveState, type Source } from '../../../src/lib/site/live.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -150,6 +152,15 @@ export async function syncSite(admin: SupabaseClient, businessId: string): Promi
       next[p] = { ...next[p], [LIVE[p].list]: r.items }
     }
   }
+  const chosen = await chosenAreas(admin, businessId).catch((e) => (console.error('site live areas', businessId, String(e)), null))
+  const places = (content.areas?.places ?? []) as string[]
+  if (chosen && content.areas) {
+    const list = syncAreas(places, chosen, state.areas ?? [])
+    if (JSON.stringify(list) !== JSON.stringify(places)) {
+      next.areas = { ...next.areas, places: list }
+      changed++
+    }
+  }
   if (b?.google_rating && b.google_review_count && (Number(b.google_rating) !== content.reviews?.rating || b.google_review_count !== content.reviews?.count)) {
     next.reviews = { ...next.reviews, rating: Number(b.google_rating), count: b.google_review_count }
     changed++
@@ -157,7 +168,7 @@ export async function syncSite(admin: SupabaseClient, businessId: string): Promi
   // Only when nobody saved the website since it was read (built_at / updated_at stay: they are the person's)
   const { data: saved, error: e2 } = await admin
     .from('business_sites')
-    .update({ ...(changed ? { content: next } : {}), live: { ...state, builtAt: site.built_at, since, seen }, live_synced_at: now })
+    .update({ ...(changed ? { content: next } : {}), live: { ...state, builtAt: site.built_at, since, seen, areas: chosen ?? state.areas ?? [] }, live_synced_at: now })
     .eq('business_id', businessId)
     .eq('updated_at', site.updated_at)
     .select('business_id')

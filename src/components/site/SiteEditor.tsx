@@ -78,12 +78,6 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
   }, [businessId, view]) // fresh list when a page is opened (service articles are written in the background)
   // Service pages: what the Content Map, photos and reviews add to them (by address)
   const [svc, setSvc] = useState<{ maps: MapPage[]; data: Record<string, ServicePage> }>({ maps: [], data: {} })
-  useEffect(() => {
-    if (!isLive) return
-    invokeFn<{ maps?: MapPage[]; data?: Record<string, ServicePage> }>('hosting', { action: 'service-data', businessId })
-      .then((r) => r.maps && r.data && setSvc({ maps: r.maps, data: r.data }))
-      .catch(() => undefined) // the preview then shows the website's own text only
-  }, [businessId])
   const links = useMemo(() => serviceLinks(content, svc.maps, serviceSlugs(content)).links, [content, svc.maps])
   const pageFor = useCallback(
     (v: string): SitePage => {
@@ -112,21 +106,26 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     [posts, links, svc.data, content.customPages],
   )
 
+  // Opening the editor updates the website from Google and the app (hosting 'service-data'); then those updates are shown
+  const [updating, setUpdating] = useState(isLive)
   useEffect(() => {
     if (!isLive) return
-    db()
-      .from('business_sites')
-      .select('content, live_synced_at')
-      .eq('business_id', businessId)
-      .maybeSingle()
+    invokeFn<{ maps?: MapPage[]; data?: Record<string, ServicePage> }>('hosting', { action: 'service-data', businessId })
+      .then((r) => r.maps && r.data && setSvc({ maps: r.maps, data: r.data }))
+      .catch(() => undefined) // the preview then shows the website's own text only
+      .then(() => db().from('business_sites').select('content, live_synced_at').eq('business_id', businessId).maybeSingle())
       .then(({ data }) => {
-        if (!data || syncedAt.current !== undefined) return
-        // Updated by itself between loading the page and opening the editor
+        if (!data || data.live_synced_at === syncedAt.current) return
         const server = data.content as SiteContent
-        if (JSON.stringify(server) !== JSON.stringify(baseRef.current)) setContent((c) => mergeLive(c, baseRef.current, server))
+        const base = baseRef.current
+        if (JSON.stringify(server) !== JSON.stringify(base)) {
+          setContent((c) => mergeLive(c, base, server))
+          setPast((p) => p.map((c) => mergeLive(c, base, server)))
+        }
         baseRef.current = server
         syncedAt.current = data.live_synced_at
       })
+      .finally(() => setUpdating(false))
   }, [businessId])
 
   // Photo library for the image picker
@@ -164,20 +163,19 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         const { data: now } = await db().from('business_sites').select('content, live_synced_at').eq('business_id', businessId).maybeSingle()
         if (now && now.live_synced_at !== syncedAt.current) {
           const server = now.content as SiteContent
-          if (syncedAt.current !== undefined) {
-            next = mergeLive(next, baseRef.current, server)
-            // Typed on in the meantime: the next save carries both
-            const latest = contentRef.current
-            const base = baseRef.current
-            setContent(mergeLive(latest, base, server))
-            // Undo must not take the updates out again
-            setPast((p) => p.map((c) => mergeLive(c, base, server)))
-            setFuture((f) => f.map((c) => mergeLive(c, base, server)))
-          }
+          next = mergeLive(next, baseRef.current, server)
+          // Typed on in the meantime: the next save carries both
+          const latest = contentRef.current
+          const base = baseRef.current
+          setContent(mergeLive(latest, base, server))
+          // Undo must not take the updates out again
+          setPast((p) => p.map((c) => mergeLive(c, base, server)))
+          setFuture((f) => f.map((c) => mergeLive(c, base, server)))
           baseRef.current = server
           syncedAt.current = now.live_synced_at
         }
         const { error } = await db().from('business_sites').update({ content: next, template: next.template, updated_at: new Date().toISOString() }).eq('business_id', businessId)
+        if (!error) baseRef.current = next // what is saved now
         setSave(error ? 'error' : 'saved')
         if (error) toast(error.message, 'error')
       }, 700)
@@ -502,6 +500,11 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
               Delete
             </Button>
           </>
+        )}
+        {updating && (
+          <span className="flex items-center gap-1.5 text-xs font-medium text-muted">
+            <Loader2 className="size-3.5 animate-spin" /> Checking for updates…
+          </span>
         )}
         {writingPages && (
           <span className="flex items-center gap-1.5 text-xs font-medium text-muted">

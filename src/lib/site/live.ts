@@ -22,6 +22,15 @@ export interface LiveState {
   builtAt?: string
   since?: Partial<Record<LivePart, string>>
   seen?: Partial<Record<LivePart, Record<string, Any>>>
+  /** Areas chosen in onboarding that were put on the website */
+  areas?: string[]
+}
+/** Service areas (names only): chosen ones that are new go first; what was deleted by hand stays deleted, and an area no
+ *  longer chosen leaves. seen = the chosen areas handled before. */
+export function syncAreas(places: string[], chosen: string[], seen: string[]): string[] {
+  const is = (list: string[], x: string) => list.some((y) => norm(y) === norm(x))
+  const kept = places.filter((p) => !is(seen, p) || is(chosen, p))
+  return [...chosen.filter((c) => !is(seen, c) && !is(kept, c)), ...kept]
 }
 export const LIVE: Record<LivePart, { list: string; home: number; cap: number }> = {
   gallery: { list: 'images', home: 8, cap: 80 },
@@ -100,6 +109,8 @@ export function mergeLive(mine: SiteContent, base: SiteContent, server: SiteCont
     })
     out[part] = { ...(mine as Any)[part], [list]: M }
   }
+  const [b, s, m] = [base, server, mine].map((c) => c.areas?.places ?? [])
+  if (J(b) !== J(s)) out.areas = { ...mine.areas, places: [...s.filter((p) => !b.includes(p) && !m.includes(p)), ...m.filter((p) => !b.includes(p) || s.includes(p))] }
   out.reviews = { ...out.reviews, ...(J([mine.reviews.rating, mine.reviews.count]) === J([base.reviews.rating, base.reviews.count]) ? { rating: server.reviews.rating, count: server.reviews.count } : {}) }
   return out as SiteContent
 }

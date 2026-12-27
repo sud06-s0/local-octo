@@ -30,14 +30,14 @@
 //   { action: 'pages-build', businessId, rowId?, rebuild? } → writes service pages (all rows without one, one row, or
 //        all again) from each row's service, areas, facts, answered questions and proof. When the client's domain is
 //        live, the row's website page + button link are pointed at its page.
-//   { action: 'service-data', businessId }     → for the editor's preview: the Content Map pages with their live parts, and
+//   { action: 'service-data', businessId }     → for the editor: updates the website from Google / the app, then gives the Content Map pages with their live parts, and
 //        the photos and reviews about each website service
 //   { action: 'setup' }  (agency)              → uploads the Worker and its route (*/*) to Cloudflare. Run once (and after Worker changes).
 //
 // Secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ZONE_ID, CLOUDFLARE_ACCOUNT_ID; GMAIL_USER, GMAIL_APP_PASSWORD (enquiry emails).
 import { adminClient, functionsUrl, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
-import { siteLiveSync } from '../_shared/siteLive.ts'
+import { siteLiveSync, syncSite } from '../_shared/siteLive.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { PAGE_SLUG, renderSite, sectionForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
 import { aboutService, serviceLinks, type MapPage } from '../../../src/lib/site/services.ts'
@@ -621,7 +621,10 @@ Deno.serve(async (req) => {
       return json({ slug, previewUrl: `https://${slug}.${BASE}`, domain: site.domain, domainStatus: site.domain_status })
     }
     if (input.action === 'service-data') {
-      const content = site.content as SiteContent
+      // Opened in the editor: bring the website up to date first (the hourly run does the same)
+      await syncSite(admin, businessId).catch((e) => console.error('service-data sync', businessId, String(e)))
+      const { data: fresh } = await admin.from('business_sites').select('content').eq('business_id', businessId).maybeSingle()
+      const content = (fresh?.content ?? site.content) as SiteContent
       const { data: rows } = await admin.from('site_pages').select('slug, row_id, content').eq('business_id', businessId)
       const pages = (rows ?? []) as { slug: string; row_id: string; content: Any }[]
       const maps = mapPages(pages)

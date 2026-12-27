@@ -118,6 +118,15 @@ async function gbp(token, url2, init = {}) {
   return body;
 }
 
+// supabase/functions/_shared/chosenAreas.ts
+async function chosenAreas(admin, businessId) {
+  const { data, error } = await admin.from("onboardings").select("data, approval").eq("business_id", businessId).maybeSingle();
+  if (error) throw new Error(error.message);
+  const no = new Set(data?.approval?.rejected ?? []);
+  const names = (data?.data?.areas?.items ?? []).map((a) => String(a.name ?? "")).filter((n) => n.trim() && !no.has(`area:${n}`));
+  return [...new Set(names.map((n) => n.trim()))];
+}
+
 // supabase/functions/_shared/onboardingRules.ts
 var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
@@ -136,6 +145,11 @@ function serviceWords(name) {
 }
 
 // src/lib/site/live.ts
+function syncAreas(places, chosen, seen) {
+  const is = (list, x) => list.some((y) => norm(y) === norm(x));
+  const kept = places.filter((p) => !is(seen, p) || is(chosen, p));
+  return [...chosen.filter((c) => !is(seen, c) && !is(kept, c)), ...kept];
+}
 var LIVE = {
   gallery: { list: "images", home: 8, cap: 80 },
   reviews: { list: "items", home: 3, cap: 40 },
@@ -306,11 +320,20 @@ async function syncSite(admin, businessId) {
       next[p] = { ...next[p], [LIVE[p].list]: r.items };
     }
   }
+  const chosen = await chosenAreas(admin, businessId).catch((e) => (console.error("site live areas", businessId, String(e)), null));
+  const places = content.areas?.places ?? [];
+  if (chosen && content.areas) {
+    const list = syncAreas(places, chosen, state.areas ?? []);
+    if (JSON.stringify(list) !== JSON.stringify(places)) {
+      next.areas = { ...next.areas, places: list };
+      changed++;
+    }
+  }
   if (b?.google_rating && b.google_review_count && (Number(b.google_rating) !== content.reviews?.rating || b.google_review_count !== content.reviews?.count)) {
     next.reviews = { ...next.reviews, rating: Number(b.google_rating), count: b.google_review_count };
     changed++;
   }
-  const { data: saved, error: e2 } = await admin.from("business_sites").update({ ...changed ? { content: next } : {}, live: { ...state, builtAt: site.built_at, since, seen }, live_synced_at: now }).eq("business_id", businessId).eq("updated_at", site.updated_at).select("business_id");
+  const { data: saved, error: e2 } = await admin.from("business_sites").update({ ...changed ? { content: next } : {}, live: { ...state, builtAt: site.built_at, since, seen, areas: chosen ?? state.areas ?? [] }, live_synced_at: now }).eq("business_id", businessId).eq("updated_at", site.updated_at).select("business_id");
   if (e2) throw new Error(e2.message);
   return saved?.length ? changed : null;
 }
@@ -1932,7 +1955,9 @@ Deno.serve(async (req) => {
       return json({ slug, previewUrl: `https://${slug}.${BASE}`, domain: site.domain, domainStatus: site.domain_status });
     }
     if (input.action === "service-data") {
-      const content = site.content;
+      await syncSite(admin, businessId).catch((e) => console.error("service-data sync", businessId, String(e)));
+      const { data: fresh } = await admin.from("business_sites").select("content").eq("business_id", businessId).maybeSingle();
+      const content = fresh?.content ?? site.content;
       const { data: rows } = await admin.from("site_pages").select("slug, row_id, content").eq("business_id", businessId);
       const pages = rows ?? [];
       const maps = mapPages(pages);
