@@ -96,7 +96,8 @@ export interface ServiceItem {
 /** Extra page text written by the site function ('pages'), merged into the content (by service title; existing text is kept). */
 export interface PagesText {
   services: { title: string; details: NonNullable<ServiceItem['details']> }[]
-  pages: { intro: Partial<Record<SectionId, string>>; aboutMore: string[] }
+  /** Missing while only some services were written (it is written in phases) */
+  pages?: { intro: Partial<Record<SectionId, string>>; aboutMore: string[] }
 }
 export function mergePages(c: SiteContent, p: PagesText): SiteContent {
   const key = (t: string) => t.trim().toLowerCase()
@@ -106,10 +107,14 @@ export function mergePages(c: SiteContent, p: PagesText): SiteContent {
       ...c.services,
       items: c.services.items.map((i) => (i.details?.intro ? i : { ...i, details: p.services.find((x) => key(x.title) === key(i.title))?.details })),
     },
-    pages: {
-      intro: { ...p.pages.intro, ...(c.pages?.intro ?? {}) },
-      aboutMore: c.pages?.aboutMore?.length ? c.pages.aboutMore : p.pages.aboutMore,
-    },
+    ...(p.pages
+      ? {
+          pages: {
+            intro: { ...p.pages.intro, ...(c.pages?.intro ?? {}) },
+            aboutMore: c.pages?.aboutMore?.length ? c.pages.aboutMore : p.pages.aboutMore,
+          },
+        }
+      : {}),
   }
 }
 /** Some service or page text is still missing. */

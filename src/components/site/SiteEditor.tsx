@@ -13,6 +13,7 @@ import { ArrowDown, ArrowUp, Check, Download, Eye, EyeOff, FilePlus2, Loader2, M
 import { Button, Checkbox, Input, Label, Textarea } from '../ui/primitives'
 import { Modal } from '../ui/Modal'
 import { useToast } from '../ui/Toast'
+import { askAi } from '../../lib/ai'
 import { db, invokeFn, isLive } from '../../lib/supabase'
 import { NAV_DEFAULT, PAGE_SLUG, customSlug, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage, type SitePage } from '../../lib/site/render'
 import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
@@ -58,6 +59,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
   const [ai, setAi] = useState('')
   const [scope, setScope] = useState<'section' | 'all'>('section')
   const [aiBusy, setAiBusy] = useState(false)
+  const [aiStep, setAiStep] = useState('')
   const [save, setSave] = useState<'saved' | 'saving' | 'error'>('saved')
   const [library, setLibrary] = useState<Img[]>([])
   const frame = useRef<HTMLIFrameElement>(null)
@@ -186,17 +188,29 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
   // The menu pages' extra text (each service's page, page intros, more About text): written once if missing
   const pagesRan = useRef(false)
   const [writingPages, setWritingPages] = useState(false)
+  const [pagesStep, setPagesStep] = useState('')
   useEffect(() => {
     if (!isLive || pagesRan.current || !needsPages(initial)) return
     pagesRan.current = true
     setWritingPages(true)
-    invokeFn<{ pages: PagesText }>('site', { action: 'pages', businessId, content: initial })
-      .then(({ pages }) => {
+    // A few services at a time (the AI's limit per minute); each part shows and is saved as soon as it is written
+    const write = async () => {
+      const total = Math.max(1, Math.ceil(initial.services.items.filter((x) => !x.details?.intro).length / 2) + 1)
+      const skip: string[] = []
+      for (let n = 1; n <= 20; n++) {
+        const step = `Writing page text ${Math.min(n, total)} of ${total}…`
+        setPagesStep(step)
+        const { pages } = await askAi<{ pages: PagesText & { tried?: string[]; more?: boolean } }>('site', { action: 'pages', businessId, content: contentRef.current, skip }, (left) => setPagesStep(left ? `Page text ${Math.min(n, total)} of ${total}: AI limit per minute, goes on in ${left} s` : step))
         const next = mergePages(contentRef.current, pages)
+        contentRef.current = next
         setContent(next)
         persist(next)
-        toast('Service pages and page text written')
-      })
+        skip.push(...(pages.tried ?? []))
+        if (!pages.more) break
+      }
+      toast('Service pages and page text written')
+    }
+    write()
       .catch((e) => toast(e instanceof Error ? `Page text: ${e.message}` : 'Could not write the page text', 'error'))
       .finally(() => setWritingPages(false))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -299,14 +313,35 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     setAiBusy(true)
     try {
       const target = scope === 'all' || !selected ? 'all' : selected
-      const { content: next } = await invokeFn<{ content: SiteContent }>('site', { action: 'edit', businessId, target, instruction, content })
-      change(next)
+      const before = contentRef.current
+      // Only what the AI changed goes in, so your own edits in the meantime stay
+      const take = (sent: SiteContent, got: SiteContent) => {
+        const cur = contentRef.current as Any
+        const next = { ...cur }
+        for (const k of Object.keys(got) as (keyof SiteContent)[]) if (JSON.stringify(got[k]) !== JSON.stringify(sent[k])) next[k] = got[k]
+        contentRef.current = next
+        setContent(next)
+        persist(next)
+      }
+      const ask = async (t: string, label: string) => {
+        setAiStep(label)
+        const sent = contentRef.current
+        const r = await askAi<{ content: SiteContent; targets?: string[] }>('site', { action: 'edit', businessId, target: t, instruction, content: sent }, (left) => setAiStep(left ? `AI limit per minute, goes on in ${left} s` : label))
+        take(sent, r.content)
+        return r.targets ?? []
+      }
+      setPast((p) => [...p.slice(-39), before]) // one Undo for the whole change
+      setFuture([])
+      const parts = await ask(target, 'Updating…')
+      // The whole site: part by part, each shown as soon as it is ready
+      for (const [n, t] of parts.entries()) await ask(t, `Updating part ${n + 1} of ${parts.length}…`)
       setAi('')
       toast(target === 'all' ? 'Whole site updated' : `${SECTION_LABELS[target]} updated`)
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not update', 'error')
     } finally {
       setAiBusy(false)
+      setAiStep('')
     }
   }
 
@@ -508,7 +543,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         )}
         {writingPages && (
           <span className="flex items-center gap-1.5 text-xs font-medium text-muted">
-            <Loader2 className="size-3.5 animate-spin" /> Writing page text…
+            <Loader2 className="size-3.5 animate-spin" /> {pagesStep}
           </span>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -595,7 +630,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
                 />
                 <div className="mt-2 flex justify-end">
                   <Button size="sm" icon={aiBusy ? Loader2 : Sparkles} onClick={runAi} disabled={aiBusy || !ai.trim()}>
-                    {aiBusy ? 'Updating…' : selected && scope === 'section' ? `Update ${sectionName}` : 'Update whole site'}
+                    {aiBusy ? aiStep || 'Updating…' : selected && scope === 'section' ? `Update ${sectionName}` : 'Update whole site'}
                   </Button>
                 </div>
               </div>

@@ -13,34 +13,13 @@ import { loadProfile, pickKeywords, profileLines } from './profile.ts'
 import { loadMap, pickBriefs, recordUses } from './contentMap.ts'
 import { CONTENT_CLOSED, contentOpen, pagesNeeded } from './onboarding.ts'
 import { sameService } from './onboardingRules.ts'
+import { groqJson } from './groq.ts'
 import { extraRules, loadLogic } from './logic.ts'
 import { groupKeywords, missingKeywords, writtenKeywords } from './blogKeywords.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const INFO = 'https://mybusinessbusinessinformation.googleapis.com/v1'
 const DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY']
-
-async function groq(prompt: string, maxTokens: number): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) throw new Error('GROQ_API_KEY is not set')
-  const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model,
-      temperature: 0.7,
-      max_completion_tokens: maxTokens,
-      ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
-      response_format: { type: 'json_object' },
-      messages: [{ role: 'user', content: prompt }],
-    }),
-    signal: AbortSignal.timeout(90_000),
-  })
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
-  return String(body?.choices?.[0]?.message?.content ?? '').trim()
-}
 
 export const slugify = (s: string) =>
   s
@@ -108,8 +87,8 @@ export interface WrittenPost {
 }
 
 /** Writes, saves and returns one article. */
-/** opts.service: write about this service (the website's service articles, site → 'service-blog'). */
-export async function writeBlogPost(admin: SupabaseClient, businessId: string, auto: boolean, opts: { service?: string } = {}): Promise<WrittenPost> {
+/** opts.until: how long it may wait for the AI's minute limit (not set: throws AiBusy straight away). opts.service: write about this service (the website's service articles, site → 'service-blog'). */
+export async function writeBlogPost(admin: SupabaseClient, businessId: string, auto: boolean, opts: { service?: string; until?: number } = {}): Promise<WrittenPost> {
   const [{ data: biz }, profile, { data: auditRow }, { data: posts }, { data: reviews }, { data: photos }] = await Promise.all([
     admin.from('businesses').select('name, address, website, google_rating, google_review_count').eq('id', businessId).maybeSingle(),
     loadProfile(admin, businessId),
@@ -208,17 +187,15 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     .filter(Boolean)
     .join('\n')
 
-  const ask = async (p: string) => {
-    const raw = await groq(p, 5000)
-    return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as Any
-  }
-  let j = await ask(prompt)
+  const ask = async (p: string, until?: number) => (await groqJson(p, 4000, { temperature: 0.7, until })) as Any
+  let j = await ask(prompt, opts.until)
   // A keyword of the service was left out: one more pass over the same article
   const textOf = (x: Any) => `${x.title ?? ''}\n${x.body ?? ''}`
   const left = group.length ? missingKeywords(textOf(j), group) : []
   if (left.length) {
     const again = await ask(
       `Edit this blog article: work in each of these phrases once, word for word, in a sentence where it reads naturally (different sections, never several together, no list of keywords): ${left.map((k) => `"${k}"`).join(', ')}. Change nothing else, add no new facts, prices or numbers, keep the length, the "## " subheadings and the plain-text format. Reply with JSON only, the same shape.\n${JSON.stringify({ title: j.title, meta_description: j.meta_description, excerpt: j.excerpt, body: j.body })}`,
+      Date.now() + 65_000, // the article is written: wait for the minute limit rather than ask for it again
     ).catch(() => null)
     if (again && String(again.body ?? '').length >= String(j.body ?? '').length * 0.8 && missingKeywords(textOf(again), group).length < left.length) j = { ...j, ...again }
   }

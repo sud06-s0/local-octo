@@ -13,6 +13,7 @@ import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
 import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
 import { useToast } from '../components/ui/Toast'
+import { askAi } from '../lib/ai'
 import { db, functionsBase, invokeFn } from '../lib/supabase'
 import { AutoSwitch } from '../components/AutoSwitch'
 import { cn } from '../lib/utils'
@@ -290,11 +291,12 @@ export default function Website() {
     }
   }
 
+  const [blogWait, setBlogWait] = useState(0) // seconds until the AI's minute limit opens again
   const writePost = async () => {
     if (!activeBusinessId) return
     setWritingPost(true)
     try {
-      const r = await invokeFn<{ post: BlogPost }>('planner', { action: 'blog', businessId: activeBusinessId })
+      const r = await askAi<{ post: BlogPost }>('planner', { action: 'blog', businessId: activeBusinessId }, (left) => setBlogWait(left))
       setPosts((cur) => [r.post, ...cur])
       setOpenSlug(r.post.slug)
       toast('Article written and published on the blog — edit or delete it any time')
@@ -599,7 +601,7 @@ export default function Website() {
                 />
                 <div className="mb-3 flex flex-wrap gap-2">
                   <Button size="sm" icon={writingPost ? Loader2 : Sparkles} onClick={writePost} disabled={writingPost}>
-                    {writingPost ? 'Writing… (up to a minute)' : 'Write one now'}
+                    {writingPost ? (blogWait ? `AI limit per minute, goes on in ${blogWait} s` : 'Writing… (up to a minute)') : 'Write one now'}
                   </Button>
                 </div>
                 {postEdit && (

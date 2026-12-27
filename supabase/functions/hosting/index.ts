@@ -37,6 +37,7 @@
 // Secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ZONE_ID, CLOUDFLARE_ACCOUNT_ID; GMAIL_USER, GMAIL_APP_PASSWORD (enquiry emails).
 import { adminClient, functionsUrl, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
+import { AiBusy, groqJson, waitReply } from '../_shared/groq.ts'
 import { siteLiveSync, syncSite } from '../_shared/siteLive.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { PAGE_SLUG, renderSite, sectionForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
@@ -339,23 +340,8 @@ async function servicePage(admin: SupabaseClient, businessId: string, content: S
   }
 }
 
-async function groq(prompt: string, maxTokens: number): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) throw new Error('GROQ_API_KEY is not set')
-  const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model, temperature: 0.6, max_completion_tokens: maxTokens, ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}), response_format: { type: 'json_object' }, messages: [{ role: 'user', content: prompt }] }),
-    signal: AbortSignal.timeout(90_000),
-  })
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
-  return String(body?.choices?.[0]?.message?.content ?? '').trim()
-}
-
 /** Writes (or rewrites) the page for one Content Map row. */
-async function writePage(admin: SupabaseClient, businessId: string, row: Any, site: Any, taken: Set<string>) {
+async function writePage(admin: SupabaseClient, businessId: string, row: Any, site: Any, taken: Set<string>, until?: number) {
   const { data: items } = await admin.from('content_map_items').select('kind, text, answer, photo_id').eq('row_id', row.id)
   const its = (items ?? []) as Any[]
   const brand = (site.content as SiteContent)?.brand ?? ({} as Any)
@@ -380,11 +366,11 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
     ]
       .filter(Boolean)
       .join('\n')
-  const parse = (raw: string) => JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as Any
-  let j = parse(await groq(prompt(), 4000))
+  let j = (await groqJson(prompt(), 3500, { until })) as Any
   const text = (o: Any) => [o.title, o.meta, o.h1, o.intro, ...((o.sections ?? []) as Any[]).map((x) => `${x.heading} ${x.body}`)].join(' ')
   if (checkDraft(text(j), allowed, []) === 'invented') {
-    j = parse(await groq(prompt('The last draft used a number that was not given. Use only the numbers in the facts above.'), 4000))
+    // The first draft is written already: this one waits for the minute limit itself
+    j = (await groqJson(prompt('The last draft used a number that was not given. Use only the numbers in the facts above.'), 3500, { until: Math.max(until ?? 0, Date.now() + 65_000) })) as Any
     if (checkDraft(text(j), allowed, []) === 'invented') throw new Error(`"${service}": the AI kept adding details that aren't in the map. Add facts for it and try again.`)
   }
   const fromUrl = (() => {
@@ -428,7 +414,7 @@ async function linkRows(admin: SupabaseClient, businessId: string, domain: strin
 
 const PAGES_PER_RUN = 3 // ~20 s each
 /** Confirmed Content Map services without a page get one, on published Local Octo websites. */
-async function newPages(admin: SupabaseClient) {
+async function newPages(admin: SupabaseClient, until: number) {
   const { data: rows } = await admin.from('content_map_rows').select('*').not('confirmed_at', 'is', null).order('position').limit(1000)
   const ids = [...new Set(((rows ?? []) as Any[]).map((r) => String(r.business_id)))]
   if (!ids.length) return { built: 0 }
@@ -456,12 +442,13 @@ async function newPages(admin: SupabaseClient) {
       if (fails[row.id] && Date.now() - new Date(fails[row.id]).getTime() < 86_400_000) continue
       tries++
       try {
-        const slug = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)))
+        const slug = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until)
         have.push({ business_id: site.business_id, row_id: row.id, slug, content: { service } })
         delete fails[row.id]
         if (site.domain && site.domain_status === 'active') await linkRows(admin, site.business_id, site.domain, [row.id])
         built++
       } catch (e) {
+        if (e instanceof AiBusy) return { built, busy: e.wait } // the next hour goes on
         console.error('hosting new page', site.business_id, service, String(e))
         fails[row.id] = new Date().toISOString()
       }
@@ -472,8 +459,9 @@ async function newPages(admin: SupabaseClient) {
   return { built }
 }
 async function liveSync(admin: SupabaseClient) {
+  const until = Date.now() + 120_000
   const lists = await siteLiveSync(admin).catch((e) => ({ error: String(e) }))
-  const pages = await newPages(admin).catch((e) => ({ error: String(e) }))
+  const pages = await newPages(admin, until).catch((e) => ({ error: String(e) }))
   return { lists, pages }
 }
 
@@ -660,21 +648,24 @@ Deno.serve(async (req) => {
       const { data: rows } = await admin.from('content_map_rows').select('*').eq('business_id', businessId).order('position')
       const { data: pages } = await admin.from('site_pages').select('row_id, slug').eq('business_id', businessId)
       const have = new Map((pages ?? []).map((p) => [p.row_id, p.slug]))
-      const todo = (rows ?? []).filter((r) => (input.rowId ? r.id === input.rowId : input.rebuild || !have.has(r.id))).slice(0, 4) // ~20 s each
+      const todo = (rows ?? []).filter((r) => (input.rowId ? r.id === input.rowId : input.rebuild || !have.has(r.id))).filter((r) => !((input.skip ?? []) as string[]).includes(r.id)).slice(0, input.phases ? 1 : 4) // ~20 s each; in phases one at a time
       if (!todo.length) return json({ built: [], message: (rows ?? []).length ? 'Every keyword already has a page' : 'Add keywords in the Content Map first' })
       const taken = new Set((pages ?? []).filter((p) => !todo.some((t) => t.id === p.row_id)).map((p) => p.slug))
       const built: string[] = []
       const failed: string[] = []
+      const until = input.phases ? undefined : Date.now() + 60_000
       for (const r of todo) {
         try {
-          built.push(await writePage(admin, businessId, r, site, taken))
+          built.push(await writePage(admin, businessId, r, site, taken, until))
         } catch (e) {
+          const wait = waitReply(e, input.phases)
+          if (wait) return json(wait)
           failed.push(e instanceof Error ? e.message : String(e))
         }
       }
       if (site.domain && site.domain_status === 'active') await linkRows(admin, businessId, site.domain)
-      const remaining = (rows ?? []).filter((r) => !input.rowId && !input.rebuild && !have.has(r.id) && !todo.includes(r)).length
-      return json({ built, failed, remaining })
+      const remaining = (rows ?? []).filter((r) => !input.rowId && !input.rebuild && !have.has(r.id) && !todo.includes(r) && !((input.skip ?? []) as string[]).includes(r.id)).length
+      return json({ built, failed, remaining, tried: todo.map((r) => r.id) })
     }
     if (input.action === 'unpublish') {
       await admin.from('business_sites').update({ published: false }).eq('business_id', businessId)

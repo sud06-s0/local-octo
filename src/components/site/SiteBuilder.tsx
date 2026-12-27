@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, Download, LayoutTemplate, Loader2, PencilRuler, RefreshCw, Sparkles } from 'lucide-react'
 import { Button, Card } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
-import { db, invokeFn, isLive } from '../../lib/supabase'
+import { askAi } from '../../lib/ai'
+import { db, isLive } from '../../lib/supabase'
 import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
 import { renderSite } from '../../lib/site/render'
 import type { SiteContent, TemplateId } from '../../lib/site/types'
@@ -59,6 +60,7 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
   const [loading, setLoading] = useState(true)
   const [template, setTemplate] = useState<TemplateId>('warm')
   const [building, setBuilding] = useState(false)
+  const [phase, setPhase] = useState('') // what the AI is doing now
   const [editing, setEditing] = useState(false)
   const [picking, setPicking] = useState(false)
 
@@ -83,7 +85,7 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
     blogsRunning.current = true
     try {
       for (let i = 0; i < 4; i++) {
-        const r = await invokeFn<{ done?: boolean; post?: { title: string }; left?: number }>('site', { action: 'service-blog', businessId })
+        const r = await askAi<{ done?: boolean; post?: { title: string }; left?: number }>('site', { action: 'service-blog', businessId })
         if (r.done || !r.post) break
         toast(`Blog article written: ${r.post.title}`)
         if (!r.left) break
@@ -102,7 +104,14 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
     if (site && !window.confirm('Build again from Google? This replaces the current website content (your edits will be lost).')) return
     setBuilding(true)
     try {
-      await invokeFn<{ content: SiteContent }>('site', { action: 'build', businessId, template })
+      const wait = (text: string) => (left: number) => setPhase(left ? `Waiting for the AI’s limit per minute, goes on in ${left} s` : text)
+      // In phases, because the AI may write only so much a minute; the longer page text follows in the editor
+      setPhase('Step 1 of 2: writing the top, about and services')
+      const one = await askAi<{ home?: unknown; content?: SiteContent }>('site', { action: 'build', businessId, template }, wait('Step 1 of 2: writing the top, about and services'))
+      if (!one.content) {
+        setPhase('Step 2 of 2: writing the other sections')
+        await askAi<{ content: SiteContent }>('site', { action: 'build', businessId, template, home: one.home }, wait('Step 2 of 2: writing the other sections'))
+      }
       await load()
       setPicking(false)
       setEditing(true)
@@ -111,6 +120,7 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
       toast(e instanceof Error ? e.message : 'Could not build the website', 'error')
     } finally {
       setBuilding(false)
+      setPhase('')
     }
   }
 
@@ -181,9 +191,10 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
               </Button>
             )}
             <Button icon={building ? Loader2 : Sparkles} onClick={build} disabled={building}>
-              {building ? 'Building the website… (about a minute)' : site ? 'Rebuild website' : 'Build website'}
+              {building ? 'Building the website…' : site ? 'Rebuild website' : 'Build website'}
             </Button>
           </div>
+          {building && phase && <p className="mt-2 text-right text-sm font-medium text-ink">{phase}. Keep this page open.</p>}
           <p className="mt-2 text-right text-xs text-muted">You can switch templates any time in the editor without rebuilding.</p>
         </>
       )}

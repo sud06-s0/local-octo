@@ -10,6 +10,7 @@ import { CheckCircle2, Copy, ExternalLink, FileText, Globe, Loader2, Mail, Refre
 import { Link } from 'react-router'
 import { Button, Input } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
+import { askAi } from '../../lib/ai'
 import { db, invokeFn } from '../../lib/supabase'
 import { useAuth } from '../../store/AuthProvider'
 import { cn } from '../../lib/utils'
@@ -69,6 +70,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
   const [enquiries, setEnquiries] = useState<Enquiry[]>([])
   const [pages, setPages] = useState<PageRow[] | null>(null)
   const [building, setBuilding] = useState('') // '' | 'all' | rowId
+  const [aiWait, setAiWait] = useState(0) // seconds until the AI's minute limit opens again
 
   const load = async () => {
     const { data, error } = await db().from('business_sites').select('slug, published, domain, apex, domain_status, enquiry_emails').eq('business_id', businessId).maybeSingle()
@@ -106,13 +108,16 @@ export function HostingPanel({ businessId }: { businessId: string }) {
     try {
       let made = 0
       const errors: string[] = []
-      // A few pages per call (each takes ~20 s); keep going until none are left
-      for (let round = 0; round < 6; round++) {
-        const r = await invokeFn<{ built: string[]; failed?: string[]; remaining?: number; message?: string }>('hosting', { action: 'pages-build', businessId, rowId, rebuild })
+      // One page per call; keep going until none are left (the AI's limit per minute is waited out)
+      const skip: string[] = []
+      for (let round = 0; round < 40; round++) {
+        const r = await askAi<{ built: string[]; failed?: string[]; remaining?: number; message?: string; tried?: string[] }>('hosting', { action: 'pages-build', businessId, rowId, rebuild, skip }, setAiWait)
+        skip.push(...(r.tried ?? []))
+        if (r.built.length) void loadPages()
         made += r.built.length
         errors.push(...(r.failed ?? []))
         if (r.message && !made) toast(r.message)
-        if (rowId || rebuild || !r.remaining) break
+        if (rowId || !r.remaining || (!r.tried?.length && !r.built.length)) break
       }
       await loadPages()
       if (made) toast(`${made} service page${made === 1 ? '' : 's'} ready`)
@@ -409,7 +414,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                     )}
                   </div>
                   <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : RefreshCw} disabled={!!building} onClick={() => buildPages(pg.rowId)}>
-                    {pg.slug ? 'Rewrite' : 'Write page'}
+                    {building === pg.rowId && aiWait ? `Goes on in ${aiWait} s` : pg.slug ? 'Rewrite' : 'Write page'}
                   </Button>
                 </li>
               ))}
@@ -417,7 +422,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
             <div className="mt-3 flex flex-wrap items-center gap-2">
               {pages.some((pg) => !pg.slug) && (
                 <Button icon={building === 'all' ? Loader2 : FileText} disabled={!!building} onClick={() => buildPages()}>
-                  {building === 'all' ? 'Writing pages… (about 20 s each)' : `Write ${pages.filter((pg) => !pg.slug).length} missing page${pages.filter((pg) => !pg.slug).length === 1 ? '' : 's'}`}
+                  {building === 'all' ? (aiWait ? `AI limit per minute, goes on in ${aiWait} s` : 'Writing pages…') : `Write ${pages.filter((pg) => !pg.slug).length} missing page${pages.filter((pg) => !pg.slug).length === 1 ? '' : 's'}`}
                 </Button>
               )}
               <p className="text-sm text-ink/70">

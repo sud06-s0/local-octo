@@ -30,6 +30,7 @@ import { draftReply } from '../_shared/replyAi.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
 import { istAt, istDate } from '../_shared/plan.ts'
 import { extraRules, loadLogic } from '../_shared/logic.ts'
+import { groqText, waitReply } from '../_shared/groq.ts'
 import { writeBlogPost } from '../_shared/blog.ts'
 import { publishDueSocial } from '../_shared/social.ts'
 import { briefLines, checkDraft, loadMap, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
@@ -39,26 +40,8 @@ type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-expl
 const DAY = 86_400_000
 const MAX_REPLIES_PER_RUN = 10
 
-async function groq(prompt: string, maxTokens: number): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) throw new Error('GROQ_API_KEY is not set')
-  const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model,
-      temperature: 0.7,
-      max_completion_tokens: maxTokens,
-      ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
-      messages: [{ role: 'user', content: prompt }],
-    }),
-    signal: AbortSignal.timeout(40_000),
-  })
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
-  return String(body?.choices?.[0]?.message?.content ?? '').trim()
-}
+/** Waits up to a minute for the AI's limit per minute. */
+const groq = (prompt: string, maxTokens: number) => groqText(prompt, maxTokens, { temperature: 0.7, until: Date.now() + 65_000 })
 
 /* ---------------- automatic review replies ---------------- */
 
@@ -266,7 +249,7 @@ async function blogPosts(admin: SupabaseClient) {
       if (waits.size >= (rows ?? 0)) continue
     }
     try {
-      await writeBlogPost(admin, b.id, true)
+      await writeBlogPost(admin, b.id, true, { until: Date.now() + 65_000 })
       written++
     } catch (e) {
       console.error('planner blog', b.id, String(e))
@@ -282,14 +265,16 @@ Deno.serve(async (req) => {
 
   // Signed in: write one blog article now
   if (req.headers.get('authorization')) {
-    const input = (await req.clone().json().catch(() => ({}))) as { action?: string; businessId?: string }
+    const input = (await req.clone().json().catch(() => ({}))) as { action?: string; businessId?: string; phases?: boolean }
     if (input.action === 'blog') {
       const user = await getUser(req, admin0)
       if (!user) return json({ error: 'Sign in again' }, 401)
       if (!input.businessId || !(await isMember(admin0, user.id, input.businessId))) return json({ error: 'Not allowed' }, 403)
       try {
-        return json({ post: await writeBlogPost(admin0, input.businessId, false) })
+        return json({ post: await writeBlogPost(admin0, input.businessId, false, { until: input.phases ? undefined : Date.now() + 60_000 }) })
       } catch (e) {
+        const wait = waitReply(e, input.phases)
+        if (wait) return json(wait)
         return json({ error: e instanceof Error ? e.message : String(e) }, 500)
       }
     }
@@ -310,6 +295,8 @@ Deno.serve(async (req) => {
     const widgets = await checkWidgetsDaily(admin0).catch((e) => ({ error: String(e) }))
     // New clients: approved changes still on their way to Google, and pages that went live
     const onboarding = await followUp(admin0).catch((e) => ({ error: String(e) }))
+    // Website page text that was left halfway (the AI writes it in phases)
+    await fetch(`${functionsUrl()}/site`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': Deno.env.get('CRON_SECRET') ?? '' }, body: '{}', signal: AbortSignal.timeout(20_000) }).catch((e) => console.error('planner site', String(e)))
     const websites = await fetch(`${functionsUrl()}/hosting`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': Deno.env.get('CRON_SECRET') ?? '' }, body: JSON.stringify({ action: 'live-sync' }), signal: AbortSignal.timeout(20_000) })
       .then((r) => r.status)
       .catch((e) => ({ error: String(e) }))
