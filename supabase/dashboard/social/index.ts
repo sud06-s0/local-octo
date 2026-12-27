@@ -26,6 +26,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -79,18 +87,29 @@ var GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
 var LI_VERSION = "202609";
 var META_SCOPES = "pages_show_list,pages_read_engagement,pages_manage_posts,instagram_basic,instagram_content_publish,business_management";
 var socialRedirectUri = () => Deno.env.get("SOCIAL_REDIRECT_URI")?.trim() || `${functionsUrl()}/social-oauth`;
+var ENV = {
+  meta: ["META_APP_ID", "META_APP_SECRET"],
+  linkedin: ["LINKEDIN_CLIENT_ID", "LINKEDIN_CLIENT_SECRET"],
+  youtube: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"]
+};
 function cfg(p) {
-  const id = Deno.env.get(p === "meta" ? "META_APP_ID" : "LINKEDIN_CLIENT_ID") ?? "";
-  const secret = Deno.env.get(p === "meta" ? "META_APP_SECRET" : "LINKEDIN_CLIENT_SECRET") ?? "";
-  if (!id || !secret) throw new Error(p === "meta" ? "META_APP_ID / META_APP_SECRET are not set in Supabase secrets" : "LINKEDIN_CLIENT_ID / LINKEDIN_CLIENT_SECRET are not set in Supabase secrets");
+  const [a, b] = ENV[p];
+  const id = Deno.env.get(a) ?? "";
+  const secret = Deno.env.get(b) ?? "";
+  if (!id || !secret) throw new Error(`${a} / ${b} are not set in Supabase secrets`);
   return { id, secret };
 }
-var liScopes = () => Deno.env.get("LINKEDIN_SCOPES")?.trim() || "openid profile w_member_social";
+var YT_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly";
+var liScopes = () => Deno.env.get("LINKEDIN_SCOPES")?.trim() || "r_basicprofile w_member_social w_organization_social rw_organization_admin";
 function socialAuthUrl(p, state) {
   const { id } = cfg(p);
   if (p === "meta") {
     const q2 = new URLSearchParams({ client_id: id, redirect_uri: socialRedirectUri(), state, scope: META_SCOPES, response_type: "code" });
     return `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth?${q2}`;
+  }
+  if (p === "youtube") {
+    const q2 = new URLSearchParams({ client_id: id, redirect_uri: socialRedirectUri(), state, scope: YT_SCOPES, response_type: "code", access_type: "offline", prompt: "consent select_account" });
+    return `https://accounts.google.com/o/oauth2/v2/auth?${q2}`;
   }
   const q = new URLSearchParams({ response_type: "code", client_id: id, redirect_uri: socialRedirectUri(), state, scope: liScopes() });
   return `https://www.linkedin.com/oauth/v2/authorization?${q}`;
@@ -241,7 +260,7 @@ async function chooseSocial(admin, businessId, p, id) {
 }
 
 // supabase/functions/social/index.ts
-var PLATFORMS = ["meta", "linkedin"];
+var PLATFORMS = ["meta", "linkedin", "youtube"];
 function view(c) {
   if (!c) return { connected: false };
   return {
@@ -318,10 +337,10 @@ Deno.serve(async (req) => {
     if (input.action === "status") {
       const { data } = await admin.from("social_connections").select("*").eq("business_id", businessId);
       const by = new Map((data ?? []).map((c) => [c.platform, c]));
-      return json({ meta: view(by.get("meta")), linkedin: view(by.get("linkedin")) });
+      return json({ meta: view(by.get("meta")), linkedin: view(by.get("linkedin")), youtube: view(by.get("youtube")) });
     }
     const p = input.platform;
-    if (!PLATFORMS.includes(p)) return json({ error: "platform must be meta or linkedin" }, 400);
+    if (!PLATFORMS.includes(p)) return json({ error: "platform must be meta, linkedin or youtube" }, 400);
     if (input.action === "connect") {
       if (!input.returnUrl) return json({ error: "returnUrl is required" }, 400);
       const state = await signState({ b: businessId, u: user.id, r: input.returnUrl, e: Date.now() + 15 * 6e4, p });

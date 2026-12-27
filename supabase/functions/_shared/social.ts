@@ -5,8 +5,9 @@
 // YouTube uses the Google OAuth client (GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET, YouTube Data API v3
 // enabled in the same Google Cloud project) with the same SOCIAL_REDIRECT_URI registered there.
 // Secrets: META_APP_ID, META_APP_SECRET, LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET,
-//          LINKEDIN_SCOPES (optional; default "openid profile w_member_social" = personal profile only;
-//          once LinkedIn approves Community Management API use "w_member_social w_organization_social r_organization_admin"),
+//          LINKEDIN_SCOPES (optional; the default below = what LinkedIn's Community Management API gives: company pages
+//          and the person's own profile. That app has no openid; an app with only "Share on LinkedIn" needs
+//          "openid profile w_member_social" here),
 //          SOCIAL_REDIRECT_URI (optional; https://review.localocto.com/social/callback, which Vercel forwards to
 //          social-oauth; default {SUPABASE_URL}/functions/v1/social-oauth). Register the same URI with Meta and LinkedIn.
 
@@ -41,7 +42,7 @@ function cfg(p: Platform) {
   return { id, secret }
 }
 const YT_SCOPES = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly'
-const liScopes = () => Deno.env.get('LINKEDIN_SCOPES')?.trim() || 'openid profile w_member_social'
+const liScopes = () => Deno.env.get('LINKEDIN_SCOPES')?.trim() || 'r_basicprofile w_member_social w_organization_social rw_organization_admin'
 
 export function socialAuthUrl(p: Platform, state: string): string {
   const { id } = cfg(p)
@@ -171,7 +172,7 @@ export async function exchangeSocialCode(p: Platform, code: string) {
   }
 }
 
-/** The member's own profile (needs openid profile) plus company pages they admin (needs r_organization_admin). */
+/** The member's own profile (openid profile, or r_basicprofile) plus company pages they admin (rw_ or r_organization_admin). */
 async function linkedinChoices(token: string): Promise<{ accountName: string; choices: Choice[] }> {
   const choices: Choice[] = []
   let accountName = ''
@@ -185,7 +186,18 @@ async function linkedinChoices(token: string): Promise<{ accountName: string; ch
   } catch {
     /* no openid scope */
   }
-  if (/r_organization_admin/.test(liScopes())) {
+  if (!choices.length && /r_basicprofile/.test(liScopes())) {
+    try {
+      const res = await fetch('https://api.linkedin.com/v2/me', { headers: { Authorization: `Bearer ${token}` } })
+      const me = (await res.json().catch(() => ({}))) as Any
+      if (!res.ok) throw new Error(`${res.status} ${me.message ?? ''}`)
+      accountName = [me.localizedFirstName, me.localizedLastName].filter(Boolean).join(' ')
+      if (me.id) choices.push({ id: `urn:li:person:${me.id}`, name: accountName || 'My profile', picture: '', kind: 'profile' })
+    } catch (e) {
+      console.error('linkedin profile', String(e))
+    }
+  }
+  if (/\brw?_organization_admin\b/.test(liScopes())) {
     try {
       const { body } = await li('/rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED&count=50', token)
       for (const el of ((body.elements ?? []) as Any[]).slice(0, 20)) {

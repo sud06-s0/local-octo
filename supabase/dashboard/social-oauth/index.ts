@@ -48,13 +48,19 @@ var GRAPH_VERSION = "v25.0";
 var GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
 var LI_VERSION = "202609";
 var socialRedirectUri = () => Deno.env.get("SOCIAL_REDIRECT_URI")?.trim() || `${functionsUrl()}/social-oauth`;
+var ENV = {
+  meta: ["META_APP_ID", "META_APP_SECRET"],
+  linkedin: ["LINKEDIN_CLIENT_ID", "LINKEDIN_CLIENT_SECRET"],
+  youtube: ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"]
+};
 function cfg(p) {
-  const id = Deno.env.get(p === "meta" ? "META_APP_ID" : "LINKEDIN_CLIENT_ID") ?? "";
-  const secret = Deno.env.get(p === "meta" ? "META_APP_SECRET" : "LINKEDIN_CLIENT_SECRET") ?? "";
-  if (!id || !secret) throw new Error(p === "meta" ? "META_APP_ID / META_APP_SECRET are not set in Supabase secrets" : "LINKEDIN_CLIENT_ID / LINKEDIN_CLIENT_SECRET are not set in Supabase secrets");
+  const [a, b] = ENV[p];
+  const id = Deno.env.get(a) ?? "";
+  const secret = Deno.env.get(b) ?? "";
+  if (!id || !secret) throw new Error(`${a} / ${b} are not set in Supabase secrets`);
   return { id, secret };
 }
-var liScopes = () => Deno.env.get("LINKEDIN_SCOPES")?.trim() || "openid profile w_member_social";
+var liScopes = () => Deno.env.get("LINKEDIN_SCOPES")?.trim() || "r_basicprofile w_member_social w_organization_social rw_organization_admin";
 async function graph(path, init = {}) {
   const res = await fetch(path.startsWith("http") ? path : `${GRAPH}${path}`, init);
   const body = await res.json().catch(() => ({}));
@@ -107,6 +113,31 @@ async function exchangeSocialCode(p, code) {
       choices
     };
   }
+  if (p === "youtube") {
+    const r = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", code, client_id: id, client_secret: secret, redirect_uri: socialRedirectUri() })
+    });
+    const t2 = await r.json().catch(() => ({}));
+    if (!r.ok || !t2.access_token) throw new Error(`Google: ${t2.error_description || t2.error || `sign-in failed (${r.status})`}`);
+    const token2 = String(t2.access_token);
+    const ch = await yt("/channels?part=snippet&mine=true", token2);
+    const choices = (ch.items ?? []).map((c) => ({
+      id: String(c.id),
+      name: String(c.snippet?.title ?? "YouTube channel"),
+      picture: c.snippet?.thumbnails?.default?.url ?? "",
+      kind: "page"
+    }));
+    return {
+      accountName: choices[0]?.name ?? "",
+      token: token2,
+      expiresAt: t2.expires_in ? new Date(Date.now() + Number(t2.expires_in) * 1e3).toISOString() : null,
+      refreshToken: t2.refresh_token ? String(t2.refresh_token) : null,
+      refreshExpiresAt: null,
+      choices
+    };
+  }
   const res = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -135,7 +166,18 @@ async function linkedinChoices(token) {
     }
   } catch {
   }
-  if (/r_organization_admin/.test(liScopes())) {
+  if (!choices.length && /r_basicprofile/.test(liScopes())) {
+    try {
+      const res = await fetch("https://api.linkedin.com/v2/me", { headers: { Authorization: `Bearer ${token}` } });
+      const me = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(`${res.status} ${me.message ?? ""}`);
+      accountName = [me.localizedFirstName, me.localizedLastName].filter(Boolean).join(" ");
+      if (me.id) choices.push({ id: `urn:li:person:${me.id}`, name: accountName || "My profile", picture: "", kind: "profile" });
+    } catch (e) {
+      console.error("linkedin profile", String(e));
+    }
+  }
+  if (/\brw?_organization_admin\b/.test(liScopes())) {
     try {
       const { body } = await li("/rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED&count=50", token);
       for (const el of (body.elements ?? []).slice(0, 20)) {
@@ -150,6 +192,12 @@ async function linkedinChoices(token) {
     }
   }
   return { accountName, choices };
+}
+async function yt(path, token, init = {}) {
+  const res = await fetch(`https://www.googleapis.com/youtube/v3${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...init.headers ?? {} } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`YouTube: ${body?.error?.message || `error ${res.status}`}`);
+  return body;
 }
 
 // supabase/functions/social/choose.ts
@@ -178,9 +226,9 @@ function back(returnUrl, platform, status, message = "") {
 Deno.serve(async (req) => {
   const q = new URL(req.url).searchParams;
   const state = await verifyState(q.get("state") ?? "");
-  if (!state || state.p !== "meta" && state.p !== "linkedin") return new Response("This sign-in link has expired. Go back to the app and click Connect again.", { status: 400 });
+  if (!state || !["meta", "linkedin", "youtube"].includes(String(state.p))) return new Response("This sign-in link has expired. Go back to the app and click Connect again.", { status: 400 });
   const p = state.p;
-  const name = p === "meta" ? "Facebook" : "LinkedIn";
+  const name = p === "meta" ? "Facebook" : p === "youtube" ? "YouTube" : "LinkedIn";
   if (q.get("error")) return back(state.r, p, "error", /denied|cancel/i.test(q.get("error") + (q.get("error_reason") ?? "")) ? `${name} access was not allowed` : q.get("error_description") || q.get("error"));
   const code = q.get("code");
   if (!code) return back(state.r, p, "error", `${name} did not return a code`);
@@ -188,7 +236,7 @@ Deno.serve(async (req) => {
   try {
     const got = await exchangeSocialCode(p, code);
     if (!got.choices.length)
-      return back(state.r, p, "error", p === "meta" ? "No Facebook Page found on this login. Sign in with an account that manages the business Page and tick the Page when Facebook asks." : "Nothing on this LinkedIn login can be posted to");
+      return back(state.r, p, "error", p === "meta" ? "No Facebook Page found on this login. Sign in with an account that manages the business Page and tick the Page when Facebook asks." : p === "youtube" ? "This Google account has no YouTube channel. Sign in again and pick the account (or brand account) that owns the channel." : "Nothing on this LinkedIn login can be posted to");
     const { error } = await admin.from("social_connections").upsert(
       {
         business_id: state.b,
