@@ -131,13 +131,6 @@ function Steps({ id }: { id: string }) {
   return (
     <div>
       <Back />
-      <nav aria-label="Parts" className="mb-5 flex gap-1 overflow-x-auto rounded-xl border border-line bg-white p-1.5">
-        {board.sections.filter((x) => x.key !== 'content_map' || part === 'content_map').map((x) => (
-          <Link key={x.key} to={`/business/steps/${x.key}`} aria-current={x.key === part ? 'page' : undefined} className={cn('whitespace-nowrap rounded-lg px-4 py-2 text-[15px] font-medium', x.key === part ? 'bg-brand-700 text-white' : 'text-ink hover:bg-canvas')}>
-            {x.title}
-          </Link>
-        ))}
-      </nav>
       {error && <div className="mb-5 rounded-xl bg-red-50 px-5 py-4 text-[15px] font-medium text-red-800 ring-1 ring-red-200">{error}</div>}
 
       {whole ? (
