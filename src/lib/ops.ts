@@ -10,8 +10,6 @@ export interface Section {
   position: number
   days: number | null
   enabled: boolean
-  /** The part's demo video, shown on all of its steps (missing until the new `ops` function is in place) */
-  video?: string
 }
 export interface Step {
   id: string
@@ -87,8 +85,6 @@ export const finished = (s: StepStage | undefined) => s?.stage === 'done' || s?.
 export const byLine = (s: StepStage) => (s.at ? `${when(s.at)} · ${s.by === 'auto' ? 'by the system' : `by ${s.who || 'you'}`}` : '')
 /** Where the work of a step is done (Business page) */
 export const workPath = (s: Pick<Step, 'id' | 'key' | 'section'>) => `/business/steps/${s.section}/${s.key ?? s.id}`
-/** The demo video of a part. Before the new `ops` function: the first one added to a step of it. */
-export const partVideo = (b: { sections: Section[]; steps: Step[] }, key: string) => b.sections.find((s) => s.key === key)?.video ?? b.steps.find((s) => s.section === key && s.video)?.video ?? ''
 export const errText = (e: unknown) => (e instanceof Error ? e.message : 'Could not do that')
 
 export const REPEAT: Record<Repeat, string> = { once: 'Once', week: 'Every week', two_weeks: 'Every 2 weeks', month: 'Every month', live: 'Always checked' }

@@ -10,7 +10,7 @@ import { useToast } from '../components/ui/Toast'
 import { PartList } from '../components/master/parts'
 import { DemoVideo } from '../components/master/DemoVideo'
 import { cn } from '../lib/utils'
-import { errText, ops, partVideo, REPEAT, videoSource, type MasterList, type Repeat, type Section, type Step } from '../lib/ops'
+import { errText, ops, REPEAT, videoSource, type MasterList, type Repeat, type Section, type Step } from '../lib/ops'
 
 type Draft = Omit<Step, 'id' | 'position'> & { id?: string }
 const field = 'h-10 w-full rounded-lg border border-line bg-white px-3 text-[15px] text-ink disabled:bg-canvas'
@@ -59,7 +59,7 @@ export default function MasterSettings() {
   const sec = data.sections.find((x) => x.key === part) ?? data.sections[0]
   const si = data.sections.indexOf(sec)
   const list = data.steps.filter((x) => x.section === sec.key)
-  const badVideo = !!section?.video?.trim() && !videoSource(section.video)
+  const badVideo = !!step?.video.trim() && !videoSource(step.video)
 
   return (
     <div className="mx-auto max-w-[1200px]">
@@ -74,7 +74,6 @@ export default function MasterSettings() {
               <h2 className={cn('min-w-0 flex-1 text-[19px] font-semibold', sec.enabled ? 'text-ink' : 'text-muted')}>
                 {sec.title}
                 {sec.days ? <span className="ml-2 text-[15px] font-normal text-muted">finish in {sec.days} day{sec.days === 1 ? '' : 's'}</span> : null}
-              {partVideo(data, sec.key) && <span className="ml-3 inline-flex items-center gap-1 text-[15px] font-medium text-brand-800"><Video className="size-4" /> Demo video</span>}
               </h2>
               <Button size="sm" variant="outline" icon={Pencil} onClick={() => setSection(sec)}>Edit</Button>
               <Toggle checked={sec.enabled} disabled={busy} label={`${sec.title} on or off`} onChange={(enabled) => save({ ...data, sections: data.sections.map((s) => (s.key === sec.key ? { ...s, enabled } : s)) }, 'section-save', { section: { ...sec, enabled } })} />
@@ -87,6 +86,7 @@ export default function MasterSettings() {
                     <p className={cn('text-[16px] font-medium', s.enabled ? 'text-ink' : 'text-muted line-through')}>{s.title}</p>
                     <p className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
                       {[s.grp !== s.title && !/^(every|monthly)/i.test(s.grp) && s.grp, REPEAT[s.repeat]].filter(Boolean).join(' · ')}
+                      {s.video && <span className="inline-flex items-center gap-1 font-medium text-brand-800"><Video className="size-3.5" /> Demo video</span>}
                     </p>
                   </div>
                   <button onClick={() => setStep(s)} aria-label={`Edit ${s.title}`} className="rounded-lg p-2 text-ink hover:bg-canvas"><Pencil className="size-4" /></button>
@@ -111,7 +111,7 @@ export default function MasterSettings() {
           footer={
             <>
               <Button variant="outline" onClick={() => setStep(null)}>Cancel</Button>
-              <Button disabled={busy || !step.title.trim()} onClick={() => save(null, 'step-save', { step }, () => setStep(null))}>{busy ? 'Saving…' : 'Save'}</Button>
+              <Button disabled={busy || !step.title.trim() || badVideo} onClick={() => save(null, 'step-save', { step }, () => setStep(null))}>{busy ? 'Saving…' : 'Save'}</Button>
             </>
           }
         >
@@ -126,6 +126,11 @@ export default function MasterSettings() {
               </div>
               <div><Label htmlFor="s-grp">Heading above it (optional)</Label><Input id="s-grp" value={step.grp} maxLength={60} onChange={(e) => setStep({ ...step, grp: e.target.value })} /></div>
             </div>
+            <div>
+              <Label htmlFor="s-video">Demo video</Label>
+              <Textarea id="s-video" rows={2} value={step.video} placeholder="Paste a video link or embed code" onChange={(e) => setStep({ ...step, video: e.target.value })} />
+              {step.video.trim() && <div className="mt-3"><DemoVideo video={step.video} title={step.title} /></div>}
+            </div>
             <div><Label htmlFor="s-how">Instructions (optional)</Label><Textarea id="s-how" rows={4} value={step.how} maxLength={3000} onChange={(e) => setStep({ ...step, how: e.target.value })} /></div>
           </div>
         </Modal>
@@ -135,24 +140,16 @@ export default function MasterSettings() {
           open
           onClose={() => setSection(null)}
           title="Edit part"
-          size="lg"
           footer={
             <>
               <Button variant="outline" onClick={() => setSection(null)}>Cancel</Button>
-              <Button disabled={busy || !section.title.trim() || badVideo} onClick={() => save(null, 'section-save', { section }, () => setSection(null))}>{busy ? 'Saving…' : 'Save'}</Button>
+              <Button disabled={busy || !section.title.trim()} onClick={() => save(null, 'section-save', { section }, () => setSection(null))}>{busy ? 'Saving…' : 'Save'}</Button>
             </>
           }
         >
           <div className="space-y-5">
             <div><Label htmlFor="p-title" required>Name</Label><Input id="p-title" value={section.title} maxLength={60} onChange={(e) => setSection({ ...section, title: e.target.value })} /></div>
             <div><Label htmlFor="p-days">Finish in days (empty = no limit)</Label><Input id="p-days" type="number" min={1} max={365} value={section.days ?? ''} onChange={(e) => setSection({ ...section, days: e.target.value ? Number(e.target.value) : null })} /></div>
-            {section.video !== undefined && (
-              <div>
-                <Label htmlFor="p-video">Demo video for all steps of {section.title}</Label>
-                <Textarea id="p-video" rows={2} value={section.video} placeholder="Paste a video link or embed code" onChange={(e) => setSection({ ...section, video: e.target.value })} />
-                {section.video.trim() && <div className="mt-3"><DemoVideo video={section.video} title={section.title} /></div>}
-              </div>
-            )}
           </div>
         </Modal>
       )}

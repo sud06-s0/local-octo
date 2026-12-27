@@ -6,6 +6,7 @@ import { ArrowLeft, CheckCircle2, ChevronDown, Loader2, Mail, MessageCircle, Pen
 import { Button, Card } from '../components/ui/primitives'
 import { Modal } from '../components/ui/Modal'
 import { useToast } from '../components/ui/Toast'
+import { DemoVideo } from '../components/master/DemoVideo'
 import { ClientDetails, Messages } from '../components/master/ClientCards'
 import { countPart, LOOK, PartList, StageSelect, summary, TEXT } from '../components/master/parts'
 import { MessageModal } from '../components/master/MessageModal'
@@ -97,7 +98,7 @@ export default function MasterClient() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1 pl-8 md:justify-end md:pl-0">
-            {s.how && <Button size="sm" variant="ghost" icon={PlayCircle} className="!text-ink" onClick={() => setDemo(s)}>How to</Button>}
+            {(s.video || s.how) && <Button size="sm" variant="ghost" icon={PlayCircle} className="!text-ink" onClick={() => setDemo(s)}>{s.video ? 'Demo' : 'How to'}</Button>}
             {(msg?.channel === 'email' || msg?.channel === 'whatsapp') && <Button size="sm" variant="ghost" icon={msg.channel === 'email' ? Mail : MessageCircle} className="!text-brand-800" onClick={() => setMessage(s)}>Send</Button>}
             {msg?.channel === 'call' && (phone ? <a href={`tel:${phone}`} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-brand-800 hover:bg-canvas"><Phone className="size-4" /> Call</a> : <Button size="sm" variant="ghost" icon={Phone} className="!text-brand-800" onClick={() => setDetails(true)}>Add phone</Button>)}
             {s.key === 'opt_citations' && <Button size="sm" variant="ghost" className="!text-brand-800" onClick={() => setDetails(true)}>Enter number</Button>}
@@ -174,6 +175,7 @@ export default function MasterClient() {
       {demo && (
         <Modal open onClose={() => setDemo(null)} title={demo.title} size="lg">
           <div className="space-y-4">
+            {demo.video && <DemoVideo video={demo.video} title={demo.title} />}
             {demo.how && <p className="whitespace-pre-wrap text-[16px] leading-relaxed text-ink">{demo.how}</p>}
           </div>
         </Modal>
