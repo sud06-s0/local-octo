@@ -126,7 +126,7 @@ export default function MasterSettings() {
               </div>
               <div><Label htmlFor="s-grp">Heading above it (optional)</Label><Input id="s-grp" value={step.grp} maxLength={60} onChange={(e) => setStep({ ...step, grp: e.target.value })} /></div>
             </div>
-            {['growth', 'weekly'].includes(step.section) && DEADLINE[step.repeat] && (
+            {['growth', 'weekly', 'communication'].includes(step.section) && DEADLINE[step.repeat] && (
               <div>
                 <Label htmlFor="s-due">{DEADLINE[step.repeat]!.label}</Label>
                 {step.repeat === 'week' ? (

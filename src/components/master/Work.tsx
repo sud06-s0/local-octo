@@ -9,7 +9,7 @@ import { SocialControls, useSocialStatus, type Platform } from '../SocialConnect
 import { OwnWebsiteCard } from '../website/WebsiteChoice'
 import { MyTasks } from '../MyTasks'
 import { ContactFields } from './ClientCards'
-import { MessageModal } from './MessageModal'
+import { MessageData } from './MessageData'
 import { WeekData } from './WeekData'
 import { PendingList, type Act } from './PendingList'
 import { useStore } from '../../store/AppStore'
@@ -107,7 +107,7 @@ function Details({ board, saving, onSave }: { board: ClientBoard; saving: boolea
   )
 }
 
-function Call({ board, stage, saving, onSave }: { board: ClientBoard; stage: StepStage; saving: boolean; onSave: (c: Contact) => void }) {
+function Call({ board, saving, onSave }: { board: ClientBoard; saving: boolean; onSave: (c: Contact) => void }) {
   const phone = board.contact.phone.replace(/[^\d+]/g, '')
   if (!phone) return <Details board={board} saving={saving} onSave={onSave} />
   return (
@@ -115,7 +115,6 @@ function Call({ board, stage, saving, onSave }: { board: ClientBoard; stage: Ste
       <div>
         <p className="text-[18px] font-semibold text-ink">{board.contact.name || board.name}</p>
         <p className="text-[17px] text-ink">{board.contact.phone}</p>
-        {stage.text && <p className="mt-1 text-[15px] text-muted">{stage.text}</p>}
       </div>
       <a href={`tel:${phone}`} className="inline-flex h-11 items-center gap-2 rounded-lg bg-brand-700 px-5 text-[16px] font-medium text-white hover:bg-brand-800">
         <Phone className="size-5" /> Call
@@ -129,10 +128,20 @@ export function Work({ board, step, stage, saving, canEdit, act, onSaveContact, 
   const { isOwner } = useAuth()
   const key = step.key ?? ''
   const profile = (...only: string[]) => <On screen="business"><ProfileSteps only={only} /></On>
-  const msg = MESSAGE[key]
-  if (msg?.channel === 'call') return <Call key={board.contact.phone} board={board} stage={stage} saving={saving} onSave={onSaveContact} />
-  if (msg) return <Card className="p-5"><MessageModal key={`${key}${board.contact.email}${board.contact.phone}`} board={board} step={step} kind={msg.kind} channel={msg.channel as 'email' | 'whatsapp'} canApprove={isOwner} onDone={onDone} /></Card>
-
+  if (MESSAGE[key])
+    return (
+      <MessageData
+        board={board}
+        step={step}
+        stage={stage}
+        saving={saving}
+        canEdit={canEdit}
+        canApprove={isOwner}
+        act={act}
+        onDone={onDone}
+        call={<Call key={board.contact.phone} board={board} saving={saving} onSave={onSaveContact} />}
+      />
+    )
   // Weekly system check: only the data of this week
   if (key.startsWith('wk_')) return <On screen="automation"><WeekData board={board} stepKey={key} stage={stage} /></On>
 

@@ -7,7 +7,6 @@ import { ArrowLeft, ArrowRight, Check, CheckCircle2, Gauge, Loader2, PlayCircle,
 import { Button, Card } from '../components/ui/primitives'
 import { useToast } from '../components/ui/Toast'
 import { DemoVideo } from '../components/master/DemoVideo'
-import { Messages } from '../components/master/ClientCards'
 import { LOOK, StageSelect } from '../components/master/parts'
 import { OnboardingWork, ProfileAudit, Work } from '../components/master/Work'
 import { useStore } from '../store/AppStore'
@@ -211,7 +210,6 @@ function Steps({ id }: { id: string }) {
               </Card>
 
               <Work key={s.id} board={board} step={s} stage={st} saving={saving} onSaveContact={(contact) => act('client-save', { contact }, 'Saved')} onDone={() => load()} canEdit={canEdit} act={act} />
-              {part === 'communication' && <div className="mt-5"><Messages board={board} disabled={saving || !canEdit} onCancel={(m) => act('unschedule', { id: m }, 'Cancelled')} /></div>}
 
               <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
                 {found > 0 || part === 'optimisation' ? <Link to={found > 0 ? workPath(steps[found - 1]) : AUDIT} className={cn(linkBtn, 'border-line bg-white text-ink hover:bg-canvas')}><ArrowLeft className="size-4" /> Back</Link> : <span />}

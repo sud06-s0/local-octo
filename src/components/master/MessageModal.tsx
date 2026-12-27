@@ -20,8 +20,7 @@ const digits = (p: string) => {
   return d.length === 10 ? `91${d}` : d
 }
 
-/** No onClose = shown on the page itself (Business steps), otherwise in a window */
-export function MessageModal({ board, step, kind, channel, canApprove = true, onClose, onDone }: { board: ClientBoard; step: Step; kind: MessageKind; channel: 'email' | 'whatsapp'; canApprove?: boolean; onClose?: () => void; onDone: () => void }) {
+export function MessageModal({ board, step, kind, channel, canApprove = true, onClose, onDone }: { board: ClientBoard; step: Step; kind: MessageKind; channel: 'email' | 'whatsapp'; canApprove?: boolean; onClose: () => void; onDone: () => void }) {
   const toast = useToast()
   const wa = channel === 'whatsapp'
   const [mode, setMode] = useState<'now' | 'later'>('now')
@@ -60,7 +59,6 @@ export function MessageModal({ board, step, kind, channel, canApprove = true, on
     try {
       await ops(action, { businessId: board.id, stepId: step.id, kind, channel, to, subject, body, ...extra })
       toast(done)
-      if (!onClose) (setBusy(false), setOpened(false))
       onDone()
     } catch (e) {
       setError(errText(e))
@@ -83,7 +81,7 @@ export function MessageModal({ board, step, kind, channel, canApprove = true, on
 
   const buttons = (
         <>
-          {onClose && <Button variant="outline" onClick={onClose}>Close</Button>}
+          <Button variant="outline" onClick={onClose}>Close</Button>
           {later ? (
             <Button icon={CalendarClock} disabled={busy || loading || !to.trim() || !at || (wa && status !== 'approved')} onClick={() => run('schedule', { sendAt: new Date(at).toISOString(), repeat }, 'Scheduled')}>Schedule</Button>
           ) : wa ? (
@@ -163,13 +161,6 @@ export function MessageModal({ board, step, kind, channel, canApprove = true, on
         )}
       </div>
   )
-  if (!onClose)
-    return (
-      <div>
-        {form}
-        <div className="mt-5 flex flex-wrap justify-end gap-2">{buttons}</div>
-      </div>
-    )
   return (
     <Modal open onClose={onClose} size="lg" title={`${KIND[kind]} · ${wa ? 'WhatsApp' : 'Email'}`} footer={buttons}>
       {form}

@@ -4,25 +4,16 @@
 import { useEffect, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Card } from '../ui/primitives'
+import { day, StatusBoard, type BoardRow, type State } from './StatusBoard'
 import { db } from '../../lib/supabase'
 import { istWeekStart } from '../../lib/plan'
-import { cn } from '../../lib/utils'
 import type { ClientBoard, StepStage } from '../../lib/ops'
 
-type State = 'done' | 'pending' | 'wip' | 'failed'
-interface Row {
-  id: string
-  title: string
-  kind: string
-  at: string | null
-  state: State
-  note?: string
-}
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any
-const WORD: Record<State, string> = { done: 'Done', pending: 'Pending', wip: 'WIP', failed: 'Failed' }
-const NUMBER: Record<State, string> = { done: 'text-emerald-700', pending: 'text-ink', wip: 'text-amber-800', failed: 'text-red-700' }
-const CHIP: Record<State, string> = { done: 'bg-emerald-50 text-emerald-700', pending: 'bg-gray-100 text-ink', wip: 'bg-amber-50 text-amber-800', failed: 'bg-red-50 text-red-700' }
+interface Row extends BoardRow {
+  kind: string
+}
 const NETS = { facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn' } as const
 type Net = keyof typeof NETS
 const WEEK = 7 * 86_400_000
@@ -99,7 +90,6 @@ async function load(id: string, from: number, codeWorks: boolean): Promise<Recor
   return { wk_website: website, wk_blog: blog, ...nets, wk_youtube: youtube, wk_gbp: gbp, wk_video: video, wk_calendar: [...gbp, ...Object.values(nets).flat(), ...video, ...blog] }
 }
 
-const day = (t: string | number) => new Date(t).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })
 
 export function WeekData({ board, stepKey, stage }: { board: ClientBoard; stepKey: string; stage: StepStage }) {
   const [all, setAll] = useState<Record<string, Row[]> | null>(null)
@@ -119,36 +109,10 @@ export function WeekData({ board, stepKey, stage }: { board: ClientBoard; stepKe
 
   if (error) return <p className="rounded-xl bg-red-50 px-5 py-4 text-[15px] font-medium text-red-800 ring-1 ring-red-200">{error}</p>
   if (!all) return <Card className="flex h-40 items-center justify-center"><Loader2 className="size-7 animate-spin text-brand-700" /></Card>
-  const rows = [...(all[stepKey] ?? [])].sort((x, y) => String(x.at ?? '').localeCompare(String(y.at ?? '')))
-  const n = (s: State) => rows.filter((r) => r.state === s).length
-  const boxes: State[] = n('failed') ? ['done', 'pending', 'wip', 'failed'] : ['done', 'pending', 'wip']
-
   return (
     <div className="space-y-5">
       {stage.text === 'Not connected' && <p className="rounded-xl bg-amber-50 px-5 py-4 text-[16px] font-medium text-amber-900 ring-1 ring-amber-200">This account is not connected, so nothing can be posted on it.</p>}
-      <div className={cn('grid gap-4', boxes.length === 4 ? 'grid-cols-2 xl:grid-cols-4' : 'grid-cols-3')}>
-        {boxes.map((s) => (
-          <Card key={s} className="px-5 py-4">
-            <p className={cn('text-[30px] font-semibold leading-tight', NUMBER[s])}>{n(s)}</p>
-            <p className="text-[16px] font-medium text-ink">{WORD[s]}</p>
-          </Card>
-        ))}
-      </div>
-      <Card className="overflow-hidden p-0">
-        <p className="px-5 py-4 text-[17px] font-semibold text-ink">
-          This week <span className="ml-1 text-[15px] font-normal text-muted">{day(from)} to {day(from + WEEK - 1)}</span>
-        </p>
-        {!rows.length && <p className="border-t border-line px-5 py-6 text-[16px] text-muted">Nothing this week.</p>}
-        {rows.map((r) => (
-          <div key={r.id} className="flex items-start justify-between gap-4 border-t border-line px-5 py-3.5">
-            <div className="min-w-0">
-              <p className="break-words text-[16px] text-ink">{r.title}</p>
-              <p className="mt-0.5 text-[15px] text-muted">{[stepKey === 'wk_calendar' && r.kind, r.at && day(r.at), r.note].filter(Boolean).join(' · ')}</p>
-            </div>
-            <span className={cn('shrink-0 rounded-md px-2.5 py-1 text-[15px] font-medium', CHIP[r.state])}>{WORD[r.state]}</span>
-          </div>
-        ))}
-      </Card>
+      <StatusBoard rows={(all[stepKey] ?? []).map((r) => ({ ...r, note: [stepKey === 'wk_calendar' && r.kind, r.at && day(r.at), r.note].filter(Boolean).join(' · ') }))} title="This week" sub={`${day(from)} to ${day(from + WEEK - 1)}`} empty="Nothing this week." />
     </div>
   )
 }
