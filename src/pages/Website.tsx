@@ -70,7 +70,7 @@ function useWidgetScript() {
   return ready
 }
 
-export default function Website() {
+export default function Website({ only }: { only?: 'blog' }) {
   const { mode, activeBusinessId, publicKey, state } = useStore()
   const { isAgency } = useAuth()
   const toast = useToast()
@@ -85,7 +85,7 @@ export default function Website() {
   const [websiteMode, setWebsiteMode] = useState<WebsiteMode | null>(null)
   const hosted = siteBuilt && websiteMode !== 'own'
   const [modeBusy, setModeBusy] = useState<WebsiteMode | null>(null)
-  const tabWanted: WidgetType = tabParam === 'reviews' || tabParam === 'gallery' || tabParam === 'blog' ? tabParam : 'faq'
+  const tabWanted: WidgetType = only ? only : tabParam === 'reviews' || tabParam === 'gallery' || tabParam === 'blog' ? tabParam : 'faq'
   const tab: WidgetType = hosted && (tabWanted === 'reviews' || tabWanted === 'gallery') ? 'faq' : tabWanted
   const [subWanted, setSub] = useState<'content' | 'styling'>('content')
   const sub = hosted ? 'content' : subWanted
@@ -410,15 +410,17 @@ export default function Website() {
 
   return (
     <div className="w-full">
-      <PageHeader className="[&_h1]:text-[20px]" title="Website &amp; AI SEO" subtitle="Build an AI website from the Google profile, check any website for Google and AI search, and add FAQ, Reviews, Gallery and Blog widgets" />
+      {!only && <PageHeader className="[&_h1]:text-[20px]" title="Website &amp; AI SEO" subtitle="Build an AI website from the Google profile, check any website for Google and AI search, and add FAQ, Reviews, Gallery and Blog widgets" />}
       {mode === 'live' && loading ? (
         <div className="flex h-40 items-center justify-center">
           <Loader2 className="size-6 animate-spin text-brand-700" />
         </div>
-      ) : mode === 'live' && !siteBuilt && !websiteMode ? (
+      ) : mode === 'live' && !siteBuilt && !websiteMode && !only ? (
         <WebsiteQuestion onPick={pickMode} busy={modeBusy} />
       ) : (
         <>
+      {!only && (
+      <>
       {activeBusinessId && (websiteMode !== 'own' ? <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} /> : (
           <>
             <OwnWebsiteCard key={activeBusinessId} businessId={activeBusinessId} onSaved={setSiteUrl} localOctoBuilt={sitePublished} />
@@ -517,6 +519,9 @@ export default function Website() {
               })
         }
       />
+
+      </>
+      )}
 
       {loading ? (
         <div className="flex h-40 items-center justify-center">

@@ -1,8 +1,9 @@
 // src/components/master/parts.tsx
 // Master dashboard: how a part (Onboarding, Growth…) is summed up in a few words, and the list of parts beside a page.
 import { useEffect, useRef, type ReactNode } from 'react'
+import { CheckCircle2, Circle, CircleAlert, Clock, OctagonAlert, type LucideIcon } from 'lucide-react'
 import { cn } from '../../lib/utils'
-import type { ClientBoard } from '../../lib/ops'
+import type { ClientBoard, Step, StepStage } from '../../lib/ops'
 
 export interface PartCount {
   total: number
@@ -56,5 +57,36 @@ export function PartList({ parts, active, onPick }: { parts: { key: string; titl
         </button>
       ))}
     </div>
+  )
+}
+
+/** Icon and colours of a stage */
+export const LOOK: Record<StepStage['stage'], { icon: LucideIcon; color: string; select: string }> = {
+  todo: { icon: Circle, color: 'text-gray-400', select: 'border-line text-ink' },
+  wip: { icon: Clock, color: 'text-amber-700', select: 'border-amber-300 text-amber-800' },
+  stuck: { icon: OctagonAlert, color: 'text-red-700', select: 'border-red-300 text-red-700' },
+  flag: { icon: CircleAlert, color: 'text-amber-700', select: 'border-line text-ink' },
+  done: { icon: CheckCircle2, color: 'text-emerald-600', select: 'border-line text-ink' },
+  ok: { icon: CheckCircle2, color: 'text-emerald-600', select: 'border-line text-ink' },
+}
+
+/** Done / WIP / Stuck of one step */
+export function StageSelect({ step, stage, disabled, onChange }: { step: Step; stage: StepStage; disabled: boolean; onChange: (stage: string) => void }) {
+  if (stage.stage === 'ok') return <span className="w-[136px] px-3 text-[15px] font-medium text-emerald-700">OK</span>
+  return (
+    <select
+      aria-label={`Stage of ${step.title}`}
+      value={stage.stage}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}
+      className={cn('h-9 w-[136px] rounded-lg border bg-white px-2 text-[15px] font-medium disabled:opacity-60', LOOK[stage.stage].select)}
+    >
+      {stage.stage === 'flag' && <option value="flag">To fix</option>}
+      {step.repeat !== 'live' && <option value="todo">Not started</option>}
+      <option value="wip">WIP</option>
+      <option value="stuck">Stuck</option>
+      <option value="done">Done</option>
+      {step.key && stage.by === 'you' && <option value="system">Let the system check</option>}
+    </select>
   )
 }

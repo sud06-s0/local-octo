@@ -629,17 +629,22 @@ function check(key, f, c, plan, now) {
   const week = weekStart(now);
   const thisWeek = (iso) => !!iso && new Date(iso).getTime() >= week;
   const optimize = "/business/optimize";
+  const past = (screen) => !!onb && !onb.finished && Number(onb.screen ?? 0) >= screen;
   switch (key) {
     /* Onboarding */
     case "onb_call":
       return onb?.finished ? done(true, "Onboarding finished", "/setup", onb.finished) : done(false, onb ? "Onboarding started, not finished" : "Tick it after the call", "/setup");
     case "onb_keywords":
+      if (!f.keywords?.length && past(5)) return done(true, "Chosen in onboarding", "/setup");
       return done(f.keywords?.length > 0, f.keywords?.length ? plural(f.keywords.length, "keyword") : "No keywords chosen", "/business");
     case "onb_description":
+      if (!g?.description && past(8)) return done(true, "Approved in onboarding", "/setup");
       return done(!!g?.description, g ? g.description ? "On the Google profile" : "No description on Google" : noGoogle, optimize);
     case "onb_categories":
+      if ((g?.categories ?? 0) < 2 && past(3)) return done(true, "Chosen in onboarding", "/setup");
       return done((g?.categories ?? 0) >= 2, g ? `${g.categories} on the Google profile` : noGoogle, optimize);
     case "onb_services":
+      if (past(4)) return done(true, "Chosen in onboarding", "/setup");
       return done(!!g && g.services > 0 && g.described === g.services, g ? g.services ? `${g.described} of ${g.services} services have a description` : "No services on Google" : noGoogle, optimize);
     case "onb_attributes":
       return done((g?.attributes ?? 0) > 0, g ? `${plural(g.attributes, "attribute")} on Google` : noGoogle, optimize);
@@ -791,7 +796,7 @@ function check(key, f, c, plan, now) {
 }
 var mapText = (M) => !M.rows ? "The map is empty" : M.open ? `${M.open} of ${M.rows} services need facts, answers or proof` : M.confirmed < M.rows ? `Filled, ${M.rows - M.confirmed} not confirmed` : `${plural(M.rows, "service")} filled in`;
 function stageOf(repeat, seen, mine, now) {
-  const saved = (m) => ({ stage: m.stage, by: m.by, at: m.at });
+  const saved = (m) => ({ stage: m.stage, by: m.by, at: m.at, who: m.by === "you" ? m.note : "" });
   if (seen?.state === "ok") return { stage: "ok", by: "auto", at: null };
   if (seen?.state === "flag") return mine && mine.stage !== "todo" ? saved(mine) : { stage: "flag", by: "auto", at: null };
   if (mine?.by === "auto" && mine.note !== "sent" && repeat !== "once" && seen?.state === "todo") return { stage: "todo", by: null, at: null };
@@ -892,7 +897,7 @@ function stages(businessId, steps, f, c, plan, prog, now, write) {
     const seen = s.key ? check(s.key, f, c, plan, now) : null;
     const r = stageOf(s.repeat, seen, mine, now);
     if (r.record) write.push({ business_id: businessId, step_id: s.id, period, stage: "done", by: "auto", at: r.record });
-    return { id: s.id, stage: r.stage, by: r.by, at: r.at, text: seen?.text ?? "", to: seen?.to ?? "" };
+    return { id: s.id, stage: r.stage, by: r.by, at: r.at, who: r.who ?? "", text: seen?.text ?? "", to: seen?.to ?? "" };
   });
 }
 async function keep(admin, write) {
@@ -959,6 +964,8 @@ async function client(admin, id, fresh, now) {
     logo: f.logo,
     added: f.created_at,
     googleAt: row?.google_at ?? null,
+    pending: f.setup_pending === true,
+    // onboarding still running
     sections: on.map((s) => ({ ...s, due: dueIn(s, f, now) })),
     steps: list,
     stages: out,
@@ -1148,6 +1155,7 @@ async function cron(admin) {
   const o = await overview(admin, Date.now());
   return { sent, looked, clients: o.clients.length };
 }
+var EMPLOYEE = ["client", "stage", "section-done", "client-save", "draft", "send", "schedule", "unschedule", "wa-status"];
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
@@ -1170,7 +1178,14 @@ Deno.serve(async (req) => {
   if (!user) return json({ error: "Sign in again" }, 401);
   const { data: owner, error: ownerErr } = await admin.from("ops_owner").select("user_id").eq("user_id", user.id).maybeSingle();
   if (ownerErr) return json({ error: "Run the SQL 20261227000004 first" }, 500);
-  if (!owner) return json({ error: "Not allowed" }, 403);
+  let who = "";
+  if (!owner) {
+    const [{ data: perm }, { data: me }] = await Promise.all([admin.from("user_permissions").select("all_businesses, permissions").eq("user_id", user.id).maybeSingle(), admin.from("profiles").select("full_name, email").eq("id", user.id).maybeSingle()]);
+    const business = perm?.permissions?.business;
+    const look = input.action === "client" || input.action === "draft" || input.action === "wa-status";
+    if (perm?.all_businesses !== true || !(look ? ["view", "edit"] : ["edit"]).includes(business) || !EMPLOYEE.includes(input.action)) return json({ error: "Not allowed" }, 403);
+    who = clip(me?.full_name || String(me?.email ?? "").split("@")[0] || "Employee", 60);
+  }
   try {
     const now = Date.now();
     const id = String(input.businessId ?? "");
@@ -1184,14 +1199,14 @@ Deno.serve(async (req) => {
         if (!s) throw new Stop("Step not found");
         const at = { business_id: id, step_id: s.id, period: periodOf(s.repeat, now) };
         if (input.stage === "system") must(await admin.from("ops_progress").delete().match(at));
-        else if (["todo", "wip", "stuck", "done"].includes(input.stage)) must(await admin.from("ops_progress").upsert({ ...at, stage: input.stage, by: "you", note: "", at: new Date(now).toISOString() }, { onConflict: "business_id,step_id,period" }));
+        else if (["todo", "wip", "stuck", "done"].includes(input.stage)) must(await admin.from("ops_progress").upsert({ ...at, stage: input.stage, by: "you", note: who, at: new Date(now).toISOString() }, { onConflict: "business_id,step_id,period" }));
         else throw new Stop("Unknown stage");
         return json({ ok: true });
       }
       case "section-done": {
         const c = await client(admin, id, false, now);
         const open = c.steps.filter((s) => s.section === input.section && !["done", "ok"].includes(c.stages.find((x) => x.id === s.id).stage));
-        if (open.length) must(await admin.from("ops_progress").upsert(open.map((s) => ({ business_id: id, step_id: s.id, period: periodOf(s.repeat, now), stage: "done", by: "you", note: "", at: new Date(now).toISOString() })), { onConflict: "business_id,step_id,period" }));
+        if (open.length) must(await admin.from("ops_progress").upsert(open.map((s) => ({ business_id: id, step_id: s.id, period: periodOf(s.repeat, now), stage: "done", by: "you", note: who, at: new Date(now).toISOString() })), { onConflict: "business_id,step_id,period" }));
         return json({ ok: true });
       }
       case "client-save": {
@@ -1270,7 +1285,7 @@ Deno.serve(async (req) => {
         return json({ ok: true });
       }
       case "unschedule":
-        must(await admin.from("ops_messages").delete().eq("id", String(input.id)).eq("status", "scheduled"));
+        must(await admin.from("ops_messages").delete().eq("id", String(input.id)).eq("business_id", id).eq("status", "scheduled"));
         return json({ ok: true });
       case "wa-status":
         return json(await waStatus());

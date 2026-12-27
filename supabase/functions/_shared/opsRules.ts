@@ -75,18 +75,24 @@ export function check(key: string, f: Any, c: Client, plan: number | null, now: 
   const week = weekStart(now)
   const thisWeek = (iso: string | null | undefined) => !!iso && new Date(iso).getTime() >= week
   const optimize = '/business/optimize'
+  /** The new onboarding is past this screen (3 = categories chosen, 4 = services, 5 = keywords, 8 = approved) */
+  const past = (screen: number) => !!onb && !onb.finished && Number(onb.screen ?? 0) >= screen
 
   switch (key) {
     /* Onboarding */
     case 'onb_call':
       return onb?.finished ? done(true, 'Onboarding finished', '/setup', onb.finished) : done(false, onb ? 'Onboarding started, not finished' : 'Tick it after the call', '/setup')
     case 'onb_keywords':
+      if (!f.keywords?.length && past(5)) return done(true, 'Chosen in onboarding', '/setup')
       return done(f.keywords?.length > 0, f.keywords?.length ? plural(f.keywords.length, 'keyword') : 'No keywords chosen', '/business')
     case 'onb_description':
+      if (!g?.description && past(8)) return done(true, 'Approved in onboarding', '/setup')
       return done(!!g?.description, g ? (g.description ? 'On the Google profile' : 'No description on Google') : noGoogle, optimize)
     case 'onb_categories':
+      if ((g?.categories ?? 0) < 2 && past(3)) return done(true, 'Chosen in onboarding', '/setup')
       return done((g?.categories ?? 0) >= 2, g ? `${g.categories} on the Google profile` : noGoogle, optimize)
     case 'onb_services':
+      if (past(4)) return done(true, 'Chosen in onboarding', '/setup')
       return done(!!g && g.services > 0 && g.described === g.services, g ? (g.services ? `${g.described} of ${g.services} services have a description` : 'No services on Google') : noGoogle, optimize)
     case 'onb_attributes':
       return done((g?.attributes ?? 0) > 0, g ? `${plural(g.attributes, 'attribute')} on Google` : noGoogle, optimize)
@@ -256,12 +262,14 @@ export interface Result {
   stage: Stage | 'ok' | 'flag'
   by: 'you' | 'auto' | null
   at: string | null
+  /** The employee who set it (empty = the owner or the system) */
+  who?: string
   /** Seen done for the first time: to be written down with its time */
   record?: string
 }
 /** The stage to show. mine = what is saved for this period. */
 export function stageOf(repeat: Repeat, seen: Seen, mine: Progress | undefined, now: number): Result {
-  const saved = (m: Progress): Result => ({ stage: m.stage, by: m.by, at: m.at })
+  const saved = (m: Progress): Result => ({ stage: m.stage, by: m.by, at: m.at, who: m.by === 'you' ? m.note : '' })
   if (seen?.state === 'ok') return { stage: 'ok', by: 'auto', at: null }
   if (seen?.state === 'flag') return mine && mine.stage !== 'todo' ? saved(mine) : { stage: 'flag', by: 'auto', at: null }
   // Repeating steps are looked at again each time (a message that went out stays done)

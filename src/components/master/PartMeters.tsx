@@ -10,7 +10,7 @@ import { errText, ops, type ClientBoard } from '../../lib/ops'
 import { countPart, summary, TEXT, type PartCount } from './parts'
 
 const COLORS = ['#9b30d9', '#7c3aed', '#d61fd6']
-const WAIT = ['Onboarding', 'Activation', 'Growth', 'Optimisation', 'Communication', 'Weekly system check']
+const WAIT = Object.entries({ onboarding: 'Onboarding', activation: 'Activation', growth: 'Growth', optimisation: 'Optimisation', communication: 'Communication', weekly: 'Weekly system check' })
 
 interface Part {
   key: string
@@ -50,8 +50,8 @@ export function PartMeters({ businessId }: { businessId: string }) {
     }
   }, [businessId])
 
-  if (error) return <p className="rounded-xl bg-red-50 px-5 py-4 text-[15px] font-medium text-red-800 ring-1 ring-red-200 md:col-span-full">Master dashboard metres: {error}</p>
-  const parts: Part[] = seen ?? WAIT.map((title) => ({ key: title, title, count: null }))
+  if (error) return <p className="rounded-xl bg-red-50 px-5 py-4 text-[15px] font-medium text-red-800 ring-1 ring-red-200 md:col-span-full">{error}</p>
+  const parts: Part[] = seen ?? WAIT.map(([key, title]) => ({ key, title, count: null }))
 
   return parts.map(({ key, title, count }, i) => {
     const x = count && summary(count)
@@ -69,8 +69,8 @@ export function PartMeters({ businessId }: { businessId: string }) {
         <div className="my-5">
           <Gauge value={count?.total ? Math.round((count.done / count.total) * 100) : null} color={COLORS[i % 3]} />
         </div>
-        <Link aria-label={`See steps: ${title}`} to={`/master/${businessId}${count ? `?part=${key}` : ''}`} className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50">
-          See steps
+        <Link aria-label={`Open steps: ${title}`} to={`/business/steps/${key}`} className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50">
+          Open steps
         </Link>
       </Card>
     )

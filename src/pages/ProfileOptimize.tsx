@@ -3,7 +3,7 @@
 //  header with the optimization rating, the Google profile checks that are failing (cards with a link to fix each),
 //  then the steps: AI business description with the business's keywords (saved to Google), attributes and social
 //  links (saved to Google), reviews that may break Google's rules (to report), and AI replies for unanswered reviews.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, Loader2, PencilLine, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { Avatar, Button, Card, Stars, Textarea, Toggle } from '../components/ui/primitives'
@@ -109,7 +109,12 @@ function Person({ r }: { r: ReviewRow }) {
   )
 }
 
+/** Only these steps are shown (Business page → Onboarding steps); null = the whole page */
+const Only = createContext<string[] | null>(null)
+
 function Step({ id, title, subtitle, children, action }: { id: string; title: string; subtitle: string; children: React.ReactNode; action?: React.ReactNode }) {
+  const only = useContext(Only)
+  if (only && !only.includes(id)) return null
   return (
     <div id={id} className="scroll-mt-24">
       <Card className="p-5 sm:p-6">
@@ -146,7 +151,8 @@ const Spinner = ({ text }: { text: string }) => (
   </p>
 )
 
-export default function ProfileOptimize() {
+export default function ProfileOptimize({ only }: { only?: string[] }) {
+  const want = (id: string) => !only || only.includes(id)
   const { activeBusinessId, google } = useStore()
   const toast = useToast()
   const bid = activeBusinessId
@@ -203,25 +209,27 @@ export default function ProfileOptimize() {
     setErrors({})
     setAttrEdits({})
     setReplyEdits({})
-    loadSummary()
-    call<{ tasks: Task[] }>('tasks').then((r) => setTaskList(r.tasks)).catch(() => setTaskList([]))
-    call<typeof desc>('description')
+    if (want('checks')) {
+      loadSummary()
+      call<{ tasks: Task[] }>('tasks').then((r) => setTaskList(r.tasks)).catch(() => setTaskList([]))
+    }
+    if (want('description')) call<typeof desc>('description')
       .then((d) => {
         setDesc(d)
         setDescText(d?.suggested ?? '')
       })
       .catch(fail('description'))
-    call<typeof attrs>('attributes').then(setAttrs).catch(fail('attributes'))
-    call<{ connected: boolean; current?: Cat[]; recommended?: Cat[] }>('categories')
+    if (want('attributes') || want('social')) call<typeof attrs>('attributes').then(setAttrs).catch(fail('attributes'))
+    if (want('categories')) call<{ connected: boolean; current?: Cat[]; recommended?: Cat[] }>('categories')
       .then((c) => {
         setCats(c)
         setCatList(c.current ?? [])
       })
       .catch(fail('categories'))
-    call<typeof svcs>('services').then(setSvcs).catch(fail('services'))
-    call<typeof sdesc>('service_descriptions').then(setSdesc).catch(fail('sdesc'))
-    call<typeof flags>('flags').then(setFlags).catch(fail('flags'))
-    call<typeof replies>('replies').then(setReplies).catch(fail('replies'))
+    if (want('services')) call<typeof svcs>('services').then(setSvcs).catch(fail('services'))
+    if (want('service-descriptions')) call<typeof sdesc>('service_descriptions').then(setSdesc).catch(fail('sdesc'))
+    if (want('flags')) call<typeof flags>('flags').then(setFlags).catch(fail('flags'))
+    if (want('replies')) call<typeof replies>('replies').then(setReplies).catch(fail('replies'))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bid])
 
@@ -430,7 +438,10 @@ export default function ProfileOptimize() {
   const b = summary?.business
 
   return (
-    <div className="mx-auto max-w-6xl space-y-8 pb-16">
+    <Only.Provider value={only ?? null}>
+    <div className={only ? 'space-y-6' : 'mx-auto max-w-6xl space-y-8 pb-16'}>
+      {!only && (
+      <>
       <Link to="/business" className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-800 hover:underline">
         <ArrowLeft className="size-4" /> Business
       </Link>
@@ -458,8 +469,11 @@ export default function ProfileOptimize() {
           <Ring value={summary?.score ?? null} />
         </div>
       </div>
+      </>
+      )}
 
       {/* Failing checks */}
+      {want('checks') && (
       <section>
         <p className="text-lg font-semibold text-ink">Google Business Profile Audit</p>
         <p className="mt-0.5 text-sm text-muted">Below are the metrics you are currently failing and what you can do to fix them.</p>
@@ -493,11 +507,16 @@ export default function ProfileOptimize() {
           </div>
         )}
       </section>
+      )}
 
       <section className="space-y-6">
-        <div>
-          <p className="text-lg font-semibold text-ink">Optimization steps</p>
-          <p className="mt-0.5 text-sm text-muted">Review each recommendation, edit it if needed, and save it to Google.</p>
+        <div className={only && (!google || google.connected) ? 'hidden' : undefined}>
+          {!only && (
+            <>
+              <p className="text-lg font-semibold text-ink">Optimization steps</p>
+              <p className="mt-0.5 text-sm text-muted">Review each recommendation, edit it if needed, and save it to Google.</p>
+            </>
+          )}
           {google && !google.connected && <div className="mt-3">{notConnected}</div>}
         </div>
 
@@ -944,5 +963,6 @@ export default function ProfileOptimize() {
         </Step>
       </section>
     </div>
+    </Only.Provider>
   )
 }

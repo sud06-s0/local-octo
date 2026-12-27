@@ -2,26 +2,18 @@
 // Master dashboard of one client (/master/<business id>): the steps of each part with stage, time, demo video and messages.
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
-import { ArrowLeft, CheckCircle2, ChevronDown, Circle, CircleAlert, Clock, Loader2, Mail, MessageCircle, OctagonAlert, Pencil, Phone, PlayCircle, RefreshCw, type LucideIcon } from 'lucide-react'
-import { Button, Card, Input, Label } from '../components/ui/primitives'
+import { ArrowLeft, CheckCircle2, ChevronDown, Loader2, Mail, MessageCircle, Pencil, Phone, PlayCircle, RefreshCw } from 'lucide-react'
+import { Button, Card } from '../components/ui/primitives'
 import { Modal } from '../components/ui/Modal'
 import { useToast } from '../components/ui/Toast'
 import { DemoVideo } from '../components/master/DemoVideo'
-import { countPart, PartList, summary, TEXT } from '../components/master/parts'
+import { ClientDetails, Messages } from '../components/master/ClientCards'
+import { countPart, LOOK, PartList, StageSelect, summary, TEXT } from '../components/master/parts'
 import { MessageModal } from '../components/master/MessageModal'
 import { useStore } from '../store/AppStore'
 import { cn } from '../lib/utils'
-import { errText, KIND, MESSAGE, ops, when, type ClientBoard, type Contact, type Step, type StepStage } from '../lib/ops'
+import { byLine, errText, finished, MESSAGE, ops, when, workPath, type ClientBoard, type Step } from '../lib/ops'
 
-const LOOK: Record<StepStage['stage'], { icon: LucideIcon; color: string; select: string }> = {
-  todo: { icon: Circle, color: 'text-gray-400', select: 'border-line text-ink' },
-  wip: { icon: Clock, color: 'text-amber-700', select: 'border-amber-300 text-amber-800' },
-  stuck: { icon: OctagonAlert, color: 'text-red-700', select: 'border-red-300 text-red-700' },
-  flag: { icon: CircleAlert, color: 'text-amber-700', select: 'border-line text-ink' },
-  done: { icon: CheckCircle2, color: 'text-emerald-600', select: 'border-line text-ink' },
-  ok: { icon: CheckCircle2, color: 'text-emerald-600', select: 'border-line text-ink' },
-}
-const finished = (s: StepStage) => s.stage === 'done' || s.stage === 'ok'
 
 export default function MasterClient() {
   const { id = '' } = useParams()
@@ -35,7 +27,6 @@ export default function MasterClient() {
   const [saving, setSaving] = useState('')
   const [demo, setDemo] = useState<Step | null>(null)
   const [message, setMessage] = useState<Step | null>(null)
-  const [contact, setContact] = useState<Contact>({ name: '', email: '', phone: '', citations: null })
   const [allDone, setAllDone] = useState(false)
   const [details, setDetails] = useState(false)
   const [showDone, setShowDone] = useState(false)
@@ -47,7 +38,6 @@ export default function MasterClient() {
       try {
         const b = await ops<ClientBoard>('client', { businessId: id, fresh })
         setBoard(b)
-        setContact(b.contact)
       } catch (e) {
         setError(errText(e))
       }
@@ -89,13 +79,10 @@ export default function MasterClient() {
     navigate(to)
   }
   const phone = board.contact.phone.replace(/[^\d+]/g, '')
-  const waiting = board.messages.filter((m) => m.status === 'scheduled')
-  const past = board.messages.filter((m) => m.status !== 'scheduled').slice(0, 10)
 
   const row = (s: Step, before: Step | undefined) => {
     const st = at.get(s.id)!
     const msg = s.key ? MESSAGE[s.key] : undefined
-    const live = s.repeat === 'live'
     const look = LOOK[st.stage]
     const Icon = look.icon
     return (
@@ -107,7 +94,7 @@ export default function MasterClient() {
             <div className="min-w-0">
               <p className="text-[16px] font-medium leading-snug text-ink">{s.title}</p>
               {st.text && <p className="mt-0.5 text-[15px] leading-snug text-muted">{st.text}</p>}
-              {st.at && <p className="mt-0.5 text-sm text-muted">{saving === s.id ? 'Saving…' : `${when(st.at)} · ${st.by === 'auto' ? 'by the system' : 'by you'}`}</p>}
+              {st.at && <p className="mt-0.5 text-sm text-muted">{saving === s.id ? 'Saving…' : byLine(st)}</p>}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1 pl-8 md:justify-end md:pl-0">
@@ -115,25 +102,8 @@ export default function MasterClient() {
             {(msg?.channel === 'email' || msg?.channel === 'whatsapp') && <Button size="sm" variant="ghost" icon={msg.channel === 'email' ? Mail : MessageCircle} className="!text-brand-800" onClick={() => setMessage(s)}>Send</Button>}
             {msg?.channel === 'call' && (phone ? <a href={`tel:${phone}`} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-brand-800 hover:bg-canvas"><Phone className="size-4" /> Call</a> : <Button size="sm" variant="ghost" icon={Phone} className="!text-brand-800" onClick={() => setDetails(true)}>Add phone</Button>)}
             {s.key === 'opt_citations' && <Button size="sm" variant="ghost" className="!text-brand-800" onClick={() => setDetails(true)}>Enter number</Button>}
-            {st.to && <Button size="sm" variant="ghost" className="!text-brand-800" onClick={() => go(st.to)}>Open</Button>}
-            {st.stage === 'ok' ? (
-              <span className="w-[136px] px-3 text-[15px] font-medium text-emerald-700">OK</span>
-            ) : (
-              <select
-                aria-label={`Stage of ${s.title}`}
-                value={st.stage}
-                disabled={!!saving}
-                onChange={(e) => act(s.id, 'stage', { stepId: s.id, stage: e.target.value })}
-                className={cn('h-9 w-[136px] rounded-lg border bg-white px-2 text-[15px] font-medium disabled:opacity-60', look.select)}
-              >
-                {st.stage === 'flag' && <option value="flag">To fix</option>}
-                {!live && <option value="todo">Not started</option>}
-                <option value="wip">WIP</option>
-                <option value="stuck">Stuck</option>
-                <option value="done">Done</option>
-                {s.key && st.by === 'you' && <option value="system">Let the system check</option>}
-              </select>
-            )}
+            {s.key && !msg && <Button size="sm" variant="ghost" className="!text-brand-800" onClick={() => go(workPath(s))}>Open</Button>}
+            <StageSelect step={s} stage={st} disabled={!!saving} onChange={(stage) => act(s.id, 'stage', { stepId: s.id, stage })} />
           </div>
         </div>
       </div>
@@ -197,51 +167,11 @@ export default function MasterClient() {
             </Card>
           )}
 
-          {part?.key === 'communication' && board.messages.length > 0 && (
-            <Card className="overflow-hidden p-0">
-              <h2 className="border-b border-line px-5 py-4 text-[20px] font-semibold text-ink">Messages</h2>
-              <div className="divide-y divide-line">
-                {[...waiting, ...past].map((m) => (
-                  <div key={m.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
-                    <div className="min-w-0">
-                      <p className="text-[16px] font-medium text-ink">{KIND[m.kind]} · {m.channel === 'email' ? 'Email' : 'WhatsApp'}</p>
-                      <p className="break-words text-[15px] text-muted">{m.recipient}{m.repeat !== 'none' ? ` · every ${m.repeat}` : ''}</p>
-                      {m.error && <p className={cn('text-[15px]', m.status === 'failed' ? 'text-red-700' : 'text-muted')}>{m.error}</p>}
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className={cn('text-[15px] font-medium', m.status === 'failed' ? 'text-red-700' : m.status === 'sent' ? 'text-emerald-700' : 'text-ink')}>
-                        {m.status === 'scheduled' ? 'Goes out' : m.status === 'sent' ? 'Sent' : m.status === 'skipped' ? 'Skipped' : m.status === 'failed' ? 'Failed' : 'Sending'} {when(m.sent_at ?? m.send_at)}
-                      </span>
-                      {m.status === 'scheduled' && <Button size="sm" variant="danger" disabled={!!saving} onClick={() => act(m.id, 'unschedule', { id: m.id }, 'Cancelled')}>Cancel</Button>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </Card>
-          )}
+          {part?.key === 'communication' && <Messages board={board} disabled={!!saving} onCancel={(id) => act(id, 'unschedule', { id }, 'Cancelled')} />}
         </div>
       </div>
 
-      {details && (
-        <Modal
-          open
-          onClose={() => (setDetails(false), setContact(board.contact))}
-          title="Client details"
-          footer={
-            <>
-              <Button variant="outline" onClick={() => (setDetails(false), setContact(board.contact))}>Cancel</Button>
-              <Button disabled={!!saving || JSON.stringify(contact) === JSON.stringify(board.contact)} onClick={() => act('contact', 'client-save', { contact }, 'Saved')}>{saving === 'contact' ? 'Saving…' : 'Save'}</Button>
-            </>
-          }
-        >
-          <div className="space-y-4">
-            <div><Label htmlFor="c-name">Contact name</Label><Input id="c-name" value={contact.name} onChange={(e) => setContact({ ...contact, name: e.target.value })} /></div>
-            <div><Label htmlFor="c-email">Email</Label><Input id="c-email" value={contact.email} onChange={(e) => setContact({ ...contact, email: e.target.value })} /></div>
-            <div><Label htmlFor="c-phone">Phone / WhatsApp</Label><Input id="c-phone" inputMode="tel" value={contact.phone} onChange={(e) => setContact({ ...contact, phone: e.target.value })} /></div>
-            <div><Label htmlFor="c-cit">Citations</Label><Input id="c-cit" type="number" min={0} value={contact.citations ?? ''} onChange={(e) => setContact({ ...contact, citations: e.target.value === '' ? null : Number(e.target.value) })} /></div>
-          </div>
-        </Modal>
-      )}
+      {details && <ClientDetails board={board} saving={!!saving} onClose={() => setDetails(false)} onSave={(contact) => act('contact', 'client-save', { contact }, 'Saved')} />}
       {demo && (
         <Modal open onClose={() => setDemo(null)} title={demo.title} size="lg">
           <div className="space-y-4">

@@ -72,7 +72,7 @@ function Switch({ on, active, disabled, label, onFlip }: { on: boolean; active: 
   )
 }
 
-export default function Automation() {
+export default function Automation({ only }: { only?: 'switches' }) {
   const { activeBusinessId } = useStore()
   const toast = useToast()
   const navigate = useNavigate()
@@ -109,7 +109,7 @@ export default function Automation() {
       else if (k === 'account-manager') {
         if (next && !cur.me) {
           toast('Set up the Account Manager first, then save it', 'error')
-          navigate('account-manager')
+          navigate('/automation/account-manager')
           return
         }
         patch = { ...cur, paused: !next }
@@ -141,6 +141,21 @@ export default function Automation() {
       setBusy(null)
     }
   }
+
+  if (only)
+    return (
+      <div className="divide-y divide-line">
+        {ITEMS.filter(([k]) => k !== 'calendar').map(([k, label]) => {
+          const on = row ? isOn(k, row) : null
+          return (
+            <div key={k} className="flex min-h-14 items-center justify-between gap-3 py-2 text-[16px] font-medium text-ink">
+              {label}
+              <Switch on={!!on} active={false} disabled={on === null || busy !== null} label={label} onFlip={() => flip(k)} />
+            </div>
+          )
+        })}
+      </div>
+    )
 
   return (
     <div className="w-full">

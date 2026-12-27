@@ -54,7 +54,7 @@ function Chip({ text, onRemove }: { text: string; onRemove: () => void }) {
   )
 }
 
-export default function Business() {
+export default function Business({ only }: { only?: 'keywords' | 'train' }) {
   const { mode, activeBusinessId, state, google, updateSettings } = useStore()
   const toast = useToast()
   const navigate = useNavigate()
@@ -177,7 +177,7 @@ export default function Business() {
   }
 
   // Approved in the new onboarding: locked for 90 days (the database keeps them too)
-  const { isAgency, isOwner } = useAuth()
+  const { isAgency, canWork } = useAuth()
   const kwLocked = !!p.keywordsLockedUntil && new Date(p.keywordsLockedUntil).getTime() > Date.now()
   const unlockKeywords = async () => {
     if (!window.confirm('Unlock the keywords before the 90 days are over?')) return
@@ -248,7 +248,7 @@ export default function Business() {
   // Same score as the Suggested Settings page (lib/setup.ts)
   const [setupScore, setSetupScore] = useState<number | null>(null)
   useEffect(() => {
-    if (!activeBusinessId || mode !== 'live' || !loaded) return setSetupScore(null) // once, when the page's data is in
+    if (!activeBusinessId || mode !== 'live' || !loaded || only) return setSetupScore(null) // once, when the page's data is in
     loadSetup(activeBusinessId, state.settings, google)
       .then((r) => setSetupScore(r.score))
       .catch(() => setSetupScore(null))
@@ -286,6 +286,152 @@ export default function Business() {
   }
 
   if (mode !== 'live') return <Card className="p-8 text-center text-muted">The business page works once Supabase is connected.</Card>
+
+  const trainCard = (
+            <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
+              <div className="max-w-2xl">
+                <p className="text-lg font-semibold text-ink">Train Local Octo</p>
+                <p className="mt-1 text-ink/75">
+                  Local Octo learns about your business from your Google profile and reviews. Train it with notes for each kind of writing (posts, review replies, FAQs…),
+                  your website data and a personality — used every time it writes for this business.
+                </p>
+                {trained > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {[...new Set((p.training?.notes ?? []).map((n) => n.area))].map((a) => (
+                      <span key={a} className="rounded bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800">
+                        {areaLabel(a)}
+                      </span>
+                    ))}
+                    {p.notes && <span className="rounded bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800">All writing</span>}
+                    {p.training?.website && <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">Website data</span>}
+                    {Object.values(p.training?.personality ?? {}).some((v) => v !== 5) && <span className="rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">Personality</span>}
+                  </div>
+                )}
+              </div>
+              <Button size="lg" icon={trained ? PencilLine : Sparkles} onClick={() => setNotesOpen(true)}>
+                {trained ? 'Edit training' : 'Train Local Octo'}
+              </Button>
+            </Card>
+  )
+  const keywordCards = (
+    <>
+            <Card className="p-5">
+              <p className="text-lg font-semibold text-ink">Target keywords</p>
+              <p className="mt-1 text-muted">We track your rank for these keywords and use them in posts, videos and the website.</p>
+              {kwLocked ? (
+                <div className="mt-4 rounded-lg bg-sky-50 px-4 py-3 text-[15px] text-sky-950 ring-1 ring-sky-300">
+                  The client approved these keywords. They are locked until {new Date(p.keywordsLockedUntil!).toLocaleDateString('en-IN', { dateStyle: 'medium' })}.
+                  {isAgency && (
+                    <button type="button" onClick={unlockKeywords} className="ml-2 font-semibold underline">
+                      Unlock early
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <Button size="lg" className="mt-4 w-full" icon={Plus} onClick={() => setKwOpen(!kwOpen)}>
+                  Add Keywords
+                </Button>
+              )}
+              {kwOpen && !kwLocked && (
+                <div className="mt-3 space-y-3 rounded-lg bg-canvas p-3 ring-1 ring-line">
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      addKeywords(kwDraft.split(','))
+                      setKwDraft('')
+                    }}
+                  >
+                    <input
+                      value={kwDraft}
+                      onChange={(e) => setKwDraft(e.target.value)}
+                      placeholder="e.g. preschool near me"
+                      className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 text-sm"
+                    />
+                    <Button type="submit" disabled={!kwDraft.trim()}>
+                      Add
+                    </Button>
+                  </form>
+                  <Button variant="soft" size="sm" icon={suggesting ? Loader2 : Sparkles} disabled={suggesting} onClick={suggest}>
+                    Suggest keywords
+                  </Button>
+                  {ideas && ideas.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {ideas.map((k) => (
+                        <button
+                          key={k}
+                          onClick={() => {
+                            addKeywords([k])
+                            setIdeas(ideas.filter((x) => x !== k))
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-1 text-sm text-ink ring-1 ring-line hover:ring-brand-300"
+                        >
+                          <Plus className="size-3.5 text-brand-700" /> {k}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="mt-4 flex min-h-12 flex-wrap gap-2 rounded-lg p-2 ring-1 ring-line">
+                {p.keywords.length ? (
+                  p.keywords.map((k) => (kwLocked ? <span key={k} className="rounded-md bg-brand-50 px-2.5 py-1 text-sm text-brand-900">{k}</span> : <Chip key={k} text={k} onRemove={() => save({ ...p, keywords: p.keywords.filter((x) => x !== k) })} />))
+                ) : (
+                  <span className="px-1 py-1 text-sm text-muted">No keywords yet</span>
+                )}
+              </div>
+              <p className="mt-2 text-xs text-muted">
+                {p.keywords.length}/{MAX_KEYWORDS} keywords
+              </p>
+            </Card>
+
+            <div id="biz-cities">
+              <Card className="p-5">
+                <p className="text-lg font-semibold text-ink">Important cities</p>
+                <p className="mt-1 text-muted">City names are added to keywords and AI writing to make them stronger. We recommend no more than three cities.</p>
+                <form
+                  className="mt-4"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    addCity()
+                  }}
+                >
+                  <input
+                    value={cityDraft}
+                    onChange={(e) => setCityDraft(e.target.value)}
+                    placeholder="Add city and press Enter"
+                    className="h-11 w-full rounded-lg border border-line bg-white px-3 text-sm"
+                  />
+                </form>
+                <div className="mt-3 flex min-h-12 flex-wrap gap-2 rounded-lg p-2 ring-1 ring-line">
+                  {p.cities.length ? (
+                    p.cities.map((c) => <Chip key={c} text={c} onRemove={() => save({ ...p, cities: p.cities.filter((x) => x !== c) })} />)
+                  ) : (
+                    <span className="px-1 py-1 text-sm text-muted">No cities yet</span>
+                  )}
+                </div>
+              </Card>
+            </div>
+    </>
+  )
+  const trainModal = (
+      <TrainModal
+        open={notesOpen}
+        onClose={() => setNotesOpen(false)}
+        training={p.training}
+        legacyNotes={p.notes}
+        onSave={(training, notes) => save({ ...p, training, notes }, 'Training saved')}
+      />
+  )
+  // One piece of this page, inside a step (Business page → Onboarding / Activation)
+  if (only)
+    return (
+      <div className="space-y-6">
+        {loadError && <Card className="border-amber-200 bg-amber-50 p-4 text-[15px] text-amber-900">{loadError}</Card>}
+        {!loaded ? <div className="flex h-40 items-center justify-center"><Loader2 className="size-7 animate-spin text-brand-700" /></div> : only === 'train' ? trainCard : keywordCards}
+        {trainModal}
+      </div>
+    )
 
   return (
     <div className="space-y-6">
@@ -404,34 +550,11 @@ export default function Business() {
                   Review Setup
                 </button>
               </Card>
-              {/* Master dashboard parts of this business: only for the login that has the Master dashboard */}
-              {isOwner && activeBusinessId && <PartMeters key={activeBusinessId} businessId={activeBusinessId} />}
+              {/* The parts of the work (Master dashboard): the owner and employees (All businesses) */}
+              {canWork && activeBusinessId && <PartMeters key={activeBusinessId} businessId={activeBusinessId} />}
             </div>
 
-            <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
-              <div className="max-w-2xl">
-                <p className="text-lg font-semibold text-ink">Train Local Octo</p>
-                <p className="mt-1 text-ink/75">
-                  Local Octo learns about your business from your Google profile and reviews. Train it with notes for each kind of writing (posts, review replies, FAQs…),
-                  your website data and a personality — used every time it writes for this business.
-                </p>
-                {trained > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {[...new Set((p.training?.notes ?? []).map((n) => n.area))].map((a) => (
-                      <span key={a} className="rounded bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800">
-                        {areaLabel(a)}
-                      </span>
-                    ))}
-                    {p.notes && <span className="rounded bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-800">All writing</span>}
-                    {p.training?.website && <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">Website data</span>}
-                    {Object.values(p.training?.personality ?? {}).some((v) => v !== 5) && <span className="rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">Personality</span>}
-                  </div>
-                )}
-              </div>
-              <Button size="lg" icon={trained ? PencilLine : Sparkles} onClick={() => setNotesOpen(true)}>
-                {trained ? 'Edit training' : 'Train Local Octo'}
-              </Button>
-            </Card>
+            {trainCard}
 
             <div id="biz-area">
               <Card className="p-5">
@@ -478,103 +601,7 @@ export default function Business() {
           </div>
 
           <div className="min-w-0 space-y-6">
-            <Card className="p-5">
-              <p className="text-lg font-semibold text-ink">Target keywords</p>
-              <p className="mt-1 text-muted">We track your rank for these keywords and use them in posts, videos and the website.</p>
-              {kwLocked ? (
-                <div className="mt-4 rounded-lg bg-sky-50 px-4 py-3 text-[15px] text-sky-950 ring-1 ring-sky-300">
-                  The client approved these keywords. They are locked until {new Date(p.keywordsLockedUntil!).toLocaleDateString('en-IN', { dateStyle: 'medium' })}.
-                  {isAgency && (
-                    <button type="button" onClick={unlockKeywords} className="ml-2 font-semibold underline">
-                      Unlock early
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <Button size="lg" className="mt-4 w-full" icon={Plus} onClick={() => setKwOpen(!kwOpen)}>
-                  Add Keywords
-                </Button>
-              )}
-              {kwOpen && !kwLocked && (
-                <div className="mt-3 space-y-3 rounded-lg bg-canvas p-3 ring-1 ring-line">
-                  <form
-                    className="flex gap-2"
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      addKeywords(kwDraft.split(','))
-                      setKwDraft('')
-                    }}
-                  >
-                    <input
-                      value={kwDraft}
-                      onChange={(e) => setKwDraft(e.target.value)}
-                      placeholder="e.g. preschool near me"
-                      className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 text-sm"
-                    />
-                    <Button type="submit" disabled={!kwDraft.trim()}>
-                      Add
-                    </Button>
-                  </form>
-                  <Button variant="soft" size="sm" icon={suggesting ? Loader2 : Sparkles} disabled={suggesting} onClick={suggest}>
-                    Suggest keywords
-                  </Button>
-                  {ideas && ideas.length > 0 && (
-                    <div className="flex flex-wrap gap-2">
-                      {ideas.map((k) => (
-                        <button
-                          key={k}
-                          onClick={() => {
-                            addKeywords([k])
-                            setIdeas(ideas.filter((x) => x !== k))
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-1 text-sm text-ink ring-1 ring-line hover:ring-brand-300"
-                        >
-                          <Plus className="size-3.5 text-brand-700" /> {k}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-              <div className="mt-4 flex min-h-12 flex-wrap gap-2 rounded-lg p-2 ring-1 ring-line">
-                {p.keywords.length ? (
-                  p.keywords.map((k) => (kwLocked ? <span key={k} className="rounded-md bg-brand-50 px-2.5 py-1 text-sm text-brand-900">{k}</span> : <Chip key={k} text={k} onRemove={() => save({ ...p, keywords: p.keywords.filter((x) => x !== k) })} />))
-                ) : (
-                  <span className="px-1 py-1 text-sm text-muted">No keywords yet</span>
-                )}
-              </div>
-              <p className="mt-2 text-xs text-muted">
-                {p.keywords.length}/{MAX_KEYWORDS} keywords
-              </p>
-            </Card>
-
-            <div id="biz-cities">
-              <Card className="p-5">
-                <p className="text-lg font-semibold text-ink">Important cities</p>
-                <p className="mt-1 text-muted">City names are added to keywords and AI writing to make them stronger. We recommend no more than three cities.</p>
-                <form
-                  className="mt-4"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    addCity()
-                  }}
-                >
-                  <input
-                    value={cityDraft}
-                    onChange={(e) => setCityDraft(e.target.value)}
-                    placeholder="Add city and press Enter"
-                    className="h-11 w-full rounded-lg border border-line bg-white px-3 text-sm"
-                  />
-                </form>
-                <div className="mt-3 flex min-h-12 flex-wrap gap-2 rounded-lg p-2 ring-1 ring-line">
-                  {p.cities.length ? (
-                    p.cities.map((c) => <Chip key={c} text={c} onRemove={() => save({ ...p, cities: p.cities.filter((x) => x !== c) })} />)
-                  ) : (
-                    <span className="px-1 py-1 text-sm text-muted">No cities yet</span>
-                  )}
-                </div>
-              </Card>
-            </div>
+            {keywordCards}
           </div>
         </div>
       )}
@@ -582,13 +609,7 @@ export default function Business() {
       {/* Review setup */}
 
       {/* Train Local Octo */}
-      <TrainModal
-        open={notesOpen}
-        onClose={() => setNotesOpen(false)}
-        training={p.training}
-        legacyNotes={p.notes}
-        onSave={(training, notes) => save({ ...p, training, notes }, 'Training saved')}
-      />
+      {trainModal}
 
       {/* Business details */}
       <Modal

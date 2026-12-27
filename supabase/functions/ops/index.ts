@@ -1,5 +1,7 @@
 // supabase/functions/ops/index.ts
-// Master dashboard (/master). Only the one login in ops_owner may use it.
+// Master dashboard (/master) and the steps on the Business page (/business/steps/…).
+// The one login in ops_owner may do everything. "All businesses" logins (employees) work on the steps of a client: client,
+// stage, section-done, client-save, messages. The overview, the master list and WhatsApp's approval stay with the owner.
 // POST (signed in):
 //   { action: 'overview' }                          all clients: how far each section is, flags, stuck steps
 //   { action: 'client', businessId, fresh? }        one client: every step with its stage, what the system sees, messages
@@ -153,7 +155,7 @@ function stages(businessId: string, steps: Step[], f: Any, c: Client, plan: numb
     const seen: Seen = s.key ? check(s.key, f, c, plan, now) : null
     const r = stageOf(s.repeat, seen, mine, now)
     if (r.record) write.push({ business_id: businessId, step_id: s.id, period, stage: 'done', by: 'auto', at: r.record })
-    return { id: s.id, stage: r.stage, by: r.by, at: r.at, text: seen?.text ?? '', to: seen?.to ?? '' }
+    return { id: s.id, stage: r.stage, by: r.by, at: r.at, who: r.who ?? '', text: seen?.text ?? '', to: seen?.to ?? '' }
   })
 }
 async function keep(admin: SupabaseClient, write: Any[]) {
@@ -224,6 +226,7 @@ async function client(admin: SupabaseClient, id: string, fresh: boolean, now: nu
     logo: f.logo,
     added: f.created_at,
     googleAt: row?.google_at ?? null,
+    pending: f.setup_pending === true, // onboarding still running
     sections: on.map((s) => ({ ...s, due: dueIn(s, f, now) })),
     steps: list,
     stages: out,
@@ -399,6 +402,8 @@ async function cron(admin: SupabaseClient) {
 
 /* ---------------- requests ---------------- */
 
+const EMPLOYEE = ['client', 'stage', 'section-done', 'client-save', 'draft', 'send', 'schedule', 'unschedule', 'wa-status']
+
 Deno.serve(async (req) => {
   const pre = preflight(req)
   if (pre) return pre
@@ -425,7 +430,14 @@ Deno.serve(async (req) => {
   if (!user) return json({ error: 'Sign in again' }, 401)
   const { data: owner, error: ownerErr } = await admin.from('ops_owner').select('user_id').eq('user_id', user.id).maybeSingle()
   if (ownerErr) return json({ error: 'Run the SQL 20261227000004 first' }, 500)
-  if (!owner) return json({ error: 'Not allowed' }, 403)
+  let who = '' // an employee's name, kept with the steps they set
+  if (!owner) {
+    const [{ data: perm }, { data: me }] = await Promise.all([admin.from('user_permissions').select('all_businesses, permissions').eq('user_id', user.id).maybeSingle(), admin.from('profiles').select('full_name, email').eq('id', user.id).maybeSingle()])
+    const business = (perm?.permissions as Any)?.business
+    const look = input.action === 'client' || input.action === 'draft' || input.action === 'wa-status'
+    if (perm?.all_businesses !== true || !(look ? ['view', 'edit'] : ['edit']).includes(business) || !EMPLOYEE.includes(input.action)) return json({ error: 'Not allowed' }, 403)
+    who = clip(me?.full_name || String(me?.email ?? '').split('@')[0] || 'Employee', 60)
+  }
 
   try {
     const now = Date.now()
@@ -440,14 +452,14 @@ Deno.serve(async (req) => {
         if (!s) throw new Stop('Step not found')
         const at = { business_id: id, step_id: s.id, period: periodOf(s.repeat, now) }
         if (input.stage === 'system') must(await admin.from('ops_progress').delete().match(at))
-        else if ((['todo', 'wip', 'stuck', 'done'] as Stage[]).includes(input.stage)) must(await admin.from('ops_progress').upsert({ ...at, stage: input.stage, by: 'you', note: '', at: new Date(now).toISOString() }, { onConflict: 'business_id,step_id,period' }))
+        else if ((['todo', 'wip', 'stuck', 'done'] as Stage[]).includes(input.stage)) must(await admin.from('ops_progress').upsert({ ...at, stage: input.stage, by: 'you', note: who, at: new Date(now).toISOString() }, { onConflict: 'business_id,step_id,period' }))
         else throw new Stop('Unknown stage')
         return json({ ok: true })
       }
       case 'section-done': {
         const c = await client(admin, id, false, now)
         const open = c.steps.filter((s) => s.section === input.section && !['done', 'ok'].includes(c.stages.find((x) => x.id === s.id)!.stage))
-        if (open.length) must(await admin.from('ops_progress').upsert(open.map((s) => ({ business_id: id, step_id: s.id, period: periodOf(s.repeat, now), stage: 'done', by: 'you', note: '', at: new Date(now).toISOString() })), { onConflict: 'business_id,step_id,period' }))
+        if (open.length) must(await admin.from('ops_progress').upsert(open.map((s) => ({ business_id: id, step_id: s.id, period: periodOf(s.repeat, now), stage: 'done', by: 'you', note: who, at: new Date(now).toISOString() })), { onConflict: 'business_id,step_id,period' }))
         return json({ ok: true })
       }
       case 'client-save': {
@@ -531,7 +543,7 @@ Deno.serve(async (req) => {
         return json({ ok: true })
       }
       case 'unschedule':
-        must(await admin.from('ops_messages').delete().eq('id', String(input.id)).eq('status', 'scheduled'))
+        must(await admin.from('ops_messages').delete().eq('id', String(input.id)).eq('business_id', id).eq('status', 'scheduled'))
         return json({ ok: true })
       case 'wa-status':
         return json(await waStatus())

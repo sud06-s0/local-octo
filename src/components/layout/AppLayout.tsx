@@ -14,6 +14,8 @@ import { db, isLive } from '../../lib/supabase'
 
 // While a business's onboarding isn't finished (profile_settings.setupPending), only Dashboard and /setup open.
 const OPEN_WHILE_SETUP = ['/dashboard', '/setup']
+/** Pages that stay open too: the Master dashboard, and Onboarding on the Business page (the same onboarding) */
+const staysOpen = (p: string) => p.startsWith('/master') || p.startsWith('/business/steps/onboarding')
 
 export function AppLayout() {
   const [drawer, setDrawer] = useState(false)
@@ -37,6 +39,7 @@ export function AppLayout() {
       ['/automation', 'Automation'],
       ['/business/optimize', 'Profile Optimization'],
       ['/business/content-map', 'Content Map'],
+      ['/business/steps', 'Business steps'],
       ['/business', 'Business'],
       ['/businesses', 'Businesses'],
       ['/add-contacts', 'Add Contacts'],
@@ -71,7 +74,7 @@ export function AppLayout() {
         if (off) return
         const on = (data?.profile_settings as { setupPending?: boolean } | null)?.setupPending === true
         setPending({ id: activeBusinessId, on })
-        if (on && canOnboard && !window.location.pathname.startsWith('/master')) navigate('/setup') // choosing a new business goes straight into its onboarding
+        if (on && canOnboard && !staysOpen(window.location.pathname)) navigate('/setup') // choosing a new business goes straight into its onboarding
         // Switched (from a business being onboarded) to one that's already onboarded: leave the Setup screen
         else if (!on && window.location.pathname.startsWith('/setup')) navigate('/dashboard')
       })
@@ -127,7 +130,7 @@ export function AppLayout() {
                 </div>
               }
             >
-              {locked && !OPEN_WHILE_SETUP.includes(pathname) && !pathname.startsWith('/master') ? (
+              {locked && !OPEN_WHILE_SETUP.includes(pathname) && !staysOpen(pathname) ? (
                 <Navigate to="/setup" replace />
               ) : (
                 <>

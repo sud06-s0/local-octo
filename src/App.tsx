@@ -33,6 +33,7 @@ const Logic = lazyPage(() => import('./pages/Logic'))
 const Videos = lazyPage(() => import('./pages/Videos'))
 const Reports = lazyPage(() => import('./pages/Reports'))
 const Business = lazyPage(() => import('./pages/Business'))
+const BusinessSteps = lazyPage(() => import('./pages/BusinessSteps'))
 const ProfileOptimize = lazyPage(() => import('./pages/ProfileOptimize'))
 const ContentMap = lazyPage(() => import('./pages/ContentMap'))
 const SetupSettings = lazyPage(() => import('./pages/SetupSettings'))
@@ -116,6 +117,12 @@ function OwnerOnly({ children }: { children: React.ReactNode }) {
   return isOwner ? <>{children}</> : <Navigate to="/dashboard" replace />
 }
 
+/** The steps on the Business page: the owner and employees ("All businesses" logins) */
+function Workers({ children }: { children: React.ReactNode }) {
+  const { canWork } = useAuth()
+  return canWork ? <>{children}</> : <Navigate to="/business" replace />
+}
+
 /** Businesses list: agency, and client logins that can open more than one business */
 function AgencyOrMulti({ children }: { children: React.ReactNode }) {
   const { isAgency, roleReady } = useAuth()
@@ -174,6 +181,7 @@ function Gate() {
         <Route path="rules" element={<Navigate to="/settings/rules" replace />} />
         <Route path="logic" element={<Navigate to="/settings/logic" replace />} />
         <Route path="business" element={<Screen id="business"><Business /></Screen>} />
+        <Route path="business/steps/:part/:step?" element={<Screen id="business"><Workers><BusinessSteps /></Workers></Screen>} />
         <Route path="business/optimize" element={<Screen id="business"><ProfileOptimize /></Screen>} />
         <Route path="business/content-map" element={<Screen id="business"><ContentMap /></Screen>} />
         <Route path="business/setup" element={<Screen id="business"><SetupSettings /></Screen>} />

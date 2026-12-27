@@ -20,7 +20,8 @@ const digits = (p: string) => {
   return d.length === 10 ? `91${d}` : d
 }
 
-export function MessageModal({ board, step, kind, channel, onClose, onDone }: { board: ClientBoard; step: Step; kind: MessageKind; channel: 'email' | 'whatsapp'; onClose: () => void; onDone: () => void }) {
+/** No onClose = shown on the page itself (Business steps), otherwise in a window */
+export function MessageModal({ board, step, kind, channel, canApprove = true, onClose, onDone }: { board: ClientBoard; step: Step; kind: MessageKind; channel: 'email' | 'whatsapp'; canApprove?: boolean; onClose?: () => void; onDone: () => void }) {
   const toast = useToast()
   const wa = channel === 'whatsapp'
   const [mode, setMode] = useState<'now' | 'later'>('now')
@@ -59,6 +60,7 @@ export function MessageModal({ board, step, kind, channel, onClose, onDone }: { 
     try {
       await ops(action, { businessId: board.id, stepId: step.id, kind, channel, to, subject, body, ...extra })
       toast(done)
+      if (!onClose) (setBusy(false), setOpened(false))
       onDone()
     } catch (e) {
       setError(errText(e))
@@ -79,15 +81,9 @@ export function MessageModal({ board, step, kind, channel, onClose, onDone }: { 
   // Repeating messages are written again each time
   const fixedText = later && (wa || repeat !== 'none')
 
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      size="lg"
-      title={`${KIND[kind]} · ${wa ? 'WhatsApp' : 'Email'}`}
-      footer={
+  const buttons = (
         <>
-          <Button variant="outline" onClick={onClose}>Close</Button>
+          {onClose && <Button variant="outline" onClick={onClose}>Close</Button>}
           {later ? (
             <Button icon={CalendarClock} disabled={busy || loading || !to.trim() || !at || (wa && status !== 'approved')} onClick={() => run('schedule', { sendAt: new Date(at).toISOString(), repeat }, 'Scheduled')}>Schedule</Button>
           ) : wa ? (
@@ -109,8 +105,8 @@ export function MessageModal({ board, step, kind, channel, onClose, onDone }: { 
             <Button icon={busy ? Loader2 : Send} disabled={busy || loading || !to.trim() || !subject.trim() || !body.trim()} onClick={() => run('send', {}, 'Email sent')}>{busy ? 'Sending…' : 'Send now'}</Button>
           )}
         </>
-      }
-    >
+  )
+  const form = (
       <div className="space-y-5">
         <Segmented value={mode} onChange={setMode} options={[{ value: 'now', label: wa ? 'By hand' : 'Send now' }, { value: 'later', label: 'Schedule' }]} />
         {error && <p className="rounded-lg bg-red-50 px-4 py-3 text-[15px] font-medium text-red-800 ring-1 ring-red-200">{error}</p>}
@@ -140,7 +136,7 @@ export function MessageModal({ board, step, kind, channel, onClose, onDone }: { 
             <p className="text-[15px] text-ink">
               WhatsApp approval: <span className="font-semibold">{status ? (WA_WORD[status] ?? status) : 'Checking…'}</span>
             </p>
-            {status === 'not_created' && <Button size="sm" variant="outline" disabled={busy} onClick={approve}>Send for approval</Button>}
+            {status === 'not_created' && canApprove && <Button size="sm" variant="outline" disabled={busy} onClick={approve}>Send for approval</Button>}
           </div>
         )}
         {loading ? (
@@ -166,6 +162,17 @@ export function MessageModal({ board, step, kind, channel, onClose, onDone }: { 
           </>
         )}
       </div>
+  )
+  if (!onClose)
+    return (
+      <div>
+        {form}
+        <div className="mt-5 flex flex-wrap justify-end gap-2">{buttons}</div>
+      </div>
+    )
+  return (
+    <Modal open onClose={onClose} size="lg" title={`${KIND[kind]} · ${wa ? 'WhatsApp' : 'Email'}`} footer={buttons}>
+      {form}
     </Modal>
   )
 }

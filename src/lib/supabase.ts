@@ -7,7 +7,15 @@ const key = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined
 /** Live mode when both env vars are set; otherwise the app runs on sample data (demo mode). */
 export const isLive = !!url && !!key
 
-export const supabase: SupabaseClient | null = isLive ? createClient(url, key) : null
+/** After something was saved (a table changed, or a function was called), so the steps page can look again */
+const watched: typeof fetch = async (input, init) => {
+  const res = await fetch(input, init)
+  const method = (init?.method ?? 'GET').toUpperCase()
+  const at = String(input instanceof Request ? input.url : input)
+  if (res.ok && method !== 'GET' && method !== 'HEAD' && /\/(rest|functions)\/v1\//.test(at)) window.dispatchEvent(new CustomEvent('lo:work', { detail: { url: at, body: typeof init?.body === 'string' ? init.body.slice(0, 200) : '' } }))
+  return res
+}
+export const supabase: SupabaseClient | null = isLive ? createClient(url, key, { global: { fetch: watched } }) : null
 
 export function db(): SupabaseClient {
   if (!supabase) throw new Error('Supabase is not configured')

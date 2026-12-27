@@ -22,6 +22,8 @@ interface AuthState {
   isAgency: boolean
   /** The one login that has the Master dashboard (ops_owner) */
   isOwner: boolean
+  /** Works on the steps of every client (Business page): the owner, and employees = "All businesses" logins */
+  canWork: boolean
   /** Can onboard businesses (Setup): the agency, and client logins given "All businesses" (Settings → Users) */
   canOnboard: boolean
   /** true once the account type (agency / client) has loaded */
@@ -119,6 +121,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       recovering,
       isAgency,
       isOwner,
+      canWork: isOwner || allBusinesses,
       canOnboard: isAgency || allBusinesses,
       roleReady,
       access: (screen) => (isAgency ? 'edit' : perms[screen]),

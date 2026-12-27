@@ -28,6 +28,8 @@ export interface StepStage {
   stage: Stage | 'ok' | 'flag'
   by: 'you' | 'auto' | null
   at: string | null
+  /** The employee who set it */
+  who?: string
   text: string
   to: string
 }
@@ -68,6 +70,8 @@ export interface ClientBoard {
   logo: string
   added: string
   googleAt: string | null
+  /** Onboarding still running */
+  pending?: boolean
   sections: (Section & { due: number | null })[]
   steps: Step[]
   stages: StepStage[]
@@ -76,6 +80,11 @@ export interface ClientBoard {
 }
 
 export const ops = <T = { ok: true }>(action: string, body: Record<string, unknown> = {}) => invokeFn<T>('ops', { action, ...body })
+export const finished = (s: StepStage | undefined) => s?.stage === 'done' || s?.stage === 'ok'
+/** "27 Dec, 8:49 pm · by Priya" */
+export const byLine = (s: StepStage) => (s.at ? `${when(s.at)} · ${s.by === 'auto' ? 'by the system' : `by ${s.who || 'you'}`}` : '')
+/** Where the work of a step is done (Business page) */
+export const workPath = (s: Pick<Step, 'id' | 'key' | 'section'>) => `/business/steps/${s.section}/${s.key ?? s.id}`
 export const errText = (e: unknown) => (e instanceof Error ? e.message : 'Could not do that')
 
 export const REPEAT: Record<Repeat, string> = { once: 'Once', week: 'Every week', two_weeks: 'Every 2 weeks', month: 'Every month', live: 'Always checked' }

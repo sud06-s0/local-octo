@@ -180,7 +180,7 @@ function PostCard({ post, onChange, onDelete }: { post: Post; onChange: (p: Post
   )
 }
 
-export default function Posting() {
+export default function Posting({ only }: { only?: 'offer' }) {
   const { mode, activeBusinessId } = useStore()
   const toast = useToast()
   const [posts, setPosts] = useState<Post[]>([])
@@ -255,6 +255,7 @@ export default function Posting() {
     )
   }
 
+  if (only === 'offer') return activeBusinessId ? <OfferCard businessId={activeBusinessId} onAdded={() => {}} /> : null
   return (
     <div className="w-full">
       <PageHeader
