@@ -818,12 +818,12 @@ var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&
 var emailOk = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 var clip = (v, n) => String(v ?? "").trim().slice(0, n);
 var must = (r) => {
-  if (r.error) throw new Stop(/ops_|schema cache|does not exist/.test(r.error.message) ? "Run the SQL 20261227000004 first" : r.error.message);
+  if (r.error) throw new Stop(/ops_|schema cache|does not exist/.test(r.error.message) ? "Run the SQL of the Master dashboard first (20261227000004, 20261228000001)" : r.error.message);
   return r.data;
 };
 var STEP_COLS = "id, key, section, grp, title, position, enabled, repeat, video, how";
 async function master(admin) {
-  const [a, b] = await Promise.all([admin.from("ops_sections").select("key, title, position, days, enabled").order("position"), admin.from("ops_steps").select(STEP_COLS).is("deleted_at", null).order("position").order("created_at")]);
+  const [a, b] = await Promise.all([admin.from("ops_sections").select("key, title, position, days, enabled, video").order("position"), admin.from("ops_steps").select(STEP_COLS).is("deleted_at", null).order("position").order("created_at")]);
   return { sections: must(a), steps: must(b) };
 }
 async function facts(admin, now) {
@@ -1244,7 +1244,7 @@ Deno.serve(async (req) => {
         const x = input.section ?? {};
         const days = x.days === null || x.days === "" || x.days === void 0 ? null : Math.min(365, Math.max(1, Math.round(Number(x.days)) || 1));
         if (!clip(x.title, 60)) throw new Stop("Give the part a name");
-        must(await admin.from("ops_sections").update({ title: clip(x.title, 60), enabled: x.enabled !== false, days }).eq("key", String(x.key)));
+        must(await admin.from("ops_sections").update({ title: clip(x.title, 60), enabled: x.enabled !== false, days, video: clip(x.video, 1500) }).eq("key", String(x.key)));
         return json(await master(admin));
       }
       case "section-order":
