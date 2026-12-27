@@ -2,6 +2,7 @@
 // Master dashboard: how a part (Onboarding, Growth…) is summed up in a few words, and the list of parts beside a page.
 import { useEffect, useRef, type ReactNode } from 'react'
 import { cn } from '../../lib/utils'
+import type { ClientBoard } from '../../lib/ops'
 
 export interface PartCount {
   total: number
@@ -9,6 +10,13 @@ export interface PartCount {
   flags: number
   stuck: number
   due: number | null
+}
+/** Counts the steps of one part of a client */
+export function countPart(b: ClientBoard, key: string): PartCount {
+  const ids = new Set(b.steps.filter((s) => s.section === key).map((s) => s.id))
+  const mine = b.stages.filter((s) => ids.has(s.id))
+  const n = (...stages: string[]) => mine.filter((x) => stages.includes(x.stage)).length
+  return { total: mine.length, done: n('done', 'ok'), flags: n('flag'), stuck: n('stuck'), due: b.sections.find((s) => s.key === key)?.due ?? null }
 }
 export type Tone = 'red' | 'amber' | 'green' | 'plain'
 export const isLate = (s: PartCount) => s.due !== null && s.due < 0 && s.done < s.total

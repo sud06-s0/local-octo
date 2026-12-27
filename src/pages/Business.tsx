@@ -8,6 +8,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { Check, ChevronDown, Copy, Link2, Loader2, MapPin, PencilLine, Plus, Settings, Sparkles, SquarePlus, X } from 'lucide-react'
 import { Button, Card, Stars } from '../components/ui/primitives'
+import { Gauge } from '../components/ui/Gauge'
+import { PartMeters } from '../components/master/PartMeters'
 import { Modal } from '../components/ui/Modal'
 import { Dropdown, MenuItem } from '../components/layout/Dropdown'
 import { BusinessDetailsForm, businessDetailsValid, type BusinessDetails } from '../components/BusinessDetailsForm'
@@ -39,25 +41,6 @@ const sizeLabel = (km: number, unit: AreaUnit) => {
   const v = unit === 'mi' ? km / KM_PER_MI : km
   const t = v < 10 ? (Math.round(v * 100) / 100).toString() : String(Math.round(v))
   return `${t}×${t} ${unit === 'mi' ? 'miles' : 'km'}`
-}
-
-function Gauge({ value, color }: { value: number | null; color: string }) {
-  const v = Math.max(0, Math.min(100, value ?? 0))
-  const r = 80
-  const len = Math.PI * r
-  return (
-    <div className="relative mx-auto w-56">
-      <svg viewBox="0 0 200 115" className="w-full">
-        <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="#efeff3" strokeWidth="16" strokeLinecap="round" />
-        {value != null && (
-          <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke={color} strokeWidth="16" strokeLinecap="round" strokeDasharray={`${(v / 100) * len} ${len}`} />
-        )}
-      </svg>
-      <p className="absolute inset-x-0 bottom-3 text-center text-3xl font-semibold" style={{ color }}>
-        {value == null ? '—' : `${Math.round(v * 10) / 10}%`}
-      </p>
-    </div>
-  )
 }
 
 function Chip({ text, onRemove }: { text: string; onRemove: () => void }) {
@@ -186,7 +169,7 @@ export default function Business() {
   }
 
   // Approved in the new onboarding: locked for 90 days (the database keeps them too)
-  const { isAgency } = useAuth()
+  const { isAgency, isOwner } = useAuth()
   const kwLocked = !!p.keywordsLockedUntil && new Date(p.keywordsLockedUntil).getTime() > Date.now()
   const unlockKeywords = async () => {
     if (!window.confirm('Unlock the keywords before the 90 days are over?')) return
@@ -413,6 +396,8 @@ export default function Business() {
                   Review Setup
                 </button>
               </Card>
+              {/* Master dashboard parts of this business: only for the login that has the Master dashboard */}
+              {isOwner && activeBusinessId && <PartMeters key={activeBusinessId} businessId={activeBusinessId} />}
             </div>
 
             <Card className="flex flex-wrap items-center justify-between gap-4 p-5">

@@ -7,7 +7,7 @@ import { Button, Card, Input, Label } from '../components/ui/primitives'
 import { Modal } from '../components/ui/Modal'
 import { useToast } from '../components/ui/Toast'
 import { DemoVideo } from '../components/master/DemoVideo'
-import { PartList, summary, TEXT } from '../components/master/parts'
+import { countPart, PartList, summary, TEXT } from '../components/master/parts'
 import { MessageModal } from '../components/master/MessageModal'
 import { useStore } from '../store/AppStore'
 import { cn } from '../lib/utils'
@@ -92,12 +92,6 @@ export default function MasterClient() {
   const waiting = board.messages.filter((m) => m.status === 'scheduled')
   const past = board.messages.filter((m) => m.status !== 'scheduled').slice(0, 10)
 
-  const count = (key: string, due: number | null) => {
-    const mine = board.steps.filter((t) => t.section === key).map((t) => at.get(t.id)!)
-    const n = (stage: string) => mine.filter((x) => x.stage === stage).length
-    return { total: mine.length, done: mine.filter(finished).length, flags: n('flag'), stuck: n('stuck'), due }
-  }
-
   const row = (s: Step, before: Step | undefined) => {
     const st = at.get(s.id)!
     const msg = s.key ? MESSAGE[s.key] : undefined
@@ -163,7 +157,7 @@ export default function MasterClient() {
           active={part?.key}
           onPick={(key) => (setAllDone(false), setShowDone(false), setParams({ part: key }, { replace: true }))}
           parts={board.sections.map((s) => {
-            const x = summary(count(s.key, s.due))
+            const x = summary(countPart(board, s.key))
             return { key: s.key, title: s.title, note: <span className={TEXT[x.tone]}>{x.text}</span> }
           })}
         />
