@@ -142,6 +142,128 @@ async function groqJson(prompt, maxTokens, o = {}) {
 }
 var waitReply = (e, phases) => phases && e instanceof AiBusy && !e.daily && e.wait <= 180 ? { wait: e.wait } : null;
 
+// supabase/functions/_shared/onboardingRules.ts
+var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
+var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
+var SAME = [
+  ["playgroup", "toddler", "playschool"],
+  ["preschool", "nursery"],
+  ["daycare", "creche"],
+  ["kindergarten", "kindergarden", "lkg", "ukg"],
+  ["dentist", "dental"],
+  ["haircut", "hairstyling"]
+];
+var glue = (s) => ` ${norm(s)} `.replace(/ play groups? /g, " playgroup ").replace(/ play schools? /g, " playschool ").replace(/ pre (school|kindergarten) /g, " pre$1 ").replace(/ day ?cares? /g, " daycare ").replace(/ toddlers /g, " toddler ").trim();
+function serviceWords(name) {
+  return [...new Set(glue(name).split(" ").filter((w) => w.length >= 3 && !FILLER.has(w)))].map((w) => SAME.find((g) => g.includes(w))?.[0] ?? w.replace(/(?<=\w{4})s$/, ""));
+}
+
+// src/lib/site/services.ts
+var words = (s) => [...serviceWords(s)].sort();
+var same = (a, b) => {
+  const A = words(a);
+  return A.length ? A.join(" ") === words(b).join(" ") : norm(a) === norm(b);
+};
+var alike = (a, b) => {
+  const A = words(a);
+  const B = words(b);
+  const hit = A.filter((w) => B.includes(w)).length;
+  if (!hit || hit !== Math.min(A.length, B.length)) return 0;
+  const share = hit / Math.max(A.length, B.length);
+  return share >= 0.6 ? share : 0;
+};
+function serviceLinks(c, maps, itemSlugs) {
+  const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
+  const taken = /* @__PURE__ */ new Set();
+  const forward = {};
+  const found = items.map((i) => {
+    const m = maps.find((p) => !taken.has(p.slug) && same(p.service, i.title));
+    if (m) taken.add(m.slug);
+    return m ?? null;
+  });
+  const pairs = items.flatMap((i, k) => found[k] ? [] : maps.filter((p) => !taken.has(p.slug)).map((p) => ({ k, p, s: alike(p.service, i.title) }))).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+  for (const x of pairs)
+    if (!found[x.k] && !taken.has(x.p.slug)) {
+      found[x.k] = x.p;
+      taken.add(x.p.slug);
+    }
+  const links = items.map((i, k) => ({ href: found[k] ? `/${found[k].slug}` : `/services/${itemSlugs[k]}`, title: i.title, index: k, map: found[k] }));
+  links.forEach((l, k) => {
+    if (l.map) forward[`/services/${itemSlugs[k]}`] = l.href;
+  });
+  for (const p of maps) {
+    if (taken.has(p.slug)) continue;
+    const first = links.find((l) => l.map && same(l.map.service, p.service));
+    if (first) forward[`/${p.slug}`] = first.href;
+    else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
+  }
+  return { links, forward };
+}
+var stem = (w) => w.replace(/(?<=\w{4})(ings?|ers?|es|s)$/, "");
+var tokens = (t) => new Set(serviceWords(t).map(stem));
+function aboutService(service, others, common) {
+  const mine = [...tokens(service)];
+  const rest = new Set([...others.filter((o) => !same(o, service)), ...common].flatMap((o) => [...tokens(o)]));
+  const own = mine.filter((w) => w.length >= 3 && !rest.has(w));
+  if (own.length) return (t) => {
+    const T2 = tokens(t);
+    return own.some((w) => T2.has(w));
+  };
+  return mine.length >= 2 ? (t) => {
+    const T2 = tokens(t);
+    return mine.every((w) => T2.has(w));
+  } : () => false;
+}
+
+// supabase/functions/_shared/servicePages.ts
+var mapPages = (pages) => pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? "") }));
+async function library(admin, businessId) {
+  const [{ data: photos }, { data: reviews }] = await Promise.all([
+    admin.from("business_photos").select("id, url, seo_url, seo_description, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(300),
+    admin.from("reviews").select("id, author, author_photo_url, rating, text, review_created_at").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(300)
+  ]);
+  return { photos: (photos ?? []).filter((p) => p.notes?.usable !== false), reviews: reviews ?? [] };
+}
+var dayOf = (iso) => iso ? new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
+function serviceData(content, all, service, lib, linked = { photos: /* @__PURE__ */ new Set(), reviews: /* @__PURE__ */ new Set() }) {
+  const b = content.brand;
+  const about = aboutService(service, all, [b?.name ?? "", b?.city ?? "", ...content.areas?.places ?? []]);
+  const shows = (p) => about(`${p.seo_description ?? ""} ${p.notes?.caption ?? ""} ${(p.notes?.tags ?? []).join(" ")}`);
+  const mine = [...lib.photos.filter((p) => linked.photos.has(p.id)), ...lib.photos.filter((p) => !linked.photos.has(p.id) && shows(p))].slice(0, 9);
+  const pics = mine.length < 5 ? [...mine, ...lib.photos.filter((p) => !mine.includes(p)).slice(0, 5 - mine.length)] : mine;
+  const revs = [...lib.reviews.filter((r) => linked.reviews.has(r.id)), ...lib.reviews.filter((r) => !linked.reviews.has(r.id) && about(String(r.text)))].slice(0, 8);
+  return {
+    photos: pics.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) })),
+    own: mine.length,
+    reviews: revs.map((r) => ({ author: String(r.author ?? "Customer"), photo: String(r.author_photo_url ?? ""), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) }))
+  };
+}
+async function servicePage(admin, businessId, content, all, service, p, lib) {
+  const L = lib ?? await library(admin, businessId);
+  const [{ data: row }, { data: items }] = p ? await Promise.all([
+    admin.from("content_map_rows").select("keyword, gbp_service, target_areas, cta_label, cta_url").eq("id", p.row_id).maybeSingle(),
+    admin.from("content_map_items").select("kind, text, answer, review_id, photo_id").eq("row_id", p.row_id)
+  ]) : [{ data: null }, { data: [] }];
+  const c = p?.content ?? {};
+  const its = items ?? [];
+  const d = serviceData(content, all, service, L, { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) });
+  return {
+    slug: p?.slug ?? "",
+    service: String(c.service || row?.gbp_service || service),
+    areas: row?.target_areas ?? [],
+    title: String(c.title ?? ""),
+    meta: String(c.meta ?? ""),
+    h1: String(c.h1 ?? ""),
+    intro: String(c.intro ?? ""),
+    sections: (c.sections ?? []).map((x) => ({ heading: String(x.heading ?? ""), body: String(x.body ?? "") })).filter((x) => x.heading && x.body),
+    facts: its.filter((i) => i.kind === "fact").map((i) => String(i.text)),
+    faqs: its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
+    ...d,
+    cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || "Enquire now"), url: String(row?.cta_url ?? "") } : null
+  };
+}
+
 // supabase/functions/_shared/gbp.ts
 function oauthConfig() {
   const clientId = Deno.env.get("GOOGLE_OAUTH_CLIENT_ID") ?? "";
@@ -194,23 +316,6 @@ async function chosenAreas(admin, businessId) {
   const no = new Set(data?.approval?.rejected ?? []);
   const names = (data?.data?.areas?.items ?? []).map((a) => String(a.name ?? "")).filter((n) => n.trim() && !no.has(`area:${n}`));
   return [...new Set(names.map((n) => n.trim()))];
-}
-
-// supabase/functions/_shared/onboardingRules.ts
-var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
-var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
-var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
-var SAME = [
-  ["playgroup", "toddler", "playschool"],
-  ["preschool", "nursery"],
-  ["daycare", "creche"],
-  ["kindergarten", "kindergarden", "lkg", "ukg"],
-  ["dentist", "dental"],
-  ["haircut", "hairstyling"]
-];
-var glue = (s) => ` ${norm(s)} `.replace(/ play groups? /g, " playgroup ").replace(/ play schools? /g, " playschool ").replace(/ pre (school|kindergarten) /g, " pre$1 ").replace(/ day ?cares? /g, " daycare ").replace(/ toddlers /g, " toddler ").trim();
-function serviceWords(name) {
-  return [...new Set(glue(name).split(" ").filter((w) => w.length >= 3 && !FILLER.has(w)))].map((w) => SAME.find((g) => g.includes(w))?.[0] ?? w.replace(/(?<=\w{4})s$/, ""));
 }
 
 // src/lib/site/live.ts
@@ -410,11 +515,9 @@ async function siteLiveSync(admin) {
   const { data, error } = await admin.from("business_sites").select("business_id").order("live_synced_at", { ascending: true, nullsFirst: true }).limit(200);
   if (error) throw new Error(error.message.includes("live_synced_at") ? "Run the SQL 20261227000001 first" : error.message);
   const ids = (data ?? []).map((x) => String(x.business_id));
-  const { data: biz } = ids.length ? await admin.from("businesses").select("id, widget_settings").in("id", ids) : { data: [] };
-  const own = new Set((biz ?? []).filter((b) => b.widget_settings?.websiteMode === "own").map((b) => b.id));
   let changed = 0;
   let done = 0;
-  for (const id of ids.filter((x) => !own.has(x)).slice(0, SITES_PER_RUN)) {
+  for (const id of ids.slice(0, SITES_PER_RUN)) {
     try {
       changed += await syncSite(admin, id) ?? 0;
       done++;
@@ -589,7 +692,7 @@ var TEMPLATE_IDS = Object.keys(THEMES);
 // src/lib/site/policy.ts
 var POLICY_SLUG = "privacy-policy";
 var ownPage = (c) => (c.customPages ?? []).some((p) => /privacy/i.test(p.slug) || /privacy/i.test(p.title));
-function standardPolicy(c) {
+function standardPolicy(c, ownSite = false) {
   const b = c.brand;
   const reach = [b.phone && `call ${b.phone}`, b.email && `write to ${b.email}`, b.address && `visit us at ${b.address}`].filter(Boolean).join(", or ");
   return `This page explains what ${b.name} does with the details you share on this website.
@@ -602,7 +705,7 @@ We use these details to reply to you and to help with the service you asked abou
 
 ## Who can see it
 - The team at ${b.name} that handles enquiries.
-- Local Octo, the company that runs this website for us. It stores the enquiry and sends it to us by email.
+${ownSite ? "- Local Octo, which provides the contact form and parts of this website. It stores the enquiry and sends it to us by email." : "- Local Octo, the company that runs this website for us. It stores the enquiry and sends it to us by email."}
 - The hosting services that deliver this website. Like any website, they process technical details such as your IP address and browser to show the pages and keep them safe.
 
 ## Google content on this website
@@ -614,66 +717,9 @@ You can ask us what details we hold about you, ask us to correct them, or ask us
 ## Changes
 If this policy changes, the new version is shown on this page.`;
 }
-function policyOf(c) {
+function policyOf(c, ownSite = false) {
   if (ownPage(c)) return null;
-  return { title: c.policy?.title?.trim() || "Privacy policy", body: c.policy?.body?.trim() || standardPolicy(c) };
-}
-
-// src/lib/site/services.ts
-var words = (s) => [...serviceWords(s)].sort();
-var same = (a, b) => {
-  const A = words(a);
-  return A.length ? A.join(" ") === words(b).join(" ") : norm(a) === norm(b);
-};
-var alike = (a, b) => {
-  const A = words(a);
-  const B = words(b);
-  const hit = A.filter((w) => B.includes(w)).length;
-  if (!hit || hit !== Math.min(A.length, B.length)) return 0;
-  const share = hit / Math.max(A.length, B.length);
-  return share >= 0.6 ? share : 0;
-};
-function serviceLinks(c, maps, itemSlugs) {
-  const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
-  const taken = /* @__PURE__ */ new Set();
-  const forward = {};
-  const found = items.map((i) => {
-    const m = maps.find((p) => !taken.has(p.slug) && same(p.service, i.title));
-    if (m) taken.add(m.slug);
-    return m ?? null;
-  });
-  const pairs = items.flatMap((i, k) => found[k] ? [] : maps.filter((p) => !taken.has(p.slug)).map((p) => ({ k, p, s: alike(p.service, i.title) }))).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
-  for (const x of pairs)
-    if (!found[x.k] && !taken.has(x.p.slug)) {
-      found[x.k] = x.p;
-      taken.add(x.p.slug);
-    }
-  const links = items.map((i, k) => ({ href: found[k] ? `/${found[k].slug}` : `/services/${itemSlugs[k]}`, title: i.title, index: k, map: found[k] }));
-  links.forEach((l, k) => {
-    if (l.map) forward[`/services/${itemSlugs[k]}`] = l.href;
-  });
-  for (const p of maps) {
-    if (taken.has(p.slug)) continue;
-    const first = links.find((l) => l.map && same(l.map.service, p.service));
-    if (first) forward[`/${p.slug}`] = first.href;
-    else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
-  }
-  return { links, forward };
-}
-var stem = (w) => w.replace(/(?<=\w{4})(ings?|ers?|es|s)$/, "");
-var tokens = (t) => new Set(serviceWords(t).map(stem));
-function aboutService(service, others, common) {
-  const mine = [...tokens(service)];
-  const rest = new Set([...others.filter((o) => !same(o, service)), ...common].flatMap((o) => [...tokens(o)]));
-  const own = mine.filter((w) => w.length >= 3 && !rest.has(w));
-  if (own.length) return (t) => {
-    const T2 = tokens(t);
-    return own.some((w) => T2.has(w));
-  };
-  return mine.length >= 2 ? (t) => {
-    const T2 = tokens(t);
-    return mine.every((w) => T2.has(w));
-  } : () => false;
+  return { title: c.policy?.title?.trim() || "Privacy policy", body: c.policy?.body?.trim() || standardPolicy(c, ownSite) };
 }
 
 // src/lib/site/render.ts
@@ -919,6 +965,9 @@ ${l}` : ` ${l}`;
   return out;
 }
 function renderSite(c, opts = {}) {
+  return buildPage(c, opts).html;
+}
+function buildPage(c, opts) {
   const page = opts.page ?? { kind: "home" };
   RESIZE = !!opts.resize && !opts.editable;
   const home = page.kind === "home";
@@ -1189,8 +1238,8 @@ ${others.length ? block(`${head({ title: "Our other services" })}<ul class="chip
       }
     );
     if (faqs.length) extraLd.push({ "@context": "https://schema.org", "@type": "FAQPage", mainEntity: faqs.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) });
-  } else if (page.kind === "policy" && policyOf(c)) {
-    const po = policyOf(c);
+  } else if (page.kind === "policy" && policyOf(c, opts.ownSite)) {
+    const po = policyOf(c, opts.ownSite);
     title = `${po.title} | ${b.name}`;
     description = `How ${b.name} uses the details you share on this website.`;
     body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A <span>${esc(po.title)}</span></nav><h1>${esc(po.title)}</h1></div></section>
@@ -1228,7 +1277,7 @@ ${others.length ? block(`${head({ title: "Our other services" })}<ul class="chip
     ["Instagram", b.socials.instagram],
     ["YouTube", b.socials.youtube]
   ].filter(([, u]) => u);
-  const policy = policyOf(c);
+  const policy = policyOf(c, opts.ownSite);
   const mapLinks = inFooter("svc-col") && svcLinks.some((l) => l.map) ? svcLinks : [];
   const footer = `<footer data-section="footer">${editBtn("footer")}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ""}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ""}${b.address ? `<li>${esc(b.address)}</li>` : ""}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join("")}</ul></div>
@@ -1255,13 +1304,15 @@ ${mapLinks.length ? `<div><b>Services</b><ul style="margin-top:10px">${mapLinks.
   const firstPic = page.kind === "home" ? visible("hero") ? c.hero.image?.url : "" : page.kind === "service" || page.kind === "custom" ? ogImage : page.kind === "post" ? page.post.image_url : "";
   const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(", ")}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : "";
   const ld = (o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, "\\u003c")}</script>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  const html2 = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><meta name="description" content="${esc(description)}">${opts.noindex || page.kind === "notfound" ? '<meta name="robots" content="noindex,nofollow">' : ""}${opts.canonical ? `<link rel="canonical" href="${esc(opts.canonical)}">` : ""}
 <meta property="og:type" content="${page.kind === "post" ? "article" : "website"}"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">${ogImage ? `<meta property="og:image" content="${url(ogImage)}">` : ""}${opts.canonical ? `<meta property="og:url" content="${esc(opts.canonical)}">` : ""}<meta name="twitter:card" content="summary_large_image">
 ${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ""}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>${ed ? `<link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet">` : `<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap"><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet" media="print" onload="this.media='all'"><noscript><link href="https://fonts.googleapis.com/css2?${t.fonts}&display=swap" rel="stylesheet"></noscript>`}${heroPreload}
 <style>${css(t, primary)}${BLOG_CSS}${ed ? EDIT_CSS : ""}</style>${ld(schema)}${faqSchema ? ld(faqSchema) : ""}${extraLd.map(ld).join("")}</head>
 <body${ed ? " data-lo-edit" : ""}>${header}<main>${body}</main>${footer}${b.phone ? `<a class="btn callbar" href="${callHref}">\u{1F4DE} Call Now</a>` : ""}
 <script>${SITE_JS}${ed ? EDIT_JS : ""}</script></body></html>`;
+  const crumb = (o) => o["@type"] === "BreadcrumbList";
+  return { html: html2, part: { title, description, css: `${css(t, primary)}${BLOG_CSS}`, html: body, fonts: `https://fonts.googleapis.com/css2?${t.fonts}&display=swap`, ld: extraLd.filter((o) => !crumb(o)) } };
 }
 
 // supabase/functions/_shared/logicSchema.ts
@@ -1636,8 +1687,13 @@ var clip = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 var escHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 async function enquiry(admin, input) {
   if (String(input.company ?? "").trim()) return { ok: true };
-  const site = await siteByHost(admin, input.host, "business_id, published, enquiry_emails, content");
-  if (!site?.published) return { ok: false, error: "This website is not available." };
+  const byKey = /^[a-f0-9]{24}$/.test(String(input.key ?? ""));
+  let site;
+  if (byKey) {
+    const { data: b } = await admin.from("businesses").select("id").eq("public_key", input.key).maybeSingle();
+    site = b ? (await admin.from("business_sites").select("business_id, enquiry_emails, content").eq("business_id", b.id).maybeSingle()).data ?? null : null;
+  } else site = await siteByHost(admin, input.host, "business_id, published, enquiry_emails, content");
+  if (!site || !byKey && !site.published) return { ok: false, error: "This website is not available." };
   const name = clip(input.name, 100);
   const phone = clip(input.phone, 30);
   const email = clip(input.email, 150);
@@ -1748,52 +1804,6 @@ Sitemap: ${origin}/sitemap.xml
   }
   return html(renderSite(content, { ...opts, page: { kind: "notfound" } }), 404, { "x-robots-tag": "noindex" });
 }
-var mapPages = (pages) => pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? "") }));
-async function library(admin, businessId) {
-  const [{ data: photos }, { data: reviews }] = await Promise.all([
-    admin.from("business_photos").select("id, url, seo_url, seo_description, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(300),
-    admin.from("reviews").select("id, author, author_photo_url, rating, text, review_created_at").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(300)
-  ]);
-  return { photos: (photos ?? []).filter((p) => p.notes?.usable !== false), reviews: reviews ?? [] };
-}
-var dayOf = (iso) => iso ? new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
-function serviceData(content, all, service, lib, linked = { photos: /* @__PURE__ */ new Set(), reviews: /* @__PURE__ */ new Set() }) {
-  const b = content.brand;
-  const about = aboutService(service, all, [b?.name ?? "", b?.city ?? "", ...content.areas?.places ?? []]);
-  const shows = (p) => about(`${p.seo_description ?? ""} ${p.notes?.caption ?? ""} ${(p.notes?.tags ?? []).join(" ")}`);
-  const mine = [...lib.photos.filter((p) => linked.photos.has(p.id)), ...lib.photos.filter((p) => !linked.photos.has(p.id) && shows(p))].slice(0, 9);
-  const pics = mine.length < 5 ? [...mine, ...lib.photos.filter((p) => !mine.includes(p)).slice(0, 5 - mine.length)] : mine;
-  const revs = [...lib.reviews.filter((r) => linked.reviews.has(r.id)), ...lib.reviews.filter((r) => !linked.reviews.has(r.id) && about(String(r.text)))].slice(0, 8);
-  return {
-    photos: pics.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) })),
-    own: mine.length,
-    reviews: revs.map((r) => ({ author: String(r.author ?? "Customer"), photo: String(r.author_photo_url ?? ""), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) }))
-  };
-}
-async function servicePage(admin, businessId, content, all, service, p, lib) {
-  const L = lib ?? await library(admin, businessId);
-  const [{ data: row }, { data: items }] = p ? await Promise.all([
-    admin.from("content_map_rows").select("keyword, gbp_service, target_areas, cta_label, cta_url").eq("id", p.row_id).maybeSingle(),
-    admin.from("content_map_items").select("kind, text, answer, review_id, photo_id").eq("row_id", p.row_id)
-  ]) : [{ data: null }, { data: [] }];
-  const c = p?.content ?? {};
-  const its = items ?? [];
-  const d = serviceData(content, all, service, L, { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) });
-  return {
-    slug: p?.slug ?? "",
-    service: String(c.service || row?.gbp_service || service),
-    areas: row?.target_areas ?? [],
-    title: String(c.title ?? ""),
-    meta: String(c.meta ?? ""),
-    h1: String(c.h1 ?? ""),
-    intro: String(c.intro ?? ""),
-    sections: (c.sections ?? []).map((x) => ({ heading: String(x.heading ?? ""), body: String(x.body ?? "") })).filter((x) => x.heading && x.body),
-    facts: its.filter((i) => i.kind === "fact").map((i) => String(i.text)),
-    faqs: its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
-    ...d,
-    cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || "Enquire now"), url: String(row?.cta_url ?? "") } : null
-  };
-}
 async function writePage(admin, businessId, row, site, taken, until) {
   const { data: items } = await admin.from("content_map_items").select("kind, text, answer, photo_id").eq("row_id", row.id);
   const its = items ?? [];
@@ -1861,7 +1871,7 @@ async function newPages(admin, until) {
   const ids = [...new Set((rows ?? []).map((r) => String(r.business_id)))];
   if (!ids.length) return { built: 0 };
   const [{ data: sites }, { data: pages }, { data: biz }] = await Promise.all([
-    admin.from("business_sites").select("business_id, content, slug, published, domain, domain_status, live").in("business_id", ids).eq("published", true),
+    admin.from("business_sites").select("business_id, content, slug, published, domain, domain_status, live").in("business_id", ids),
     admin.from("site_pages").select("business_id, row_id, slug, content").in("business_id", ids).limit(1e3),
     admin.from("businesses").select("id, widget_settings").in("id", ids)
   ]);
@@ -1869,7 +1879,8 @@ async function newPages(admin, until) {
   let built = 0;
   let tries = 0;
   for (const site of sites ?? []) {
-    if (own.has(site.business_id)) continue;
+    const isOwn = own.has(site.business_id);
+    if (!isOwn && !site.published) continue;
     const have = (pages ?? []).filter((p) => p.business_id === site.business_id);
     const fails = { ...site.live?.pageFails ?? {} };
     for (const row of (rows ?? []).filter((r) => r.business_id === site.business_id && !have.some((p) => p.row_id === r.id))) {
@@ -1884,7 +1895,7 @@ async function newPages(admin, until) {
         const slug = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until);
         have.push({ business_id: site.business_id, row_id: row.id, slug, content: { service } });
         delete fails[row.id];
-        if (site.domain && site.domain_status === "active") await linkRows(admin, site.business_id, site.domain, [row.id]);
+        if (!isOwn && site.domain && site.domain_status === "active") await linkRows(admin, site.business_id, site.domain, [row.id]);
         built++;
       } catch (e) {
         if (e instanceof AiBusy) return { built, busy: e.wait };

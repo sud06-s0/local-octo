@@ -62,6 +62,7 @@ function preflight(req) {
 
 // supabase/functions/_shared/widgetCheck.ts
 var WIDGETS = ["faq", "reviews", "gallery", "blog"];
+var isWidget = (w) => WIDGETS.includes(String(w)) || /^page:[a-z0-9][a-z0-9/-]{0,90}$/.test(String(w));
 function publicPageUrl(raw) {
   let s = String(raw ?? "").trim();
   if (!s) return "";
@@ -89,7 +90,7 @@ async function inspectPage(url, widget, key) {
     return { status: "unreachable", detail: e instanceof Error && e.name === "TimeoutError" ? "The page took too long to open" : "The page could not be opened" };
   }
   const tags = [...html.matchAll(/<[a-z][^>]*\bdata-localocto\s*=\s*["']?([a-z]+)["']?[^>]*>/gi)].map((m) => ({
-    widget: m[1].toLowerCase(),
+    widget: m[1].toLowerCase() === "page" ? `page:${(/\bdata-page\s*=\s*["']?([a-z0-9/-]+)/i.exec(m[0])?.[1] ?? "").toLowerCase()}` : m[1].toLowerCase(),
     key: (/\bdata-key\s*=\s*["']?([a-f0-9]+)/i.exec(m[0])?.[1] ?? "").toLowerCase()
   }));
   if (tags.some((t) => t.widget === widget && t.key === key)) return { status: "found", detail: null };
@@ -125,8 +126,8 @@ Deno.serve(async (req) => {
     const { data } = await admin.from("widget_connections").select(COLS).eq("business_id", businessId);
     return json({ rows: data ?? [] });
   }
-  const widget = WIDGETS.find((w) => w === input.widget);
-  if (!widget) return json({ error: "Unknown widget" }, 400);
+  const widget = String(input.widget ?? "");
+  if (!isWidget(widget)) return json({ error: "Unknown widget" }, 400);
   if (input.action === "forget") {
     await admin.from("widget_connections").update({ page_url: null, check_status: null, check_detail: null, checked_at: null, found_at: null, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("business_id", businessId).eq("widget", widget);
     const { data } = await admin.from("widget_connections").select(COLS).eq("business_id", businessId).eq("widget", widget).maybeSingle();

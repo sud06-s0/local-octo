@@ -6,7 +6,7 @@
 //   Reviews ← Google reviews of 4 and 5 stars with text, plus the rating and the number of reviews
 //   Areas   ← the service areas chosen in onboarding (the page and the home page's list)
 //   FAQs    ← answered questions of the Content Map and the website FAQ list
-// Clients' own websites are left alone. business_sites.live keeps what was written; live_synced_at = last run.
+// A client's own website is never touched: there this content only feeds the page codes placed on it (widget-data). business_sites.live keeps what was written; live_synced_at = last run.
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp } from './gbp.ts'
 import { chosenAreas } from './chosenAreas.ts'
@@ -181,11 +181,9 @@ export async function siteLiveSync(admin: SupabaseClient) {
   const { data, error } = await admin.from('business_sites').select('business_id').order('live_synced_at', { ascending: true, nullsFirst: true }).limit(200)
   if (error) throw new Error(error.message.includes('live_synced_at') ? 'Run the SQL 20261227000001 first' : error.message)
   const ids = ((data ?? []) as Any[]).map((x) => String(x.business_id))
-  const { data: biz } = ids.length ? await admin.from('businesses').select('id, widget_settings').in('id', ids) : { data: [] }
-  const own = new Set(((biz ?? []) as Any[]).filter((b) => b.widget_settings?.websiteMode === 'own').map((b) => b.id))
   let changed = 0
   let done = 0
-  for (const id of ids.filter((x) => !own.has(x)).slice(0, SITES_PER_RUN)) {
+  for (const id of ids.slice(0, SITES_PER_RUN)) {
     try {
       changed += (await syncSite(admin, id)) ?? 0
       done++

@@ -9,6 +9,7 @@ import { useToast } from '../ui/Toast'
 import { askAi } from '../../lib/ai'
 import { db, isLive } from '../../lib/supabase'
 import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
+import { buildSite } from '../../lib/site/write'
 import { renderSite } from '../../lib/site/render'
 import type { SiteContent, TemplateId } from '../../lib/site/types'
 import { SiteEditor } from './SiteEditor'
@@ -104,14 +105,8 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
     if (site && !window.confirm('Build again from Google? This replaces the current website content (your edits will be lost).')) return
     setBuilding(true)
     try {
-      const wait = (text: string) => (left: number) => setPhase(left ? `Waiting for the AI’s limit per minute, goes on in ${left} s` : text)
       // In phases, because the AI may write only so much a minute; the longer page text follows in the editor
-      setPhase('Step 1 of 2: writing the top, about and services')
-      const one = await askAi<{ home?: unknown; content?: SiteContent }>('site', { action: 'build', businessId, template }, wait('Step 1 of 2: writing the top, about and services'))
-      if (!one.content) {
-        setPhase('Step 2 of 2: writing the other sections')
-        await askAi<{ content: SiteContent }>('site', { action: 'build', businessId, template, home: one.home }, wait('Step 2 of 2: writing the other sections'))
-      }
+      await buildSite(businessId, template, setPhase)
       await load()
       setPicking(false)
       setEditing(true)

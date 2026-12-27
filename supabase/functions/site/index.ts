@@ -459,11 +459,8 @@ Reply with JSON only, and only with what changes: {"set":{the changed fields of 
 async function finishPages(admin: SupabaseClient) {
   const until = Date.now() + 110_000
   const { data } = await admin.from('business_sites').select('business_id, updated_at').or(`published.eq.true,built_at.gte.${new Date(Date.now() - 3 * 86_400_000).toISOString()}`).lt('updated_at', new Date(Date.now() - 10 * 60_000).toISOString()).order('updated_at', { ascending: false }).limit(200)
-  const { data: biz } = await admin.from('businesses').select('id, widget_settings').in('id', ((data ?? []) as Any[]).map((x) => x.business_id))
-  const own = new Set(((biz ?? []) as Any[]).filter((b) => b.widget_settings?.websiteMode === 'own').map((b) => b.id))
   let phases = 0
   for (const x of (data ?? []) as Any[]) {
-    if (own.has(x.business_id)) continue
     const { data: site } = await admin.from('business_sites').select('content, updated_at').eq('business_id', x.business_id).maybeSingle()
     let c = site?.content as SiteContent | undefined
     if (!c?.brand || !needsPages(c)) continue

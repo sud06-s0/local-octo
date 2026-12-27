@@ -116,7 +116,7 @@ async function inspectPage(url, widget, key) {
     return { status: "unreachable", detail: e instanceof Error && e.name === "TimeoutError" ? "The page took too long to open" : "The page could not be opened" };
   }
   const tags = [...html.matchAll(/<[a-z][^>]*\bdata-localocto\s*=\s*["']?([a-z]+)["']?[^>]*>/gi)].map((m) => ({
-    widget: m[1].toLowerCase(),
+    widget: m[1].toLowerCase() === "page" ? `page:${(/\bdata-page\s*=\s*["']?([a-z0-9/-]+)/i.exec(m[0])?.[1] ?? "").toLowerCase()}` : m[1].toLowerCase(),
     key: (/\bdata-key\s*=\s*["']?([a-f0-9]+)/i.exec(m[0])?.[1] ?? "").toLowerCase()
   }));
   if (tags.some((t) => t.widget === widget && t.key === key)) return { status: "found", detail: null };

@@ -300,6 +300,8 @@ export interface RenderOpts {
   posts?: { slug: string; title: string }[]
   /** Pages written from the Content Map: a service's page has their address (services.ts). */
   services?: MapPage[]
+  /** Shown on the client's own website (page codes), not on one we host. */
+  ownSite?: boolean
   /** Cloudflare image resizing is on for this site: smaller, modern-format photos. */
   resize?: boolean
 }
@@ -360,7 +362,42 @@ export function articleBody(text: string, keepLines = false) {
   return out
 }
 
+/** One page without the website's header and footer, for a page code on the client's own website (public/widget.js puts it
+ *  in a Shadow DOM, so the css is written for that). */
+export interface PagePart {
+  title: string
+  description: string
+  css: string
+  html: string
+  /** Google Fonts address; '' = the website's own font */
+  fonts: string
+  ld: unknown[]
+}
+/** links: addresses of pages that are really on the client's website ('/contact' → 'https://…'); other links are left out. */
+export function renderPart(c: SiteContent, opts: RenderOpts & { links?: Record<string, string>; siteFont?: boolean } = {}): PagePart {
+  const p = buildPage(c, opts).part
+  const css = p.css
+    .replace(':root{', ':host{all:initial;display:block;font-family:inherit;')
+    .replace('html{scroll-behavior:smooth}body{', '.lo-page{')
+    .replace('body{padding-bottom:76px}', '')
+    // The client's website can have its own base size: fixed sizes instead of rem
+    .replace(/(\d*\.?\d+)rem\b/g, (_, n) => `${+(Number(n) * 16).toFixed(2)}px`)
+    .replace(/--hf:[^;]*;--bf:[^;]*;/, (m) => (opts.siteFont ? '--hf:inherit;--bf:inherit;' : m))
+  const hasForm = p.html.includes('data-lo-form')
+  const html = p.html
+    .replace(/<nav class="crumbs"[^]*?<\/nav>/g, '')
+    .replace(/<a ([^>]*?)href="(\/[^"]*)"([^>]*)>([^]*?)<\/a>/g, (_, a, href, z, inner) => {
+      const to = opts.links?.[href] ?? (href === '/contact' && hasForm ? '#contact' : '')
+      if (to) return `<a ${a}href="${esc(to)}"${z}>${inner}</a>`
+      return /class="[^"]*\b(btn|more|back)\b/.test(a + z) ? '' : `<span ${a}${z}>${inner}</span>`
+    })
+  return { title: p.title, description: p.description, css, html, fonts: opts.siteFont ? '' : p.fonts, ld: p.ld }
+}
+
 export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
+  return buildPage(c, opts).html
+}
+function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: PagePart } {
   const page: SitePage = opts.page ?? { kind: 'home' }
   RESIZE = !!opts.resize && !opts.editable
   const home = page.kind === 'home'
@@ -697,8 +734,8 @@ ${others.length ? block(`${head({ title: 'Our other services' })}<ul class="chip
       },
     )
     if (faqs.length) extraLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: faqs.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) })
-  } else if (page.kind === 'policy' && policyOf(c)) {
-    const po = policyOf(c)!
+  } else if (page.kind === 'policy' && policyOf(c, opts.ownSite)) {
+    const po = policyOf(c, opts.ownSite)!
     title = `${po.title} | ${b.name}`
     description = `How ${b.name} uses the details you share on this website.`
     body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${esc(po.title)}</span></nav><h1>${esc(po.title)}</h1></div></section>
@@ -747,7 +784,7 @@ ${others.length ? block(`${head({ title: 'Our other services' })}<ul class="chip
     ['Instagram', b.socials.instagram],
     ['YouTube', b.socials.youtube],
   ].filter(([, u]) => u)
-  const policy = policyOf(c)
+  const policy = policyOf(c, opts.ownSite)
   const mapLinks = inFooter('svc-col') && svcLinks.some((l) => l.map) ? svcLinks : [] // every service, once
   const footer = `<footer data-section="footer">${editBtn('footer')}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ''}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ''}${b.address ? `<li>${esc(b.address)}</li>` : ''}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join('')}</ul></div>
@@ -779,7 +816,7 @@ ${mapLinks.length ? `<div><b>Services</b><ul style="margin-top:10px">${mapLinks.
   const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(', ')}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : ''
   const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, '\\u003c')}</script>`
 
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><meta name="description" content="${esc(description)}">${opts.noindex || page.kind === 'notfound' ? '<meta name="robots" content="noindex,nofollow">' : ''}${opts.canonical ? `<link rel="canonical" href="${esc(opts.canonical)}">` : ''}
 <meta property="og:type" content="${page.kind === 'post' ? 'article' : 'website'}"><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">${ogImage ? `<meta property="og:image" content="${url(ogImage)}">` : ''}${opts.canonical ? `<meta property="og:url" content="${esc(opts.canonical)}">` : ''}<meta name="twitter:card" content="summary_large_image">
 ${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ''}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>${
@@ -790,4 +827,6 @@ ${b.logoUrl ? `<link rel="icon" href="${url(b.logoUrl)}">` : ''}<link rel="preco
 <style>${css(t, primary)}${BLOG_CSS}${ed ? EDIT_CSS : ''}</style>${ld(schema)}${faqSchema ? ld(faqSchema) : ''}${extraLd.map(ld).join('')}</head>
 <body${ed ? " data-lo-edit" : ""}>${header}<main>${body}</main>${footer}${b.phone ? `<a class="btn callbar" href="${callHref}">📞 Call Now</a>` : ''}
 <script>${SITE_JS}${ed ? EDIT_JS : ''}</script></body></html>`
+  const crumb = (o: unknown) => (o as { '@type'?: string })['@type'] === 'BreadcrumbList'
+  return { html, part: { title, description, css: `${css(t, primary)}${BLOG_CSS}`, html: body, fonts: `https://fonts.googleapis.com/css2?${t.fonts}&display=swap`, ld: extraLd.filter((o) => !crumb(o)) } }
 }

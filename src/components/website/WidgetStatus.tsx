@@ -13,7 +13,7 @@ import { cn } from '../../lib/utils'
 
 export type WidgetKind = 'faq' | 'reviews' | 'gallery' | 'blog'
 export interface WidgetRow {
-  widget: WidgetKind
+  widget: string // or 'page:<path>' (page codes)
   page_url: string | null
   check_status: 'found' | 'wrong_key' | 'not_found' | 'unreachable' | null
   check_detail: string | null
@@ -51,7 +51,7 @@ export function widgetState(r: WidgetRow | undefined) {
   return { tone: 'idle' as const, title: 'Not checked yet', detail: 'Click Check now.' }
 }
 
-export function WidgetStatus({ businessId, widget, row, suggestedUrl, onChange }: { businessId: string; widget: WidgetKind; row?: WidgetRow; suggestedUrl?: string; onChange: (r: WidgetRow) => void }) {
+export function WidgetStatus({ businessId, widget, row, suggestedUrl, onChange }: { businessId: string; widget: string; row?: WidgetRow; suggestedUrl?: string; onChange: (r: WidgetRow) => void }) {
   const toast = useToast()
   const [url, setUrl] = useState(row?.page_url ?? '')
   const [busy, setBusy] = useState(false)

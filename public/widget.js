@@ -5,6 +5,9 @@
  * Renders inside a Shadow DOM (the site's CSS can't break it). The FAQ widget also adds FAQPage schema to the page.
  * Blog: put it on its own page (e.g. /blog). It lists the articles; each opens on the same page at ?post=<slug>
  * (its own link, page title, meta description and BlogPosting schema), with a link back to the list.
+ * Page codes: <div data-localocto="page" data-page="about" data-key="…"></div> shows one whole page (About, Services, a
+ * service, Service areas, Contact, Privacy policy …) of the business's website content; the contact form works there too.
+ * data-demo: a demo inside the app (not counted as connected, the form sends nothing).
  * The app uses window.LocalOctoWidget.render(el, type, data) for its live preview.
  */
 (function () {
@@ -17,7 +20,7 @@
     gallery: { title: 'Our photos', showTitle: true, textColor: '#1c1530', backgroundColor: '#ffffff', accentColor: '#8235ec', borderRadius: 12, columns: 3, count: 12 },
     blog: { title: 'Blog', showTitle: true, textColor: '#1c1530', backgroundColor: '#ffffff', accentColor: '#8235ec', borderRadius: 12, count: 12, showImages: true },
   }
-  var TYPES = ['faq', 'reviews', 'gallery', 'blog']
+  var TYPES = ['faq', 'reviews', 'gallery', 'blog', 'page']
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -197,9 +200,90 @@
     }
   }
 
+  // One whole page (page codes): made by the server, shown in the Shadow DOM
+  function renderPage(el, part, opts) {
+    var root = el.shadowRoot || el.attachShadow({ mode: 'open' })
+    if (part.fonts && !document.querySelector('link[href="' + part.fonts.replace(/"/g, '') + '"]')) {
+      var l = document.createElement('link')
+      l.rel = 'stylesheet'
+      l.href = part.fonts
+      document.head.appendChild(l)
+    }
+    root.innerHTML = '<style>' + part.css + '</style><div class="lo-page">' + part.html + '</div>'
+    root.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a')
+      var h = a && a.getAttribute('href')
+      if (h && h.charAt(0) === '#') {
+        e.preventDefault()
+        var t = h.length > 1 && root.getElementById(h.slice(1))
+        if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      } else if (a && opts.demo) e.preventDefault()
+    })
+    root.querySelectorAll('.map-tap').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var f = document.createElement('iframe')
+        f.src = b.getAttribute('data-map')
+        f.title = 'Map'
+        f.loading = 'lazy'
+        b.replaceWith(f)
+      })
+    })
+    root.querySelectorAll('.pager').forEach(function (p) {
+      var g = p.previousElementSibling
+      p.addEventListener('click', function (e) {
+        var b = e.target.closest('button')
+        if (!b) return
+        g.querySelectorAll('[data-page]').forEach(function (x) { x.hidden = x.getAttribute('data-page') !== b.getAttribute('data-go') })
+        p.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === b) })
+      })
+    })
+    root.querySelectorAll('form[data-lo-form]').forEach(function (f) {
+      f.addEventListener('submit', function (e) {
+        e.preventDefault()
+        var m = f.querySelector('.form-msg')
+        var b = f.querySelector('button[type=submit]')
+        if (opts.demo) { m.textContent = 'This is a demo: nothing was sent.'; return }
+        var d = { action: 'enquiry', key: opts.key }
+        new FormData(f).forEach(function (v, k) { d[k] = String(v) })
+        d.page = window.location.hostname + window.location.pathname
+        b.disabled = true
+        m.textContent = 'Sending\u2026'
+        fetch(api.replace(/widget-data\/?$/, 'hosting'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(d) })
+          .then(function (r) { return r.json() })
+          .then(function (r) {
+            if (r && r.ok) { f.reset(); m.textContent = 'Thank you! We will get back to you soon.' }
+            else m.textContent = (r && r.error) || 'Could not send. Please call us instead.'
+          })
+          .catch(function () { m.textContent = 'Could not send. Please call us instead.' })
+          .then(function () { b.disabled = false })
+      })
+    })
+    if (opts.demo) return
+    try {
+      ;(part.ld || []).forEach(function (o) {
+        var s = document.createElement('script')
+        s.type = 'application/ld+json'
+        s.textContent = JSON.stringify(o)
+        document.head.appendChild(s)
+      })
+      if (part.description && !document.querySelector('meta[name="description"]')) {
+        var meta = document.createElement('meta')
+        meta.name = 'description'
+        meta.content = part.description
+        document.head.appendChild(meta)
+      }
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
   function render(el, type, data, opts) {
     type = TYPES.indexOf(type) >= 0 ? type : 'faq'
     data = data || {}
+    if (type === 'page') {
+      if (data.part) renderPage(el, data.part, opts || {})
+      return
+    }
     var s = merge(type, data.settings)
     var items = data.items || []
     var root = el.shadowRoot || el.attachShadow({ mode: 'open' })
@@ -280,8 +364,9 @@
     var type = el.getAttribute('data-localocto')
     var key = el.getAttribute('data-key')
     if (!api || !key) return
-    var slug = ''
-    if (type === 'blog') {
+    var demo = el.hasAttribute('data-demo')
+    var slug = type === 'page' ? el.getAttribute('data-page') || '' : ''
+    if (type === 'blog' && !demo) {
       try {
         slug = (new URL(window.location.href).searchParams.get('post') || '').toLowerCase()
       } catch (e) {
@@ -290,19 +375,20 @@
     }
     // The page the widget is on (inside a frame, e.g. Wix: the page that holds the frame), so the app can show it as connected
     var page = ''
-    try {
+    if (!demo) try {
       var at = new URL(window.top === window.self ? window.location.href : document.referrer || window.location.href)
       page = at.origin + at.pathname
     } catch (e) {
       page = ''
     }
-    var url = api + '?k=' + encodeURIComponent(key) + '&w=' + encodeURIComponent(type) + (slug ? '&p=' + encodeURIComponent(slug) : '') + (page ? '&u=' + encodeURIComponent(page) : '')
+    var url = api + '?k=' + encodeURIComponent(key) + '&w=' + encodeURIComponent(type) + (slug ? '&p=' + encodeURIComponent(slug) : '') + (page ? '&u=' + encodeURIComponent(page) : '') + (demo ? '&t=' + Date.now() : '')
     fetch(url)
       .then(function (r) {
         return r.ok || slug ? r.json() : null
       })
       .then(function (d) {
         if (!d) return
+        if (type === 'page') return d.part && render(el, type, d, { key: key, demo: demo })
         // Unknown article: show the list instead
         if (slug && !d.post) {
           el.removeAttribute('data-localocto-done')
@@ -313,7 +399,7 @@
           }
           return load(el)
         }
-        render(el, type, d, { key: key })
+        render(el, type, d, demo ? { link: function () { return '#' } } : { key: key })
         if (slug) el.scrollIntoView && window.scrollY > el.offsetTop && el.scrollIntoView()
       })
       .catch(function () {})

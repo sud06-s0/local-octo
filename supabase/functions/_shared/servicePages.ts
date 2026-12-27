@@ -1,0 +1,67 @@
+// supabase/functions/_shared/servicePages.ts
+// What a service's page adds to the website's own text: its Content Map page, facts, answers, areas, photos and reviews.
+// Used by hosting (our websites, the editor) and widget-data (page codes on clients' own websites).
+import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
+import type { ServicePage } from '../../../src/lib/site/render.ts'
+import { aboutService, type MapPage } from '../../../src/lib/site/services.ts'
+import type { SiteContent } from '../../../src/lib/site/types.ts'
+
+type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/** site_pages as the menus and the matching with the website's own service cards need them. */
+export const mapPages = (pages: { slug: string; content: Any }[]): MapPage[] =>
+  pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ''), intro: String(p.content?.intro ?? '') }))
+
+/** The business's photos and good reviews, to find the ones about a service. */
+export async function library(admin: SupabaseClient, businessId: string) {
+  const [{ data: photos }, { data: reviews }] = await Promise.all([
+    admin.from('business_photos').select('id, url, seo_url, seo_description, notes').eq('business_id', businessId).order('created_at', { ascending: false }).limit(300),
+    admin.from('reviews').select('id, author, author_photo_url, rating, text, review_created_at').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(300),
+  ])
+  return { photos: ((photos ?? []) as Any[]).filter((p) => p.notes?.usable !== false), reviews: (reviews ?? []) as Any[] }
+}
+const dayOf = (iso: string) => (iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
+
+/** Photos (own = how many really show the service; then the others, up to 5) and reviews about one service. */
+export function serviceData(content: SiteContent, all: string[], service: string, lib: Awaited<ReturnType<typeof library>>, linked: { photos: Set<string>; reviews: Set<string> } = { photos: new Set(), reviews: new Set() }) {
+  const b = content.brand
+  const about = aboutService(service, all, [b?.name ?? '', b?.city ?? '', ...(content.areas?.places ?? [])])
+  const shows = (p: Any) => about(`${p.seo_description ?? ''} ${p.notes?.caption ?? ''} ${(p.notes?.tags ?? []).join(' ')}`)
+  const mine = [...lib.photos.filter((p) => linked.photos.has(p.id)), ...lib.photos.filter((p) => !linked.photos.has(p.id) && shows(p))].slice(0, 9)
+  const pics = mine.length < 5 ? [...mine, ...lib.photos.filter((p) => !mine.includes(p)).slice(0, 5 - mine.length)] : mine
+  const revs = [...lib.reviews.filter((r) => linked.reviews.has(r.id)), ...lib.reviews.filter((r) => !linked.reviews.has(r.id) && about(String(r.text)))].slice(0, 8)
+  return {
+    photos: pics.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) })),
+    own: mine.length,
+    reviews: revs.map((r) => ({ author: String(r.author ?? 'Customer'), photo: String(r.author_photo_url ?? ''), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) })),
+  }
+}
+
+/** What one service's page adds to the website's own text: the Content Map row's written page, facts, answers and areas,
+ *  and the photos and reviews about it. p = its page from the Content Map (undefined: it has none yet). */
+export async function servicePage(admin: SupabaseClient, businessId: string, content: SiteContent, all: string[], service: string, p?: { slug: string; row_id: string; content: Any }, lib?: Awaited<ReturnType<typeof library>>): Promise<ServicePage> {
+  const L = lib ?? (await library(admin, businessId))
+  const [{ data: row }, { data: items }] = p
+    ? await Promise.all([
+        admin.from('content_map_rows').select('keyword, gbp_service, target_areas, cta_label, cta_url').eq('id', p.row_id).maybeSingle(),
+        admin.from('content_map_items').select('kind, text, answer, review_id, photo_id').eq('row_id', p.row_id),
+      ])
+    : [{ data: null }, { data: [] }]
+  const c = p?.content ?? {}
+  const its = (items ?? []) as Any[]
+  const d = serviceData(content, all, service, L, { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) })
+  return {
+    slug: p?.slug ?? '',
+    service: String(c.service || row?.gbp_service || service),
+    areas: (row?.target_areas ?? []) as string[],
+    title: String(c.title ?? ''),
+    meta: String(c.meta ?? ''),
+    h1: String(c.h1 ?? ''),
+    intro: String(c.intro ?? ''),
+    sections: ((c.sections ?? []) as Any[]).map((x) => ({ heading: String(x.heading ?? ''), body: String(x.body ?? '') })).filter((x) => x.heading && x.body),
+    facts: its.filter((i) => i.kind === 'fact').map((i) => String(i.text)),
+    faqs: its.filter((i) => i.kind === 'question' && String(i.answer ?? '').trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
+    ...d,
+    cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || 'Enquire now'), url: String(row?.cta_url ?? '') } : null,
+  }
+}

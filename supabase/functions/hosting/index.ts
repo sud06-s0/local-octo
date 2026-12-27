@@ -13,6 +13,7 @@
 //     (anything else → 404 page in the site's template). Photos go through Cloudflare image resizing when the
 //     secret SITES_IMAGE_RESIZING=on (Images → Transformations enabled for localoctosites.com).
 //   POST { action: 'enquiry', host, name, phone, email, message, page, company } — the contact form (Worker path /__enquiry):
+//     (or key = the business's public_key, from a page code on the client's own website)
 //     saved in site_enquiries and emailed to business_sites.enquiry_emails. "company" is a hidden trap field for bots.
 //   POST { action: 'live-sync' } with x-cron-secret (the planner calls it every hour): websites update by themselves —
 //     new Google photos, posts and reviews and Content Map answers go into the saved website (src/lib/site/live.ts),
@@ -38,10 +39,11 @@
 import { adminClient, functionsUrl, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { AiBusy, groqJson, waitReply } from '../_shared/groq.ts'
+import { library, mapPages, serviceData, servicePage } from '../_shared/servicePages.ts'
 import { siteLiveSync, syncSite } from '../_shared/siteLive.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { PAGE_SLUG, renderSite, sectionForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
-import { aboutService, serviceLinks, type MapPage } from '../../../src/lib/site/services.ts'
+import { serviceLinks } from '../../../src/lib/site/services.ts'
 import { POLICY_SLUG, policyOf } from '../../../src/lib/site/policy.ts'
 import { checkDraft } from '../_shared/contentMap.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
@@ -152,8 +154,14 @@ const escHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').re
 
 async function enquiry(admin: SupabaseClient, input: Any) {
   if (String(input.company ?? '').trim()) return { ok: true } // bot filled the hidden field
-  const site = await siteByHost(admin, input.host, 'business_id, published, enquiry_emails, content')
-  if (!site?.published) return { ok: false, error: 'This website is not available.' }
+  // From a page code on the client's own website: found by the code's key
+  const byKey = /^[a-f0-9]{24}$/.test(String(input.key ?? ''))
+  let site: Any | null
+  if (byKey) {
+    const { data: b } = await admin.from('businesses').select('id').eq('public_key', input.key).maybeSingle()
+    site = b ? (((await admin.from('business_sites').select('business_id, enquiry_emails, content').eq('business_id', b.id).maybeSingle()).data as Any | null) ?? null) : null
+  } else site = await siteByHost(admin, input.host, 'business_id, published, enquiry_emails, content')
+  if (!site || (!byKey && !site.published)) return { ok: false, error: 'This website is not available.' }
   const name = clip(input.name, 100)
   const phone = clip(input.phone, 30)
   const email = clip(input.email, 150)
@@ -282,64 +290,6 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
 
 /* ---------------- service pages ---------------- */
 
-/** site_pages as the menus and the matching with the website's own service cards need them. */
-const mapPages = (pages: { slug: string; content: Any }[]): MapPage[] =>
-  pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ''), intro: String(p.content?.intro ?? '') }))
-
-/** The business's photos and good reviews, to find the ones about a service. */
-async function library(admin: SupabaseClient, businessId: string) {
-  const [{ data: photos }, { data: reviews }] = await Promise.all([
-    admin.from('business_photos').select('id, url, seo_url, seo_description, notes').eq('business_id', businessId).order('created_at', { ascending: false }).limit(300),
-    admin.from('reviews').select('id, author, author_photo_url, rating, text, review_created_at').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(300),
-  ])
-  return { photos: ((photos ?? []) as Any[]).filter((p) => p.notes?.usable !== false), reviews: (reviews ?? []) as Any[] }
-}
-const dayOf = (iso: string) => (iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
-
-/** Photos (own = how many really show the service; then the others, up to 5) and reviews about one service. */
-function serviceData(content: SiteContent, all: string[], service: string, lib: Awaited<ReturnType<typeof library>>, linked: { photos: Set<string>; reviews: Set<string> } = { photos: new Set(), reviews: new Set() }) {
-  const b = content.brand
-  const about = aboutService(service, all, [b?.name ?? '', b?.city ?? '', ...(content.areas?.places ?? [])])
-  const shows = (p: Any) => about(`${p.seo_description ?? ''} ${p.notes?.caption ?? ''} ${(p.notes?.tags ?? []).join(' ')}`)
-  const mine = [...lib.photos.filter((p) => linked.photos.has(p.id)), ...lib.photos.filter((p) => !linked.photos.has(p.id) && shows(p))].slice(0, 9)
-  const pics = mine.length < 5 ? [...mine, ...lib.photos.filter((p) => !mine.includes(p)).slice(0, 5 - mine.length)] : mine
-  const revs = [...lib.reviews.filter((r) => linked.reviews.has(r.id)), ...lib.reviews.filter((r) => !linked.reviews.has(r.id) && about(String(r.text)))].slice(0, 8)
-  return {
-    photos: pics.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) })),
-    own: mine.length,
-    reviews: revs.map((r) => ({ author: String(r.author ?? 'Customer'), photo: String(r.author_photo_url ?? ''), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) })),
-  }
-}
-
-/** What one service's page adds to the website's own text: the Content Map row's written page, facts, answers and areas,
- *  and the photos and reviews about it. p = its page from the Content Map (undefined: it has none yet). */
-async function servicePage(admin: SupabaseClient, businessId: string, content: SiteContent, all: string[], service: string, p?: { slug: string; row_id: string; content: Any }, lib?: Awaited<ReturnType<typeof library>>): Promise<ServicePage> {
-  const L = lib ?? (await library(admin, businessId))
-  const [{ data: row }, { data: items }] = p
-    ? await Promise.all([
-        admin.from('content_map_rows').select('keyword, gbp_service, target_areas, cta_label, cta_url').eq('id', p.row_id).maybeSingle(),
-        admin.from('content_map_items').select('kind, text, answer, review_id, photo_id').eq('row_id', p.row_id),
-      ])
-    : [{ data: null }, { data: [] }]
-  const c = p?.content ?? {}
-  const its = (items ?? []) as Any[]
-  const d = serviceData(content, all, service, L, { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) })
-  return {
-    slug: p?.slug ?? '',
-    service: String(c.service || row?.gbp_service || service),
-    areas: (row?.target_areas ?? []) as string[],
-    title: String(c.title ?? ''),
-    meta: String(c.meta ?? ''),
-    h1: String(c.h1 ?? ''),
-    intro: String(c.intro ?? ''),
-    sections: ((c.sections ?? []) as Any[]).map((x) => ({ heading: String(x.heading ?? ''), body: String(x.body ?? '') })).filter((x) => x.heading && x.body),
-    facts: its.filter((i) => i.kind === 'fact').map((i) => String(i.text)),
-    faqs: its.filter((i) => i.kind === 'question' && String(i.answer ?? '').trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
-    ...d,
-    cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || 'Enquire now'), url: String(row?.cta_url ?? '') } : null,
-  }
-}
-
 /** Writes (or rewrites) the page for one Content Map row. */
 async function writePage(admin: SupabaseClient, businessId: string, row: Any, site: Any, taken: Set<string>, until?: number) {
   const { data: items } = await admin.from('content_map_items').select('kind, text, answer, photo_id').eq('row_id', row.id)
@@ -413,13 +363,13 @@ async function linkRows(admin: SupabaseClient, businessId: string, domain: strin
 /* ---------------- websites update by themselves (every hour, from the planner) ---------------- */
 
 const PAGES_PER_RUN = 3 // ~20 s each
-/** Confirmed Content Map services without a page get one, on published Local Octo websites. */
+/** Confirmed Content Map services without a page get one, on published Local Octo websites and for page codes. */
 async function newPages(admin: SupabaseClient, until: number) {
   const { data: rows } = await admin.from('content_map_rows').select('*').not('confirmed_at', 'is', null).order('position').limit(1000)
   const ids = [...new Set(((rows ?? []) as Any[]).map((r) => String(r.business_id)))]
   if (!ids.length) return { built: 0 }
   const [{ data: sites }, { data: pages }, { data: biz }] = await Promise.all([
-    admin.from('business_sites').select('business_id, content, slug, published, domain, domain_status, live').in('business_id', ids).eq('published', true),
+    admin.from('business_sites').select('business_id, content, slug, published, domain, domain_status, live').in('business_id', ids),
     admin.from('site_pages').select('business_id, row_id, slug, content').in('business_id', ids).limit(1000),
     admin.from('businesses').select('id, widget_settings').in('id', ids),
   ])
@@ -427,7 +377,9 @@ async function newPages(admin: SupabaseClient, until: number) {
   let built = 0
   let tries = 0
   for (const site of (sites ?? []) as Any[]) {
-    if (own.has(site.business_id)) continue
+    // Own website: the pages are for its page codes
+    const isOwn = own.has(site.business_id)
+    if (!isOwn && !site.published) continue
     const have = ((pages ?? []) as Any[]).filter((p) => p.business_id === site.business_id)
     const fails = { ...((site.live as Any)?.pageFails ?? {}) } as Record<string, string>
     for (const row of ((rows ?? []) as Any[]).filter((r) => r.business_id === site.business_id && !have.some((p) => p.row_id === r.id))) {
@@ -445,7 +397,7 @@ async function newPages(admin: SupabaseClient, until: number) {
         const slug = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until)
         have.push({ business_id: site.business_id, row_id: row.id, slug, content: { service } })
         delete fails[row.id]
-        if (site.domain && site.domain_status === 'active') await linkRows(admin, site.business_id, site.domain, [row.id])
+        if (!isOwn && site.domain && site.domain_status === 'active') await linkRows(admin, site.business_id, site.domain, [row.id])
         built++
       } catch (e) {
         if (e instanceof AiBusy) return { built, busy: e.wait } // the next hour goes on

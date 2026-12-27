@@ -17,7 +17,8 @@ import { askAi } from '../../lib/ai'
 import { db, invokeFn, isLive } from '../../lib/supabase'
 import { NAV_DEFAULT, PAGE_SLUG, customSlug, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage, type SitePage } from '../../lib/site/render'
 import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
-import { SECTION_LABELS, mergePages, needsPages, type Img, type CustomPage, type PagesText, type SectionId, type SiteContent, type TemplateId } from '../../lib/site/types'
+import { SECTION_LABELS, needsPages, type Img, type CustomPage, type SectionId, type SiteContent, type TemplateId } from '../../lib/site/types'
+import { writePageText } from '../../lib/site/write'
 import { mergeLive } from '../../lib/site/live'
 import { POLICY_SLUG, policyOf } from '../../lib/site/policy'
 import { serviceLinks, type MapPage } from '../../lib/site/services'
@@ -193,24 +194,18 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     if (!isLive || pagesRan.current || !needsPages(initial)) return
     pagesRan.current = true
     setWritingPages(true)
-    // A few services at a time (the AI's limit per minute); each part shows and is saved as soon as it is written
-    const write = async () => {
-      const total = Math.max(1, Math.ceil(initial.services.items.filter((x) => !x.details?.intro).length / 2) + 1)
-      const skip: string[] = []
-      for (let n = 1; n <= 20; n++) {
-        const step = `Writing page text ${Math.min(n, total)} of ${total}…`
-        setPagesStep(step)
-        const { pages } = await askAi<{ pages: PagesText & { tried?: string[]; more?: boolean } }>('site', { action: 'pages', businessId, content: contentRef.current, skip }, (left) => setPagesStep(left ? `Page text ${Math.min(n, total)} of ${total}: AI limit per minute, goes on in ${left} s` : step))
-        const next = mergePages(contentRef.current, pages)
+    // Each part shows and is saved as soon as it is written
+    writePageText(
+      businessId,
+      () => contentRef.current,
+      (next) => {
         contentRef.current = next
         setContent(next)
         persist(next)
-        skip.push(...(pages.tried ?? []))
-        if (!pages.more) break
-      }
-      toast('Service pages and page text written')
-    }
-    write()
+      },
+      setPagesStep,
+    )
+      .then(() => toast('Service pages and page text written'))
       .catch((e) => toast(e instanceof Error ? `Page text: ${e.message}` : 'Could not write the page text', 'error'))
       .finally(() => setWritingPages(false))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps

@@ -20,6 +20,7 @@ import { cn } from '../lib/utils'
 import { SiteBuilder } from '../components/site/SiteBuilder'
 import { OptionCards } from '../components/ui/OptionCards'
 import { OwnWebsiteCard, WebsiteQuestion, type WebsiteMode } from '../components/website/WebsiteChoice'
+import { WebsiteCodes } from '../components/website/WebsiteCodes'
 import { WidgetStatus, widgetState, type WidgetRow } from '../components/website/WidgetStatus'
 
 type WidgetType = 'faq' | 'reviews' | 'gallery' | 'blog'
@@ -78,6 +79,7 @@ export default function Website() {
   // Website built here (a business_sites row, live or still a draft): FAQs and articles show on it, so the widgets
   // (Reviews / Gallery, styling, preview and embed code) are hidden — only the FAQ and Blog content stays
   const [siteBuilt, setSiteBuilt] = useState(false)
+  const [sitePublished, setSitePublished] = useState(false)
   // No website built here yet: first ask Local Octo website or their own (widget_settings.websiteMode). Either way can be
   // switched later — also a business with a Local Octo website can go back to its own website (the built one is kept).
   const [websiteMode, setWebsiteMode] = useState<WebsiteMode | null>(null)
@@ -136,6 +138,7 @@ export default function Website() {
     ]).then(([f, b, r, p, bp, site]) => {
       if (off) return
       setSiteBuilt(!!site.data)
+      setSitePublished(!!site.data?.published)
       setLoading(false)
       if (f.error) toast(f.error.message.includes('faqs') ? 'Run the SQL for website widgets first' : f.error.message)
       setFaqs((f.data ?? []) as Faq[])
@@ -418,7 +421,19 @@ export default function Website() {
         <>
       {activeBusinessId && (websiteMode !== 'own' ? <SiteBuilder key={activeBusinessId} businessId={activeBusinessId} /> : (
           <>
-            <OwnWebsiteCard key={activeBusinessId} businessId={activeBusinessId} onSaved={setSiteUrl} localOctoBuilt={siteBuilt} />
+            <OwnWebsiteCard key={activeBusinessId} businessId={activeBusinessId} onSaved={setSiteUrl} localOctoBuilt={sitePublished} />
+            <WebsiteCodes
+              key={`codes-${activeBusinessId}`}
+              businessId={activeBusinessId}
+              name={state.settings.business.name}
+              publicKey={publicKey ?? ''}
+              rows={widgetRows}
+              onRow={putWidgetRow}
+              onEditWidget={(t) => {
+                setParams({ tab: t })
+                document.getElementById('website-widgets')?.scrollIntoView({ behavior: 'smooth' })
+              }}
+            />
           </>
         ))}
       {mode === 'live' && (
@@ -476,7 +491,7 @@ export default function Website() {
         <SpeedPanel speed={check?.report.pagespeed ?? looseSpeed} running={speedRunning} error={speedError} onCheck={runSpeed} disabled={checking} />
       )}
 
-      <h2 className="mb-1 text-lg font-semibold text-ink">{hosted ? 'Website FAQ & blog' : 'Website widgets'}</h2>
+      <h2 id="website-widgets" className="mb-1 scroll-mt-24 text-lg font-semibold text-ink">{hosted ? 'Website FAQ & blog' : 'Website widgets'}</h2>
       {hosted && <p className="mb-3 text-sm text-muted">The website is built here, so its FAQs and blog articles show on it automatically — no widgets or embed code needed.</p>}
 
       <OptionCards

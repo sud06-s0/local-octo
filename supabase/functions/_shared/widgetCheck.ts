@@ -7,7 +7,9 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 type Any = any
 
 export const WIDGETS = ['faq', 'reviews', 'gallery', 'blog'] as const
-export type Widget = (typeof WIDGETS)[number]
+/** faq … or 'page:<path>' = the code of one page (src/lib/site/pageCodes.ts) */
+export type Widget = string
+export const isWidget = (w: unknown): w is Widget => (WIDGETS as readonly string[]).includes(String(w)) || /^page:[a-z0-9][a-z0-9/-]{0,90}$/.test(String(w))
 
 /** A public http(s) address (no localhost / private network addresses), or '' */
 export function publicPageUrl(raw: unknown): string {
@@ -39,7 +41,7 @@ export async function inspectPage(url: string, widget: Widget, key: string) {
     return { status: 'unreachable', detail: e instanceof Error && e.name === 'TimeoutError' ? 'The page took too long to open' : 'The page could not be opened' }
   }
   const tags = [...html.matchAll(/<[a-z][^>]*\bdata-localocto\s*=\s*["']?([a-z]+)["']?[^>]*>/gi)].map((m) => ({
-    widget: m[1].toLowerCase(),
+    widget: m[1].toLowerCase() === 'page' ? `page:${(/\bdata-page\s*=\s*["']?([a-z0-9/-]+)/i.exec(m[0])?.[1] ?? '').toLowerCase()}` : m[1].toLowerCase(),
     key: (/\bdata-key\s*=\s*["']?([a-f0-9]+)/i.exec(m[0])?.[1] ?? '').toLowerCase(),
   }))
   if (tags.some((t) => t.widget === widget && t.key === key)) return { status: 'found', detail: null }

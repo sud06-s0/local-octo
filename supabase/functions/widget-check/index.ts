@@ -7,7 +7,7 @@
 // The daily check runs in planner (_shared/widgetCheck.ts); widget-data records when a widget loads on a page.
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
-import { checkWidget, publicPageUrl, WIDGETS, type Widget } from '../_shared/widgetCheck.ts'
+import { checkWidget, isWidget, publicPageUrl } from '../_shared/widgetCheck.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -30,8 +30,8 @@ Deno.serve(async (req) => {
     return json({ rows: data ?? [] })
   }
 
-  const widget = WIDGETS.find((w) => w === input.widget) as Widget | undefined
-  if (!widget) return json({ error: 'Unknown widget' }, 400)
+  const widget = String(input.widget ?? '')
+  if (!isWidget(widget)) return json({ error: 'Unknown widget' }, 400)
 
   if (input.action === 'forget') {
     await admin.from('widget_connections').update({ page_url: null, check_status: null, check_detail: null, checked_at: null, found_at: null, updated_at: new Date().toISOString() }).eq('business_id', businessId).eq('widget', widget)
