@@ -3,14 +3,14 @@
 // step, done right here. Every change is looked at again, so the step turns green here and on the Master dashboard.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { ArrowLeft, ArrowRight, Check, CheckCircle2, Loader2, PlayCircle, RefreshCw } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, CheckCircle2, Gauge, Loader2, PlayCircle, RefreshCw } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
 import { Modal } from '../components/ui/Modal'
 import { useToast } from '../components/ui/Toast'
 import { DemoVideo } from '../components/master/DemoVideo'
 import { Messages } from '../components/master/ClientCards'
 import { LOOK, StageSelect } from '../components/master/parts'
-import { OnboardingWork, Work } from '../components/master/Work'
+import { OnboardingWork, ProfileAudit, Work } from '../components/master/Work'
 import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
 import { cn } from '../lib/utils'
@@ -94,9 +94,11 @@ function Steps({ id }: { id: string }) {
   // No step in the address: the first one that isn't finished, and it stays that one while the work goes on
   const first = steps.find((s) => !finished(at.get(s.id))) ?? steps[0]
   const whole = part === 'onboarding' && !!board?.pending
+  // Optimisation opens on the profile audit (rating + what is failing), the steps come after it
+  const audit = part === 'optimisation' && (!step || step === 'audit')
   useEffect(() => {
-    if (first && found < 0 && !whole) navigate(workPath(first), { replace: true })
-  }, [first, found, whole, navigate])
+    if (first && found < 0 && !whole && !audit) navigate(workPath(first), { replace: true })
+  }, [first, found, whole, audit, navigate])
 
   if (!board)
     return (
@@ -149,6 +151,13 @@ function Steps({ id }: { id: string }) {
               {title} <span className="text-[15px] font-medium text-muted">{done}/{steps.length}</span>
             </p>
             <ol className="flex overflow-x-auto p-1.5 lg:block">
+              {part === 'optimisation' && (
+                <li className="shrink-0">
+                  <Link to={AUDIT} aria-current={audit ? 'step' : undefined} className={cn('flex items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2.5 text-[15px] text-ink', audit ? 'bg-brand-100 font-semibold' : 'hover:bg-canvas')}>
+                    <Gauge className="size-6 shrink-0 text-brand-700" /> Profile audit
+                  </Link>
+                </li>
+              )}
               {steps.map((x, i) => {
                 const y = at.get(x.id)!
                 const ok = finished(y)
@@ -172,6 +181,12 @@ function Steps({ id }: { id: string }) {
             </ol>
           </Card>
 
+          {audit && (
+            <div className="min-w-0">
+              <ProfileAudit />
+              {first && <div className="mt-6 flex justify-end"><Link to={workPath(first)} className={cn(linkBtn, 'border-brand-700 bg-brand-700 text-white hover:bg-brand-800')}>Next: {first.title} <ArrowRight className="size-4" /></Link></div>}
+            </div>
+          )}
           {s && st && (
             <div className="min-w-0">
               <Card className={cn('mb-5 flex flex-wrap items-center gap-3 px-5 py-4', finished(st) && 'border-emerald-300 bg-emerald-50')}>
@@ -191,7 +206,7 @@ function Steps({ id }: { id: string }) {
               {part === 'communication' && <div className="mt-5"><Messages board={board} disabled={saving || !canEdit} onCancel={(m) => act('unschedule', { id: m }, 'Cancelled')} /></div>}
 
               <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-                {found > 0 ? <Link to={workPath(steps[found - 1])} className={cn(linkBtn, 'border-line bg-white text-ink hover:bg-canvas')}><ArrowLeft className="size-4" /> Back</Link> : <span />}
+                {found > 0 || part === 'optimisation' ? <Link to={found > 0 ? workPath(steps[found - 1]) : AUDIT} className={cn(linkBtn, 'border-line bg-white text-ink hover:bg-canvas')}><ArrowLeft className="size-4" /> Back</Link> : <span />}
                 <div className="flex flex-wrap gap-2">
                   {!finished(st) && canEdit && (
                     <Button variant="outline" size="lg" icon={Check} disabled={saving} onClick={async () => (await act('stage', { stepId: s.id, stage: 'done' }, 'Marked done')) && next && navigate(workPath(next))}>
@@ -218,6 +233,7 @@ function Steps({ id }: { id: string }) {
   )
 }
 
+const AUDIT = '/business/steps/optimisation/audit'
 const linkBtn = 'inline-flex h-11 items-center gap-2 rounded-lg border px-5 text-[15px] font-medium'
 
 function Back() {

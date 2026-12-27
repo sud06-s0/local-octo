@@ -139,3 +139,15 @@ export function videoSource(input: string): { type: 'frame' | 'file'; src: strin
   // Any other site: only with its embed code (an ordinary page wouldn't play)
   return code || /embed|player/.test(u.hostname + u.pathname) ? frame(u.href) : null
 }
+
+/** Parts of the former Profile optimization page → the step they are in now */
+export const PART_STEP: Record<string, string> = {
+  '#description': '/business/steps/onboarding/onb_description',
+  '#categories': '/business/steps/onboarding/onb_categories',
+  '#services': '/business/steps/onboarding/onb_services',
+  '#service-descriptions': '/business/steps/onboarding/onb_services',
+  '#attributes': '/business/steps/onboarding/onb_attributes',
+  '#social': '/business/steps/onboarding/onb_socials',
+  '#replies': '/business/steps/optimisation/opt_unreplied',
+  '#flags': '/business/steps/optimisation/opt_unreplied',
+}

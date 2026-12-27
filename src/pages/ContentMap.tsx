@@ -635,7 +635,7 @@ export function RowCard({
                 <FieldLabel label="Google service" missing={!v.gbp_service.trim()} htmlFor={`${listId}-s`} />
                 <input id={`${listId}-s`} list={`${listId}-svc`} value={v.gbp_service} onChange={(e) => set('gbp_service', e.target.value)} className={cn(field, !v.gbp_service.trim() && missingField)} placeholder="e.g. Personal training" />
                 {v.gbp_service && options && options.services.length > 0 && !options.services.some((x) => x.toLowerCase() === v.gbp_service.trim().toLowerCase()) && (
-                  <p className="mt-1 text-xs text-amber-900">Not on the Google profile yet — add it in Profile optimization → Services so they match.</p>
+                  <p className="mt-1 text-xs text-amber-900">Not on the Google profile yet — add it in Business → Onboarding → Services so they match.</p>
                 )}
               </div>
               <div>

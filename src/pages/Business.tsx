@@ -1,5 +1,5 @@
 // src/pages/Business.tsx
-// Business page (agency only while in testing): header with rating and quick links, profile optimization (latest audit),
+// Business page (agency only while in testing): header with rating and quick links, the work metres (Business steps),
 // setup score (checklist of our own settings), target keywords, notes to train the AI, important cities and the tracking area.
 // Keywords, cities, notes and area are saved in businesses.profile_settings and used by posts, videos, the website builder
 // and as the default keywords and area for audits.
@@ -121,10 +121,8 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
     setCenter(null)
     setLocation(null)
     setLocating(true)
-    // These two ask Google / an edge function and can be slow: they fill in later, the page doesn't wait for them
+    // Asks Google and can be slow: it fills in later, the page doesn't wait for it
     const place = invokeFn<{ lat: number | null; lng: number | null }>('audit', { action: 'center', businessId: activeBusinessId }).catch(() => ({ lat: null, lng: null }))
-    // Same rating as the Profile optimization page
-    const rating = invokeFn<{ score: number | null }>('optimize', { action: 'summary', businessId: activeBusinessId }).catch(() => ({ score: null }))
     Promise.all([
       db().from('businesses').select('profile_settings, post_settings').eq('id', activeBusinessId).maybeSingle(),
       db().from('business_audits').select('report').eq('business_id', activeBusinessId).order('created_at', { ascending: false }).limit(1),
@@ -137,7 +135,6 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
       setLogo(!!(b.data?.post_settings as { logoUrl?: string } | null)?.logoUrl)
       const r = (a.data?.[0]?.report ?? null) as { optimizationScore?: number; scores?: { profileScore?: number } } | null
       setAudit(r ? { score: r.optimizationScore ?? r.scores?.profileScore ?? null } : null)
-      void rating.then((x) => !off && x.score != null && setAudit({ score: x.score }))
       setPhotoCount(ph.count ?? 0)
       if (s.area) {
         setCenter({ lat: s.area.lat, lng: s.area.lng })
@@ -513,19 +510,6 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
         <div className="grid gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <div className="min-w-0 space-y-6">
             <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-              <Card className="flex flex-col p-5">
-                <p className="text-lg font-semibold text-ink">Profile optimization</p>
-                <p className="mt-1 text-muted">Fully optimize your profile to rank higher</p>
-                <div className="my-5">
-                  <Gauge value={audit?.score ?? null} color="#9b30d9" />
-                </div>
-                <Link to="/business/optimize" className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50">
-                  See Optimizations
-                </Link>
-                <Link to="/setup" className="mx-auto mt-2 text-sm font-medium text-brand-800 hover:underline">
-                  Run onboarding steps
-                </Link>
-              </Card>
               <Card className="flex flex-col p-5">
                 <p className="text-lg font-semibold text-ink">Content Map</p>
                 <p className="mt-1 text-muted">Each keyword tied to a service, a page, areas, facts and customer questions</p>

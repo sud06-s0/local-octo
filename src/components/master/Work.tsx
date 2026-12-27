@@ -18,7 +18,7 @@ import { SCREENS, type ScreenId } from '../../lib/screens'
 
 const Setup = lazyPage(() => import('../../pages/Setup'))
 const Business = lazyPage(() => import('../../pages/Business'))
-const ProfileOptimize = lazyPage(() => import('../../pages/ProfileOptimize'))
+const ProfileSteps = lazyPage(() => import('./ProfileSteps'))
 const ContentMap = lazyPage(() => import('../../pages/ContentMap'))
 const Website = lazyPage(() => import('../../pages/Website'))
 const Photos = lazyPage(() => import('../../pages/Photos'))
@@ -46,6 +46,9 @@ function On({ screen, children }: { screen: ScreenId; children: ReactNode }) {
 
 /** The whole onboarding, while it is running */
 export const OnboardingWork = () => <On screen="business"><Setup /></On>
+
+/** Optimisation → Profile audit: the rating and what is failing on Google */
+export const ProfileAudit = () => <On screen="business"><ProfileSteps only={['checks']} /></On>
 
 function Socials({ only }: { only?: Platform }) {
   const { status, error, reload } = useSocialStatus()
@@ -82,15 +85,12 @@ function GoogleProfile() {
   const b = state.settings.business
   const link = b.mapsUrl || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${b.name} ${b.address}`)}`
   return (
-    <div className="space-y-6">
-      <Card className="flex flex-wrap items-center justify-between gap-3 p-5">
-        <p className="text-[16px] text-ink">Open the live profile and check the name, category, photos, hours, services and website.</p>
-        <a href={link} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center gap-2 rounded-lg bg-brand-700 px-4 text-[15px] font-medium text-white hover:bg-brand-800">
-          Open on Google <ExternalLink className="size-4" />
-        </a>
-      </Card>
-      <ProfileOptimize only={['checks']} />
-    </div>
+    <Card className="flex flex-wrap items-center justify-between gap-3 p-5">
+      <p className="text-[16px] text-ink">Open the live profile and check the name, category, photos, hours, services and website.</p>
+      <a href={link} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center gap-2 rounded-lg bg-brand-700 px-4 text-[15px] font-medium text-white hover:bg-brand-800">
+        Open on Google <ExternalLink className="size-4" />
+      </a>
+    </Card>
   )
 }
 
@@ -127,7 +127,7 @@ export function Work({ board, step, stage, saving, onSaveContact, onDone }: { bo
   const { activeBusinessId: bid } = useStore()
   const { isOwner } = useAuth()
   const key = step.key ?? ''
-  const profile = (...only: string[]) => <On screen="business"><ProfileOptimize only={only} /></On>
+  const profile = (...only: string[]) => <On screen="business"><ProfileSteps only={only} /></On>
   const msg = MESSAGE[key]
   if (msg?.channel === 'call') return <Call key={board.contact.phone} board={board} stage={stage} saving={saving} onSave={onSaveContact} />
   if (msg) return <Card className="p-5"><MessageModal key={`${key}${board.contact.email}${board.contact.phone}`} board={board} step={step} kind={msg.kind} channel={msg.channel as 'email' | 'whatsapp'} canApprove={isOwner} onDone={onDone} /></Card>
@@ -214,7 +214,7 @@ export function Work({ board, step, stage, saving, onSaveContact, onDone }: { bo
     case 'act_tutorial':
       return <On screen="contacts"><ReviewLinkCard className="mb-6 p-5" /><Contacts /></On>
     case 'opt_unreplied':
-      return <On screen="reviews"><ProfileOptimize only={['replies']} /></On>
+      return <On screen="reviews"><ProfileSteps only={['replies', 'flags']} /></On>
     case 'opt_keywords':
     case 'opt_review':
     case 'opt_rating':

@@ -1,18 +1,18 @@
-// src/pages/ProfileOptimize.tsx
-// Profile optimization (Business → See Optimizations), from the optimize edge function:
-//  header with the optimization rating, the Google profile checks that are failing (cards with a link to fix each),
-//  then the steps: AI business description with the business's keywords (saved to Google), attributes and social
-//  links (saved to Google), reviews that may break Google's rules (to report), and AI replies for unanswered reviews.
+// src/components/master/ProfileSteps.tsx
+// The Google profile work inside the Business steps (optimize edge function). `only` picks what is shown:
+//  checks = the rating and the failing checks (Optimisation → Profile audit) · description, categories, services,
+//  service-descriptions, attributes, social (Onboarding steps, saved to Google) · replies, flags (Optimisation).
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, Loader2, PencilLine, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
-import { Avatar, Button, Card, Stars, Textarea, Toggle } from '../components/ui/primitives'
-import { useStore } from '../store/AppStore'
-import { useToast } from '../components/ui/Toast'
-import { invokeFn } from '../lib/supabase'
-import { AuditArt } from '../components/AuditArt'
-import { GreatWork } from '../components/GreatWork'
-import { cn } from '../lib/utils'
+import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, PencilLine, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { Avatar, Button, Card, Stars, Textarea, Toggle } from '../ui/primitives'
+import { useStore } from '../../store/AppStore'
+import { useToast } from '../ui/Toast'
+import { invokeFn } from '../../lib/supabase'
+import { AuditArt } from '../AuditArt'
+import { GreatWork } from '../GreatWork'
+import { cn } from '../../lib/utils'
+import { PART_STEP } from '../../lib/ops'
 
 interface Check {
   key: string
@@ -44,14 +44,14 @@ const TASK_LINK: Record<string, string> = {
   frequency: 'Go to Messaging',
   images: 'Go to Upload Images',
   gbpVideos: 'Go to Videos',
-  socials: 'See social profiles below',
+  socials: 'Go to Social links',
   waiting: 'Go to approvals',
   post: 'Go to Posting',
   video: 'Go to Videos',
   photo: 'Go to Upload Images',
   keywords: 'Go to Messaging',
   rating: 'Go to Messaging',
-  replies: 'See replies below',
+  replies: 'Go to replies',
 }
 const TASK_VALUE: Record<string, (t: Task) => { value: string; sub: string }> = {
   frequency: (t) => ({ value: t.status.match(/^\d+/)?.[0] ?? '', sub: 'reviews in 30 days' }),
@@ -109,12 +109,11 @@ function Person({ r }: { r: ReviewRow }) {
   )
 }
 
-/** Only these steps are shown (Business page → Onboarding steps); null = the whole page */
-const Only = createContext<string[] | null>(null)
+const Only = createContext<string[]>([])
 
 function Step({ id, title, subtitle, children, action }: { id: string; title: string; subtitle: string; children: React.ReactNode; action?: React.ReactNode }) {
   const only = useContext(Only)
-  if (only && !only.includes(id)) return null
+  if (!only.includes(id)) return null
   return (
     <div id={id} className="scroll-mt-24">
       <Card className="p-5 sm:p-6">
@@ -151,8 +150,8 @@ const Spinner = ({ text }: { text: string }) => (
   </p>
 )
 
-export default function ProfileOptimize({ only }: { only?: string[] }) {
-  const want = (id: string) => !only || only.includes(id)
+export default function ProfileSteps({ only }: { only: string[] }) {
+  const want = (id: string) => only.includes(id)
   const { activeBusinessId, google } = useStore()
   const toast = useToast()
   const bid = activeBusinessId
@@ -425,7 +424,7 @@ export default function ProfileOptimize({ only }: { only?: string[] }) {
           value: v.value,
           sub: v.sub,
           text: `${t.status}. ${t.todo}`,
-          link: { label: TASK_LINK[t.key] ?? 'Do it', to: t.link.replace('/business/optimize', '') || '#' },
+          link: { label: TASK_LINK[t.key] ?? 'Do it', to: t.link.replace('/business/optimize', '') || '/business/steps/optimisation' },
         } as Check
       })
     return [...failing, ...extra]
@@ -438,14 +437,10 @@ export default function ProfileOptimize({ only }: { only?: string[] }) {
   const b = summary?.business
 
   return (
-    <Only.Provider value={only ?? null}>
-    <div className={only ? 'space-y-6' : 'mx-auto max-w-6xl space-y-8 pb-16'}>
-      {!only && (
+    <Only.Provider value={only}>
+    <div className="space-y-6">
+      {want('checks') && (
       <>
-      <Link to="/business" className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-800 hover:underline">
-        <ArrowLeft className="size-4" /> Business
-      </Link>
-
       {/* Header */}
       <div className="flex flex-wrap items-center gap-5 rounded-2xl bg-brand-700 p-5 text-white">
         <div className="flex size-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-1.5">
@@ -485,7 +480,7 @@ export default function ProfileOptimize({ only }: { only?: string[] }) {
           </p>
         )}
         {!!summary && !!cards.length && (
-          <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-4 grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
             {cards.map((c) => (
               <div key={c.key} className="flex min-h-[22rem] flex-col rounded-md border border-[#f0875f] bg-[#fdf1ec] p-3">
                 <div className="flex h-36 items-center justify-center rounded-sm bg-[#1d2133] text-white">
@@ -493,15 +488,9 @@ export default function ProfileOptimize({ only }: { only?: string[] }) {
                 </div>
                 <p className="mt-3 text-[17px] font-semibold text-ink">{c.title}</p>
                 <p className="mt-1.5 flex-1 text-[15px] leading-relaxed text-ink/60">{c.text}</p>
-                {c.link.to.startsWith('#') ? (
-                  <a href={c.link.to} className="mt-4 text-[15px] text-ink/60 hover:text-brand-800 hover:underline">
-                    {c.link.label}
-                  </a>
-                ) : (
-                  <Link to={c.link.to} className="mt-4 text-[15px] text-ink/60 hover:text-brand-800 hover:underline">
-                    {c.link.label}
-                  </Link>
-                )}
+                <Link to={PART_STEP[c.link.to] ?? c.link.to} className="mt-4 text-[15px] font-medium text-brand-800 hover:underline">
+                  {c.link.label.replace(/^See (.*) below$/, 'Go to $1')}
+                </Link>
               </div>
             ))}
           </div>
@@ -510,14 +499,8 @@ export default function ProfileOptimize({ only }: { only?: string[] }) {
       )}
 
       <section className="space-y-6">
-        <div className={only && (!google || google.connected) ? 'hidden' : undefined}>
-          {!only && (
-            <>
-              <p className="text-lg font-semibold text-ink">Optimization steps</p>
-              <p className="mt-0.5 text-sm text-muted">Review each recommendation, edit it if needed, and save it to Google.</p>
-            </>
-          )}
-          {google && !google.connected && <div className="mt-3">{notConnected}</div>}
+        <div className={!google || google.connected ? 'hidden' : undefined}>
+          {google && !google.connected && notConnected}
         </div>
 
         {/* Description */}

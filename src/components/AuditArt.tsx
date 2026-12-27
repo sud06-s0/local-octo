@@ -1,5 +1,5 @@
 // src/components/AuditArt.tsx
-// The picture at the top of each failing-check card on Profile optimization (/business/optimize).
+// The picture at the top of each failing-check card in Optimisation → Profile audit (Business steps).
 // Drawn here (SVG / JSX), one per check key: rating badges, a keyword gauge, post / video / photo / website illustrations.
 import { AlertTriangle, CalendarDays, Camera, Clock, FileText, Image as ImageIcon, Newspaper, Play, Sparkles, Star, ToggleRight } from 'lucide-react'
 

@@ -11,6 +11,7 @@ import { AppLayout } from './components/layout/AppLayout'
 import ReviewPage from './pages/ReviewPage'
 import { SCREENS, type ScreenId } from './lib/screens'
 import { LINK_HOST } from './lib/links'
+import { PART_STEP } from './lib/ops'
 const Dashboard = lazyPage(() => import('./pages/Dashboard'))
 const Contacts = lazyPage(() => import('./pages/Contacts'))
 const Messaging = lazyPage(() => import('./pages/Messaging'))
@@ -34,7 +35,6 @@ const Videos = lazyPage(() => import('./pages/Videos'))
 const Reports = lazyPage(() => import('./pages/Reports'))
 const Business = lazyPage(() => import('./pages/Business'))
 const BusinessSteps = lazyPage(() => import('./pages/BusinessSteps'))
-const ProfileOptimize = lazyPage(() => import('./pages/ProfileOptimize'))
 const ContentMap = lazyPage(() => import('./pages/ContentMap'))
 const SetupSettings = lazyPage(() => import('./pages/SetupSettings'))
 const Setup = lazyPage(() => import('./pages/Setup'))
@@ -117,6 +117,15 @@ function OwnerOnly({ children }: { children: React.ReactNode }) {
   return isOwner ? <>{children}</> : <Navigate to="/dashboard" replace />
 }
 
+/** The Profile optimization page is gone: old links (emails, tasks) open the step where its part is now */
+function OldOptimize() {
+  const { canWork, access, roleReady } = useAuth()
+  if (!roleReady) return <FullPageSpinner />
+  const part = window.location.hash
+  if (canWork) return <Navigate to={PART_STEP[part] ?? '/business/steps/optimisation'} replace />
+  return <Navigate to={part === '#replies' && access('reviews') !== 'hide' ? '/reviews' : '/business'} replace />
+}
+
 /** The steps on the Business page: the owner and employees ("All businesses" logins) */
 function Workers({ children }: { children: React.ReactNode }) {
   const { canWork } = useAuth()
@@ -182,7 +191,7 @@ function Gate() {
         <Route path="logic" element={<Navigate to="/settings/logic" replace />} />
         <Route path="business" element={<Screen id="business"><Business /></Screen>} />
         <Route path="business/steps/:part/:step?" element={<Screen id="business"><Workers><BusinessSteps /></Workers></Screen>} />
-        <Route path="business/optimize" element={<Screen id="business"><ProfileOptimize /></Screen>} />
+        <Route path="business/optimize" element={<OldOptimize />} />
         <Route path="business/content-map" element={<Screen id="business"><ContentMap /></Screen>} />
         <Route path="business/setup" element={<Screen id="business"><SetupSettings /></Screen>} />
         <Route path="setup" element={<Screen id="business"><Setup /></Screen>} />

@@ -37,7 +37,6 @@ export function AppLayout() {
       ['/automation/account-manager', 'Account Manager'],
       ['/automation/calendar', 'Calendar'],
       ['/automation', 'Automation'],
-      ['/business/optimize', 'Profile Optimization'],
       ['/business/content-map', 'Content Map'],
       ['/business/steps', 'Business steps'],
       ['/business', 'Business'],
