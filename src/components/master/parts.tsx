@@ -1,0 +1,52 @@
+// src/components/master/parts.tsx
+// Master dashboard: how a part (Onboarding, Growth…) is summed up in a few words, and the list of parts beside a page.
+import { useEffect, useRef, type ReactNode } from 'react'
+import { cn } from '../../lib/utils'
+
+export interface PartCount {
+  total: number
+  done: number
+  flags: number
+  stuck: number
+  due: number | null
+}
+export type Tone = 'red' | 'amber' | 'green' | 'plain'
+export const isLate = (s: PartCount) => s.due !== null && s.due < 0 && s.done < s.total
+
+/** The one thing to know about a part, most important first */
+export function summary(s: PartCount): { tone: Tone; text: string } {
+  if (!s.total) return { tone: 'plain', text: '–' }
+  if (s.done === s.total) return { tone: 'green', text: 'Done' }
+  if (s.stuck) return { tone: 'red', text: `${s.stuck} stuck` }
+  if (isLate(s)) return { tone: 'red', text: `${-s.due!} day${s.due === -1 ? '' : 's'} late` }
+  if (s.flags) return { tone: 'amber', text: `${s.flags} to fix` }
+  return { tone: 'plain', text: `${s.total - s.done} to do` }
+}
+export const TEXT: Record<Tone, string> = { red: 'text-red-700', amber: 'text-amber-800', green: 'text-emerald-700', plain: 'text-ink' }
+export const CHIP: Record<Tone, string> = { red: 'bg-red-50 text-red-700', amber: 'bg-amber-50 text-amber-800', green: 'bg-emerald-50 text-emerald-700', plain: 'text-ink' }
+
+/** Parts beside the page (a row to swipe on phones) */
+export function PartList({ parts, active, onPick }: { parts: { key: string; title: string; note: ReactNode; off?: boolean }[]; active?: string; onPick: (key: string) => void }) {
+  // On a phone the open part is brought into view
+  const row = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = row.current?.querySelector<HTMLElement>('[aria-selected=true]')
+    if (el && row.current) row.current.scrollLeft = el.offsetLeft - row.current.offsetLeft - 16
+  }, [active])
+  return (
+    <div ref={row} role="tablist" aria-label="Parts" className="-mx-4 flex gap-1 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 lg:w-[272px] lg:shrink-0 lg:flex-col lg:overflow-visible">
+      {parts.map((p) => (
+        <button
+          key={p.key}
+          role="tab"
+          aria-selected={p.key === active}
+          onClick={() => onPick(p.key)}
+          className={cn('flex shrink-0 items-center justify-between gap-3 whitespace-nowrap rounded-lg px-3.5 py-2.5 text-left text-[16px] transition-colors', p.key === active ? 'bg-white font-semibold text-ink shadow-sm ring-1 ring-line' : 'text-ink hover:bg-white', p.off && 'opacity-60')}
+        >
+          {p.title}
+          <span className="text-[15px] font-medium">{p.note}</span>
+        </button>
+      ))}
+    </div>
+  )
+}

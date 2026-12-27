@@ -3,34 +3,27 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { Loader2, RefreshCw, Search, SlidersHorizontal } from 'lucide-react'
-import { Avatar, Button, Card, Input, PageHeader } from '../components/ui/primitives'
+import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
 import { cn } from '../lib/utils'
+import { CHIP, isLate, summary } from '../components/master/parts'
 import { errText, ops, type OverviewClient, type Section } from '../lib/ops'
 
-type Cell = OverviewClient['sections'][number]
-const late = (s: Cell) => s.due !== null && s.due < 0
-/** Most urgent first: stuck, then late, then things to fix */
-const urgency = (c: OverviewClient) => c.sections.reduce((n, s) => n + s.stuck * 100 + (late(s) ? 30 : 0) + s.flags, 0)
-
-export function SectionState({ s }: { s: Cell }) {
-  const full = s.total > 0 && s.done === s.total
-  const note = s.stuck ? `${s.stuck} stuck` : late(s) ? `${-s.due!} day${s.due === -1 ? '' : 's'} late` : s.flags ? `${s.flags} to fix` : s.due !== null ? (s.due === 0 ? 'Due today' : `${s.due} day${s.due === 1 ? '' : 's'} left`) : ''
-  return (
-    <div className="w-[92px]">
-      <p className={cn('text-[15px] font-semibold', full ? 'text-emerald-700' : 'text-ink')}>{s.total ? `${s.done} of ${s.total}` : '–'}</p>
-      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-gray-200">
-        <div className={cn('h-full rounded-full', full ? 'bg-emerald-600' : 'bg-brand-700')} style={{ width: `${s.total ? (s.done / s.total) * 100 : 0}%` }} />
-      </div>
-      <p className={cn('mt-1 h-5 text-sm font-medium', s.stuck || late(s) ? 'text-red-700' : s.flags ? 'text-amber-800' : 'text-muted')}>{note}</p>
-    </div>
-  )
+type Filter = 'all' | 'stuck' | 'late' | 'fix'
+const has: Record<Filter, (c: OverviewClient) => boolean> = {
+  all: () => true,
+  stuck: (c) => c.sections.some((s) => s.stuck > 0),
+  late: (c) => c.sections.some(isLate),
+  fix: (c) => c.sections.some((s) => s.flags > 0),
 }
+/** Most urgent first: stuck, then late, then things to fix */
+const urgency = (c: OverviewClient) => c.sections.reduce((n, s) => n + s.stuck * 100 + (isLate(s) ? 30 : 0) + s.flags, 0)
 
 export default function Master() {
   const [data, setData] = useState<{ sections: Section[]; clients: OverviewClient[] } | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [find, setFind] = useState('')
+  const [filter, setFilter] = useState<Filter>('all')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -48,14 +41,13 @@ export default function Master() {
 
   const rows = useMemo(() => {
     const q = find.trim().toLowerCase()
-    return (data?.clients ?? []).filter((c) => !q || c.name.toLowerCase().includes(q)).sort((a, b) => urgency(b) - urgency(a) || a.name.localeCompare(b.name))
-  }, [data, find])
+    return (data?.clients ?? []).filter((c) => has[filter](c) && (!q || c.name.toLowerCase().includes(q))).sort((a, b) => urgency(b) - urgency(a) || a.name.localeCompare(b.name))
+  }, [data, find, filter])
 
   return (
     <div className="mx-auto max-w-[1440px]">
       <PageHeader
         title="Master dashboard"
-        subtitle="All clients, most urgent first. Only you can see this."
         actions={
           <>
             <Button variant="outline" icon={RefreshCw} onClick={load} disabled={loading}>{loading ? 'Loading…' : 'Refresh'}</Button>
@@ -73,44 +65,48 @@ export default function Master() {
       )}
       {data && (
         <>
-          <div className="relative mb-4 max-w-sm">
+          <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {([['all', 'All clients', ''], ['stuck', 'Stuck', 'text-red-700'], ['late', 'Late', 'text-red-700'], ['fix', 'Something to fix', 'text-amber-800']] as [Filter, string, string][]).map(([k, label, tone]) => {
+              const n = data.clients.filter(has[k]).length
+              return (
+                <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)} className={cn('rounded-xl border bg-white px-5 py-4 text-left transition', filter === k ? 'border-brand-700 ring-1 ring-brand-700' : 'border-line hover:border-brand-300')}>
+                  <span className={cn('block text-[28px] font-semibold leading-tight', n ? tone || 'text-ink' : 'text-ink')}>{n}</span>
+                  <span className="text-[15px] text-ink">{label}</span>
+                </button>
+              )
+            })}
+          </div>
+          <div className="relative mb-3 max-w-sm">
             <Search className="pointer-events-none absolute left-3 top-3 size-4 text-muted" />
             <Input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search clients" aria-label="Search clients" className="pl-9" />
           </div>
           <Card className="overflow-x-auto p-0">
             <table className="w-full text-left">
-              <thead className="border-b border-line bg-canvas">
-                <tr className="text-sm font-semibold text-ink">
-                  <th className="sticky left-0 z-10 min-w-[170px] bg-canvas px-4 py-3 sm:min-w-[216px]">Client</th>
-                  {data.sections.map((s) => (
-                    <th key={s.key} className="px-2.5 py-3 align-bottom">
-                      {s.title}
-                      {s.days ? <span className="block font-normal text-muted">in {s.days} day{s.days === 1 ? '' : 's'}</span> : null}
-                    </th>
-                  ))}
+              <thead className="border-b border-line">
+                <tr className="text-[15px] text-muted">
+                  <th className="sticky left-0 z-10 min-w-[160px] bg-white px-4 py-3 font-medium sm:min-w-[230px] sm:px-5">Client</th>
+                  {data.sections.map((s) => <th key={s.key} className="px-2 py-3 font-medium"><span className="block px-2">{s.title}</span></th>)}
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
                 {rows.map((c) => (
                   <tr key={c.id} className="group">
-                    <td className="sticky left-0 z-10 bg-white px-4 py-3 group-hover:bg-canvas">
-                      <Link to={`/master/${c.id}`} className="flex items-center gap-3 text-[16px] font-semibold text-ink hover:text-brand-800">
-                        <span className="hidden sm:block">{c.logo ? <img src={c.logo} alt="" className="size-10 rounded-lg border border-line bg-white object-contain" /> : <Avatar name={c.name} />}</span>
-                        {c.name}
-                      </Link>
+                    <td className="sticky left-0 z-10 bg-white px-4 py-3.5 group-hover:bg-canvas sm:px-5">
+                      <Link to={`/master/${c.id}`} className="block text-[16px] font-semibold leading-snug text-ink hover:text-brand-800">{c.name}</Link>
                     </td>
-                    {c.sections.map((s) => (
-                      <td key={s.key} className="px-2.5 py-3 group-hover:bg-canvas">
-                        <Link to={`/master/${c.id}?part=${s.key}`} className="block rounded-md" aria-label={`${c.name}: ${data.sections.find((x) => x.key === s.key)?.title}`}>
-                          <SectionState s={s} />
-                        </Link>
-                      </td>
-                    ))}
+                    {c.sections.map((s) => {
+                      const x = summary(s)
+                      return (
+                        <td key={s.key} className="px-2 py-3.5 group-hover:bg-canvas">
+                          <Link to={`/master/${c.id}?part=${s.key}`} title={`${s.done} of ${s.total} done`} className={cn('inline-block whitespace-nowrap rounded-md px-2 py-1 text-[15px] font-medium hover:underline', CHIP[x.tone])}>{x.text}</Link>
+                        </td>
+                      )
+                    })}
                   </tr>
                 ))}
               </tbody>
             </table>
-            {!rows.length && <p className="px-4 py-10 text-center text-[15px] text-muted">{find ? 'No client with this name' : 'No clients yet'}</p>}
+            {!rows.length && <p className="px-4 py-10 text-center text-[15px] text-muted">{find ? 'No client with this name' : filter === 'all' ? 'No clients yet' : 'No clients here'}</p>}
           </Card>
         </>
       )}
