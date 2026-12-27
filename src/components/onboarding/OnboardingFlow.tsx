@@ -2,6 +2,8 @@
 // Onboarding of a new business (/setup): 9 screens, one at a time. Each opens when the one before is finished (rules in
 // supabase/functions/_shared/onboardingRules.ts, checked again on the server). Everything is saved as you type and after
 // every screen, so a dropped call loses nothing. Server: the onboarding function.
+// A client from before this onboarding (data.old) has all screens open, filled with what is known; the list on top says
+// what is still missing, and it can be filled in any order, over time.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Check, Loader2, Lock } from 'lucide-react'
 import { Button } from '../ui/primitives'
@@ -13,10 +15,13 @@ import { Categories, Connect, Health, Services } from './ScreensStart'
 import { ApprovalScreen, Areas, ContentMap, Keywords, Launch } from './ScreensFinish'
 import type { Any, Ctx, View } from './ui'
 
+const progressOf = (v: View): Progress => ({ data: v.data, profile: v.profile, approval: v.approval, heatmaps: Object.keys(v.heatmaps), sent: v.sent, map: v.map })
+
 export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
   const toast = useToast()
   const [v, setV] = useState(first)
-  const [at, setAt] = useState(first.finished_at ? 8 : first.screen)
+  const old = !!first.data.old
+  const [at, setAt] = useState(() => (first.finished_at ? 8 : old ? Math.max(0, SCREENS.findIndex((s) => missing(s.id, progressOf(first), first.logic))) : first.screen))
   const [busy, setBusy] = useState('')
   const [saving, setSaving] = useState(false)
   const [logo, setLogo] = useState('')
@@ -102,7 +107,8 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
     ask: (action, extra) => invokeFn('onboarding', { action, businessId: bid, ...extra }),
   }
 
-  const state: Progress = { data: v.data, profile: v.profile, approval: v.approval, heatmaps: Object.keys(v.heatmaps), sent: v.sent }
+  const state = progressOf(v)
+  const gaps = SCREENS.map((s, i) => ({ i, label: s.label, why: old ? missing(s.id, state, v.logic) : '' })).filter((x) => x.why)
   const max = v.finished_at ? 8 : furthest(state, v.logic)
   const cur = Math.min(at, max)
   const why = missing(SCREENS[cur].id, state, v.logic)
@@ -143,7 +149,7 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
       <nav aria-label="Onboarding screens" className="overflow-x-auto rounded-xl border border-line bg-white p-2 shadow-sm">
         <ol className="flex min-w-[900px] gap-1">
           {SCREENS.map((s, i) => {
-            const done = i < max || (i === 8 && !!v.finished_at)
+            const done = old ? !gaps.some((g) => g.i === i) : i < max || (i === 8 && !!v.finished_at)
             return (
               <li key={s.id} className="flex-1">
                 <button
@@ -165,6 +171,25 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
         </ol>
       </nav>
 
+      {old && (
+        <section aria-label="What is still missing" className="rounded-xl border border-line bg-white p-5 shadow-sm">
+          <p className="text-[18px] font-semibold text-ink">{gaps.length ? `${SCREENS.length - gaps.length} of ${SCREENS.length} parts are filled` : 'Everything is filled'}</p>
+          {gaps.length > 0 && (
+            <ul className="mt-3 divide-y divide-line rounded-lg border border-line">
+              {gaps.map((g) => (
+                <li key={g.i}>
+                  <button type="button" onClick={() => go(g.i)} className={cn('flex w-full flex-wrap items-center gap-x-4 gap-y-0.5 px-4 py-3 text-left text-[15px] text-ink hover:bg-brand-50', g.i === cur && 'bg-brand-50')}>
+                    <b className="w-32 shrink-0">{g.label}</b>
+                    <span className="min-w-0 flex-1">{g.why}</span>
+                    <ArrowRight className="size-4 shrink-0 text-brand-700" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       {locked && !v.finished_at && cur < 7 && <p className="rounded-lg bg-sky-50 px-4 py-3 text-[15px] text-sky-950 ring-1 ring-sky-300">This is approved, so it can’t be edited. Reopen it on the Approval screen to change something.</p>}
 
       {cur === 0 && <Connect c={c} logo={logo} onLogo={setLogo} />}
@@ -181,9 +206,9 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
         <Button variant="outline" size="lg" icon={ArrowLeft} disabled={cur === 0} onClick={() => go(cur - 1)}>
           Back
         </Button>
-        <p className="min-w-0 flex-1 text-right text-[15px] font-medium text-ink">{cur < 8 && (cur === 7 && why && v.profile ? 'Waiting for approval' : why)}</p>
+        <p className="min-w-0 flex-1 text-right text-[15px] font-medium text-ink">{!old && cur < 8 && (cur === 7 && why && v.profile ? 'Waiting for approval' : why)}</p>
         {cur < 8 && (
-          <Button size="lg" icon={busy ? Loader2 : ArrowRight} disabled={!!why || !!busy} onClick={() => go(cur + 1)}>
+          <Button size="lg" icon={busy ? Loader2 : ArrowRight} disabled={(!!why && !old) || !!busy} onClick={() => go(cur + 1)}>
             Next: {SCREENS[cur + 1].label}
           </Button>
         )}

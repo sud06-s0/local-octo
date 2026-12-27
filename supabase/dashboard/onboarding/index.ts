@@ -592,10 +592,10 @@ function parseMaps(items) {
 function todayHours(t) {
   if (!t) return "";
   const day2 = (/* @__PURE__ */ new Date()).toLocaleDateString("en-US", { weekday: "long", timeZone: "Asia/Kolkata" }).toLowerCase();
-  const list = t[day2];
-  if (!list?.length) return "Closed today";
+  const list2 = t[day2];
+  if (!list2?.length) return "Closed today";
   const f = (x) => `${Number(x?.hour ?? 0) % 12 || 12}${x?.minute ? `:${String(x.minute).padStart(2, "0")}` : ""} ${Number(x?.hour ?? 0) < 12 ? "AM" : "PM"}`;
-  return list.map((x) => `${f(x.open)} \u2013 ${f(x.close)}`).join(", ");
+  return list2.map((x) => `${f(x.open)} \u2013 ${f(x.close)}`).join(", ");
 }
 
 // supabase/functions/_shared/rankGrid.ts
@@ -638,13 +638,13 @@ async function rankAtDot(h, i, ids, placeId) {
   const names = new Map(now.map((p) => [String(p.id), String(p.displayName?.text ?? "")]));
   const order = (ids ?? now.map((p) => String(p.id))).slice(0, 20);
   await Promise.all(
-    order.filter((id) => !names.has(id)).map(async (id) => {
-      const p = await places(`places/${encodeURIComponent(id)}?languageCode=en`, "id,displayName").catch(() => null);
-      if (p) names.set(id, String(p.displayName?.text ?? ""));
+    order.filter((id2) => !names.has(id2)).map(async (id2) => {
+      const p = await places(`places/${encodeURIComponent(id2)}?languageCode=en`, "id,displayName").catch(() => null);
+      if (p) names.set(id2, String(p.displayName?.text ?? ""));
     })
   );
   const at = order.indexOf(placeId);
-  return { rows: order.map((id, n) => ({ rank: n + 1, name: names.get(id) || "Unknown business", rating: null, reviews: null, you: id === placeId })), yourRank: at < 0 ? NOT_FOUND : at + 1 };
+  return { rows: order.map((id2, n) => ({ rank: n + 1, name: names.get(id2) || "Unknown business", rating: null, reviews: null, you: id2 === placeId })), yourRank: at < 0 ? NOT_FOUND : at + 1 };
 }
 async function rankKeywordSquare(keyword, placeId, lat, lng, stepKm, size) {
   const radiusM = biasRadius(stepKm);
@@ -656,10 +656,10 @@ async function rankKeywordSquare(keyword, placeId, lat, lng, stepKm, size) {
     pts.map((pt, i) => async () => {
       if (i === mid) {
         const body2 = await places("places:searchText", "places.id,places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.primaryTypeDisplayName", { method: "POST", body: searchBody(keyword, pt, radiusM) });
-        const list = body2.places ?? [];
-        ids[i] = list.map((x) => x.id);
-        nearby = list.map((x, n) => ({ placeId: x.id, name: x.displayName?.text ?? "", address: x.formattedAddress ?? "", rating: x.rating ?? null, reviews: x.userRatingCount ?? null, rank: n + 1, category: x.primaryTypeDisplayName?.text ?? "" }));
-        const idx2 = list.findIndex((x) => x.id === placeId);
+        const list2 = body2.places ?? [];
+        ids[i] = list2.map((x) => x.id);
+        nearby = list2.map((x, n) => ({ placeId: x.id, name: x.displayName?.text ?? "", address: x.formattedAddress ?? "", rating: x.rating ?? null, reviews: x.userRatingCount ?? null, rank: n + 1, category: x.primaryTypeDisplayName?.text ?? "" }));
+        const idx2 = list2.findIndex((x) => x.id === placeId);
         return idx2 === -1 ? NOT_FOUND : idx2 + 1;
       }
       const body = await places("places:searchText", "places.id", { method: "POST", body: searchBody(keyword, pt, radiusM) });
@@ -749,10 +749,10 @@ var clock = (t) => {
 };
 var isNearMe = (k) => /\bnear (me|by)\b|\bnearby\b/i.test(k);
 var WEEK = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
-var byDay = (list, day2) => list.filter((x) => x.day === day2).sort((a, b) => mins(a.open) - mins(b.open));
-var dayHours = (list, day2) => byDay(list, day2).map((x) => x.open === "00:00" && x.close === "24:00" ? "Open 24 hours" : `${x.open}\u2013${x.close}`).join(", ") || "Closed";
+var byDay = (list2, day2) => list2.filter((x) => x.day === day2).sort((a, b) => mins(a.open) - mins(b.open));
+var dayHours = (list2, day2) => byDay(list2, day2).map((x) => x.open === "00:00" && x.close === "24:00" ? "Open 24 hours" : `${x.open}\u2013${x.close}`).join(", ") || "Closed";
 var dayName = (day2) => day2[0] + day2.slice(1).toLowerCase();
-var hoursText = (list) => list.length ? WEEK.map((d) => `${dayName(d)}: ${dayHours(list, d)}`).join("\n") : "No hours";
+var hoursText = (list2) => list2.length ? WEEK.map((d) => `${dayName(d)}: ${dayHours(list2, d)}`).join("\n") : "No hours";
 var sameHours = (a, b) => hoursText(a) === hoursText(b);
 function nameFlags(name, keywords2 = []) {
   const out = [];
@@ -976,15 +976,15 @@ function scoreKeywords(items, services2, L) {
   const out = [];
   for (const sid of [...new Set(items.map((k) => k.serviceId))]) {
     const s = byId.get(sid);
-    const list = items.filter((k) => k.serviceId === sid);
+    const list2 = items.filter((k) => k.serviceId === sid);
     const value = Number(s?.value) || 1;
-    const vols = list.map((k) => k.volume ?? 0).filter((v) => v > 0).sort((a, b) => b - a);
-    for (const k of list) {
+    const vols = list2.map((k) => k.volume ?? 0).filter((v) => v > 0).sort((a, b) => b - a);
+    for (const k of list2) {
       const v = k.volume ?? 0;
       const at = vols.indexOf(v);
       const sD = !v ? 1 : at < Math.ceil(vols.length / 3) ? 3 : at < Math.ceil(vols.length * 2 / 3) ? 2 : 1;
       const sC = k.rank != null && k.rank <= L.winRank ? 3 : k.rank != null && k.rank <= L.midRank ? 2 : 1;
-      const same = v > 0 && list.some((x) => x !== k && x.volume === v);
+      const same = v > 0 && list2.some((x) => x !== k && x.volume === v);
       out.push({ ...k, sV: value, sD, sC, total: value * sD * sC, same });
     }
   }
@@ -1056,12 +1056,12 @@ function kmBetween(a, b) {
   return Math.round(12742 * Math.asin(Math.sqrt(h)) * 10) / 10;
 }
 function buildGroups(d, before = []) {
-  const list = cores(d);
+  const list2 = cores(d);
   const kws = (d.keywords?.items ?? []).filter((k) => k.selected);
   const cats2 = approvedCats(d);
   const areas = (d.areas?.items ?? []).map((a) => a.name);
-  const best = (id) => Math.max(0, ...kws.filter((k) => k.serviceId === id).map((k) => k.total));
-  const withKw = list.filter((s) => kws.some((k) => k.serviceId === s.id)).sort((a, b) => best(b.id) - best(a.id));
+  const best = (id2) => Math.max(0, ...kws.filter((k) => k.serviceId === id2).map((k) => k.total));
+  const withKw = list2.filter((s) => kws.some((k) => k.serviceId === s.id)).sort((a, b) => best(b.id) - best(a.id));
   const high = new Set(withKw.slice(0, withKw.length >= 4 ? 2 : 1).map((s) => s.id));
   return withKw.map((s) => {
     const old = before.find((g) => g.serviceId === s.id);
@@ -1079,8 +1079,8 @@ function buildGroups(d, before = []) {
   });
 }
 var contentKeyword = (g, items) => {
-  const list = items.filter((k) => g.keywords.includes(k.text)).sort((a, b) => b.total - a.total);
-  return (list.find((k) => !isNearMe(k.text)) ?? list[0])?.text ?? g.service;
+  const list2 = items.filter((k) => g.keywords.includes(k.text)).sort((a, b) => b.total - a.total);
+  return (list2.find((k) => !isNearMe(k.text)) ?? list2[0])?.text ?? g.service;
 };
 function chosenServices(d, p) {
   const now = new Map(p.services.map((s) => [norm(s.label), s]));
@@ -1148,9 +1148,33 @@ function finalCategories(d, p, rejected) {
   }).map((c) => ({ id: c.id, name: c.name }));
   return [main, ...rest.filter((c) => norm(c.name) !== norm(main?.name ?? ""))].filter(Boolean);
 }
-function missing(id, s, L) {
+function missingOld(id2, s, L) {
   const d = s.data;
-  switch (id) {
+  const changes = () => s.profile ? buildChanges(d, s.profile).length : 0;
+  if (id2 === "health" && s.profile && d.health?.reviewCount == null) return "Not checked yet";
+  if (id2 === "services" && !d.services?.built) return "Not checked yet";
+  if (id2 === "keywords") {
+    const n = (d.keywords?.items ?? []).filter((k) => k.selected && !k.serviceId).length;
+    if (n && d.services?.built && cores(d).length) return `Choose the service of ${n} keyword${n === 1 ? "" : "s"}`;
+  }
+  if (id2 === "areas" && !d.areas?.items?.length && d.foundAreas?.length) return "Confirm the areas";
+  if (id2 === "map") return s.map?.left.length ? `Add to the content map: ${s.map.left.join(", ")}` : s.map?.rows ? "" : "The content map is empty";
+  if (id2 === "approval") {
+    if (!s.profile || s.approval || s.sent) return void 0;
+    if (!d.text?.services) return "Description, services and attributes are not checked yet";
+    return changes() ? `${changes()} change${changes() === 1 ? "" : "s"} to approve` : "";
+  }
+  if (id2 === "launch") return !s.approval || s.sent ? "" : "Send the approved changes to Google";
+  void L;
+  return void 0;
+}
+function missing(id2, s, L) {
+  const d = s.data;
+  if (d.old) {
+    const m = missingOld(id2, s, L);
+    if (m !== void 0) return m;
+  }
+  switch (id2) {
     case "connect":
       if (d.connect?.noAccess && !s.profile) return "";
       if (!s.profile) return "Connect Google and choose the location";
@@ -1225,8 +1249,8 @@ var typesOf = (l) => {
 };
 function serviceLabel(x, types) {
   if (x.freeFormServiceItem) return String(x.freeFormServiceItem.label?.displayName ?? "");
-  const id = String(x.structuredServiceItem?.serviceTypeId ?? "");
-  return types.get(id)?.name ?? id.replace(/^job_type_id:/, "").replace(/_/g, " ");
+  const id2 = String(x.structuredServiceItem?.serviceTypeId ?? "");
+  return types.get(id2)?.name ?? id2.replace(/^job_type_id:/, "").replace(/_/g, " ");
 }
 var hm = (t) => `${String(t?.hours ?? 0).padStart(2, "0")}:${String(t?.minutes ?? 0).padStart(2, "0")}`;
 function copyOf(l, place = {}) {
@@ -1236,9 +1260,9 @@ function copyOf(l, place = {}) {
     title: String(l.title ?? ""),
     categories: cats(l).map((c) => ({ id: String(c.name), name: String(c.displayName ?? "") })),
     services: (l.serviceItems ?? []).map((x) => {
-      const id = x.structuredServiceItem?.serviceTypeId ? String(x.structuredServiceItem.serviceTypeId) : null;
+      const id2 = x.structuredServiceItem?.serviceTypeId ? String(x.structuredServiceItem.serviceTypeId) : null;
       const description = String(x.freeFormServiceItem?.label?.description ?? x.structuredServiceItem?.description ?? "");
-      return { label: serviceLabel(x, types), description, serviceTypeId: id, categoryId: id ? types.get(id)?.category ?? "" : String(x.freeFormServiceItem?.category ?? "") };
+      return { label: serviceLabel(x, types), description, serviceTypeId: id2, categoryId: id2 ? types.get(id2)?.category ?? "" : String(x.freeFormServiceItem?.category ?? "") };
     }).filter((s) => s.label),
     website: String(l.websiteUri ?? ""),
     description: String(l.profile?.description ?? ""),
@@ -1253,10 +1277,10 @@ function copyOf(l, place = {}) {
     lng: place.lng ?? l.latlng?.longitude ?? null
   };
 }
-async function addTasks(admin, businessId, list) {
-  if (!list.length) return;
+async function addTasks(admin, businessId, list2) {
+  if (!list2.length) return;
   const { error } = await admin.from("onboarding_tasks").upsert(
-    list.map((t) => ({ business_id: businessId, key: t.key.slice(0, 120), title: t.title.slice(0, 200), detail: (t.detail ?? "").slice(0, 1e3), link: t.link ?? "/business", due_on: new Date(Date.now() + (t.days ?? 0) * 864e5).toISOString().slice(0, 10) })),
+    list2.map((t) => ({ business_id: businessId, key: t.key.slice(0, 120), title: t.title.slice(0, 200), detail: (t.detail ?? "").slice(0, 1e3), link: t.link ?? "/business", due_on: new Date(Date.now() + (t.days ?? 0) * 864e5).toISOString().slice(0, 10) })),
     { onConflict: "business_id,key", ignoreDuplicates: true }
   );
   if (error) throw new Error(error.message);
@@ -1264,10 +1288,10 @@ async function addTasks(admin, businessId, list) {
 var ORDER = ["name", "hours", "categories", "services", "description", "attributes", "links", "website"];
 async function startChanges(admin, businessId, d, p, approval) {
   const no = new Set(approval.rejected);
-  const list = buildChanges(d, p).filter((c) => !no.has(c.id));
+  const list2 = buildChanges(d, p).filter((c) => !no.has(c.id));
   const rows = [];
   for (const g of ORDER) {
-    const mine = list.filter((c) => c.group === g);
+    const mine = list2.filter((c) => c.group === g);
     if (!mine.length) continue;
     const row = (label, old_value, new_value, payload) => rows.push({ business_id: businessId, field: g, label, old_value, new_value, payload, position: ORDER.indexOf(g) });
     if (g === "name") row("Business name", mine[0].before, mine[0].after, { title: mine[0].after });
@@ -1374,14 +1398,14 @@ async function send(loc, r, l) {
     await patch("regularHours", { regularHours: { periods } });
   }
   if (r.field === "categories") {
-    const list = r.payload.list;
-    for (const c of list) {
+    const list2 = r.payload.list;
+    for (const c of list2) {
       if (c.id) continue;
       const o = await officialCategory(loc.token, String(l.storefrontAddress?.regionCode ?? "IN"), c.name);
       if (!o) throw new Error(`\u201C${c.name}\u201D is not in Google\u2019s category list`);
       c.id = o.id;
     }
-    await patch("categories", { categories: { primaryCategory: { name: list[0].id }, additionalCategories: list.slice(1).map((c) => ({ name: c.id })) } });
+    await patch("categories", { categories: { primaryCategory: { name: list2[0].id }, additionalCategories: list2.slice(1).map((c) => ({ name: c.id })) } });
   }
   if (r.field === "services") {
     const types = typesOf(l);
@@ -1470,6 +1494,123 @@ async function runChanges(admin, businessId) {
   return rows;
 }
 
+// supabase/functions/_shared/onboardingOld.ts
+var list = (v) => Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean) : [];
+var usedKeywords = (s) => {
+  const seen = /* @__PURE__ */ new Set();
+  return [...list(s.keywords), ...list(s.trackKeywords)].filter((k) => !seen.has(norm(k)) && seen.add(norm(k)));
+};
+var id = () => crypto.randomUUID().slice(0, 8);
+function seedOld(settings, rows, city) {
+  const items = [];
+  for (const r of rows) {
+    const name = r.gbp_service?.trim();
+    if (name && !items.some((s) => norm(s.name) === norm(name))) items.push({ id: id(), name, category: "", categoryId: "", serviceTypeId: null, source: "custom", on: true, label: "core" });
+  }
+  const seen = /* @__PURE__ */ new Set([norm(city)]);
+  const found = [...rows.flatMap((r) => list(r.target_areas)), ...list(settings.cities)].filter((a) => norm(a) && !seen.has(norm(a)) && seen.add(norm(a)));
+  return {
+    connect: { ok: true },
+    services: { items, built: false },
+    areas: { items: [], ...settings.area?.lat != null ? { audit: { ...settings.area, shape: settings.area.shape === "square" ? "square" : "circle" } } : {} },
+    foundAreas: found.slice(0, 15).map((name) => ({ name, km: null }))
+  };
+}
+function syncCats(before, p) {
+  const google = new Map(p.categories.map((c, i) => [norm(c.name), { ...c, main: i === 0 }]));
+  const out = [];
+  const next = before.find((c) => c.decision === "main" && !c.main && !google.get(norm(c.name))?.main);
+  for (const c of before) {
+    const g = google.get(norm(c.name));
+    if (g) {
+      google.delete(norm(c.name));
+      const removing = c.decision === "remove" && c.current;
+      out.push({ ...c, id: g.id || c.id, current: true, suggested: false, main: g.main, decision: c === next ? "main" : removing ? "remove" : g.main && !next ? "main" : "keep" });
+    } else if (!c.current) out.push(c);
+  }
+  for (const g of google.values()) out.push({ id: g.id, name: g.name, main: g.main, current: true, suggested: false, reason: "On the profile now", usedBy: 0, of: 0, googleServices: 0, onProfile: p.services.filter((s) => s.categoryId === g.id).length, decision: g.main && !next ? "main" : "keep" });
+  return out.sort((a, b) => Number(b.main) - Number(a.main) || Number(b.current) - Number(a.current));
+}
+function syncServices(before, p, cats2) {
+  const google = new Map(p.services.map((s) => [norm(s.label), s]));
+  const main = cats2.find((c) => c.main) ?? cats2[0];
+  const under = (categoryId) => {
+    const c = cats2.find((x) => x.id && x.id === categoryId) ?? main;
+    return { category: c?.name ?? "", categoryId: c?.id ?? "" };
+  };
+  const out = [];
+  for (const s of before) {
+    const g = google.get(norm(s.name));
+    if (g) {
+      google.delete(norm(s.name));
+      out.push({ ...s, name: g.label, ...under(g.categoryId), serviceTypeId: g.serviceTypeId, source: "profile", on: s.source === "profile" ? s.on : true });
+    } else if (s.source !== "profile") out.push(s.category ? s : { ...s, ...under("") });
+  }
+  for (const g of google.values()) out.push({ id: id(), name: g.label, ...under(g.categoryId), serviceTypeId: g.serviceTypeId, source: "profile", on: true, label: "" });
+  const on = new Set(out.filter((s) => s.on && s.label === "core").map((s) => s.id));
+  return out.map((s) => s.label === "duplicate" && s.parent && !on.has(s.parent) ? { ...s, label: "", parent: void 0 } : s);
+}
+function regroup(items, d, rows = []) {
+  const all = d.services?.items ?? [];
+  const core = cores(d);
+  return items.map((k) => {
+    if (core.some((s) => s.id === k.serviceId)) return k;
+    const row = rows.find((r) => [r.keyword, ...list(r.keywords)].some((x) => norm(x) === norm(k.text)));
+    const byMap = row ? core.find((s) => norm(s.name) === norm(row.gbp_service)) : void 0;
+    const g = byMap?.id ?? (d.services?.built ? groupOf(k.text, all) : "");
+    return { ...k, serviceId: core.some((s) => s.id === g) ? g : d.services?.built && core.length === 1 ? core[0].id : "" };
+  });
+}
+function syncOld(d, p, attributes, settings, rows) {
+  const next = { ...d };
+  if (p) {
+    const cats2 = syncCats(d.categories?.items ?? [], p);
+    next.categories = { why: "Press \u201CCheck again\u201D to look for more categories", ...d.categories, items: cats2, built: true };
+    next.services = { ...d.services, items: syncServices(d.services?.items ?? [], p, cats2) };
+    if (d.text) {
+      const t = { ...d.text };
+      if (t.description) t.description = { ...t.description, current: p.description };
+      if (attributes) {
+        const now = new Map(attributes.map((a) => [String(a.name), a]));
+        t.links = t.links?.map((l) => {
+          const current = String(now.get(l.id)?.uriValues?.[0]?.uri ?? "");
+          return { ...l, current, value: l.value === l.current ? current : l.value };
+        });
+        t.attributes = t.attributes?.map((a) => {
+          const v = now.get(a.id)?.values?.[0];
+          const current = typeof v === "boolean" ? v : null;
+          return { ...a, current, value: a.value === a.current ? current : a.value };
+        });
+      }
+      next.text = t;
+    }
+  }
+  const used = usedKeywords(settings);
+  const has = new Set(used.map(norm));
+  const items = (d.keywords?.items ?? []).map((k) => has.has(norm(k.text)) ? { ...k, selected: true, auto: k.reason ? k.auto : true } : { ...k, selected: false });
+  for (const text2 of used) if (!items.some((k) => norm(k.text) === norm(text2))) items.push({ text: text2, serviceId: "", volume: null, rank: null, ranked: false, sV: 0, sD: 0, sC: 0, total: 0, selected: true, auto: true, own: true });
+  next.keywords = { ...d.keywords, items: regroup(items, next, rows), built: items.length > 0 || !!d.keywords?.built };
+  if (settings.area?.lat != null) next.areas = { items: [], ...d.areas, audit: { ...settings.area, shape: settings.area.shape === "square" ? "square" : "circle" } };
+  return next;
+}
+function newKeywords(settings, items) {
+  const sel = items.filter((k) => k.selected).map((k) => k.text);
+  const want = new Set(sel.map(norm));
+  const used = usedKeywords(settings);
+  const add = sel.filter((k) => !used.some((x) => norm(x) === norm(k)));
+  if (!add.length && used.every((k) => want.has(norm(k)))) return null;
+  const keep = (v) => list(v).filter((k) => want.has(norm(k)));
+  return { keywords: [...keep(settings.keywords), ...add.filter((k) => !isNearMe(k))], trackKeywords: [...keep(settings.trackKeywords), ...add.filter(isNearMe)] };
+}
+function mapLeft(d, rows) {
+  const names = new Set(rows.map((r) => norm(r.gbp_service ?? "")));
+  const words = new Set(rows.flatMap((r) => [r.keyword, ...list(r.keywords)]).map(norm));
+  return cores(d).filter((s) => {
+    const mine = (d.keywords?.items ?? []).filter((k) => k.selected && k.serviceId === s.id && !isNearMe(k.text));
+    return !names.has(norm(s.name)) && mine.length > 0 && !mine.some((k) => words.has(norm(k.text)));
+  }).map((s) => s.name);
+}
+
 // supabase/functions/onboarding/index.ts
 var Stop = class extends Error {
 };
@@ -1507,7 +1648,10 @@ async function write(admin, r, patch) {
   if (error) throw new Error(error.message);
 }
 var put = (admin, r, part) => write(admin, r, { data: { ...r.data, ...part } });
-var profileOf = (r) => r.original ? copyOf(r.original, r.data.place ?? {}) : null;
+var profileOf = (r) => {
+  const l = r.data.live ?? r.original;
+  return l ? copyOf(l, r.data.place ?? {}) : null;
+};
 var where = (r) => {
   const p = profileOf(r);
   const pl = r.data.place;
@@ -1515,17 +1659,93 @@ var where = (r) => {
   return { city: own || p?.locality || pl?.city || "", state: own ? "" : pl?.state ?? "", area: p?.area || pl?.area || "", lat: p?.lat ?? pl?.lat ?? null, lng: p?.lng ?? pl?.lng ?? null, name: p?.title || pl?.name || "", website: p?.website || pl?.website || "", placeId: pl?.id ?? "" };
 };
 var progress = (r, sent) => ({ data: r.data, profile: profileOf(r), approval: r.approval, heatmaps: Object.keys(r.heatmap ?? {}), sent });
+var mapRows = async (admin, businessId) => {
+  const { data, error } = await admin.from("content_map_rows").select("keyword, keywords, gbp_service, target_areas").eq("business_id", businessId);
+  if (error) throw new Error(error.message);
+  return data ?? [];
+};
+var settingsOf = async (admin, businessId) => {
+  const { data, error } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data?.profile_settings ?? {};
+};
+async function refresh(admin, r, force = false) {
+  const id2 = r.business_id;
+  const [settings, rows] = await Promise.all([settingsOf(admin, id2), mapRows(admin, id2)]);
+  let live = null;
+  if (force || !r.data.liveAt || Date.now() - new Date(r.data.liveAt).getTime() > 6e4) {
+    const loc = await location(admin, id2);
+    if (loc) {
+      const [l, a] = await Promise.all([readLocation(loc), gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => null)]);
+      live = { ...l, attributes: a?.attributes ?? r.data.live?.attributes ?? [] };
+    }
+  }
+  const d = { ...r.data, ...live ? { live, liveAt: (/* @__PURE__ */ new Date()).toISOString() } : {} };
+  const p = d.live ? copyOf(d.live, d.place ?? {}) : null;
+  const next = r.approval ? d : syncOld(d, p, d.live?.attributes ?? null, settings, rows);
+  if (JSON.stringify(next) !== JSON.stringify(r.data)) await write(admin, r, { data: next, ...live && !r.original ? { original: live, original_at: (/* @__PURE__ */ new Date()).toISOString() } : {} });
+  if (r.approval) {
+    const list2 = await loadChanges(admin, id2);
+    const busy = list2.some((c) => c.status === "waiting" || c.status === "sent");
+    if (!busy && (list2.length || !p || !buildChanges(r.data, p).length)) {
+      await write(admin, r, { approval: null, approved_items: null, share_token: null });
+      await refresh(admin, r);
+    }
+  }
+}
+async function apply(admin, r, what) {
+  const s = await settingsOf(admin, r.business_id);
+  const kw = what.keywords ? newKeywords(s, r.data.keywords?.items ?? []) : null;
+  const a = what.area ? r.data.areas?.audit : void 0;
+  const area = a && JSON.stringify([a.lat, a.lng, a.areaKm, a.unit, a.shape]) !== JSON.stringify([s.area?.lat, s.area?.lng, s.area?.areaKm, s.area?.unit, s.area?.shape]) ? a : null;
+  if (!kw && !area) return;
+  if (kw && s.keywordsLockedUntil && new Date(s.keywordsLockedUntil).getTime() > Date.now()) throw new Stop(`Keywords are locked until ${String(s.keywordsLockedUntil).slice(0, 10)}`);
+  if (kw && !kw.keywords.length && (s.keywords ?? []).length) throw new Stop("Keep at least one keyword");
+  const { error } = await admin.from("businesses").update({ profile_settings: { ...s, ...kw ?? {}, ...area ? { area } : {} } }).eq("id", r.business_id);
+  if (error) throw new Error(error.message);
+}
+async function addRows(admin, r, groups, kws, areas) {
+  const id2 = r.business_id;
+  const { data: have } = await admin.from("content_map_rows").select("keyword").eq("business_id", id2);
+  const taken = new Set((have ?? []).map((x) => norm(String(x.keyword))));
+  const tasks = [];
+  let position = taken.size;
+  for (const g of groups) {
+    const mine = { ...g, keywords: g.keywords.filter((k) => kws.some((x) => x.text === k)) };
+    if (!mine.keywords.length) continue;
+    const keyword = contentKeyword(mine, kws);
+    if (taken.has(norm(keyword))) continue;
+    const { data: row, error } = await admin.from("content_map_rows").insert({ business_id: id2, keyword, keywords: mine.keywords, category: g.category, gbp_service: g.service, page_url: "", page_status: "needed", target_areas: g.areas.filter((a) => areas.includes(a)), priority: g.priority, position: position++, confirmed_at: r.approval?.at ?? null }).select("id").single();
+    if (error) throw new Error(error.message);
+    tasks.push({ key: `page:${row.id}`, title: `Add or build the ${g.service} page`, detail: `Ask the client for the page link, or build the page. Then add the link in Business \u2192 Content Map. Blogs about ${g.service} wait until the page is live.`, link: "/business/content-map", days: 7 });
+  }
+  return tasks;
+}
 async function view(admin, r, L) {
   const [changes, { data: tasks }] = await Promise.all([loadChanges(admin, r.business_id), admin.from("onboarding_tasks").select("id, key, title, detail, link, due_on, done_at").eq("business_id", r.business_id).order("due_on")]);
   const p = profileOf(r);
   const nothing = !!r.approval && !!p && !buildChanges(r.data, p).some((c) => !r.approval.rejected.includes(c.id));
+  const old = !!r.data.old;
+  const sent = old ? changes.some((c) => c.status === "waiting" || c.status === "sent") || nothing : changes.length > 0 || nothing;
+  const rows = old ? await mapRows(admin, r.business_id) : [];
+  const map = old ? { rows: rows.length, left: mapLeft(r.data, rows) } : void 0;
+  if (old) {
+    const open = SCREENS.filter((s) => missing(s.id, { ...progress(r, sent), map }, L)).length;
+    const screen = open ? Math.min(7, SCREENS.length - open) : 8;
+    if (screen !== r.screen) await write(admin, r, { screen, ...screen === 8 ? { finished_at: (/* @__PURE__ */ new Date()).toISOString() } : {} });
+  }
+  const { live: _l, liveAt: _t, ...data } = r.data;
   const { heatmap: heatmap2, original: _o, ...rest } = r;
   return {
     ...rest,
+    data,
+    map,
+    ...old ? { finished_at: null } : {},
+    // its screens can always be changed
     profile: p,
     heatmaps: heatmap2 ?? {},
     changes: changes.map(({ payload: _p, ...c }) => c),
-    sent: changes.length > 0 || nothing,
+    sent,
     tasks: tasks ?? [],
     logic: L,
     approvalUrl: r.share_token ? `${APP()}/approve/${r.share_token}` : ""
@@ -1576,6 +1796,10 @@ async function checkPage(url, p) {
 async function connect(admin, r) {
   const loc = await location(admin, r.business_id);
   if (!loc) throw new Stop("Google is not connected yet, or no location is chosen");
+  if (r.data.old) {
+    if (!r.data.place?.id) await put(admin, r, { place: await readPlace(admin, r.business_id) ?? void 0 });
+    return refresh(admin, r, true);
+  }
   const [l, links] = await Promise.all([readLocation(loc), gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => ({}))]);
   const place = await readPlace(admin, r.business_id);
   await write(admin, r, { ...r.original ? {} : { original: { ...l, attributes: links.attributes ?? [] }, original_at: (/* @__PURE__ */ new Date()).toISOString() }, data: { ...r.data, place: place ?? void 0, connect: { ...r.data.connect, noAccess: false } } });
@@ -1604,16 +1828,16 @@ async function health(admin, r) {
 }
 async function fullCategories(token, region, ids) {
   const out = /* @__PURE__ */ new Map();
-  const list = [...new Set(ids.filter(Boolean))];
-  if (!list.length) return out;
-  const r = await gbp(token, `${INFO}/categories:batchGet?${list.map((i) => `names=${encodeURIComponent(i)}`).join("&")}&languageCode=en&regionCode=${region}&view=FULL`);
+  const list2 = [...new Set(ids.filter(Boolean))];
+  if (!list2.length) return out;
+  const r = await gbp(token, `${INFO}/categories:batchGet?${list2.map((i) => `names=${encodeURIComponent(i)}`).join("&")}&languageCode=en&regionCode=${region}&view=FULL`);
   for (const c of r.categories ?? [])
     out.set(String(c.name), { id: String(c.name), name: String(c.displayName ?? ""), types: (c.serviceTypes ?? []).filter((t) => t.serviceTypeId).map((t) => ({ id: String(t.serviceTypeId), name: String(t.displayName ?? "") })) });
   return out;
 }
 var COMMON = new Set("the and for with our your best top near google business online local services service agency company".split(" "));
-var starts = (list) => {
-  const whole = list.map((x) => norm(x)).filter((x) => x.length > 2);
+var starts = (list2) => {
+  const whole = list2.map((x) => norm(x)).filter((x) => x.length > 2);
   return [.../* @__PURE__ */ new Set([...whole, ...whole.flatMap((x) => x.split(" ")).filter((x) => x.length > 2 && !COMMON.has(x))])];
 };
 async function categories(admin, r, L) {
@@ -1711,7 +1935,7 @@ async function services(admin, r) {
     const old = before.get(k);
     items.push({ on: false, label: "", ...s, ...old ? { on: old.on, label: old.label, parent: old.parent, value: old.value } : {}, id: old?.id ?? crypto.randomUUID().slice(0, 8) });
   };
-  const catOf = (id) => cats2.find((c) => c.id && c.id === id) ?? cats2[0];
+  const catOf = (id2) => cats2.find((c) => c.id && c.id === id2) ?? cats2[0];
   for (const s of p?.services ?? []) add({ name: s.label, category: catOf(s.categoryId).name, categoryId: catOf(s.categoryId).id, serviceTypeId: s.serviceTypeId, source: "profile", on: true });
   const loc = await location(admin, r.business_id).catch(() => null);
   if (loc) {
@@ -1739,7 +1963,7 @@ async function services(admin, r) {
   }
   for (const o of before.values()) if (o.source === "custom") add({ ...o });
   const labels = new Map((ai?.labels ?? []).map((x) => [norm(String(x?.name ?? "")), x]));
-  const isNew = (s) => !before.has(norm(s.name));
+  const isNew = (s) => !before.has(norm(s.name)) || !!r.data.old && !before.get(norm(s.name)).label;
   let coreCount = items.filter((s) => s.on && s.label === "core").length;
   for (const s of items) {
     const l = labels.get(norm(s.name));
@@ -1817,7 +2041,9 @@ async function keywords(admin, r, L, typed) {
     add(k.text, sid, { found: k.count, low: k.low });
     taken++;
   }
-  for (const k of r.data.keywords?.items ?? []) if (k.own && core.some((s) => s.id === k.serviceId)) add(k.text, k.serviceId, { own: true, reason: k.reason });
+  for (const k of r.data.keywords?.items ?? []) if (k.own && (r.data.old || core.some((s) => s.id === k.serviceId))) add(k.text, k.serviceId, { own: true, reason: k.reason });
+  const inUse = new Map((r.data.old ? r.data.keywords?.items ?? [] : []).filter((k) => k.selected).map((k) => [norm(k.text), k]));
+  for (const k of inUse.values()) if (!items.some((x) => norm(x.text) === norm(k.text))) add(k.text, k.serviceId, { own: true, reason: k.reason });
   let volumeError = "";
   let label = w.city;
   try {
@@ -1827,7 +2053,9 @@ async function keywords(admin, r, L, typed) {
   } catch (e) {
     volumeError = e instanceof Error ? e.message : "Search volume is not available";
   }
-  await put(admin, r, { keywords: { cityName: r.data.keywords?.cityName ?? "", city: label, items: preselect(scoreKeywords(items, all, L), core, L, w.city), built: true, stale: false, volumeError } });
+  const scored = scoreKeywords(items, all, L);
+  const chosen = inUse.size ? scored.map((k) => ({ ...k, selected: inUse.has(norm(k.text)), auto: inUse.has(norm(k.text)) && (inUse.get(norm(k.text)).auto ?? false) })) : preselect(scored, core, L, w.city);
+  await put(admin, r, { keywords: { cityName: r.data.keywords?.cityName ?? "", city: label, items: chosen, built: true, stale: false, volumeError } });
 }
 function toRank(items, city) {
   const by = [...items].sort((a, b) => Number(!!b.own) - Number(!!a.own) || (b.volume ?? 0) - (a.volume ?? 0) || a.text.length - b.text.length);
@@ -1855,7 +2083,7 @@ async function rank(admin, r, L, serviceId) {
   const done = await Promise.all(toRank(mine, where(r).city).map((k) => rankOne(r, k)));
   const byText = new Map(done.map((k) => [k.text, k]));
   const scored = scoreKeywords(all.map((k) => byText.get(k.text) ?? k), r.data.services?.items ?? [], L);
-  const touched = all.some((k) => k.reason || k.selected !== !!k.auto);
+  const touched = !!r.data.old || all.some((k) => k.reason || k.selected !== !!k.auto);
   await put(admin, r, { keywords: { ...r.data.keywords, items: touched ? scored : preselect(scored, cores(r.data), L, where(r).city) } });
 }
 async function keywordAdd(admin, r, L, input) {
@@ -1909,11 +2137,11 @@ async function text(admin, r) {
   const loc = await location(admin, r.business_id);
   if (loc) {
     const meta = await gbp(loc.token, `${INFO}/attributes?parent=${loc.name}&pageSize=200`).catch(() => ({}));
-    const now = new Map((r.original?.attributes ?? []).map((a) => [String(a.name), String(a.uriValues?.[0]?.uri ?? "")]));
+    const now = new Map(((r.data.live ?? r.original)?.attributes ?? []).map((a) => [String(a.name), String(a.uriValues?.[0]?.uri ?? "")]));
     for (const m of meta.attributeMetadata ?? []) {
       if (m.deprecated || m.valueType !== "URL") continue;
-      const id = String(m.parent);
-      links.push({ id, label: String(m.displayName ?? id), current: now.get(id) ?? "", value: r.data.text?.links?.find((x) => x.id === id)?.value ?? now.get(id) ?? "" });
+      const id2 = String(m.parent);
+      links.push({ id: id2, label: String(m.displayName ?? id2), current: now.get(id2) ?? "", value: r.data.text?.links?.find((x) => x.id === id2)?.value ?? now.get(id2) ?? "" });
     }
   }
   let value = String(ai?.description ?? "").trim();
@@ -1926,7 +2154,12 @@ JSON: {"description":"\u2026"}`, 1300);
     const short = String(again?.description ?? "").trim();
     value = wholeSentences(short.length >= 200 && short.length < value.length ? short : value, DESCRIPTION_AIM);
   }
-  await put(admin, r, { text: { ...r.data.text, description: { current: p.description, value: value || p.description, use: !!value }, links } });
+  await put(admin, r, { text: { ...r.data.text, description: {
+    current: p.description,
+    value: value || p.description,
+    use: !!value && !(r.data.old && p.description)
+    /* old clients: the text on Google stays unless someone ticks the new one */
+  }, links } });
 }
 async function extras(admin, r, again) {
   const p = profileOf(r);
@@ -1970,12 +2203,12 @@ async function extras(admin, r, again) {
   ]);
   const written = new Map(texts.flatMap((t) => t?.describe ?? []).map((x) => [norm(cut(x?.name, 140)), wholeSentences(String(x?.description ?? ""), 300)]));
   const services2 = chosen.map((s) => ({ label: s.label, description: (need.includes(s.label) ? written.get(norm(s.label)) : "") || before(s.label) || s.current }));
-  const now = new Map((r.original?.attributes ?? []).map((a) => [String(a.name), a.values?.[0]]));
+  const now = new Map(((r.data.live ?? r.original)?.attributes ?? []).map((a) => [String(a.name), a.values?.[0]]));
   const attributes = meta.filter((m) => !m.deprecated && m.valueType === "BOOL").map((m) => {
-    const id = String(m.parent);
-    const v = now.get(id);
+    const id2 = String(m.parent);
+    const v = now.get(id2);
     const current = typeof v === "boolean" ? v : null;
-    return { id, label: String(m.displayName ?? id), group: String(m.groupDisplayName ?? ""), current, value: old?.attributes?.find((a) => a.id === id)?.value ?? current };
+    return { id: id2, label: String(m.displayName ?? id2), group: String(m.groupDisplayName ?? ""), current, value: old?.attributes?.find((a) => a.id === id2)?.value ?? current };
   });
   await put(admin, r, { text: { ...r.data.text, services: services2, servicesDone: !again && !!old?.servicesDone && !need.length, attributes: attributes.length ? attributes : old?.attributes ?? [] } });
 }
@@ -1992,7 +2225,7 @@ async function sheet(r) {
   return { ...items, hash: (await sha256Hex(JSON.stringify(items))).slice(0, 24) };
 }
 async function approve(admin, r, L, input, how) {
-  for (const s2 of SCREENS.slice(0, 7)) {
+  for (const s2 of SCREENS.slice(0, 7).filter((x) => !r.data.old || x.id === "connect" || x.id === "categories")) {
     const m = missing(s2.id, progress(r, false), L);
     if (m) throw new Stop(how === "link" ? "This page is not ready yet. Your account manager will send it again." : `${s2.label}: ${m}`);
   }
@@ -2004,8 +2237,19 @@ async function approve(admin, r, L, input, how) {
   if (how === "link" && input.hash !== s.hash) throw new Stop("Something changed since you opened this page. Reload it and check again.");
   const ids = approvalIds(r.data, p);
   const rejected = (Array.isArray(input.rejected) ? input.rejected : []).map(String).filter((x) => ids.includes(x));
-  if (!s.keywords.some((k) => !rejected.includes(k.id))) throw new Stop("Keep at least one keyword, or ask for other keywords");
-  if (!s.areas.some((a) => !rejected.includes(a.id))) throw new Stop("Keep at least one area, or ask for other areas");
+  if ((!r.data.old || s.keywords.length) && !s.keywords.some((k) => !rejected.includes(k.id))) throw new Stop("Keep at least one keyword, or ask for other keywords");
+  if ((!r.data.old || s.areas.length) && !s.areas.some((a) => !rejected.includes(a.id))) throw new Stop("Keep at least one area, or ask for other areas");
+  if (r.data.old) {
+    if (!s.changes.length) throw new Stop("There is nothing to change on Google");
+    if (rejected.some((x) => /^(kw|area):/.test(x))) {
+      await put(admin, r, {
+        keywords: { ...r.data.keywords, items: (r.data.keywords?.items ?? []).map((k) => rejected.includes(`kw:${k.text}`) ? { ...k, selected: false } : k) },
+        areas: { ...r.data.areas, items: (r.data.areas?.items ?? []).filter((a) => !rejected.includes(`area:${a.name}`)) }
+      });
+      await apply(admin, r, { keywords: true });
+    }
+    await admin.from("onboarding_changes").delete().eq("business_id", r.business_id);
+  }
   await write(admin, r, { approval: { by, at: (/* @__PURE__ */ new Date()).toISOString(), how, approved: ids.filter((x) => !rejected.includes(x)), rejected }, approved_items: s });
 }
 function openNow(p) {
@@ -2031,7 +2275,7 @@ async function heatmap(admin, r, L, keyword, force) {
   const h = await rankKeywordSquare(keyword, w.placeId, a?.lat ?? w.lat, a?.lng ?? w.lng, km / (g - 1), g);
   const { ids, nearby, impressions: _m, ...keep } = h;
   await write(admin, r, { heatmap: { ...r.heatmap ?? {}, [keyword]: { ...keep, lat: a?.lat ?? w.lat, lng: a?.lng ?? w.lng, top: nearby.slice(0, 5).map((n) => ({ name: n.name, rank: n.rank, rating: n.rating, reviews: n.reviews })), at: (/* @__PURE__ */ new Date()).toISOString() } } });
-  const { error } = await admin.from("onboarding_dots").upsert(ids.map((list, i) => ({ business_id: r.business_id, keyword, point_idx: i, ids: list ?? [], results: null })), { onConflict: "business_id,keyword,point_idx" });
+  const { error } = await admin.from("onboarding_dots").upsert(ids.map((list2, i) => ({ business_id: r.business_id, keyword, point_idx: i, ids: list2 ?? [], results: null })), { onConflict: "business_id,keyword,point_idx" });
   if (error) console.error("onboarding dots", error.message);
 }
 async function dot(admin, r, keyword, i) {
@@ -2050,33 +2294,22 @@ async function dot(admin, r, keyword, i) {
 async function sendChanges(admin, r) {
   const p = profileOf(r);
   if (!r.approval || !p) throw new Stop("The client has not approved yet");
-  if (approvedKeywords(r).some((k) => !r.heatmap?.[k.text])) throw new Stop("Run the first heatmap for every keyword first");
+  if (!r.data.old && approvedKeywords(r).some((k) => !r.heatmap?.[k.text])) throw new Stop("Run the first heatmap for every keyword first");
   await startChanges(admin, r.business_id, r.data, p, r.approval);
   await runChanges(admin, r.business_id);
 }
 async function finish(admin, r, L) {
+  if (r.data.old) throw new Stop("This client is onboarded already");
   const v = await view(admin, r, L);
   const m = missing("launch", progress(r, v.sent), L);
   if (m) throw new Stop(m);
   if (r.finished_at) return;
-  const id = r.business_id;
+  const id2 = r.business_id;
   const no = new Set(r.approval.rejected);
   const kws = approvedKeywords(r);
   const areas = (r.data.areas?.items ?? []).filter((a) => !no.has(`area:${a.name}`)).map((a) => a.name);
   const w = where(r);
-  const { data: have } = await admin.from("content_map_rows").select("keyword").eq("business_id", id);
-  const taken = new Set((have ?? []).map((x) => norm(String(x.keyword))));
-  const tasks = [];
-  let position = taken.size;
-  for (const g of r.data.map?.groups ?? []) {
-    const mine = { ...g, keywords: g.keywords.filter((k) => kws.some((x) => x.text === k)) };
-    if (!mine.keywords.length) continue;
-    const keyword = contentKeyword(mine, kws);
-    if (taken.has(norm(keyword))) continue;
-    const { data: row, error: error2 } = await admin.from("content_map_rows").insert({ business_id: id, keyword, keywords: mine.keywords, category: g.category, gbp_service: g.service, page_url: "", page_status: "needed", target_areas: g.areas.filter((a) => areas.includes(a)), priority: g.priority, position: position++, confirmed_at: r.approval.at }).select("id").single();
-    if (error2) throw new Error(error2.message);
-    tasks.push({ key: `page:${row.id}`, title: `Add or build the ${g.service} page`, detail: `Ask the client for the page link, or build the page. Then add the link in Business \u2192 Content Map. Blogs about ${g.service} wait until the page is live.`, link: "/business/content-map", days: 7 });
-  }
+  const tasks = await addRows(admin, r, r.data.map?.groups ?? [], kws, areas);
   const h = { ...r.data.health ?? {}, ...no.has("hours") ? { newHours: null } : {} };
   for (const i of healthItems(profileOf(r), h, L)) {
     const d = h.decisions?.[i.key];
@@ -2090,8 +2323,8 @@ async function finish(admin, r, L) {
   if (name?.decision === "refused") tasks.push({ key: "name:refused", title: "Business name: the client refused the change", detail: `Kept \u201C${profileOf(r).title}\u201D. Decided by ${name.by ?? "the manager"} on ${String(name.at ?? "").slice(0, 10)}.${name.note ? ` Note: ${name.note}` : ""}` });
   if (name?.decision === "confirm") tasks.push({ key: "ask:name", title: "Client will confirm: business name", detail: `Ask for a photo of the signboard.${name.note ? ` Note: ${name.note}` : ""}`, days: 2 });
   if (v.changes.some((c) => c.field === "name")) tasks.push({ key: "rescan", title: "Run the ranking audit again after the name change", detail: "Two weeks after the new name went live, to see what moved.", link: "/audit", days: 16 });
-  await addTasks(admin, id, tasks);
-  const { data: b } = await admin.from("businesses").select("profile_settings").eq("id", id).maybeSingle();
+  await addTasks(admin, id2, tasks);
+  const { data: b } = await admin.from("businesses").select("profile_settings").eq("id", id2).maybeSingle();
   const cur = b?.profile_settings ?? {};
   const lock = new Date(Date.now() + L.lockDays * 864e5).toISOString();
   const { error } = await admin.from("businesses").update({
@@ -2105,7 +2338,7 @@ async function finish(admin, r, L) {
       keywordsLockedUntil: L.lockDays > 0 ? lock : null,
       setupPending: false
     }
-  }).eq("id", id);
+  }).eq("id", id2);
   if (error) throw new Error(error.message);
   await write(admin, r, { finished_at: (/* @__PURE__ */ new Date()).toISOString(), screen: 8 });
 }
@@ -2157,17 +2390,23 @@ Deno.serve(async (req) => {
     }
     let r = await load(admin, businessId);
     if (!r) {
-      const { data: b } = await admin.from("businesses").select("profile_settings").eq("id", businessId).maybeSingle();
-      if (b?.profile_settings?.setupPending !== true) return json({ old: true });
-      const { error } = await admin.from("onboardings").upsert({ business_id: businessId, manager_id: user.id, manager_name: by, data: { place: await readPlace(admin, businessId).catch(() => null) } }, { onConflict: "business_id", ignoreDuplicates: true });
+      const { data: b } = await admin.from("businesses").select("profile_settings, created_at").eq("id", businessId).maybeSingle();
+      const place = await readPlace(admin, businessId).catch(() => null);
+      const settings = b?.profile_settings ?? {};
+      const old = settings.setupPending !== true;
+      const since = String(b?.created_at ?? (/* @__PURE__ */ new Date()).toISOString());
+      const row = old ? { business_id: businessId, screen: 0, started_at: since, finished_at: since, data: { old: true, place, ...seedOld(settings, await mapRows(admin, businessId), place?.city ?? "") } } : { business_id: businessId, manager_id: user.id, manager_name: by, data: { place } };
+      const { error } = await admin.from("onboardings").upsert(row, { onConflict: "business_id", ignoreDuplicates: true });
       if (error) throw new Error(error.message);
       r = await load(admin, businessId);
     }
     const done = async (extra = {}) => json({ ...await view(admin, r, L), ...extra });
     if (action === "get") {
-      if (!r.original && !r.data.connect?.noAccess) await connect(admin, r).catch((e) => e instanceof Stop || console.error("onboarding connect", String(e)));
+      if (r.data.old) await refresh(admin, r).catch((e) => e instanceof GoogleDisconnected || console.error("onboarding refresh", String(e)));
+      else if (!r.original && !r.data.connect?.noAccess) await connect(admin, r).catch((e) => e instanceof Stop || console.error("onboarding connect", String(e)));
       return done();
     }
+    if (action === "screen" && r.data.old) return done();
     if (action === "screen") {
       const n = Math.max(0, Math.min(8, Math.round(Number(input.screen) || 0)));
       await write(admin, r, { screen: n });
@@ -2184,9 +2423,9 @@ Deno.serve(async (req) => {
       if (!loc) return json({ list: [] });
       const q = cut(input.q, 60);
       const region = String(r.original?.storefrontAddress?.regionCode ?? "IN");
-      const list = await findCategories(loc.token, region, q);
-      const more = list.length ? [] : (await Promise.all(starts([q]).slice(1, 5).map((x) => findCategories(loc.token, region, x)))).flat();
-      return json({ list: [...new Map([...list, ...more].map((c) => [c.id, c])).values()].slice(0, 30) });
+      const list2 = await findCategories(loc.token, region, q);
+      const more = list2.length ? [] : (await Promise.all(starts([q]).slice(1, 5).map((x) => findCategories(loc.token, region, x)))).flat();
+      return json({ list: [...new Map([...list2, ...more].map((c) => [c.id, c])).values()].slice(0, 30) });
     }
     if (action === "area_find") return json(await areaFind(r, L, cut(input.name, 80)));
     if (action === "heatmap") return done(await heatmap(admin, r, L, String(input.keyword ?? ""), input.force === true) ?? {});
@@ -2200,12 +2439,13 @@ Deno.serve(async (req) => {
       return done();
     }
     if (action === "reopen") {
-      if ((await loadChanges(admin, businessId)).some((c) => c.sent_at) || r.finished_at) throw new Stop("Changes were already sent to Google");
+      if ((await loadChanges(admin, businessId)).some((c) => c.sent_at) || r.finished_at && !r.data.old) throw new Stop("Changes were already sent to Google");
       await admin.from("onboarding_changes").delete().eq("business_id", businessId);
       await write(admin, r, { approval: null, approved_items: null, share_token: null });
       return done();
     }
-    if (r.finished_at || r.approval) throw new Stop(r.finished_at ? "Onboarding is finished" : "The client has approved. Reopen it to change something.");
+    const over = !!r.finished_at && !r.data.old;
+    if (over || r.approval) throw new Stop(over ? "Onboarding is finished" : "The client has approved. Reopen it to change something.");
     switch (action) {
       case "save": {
         const section = SECTIONS.find((s) => s === input.section);
@@ -2216,12 +2456,21 @@ Deno.serve(async (req) => {
           const names = (d) => approvedCats(d).map((c) => norm(c.name)).join("|");
           const next = { ...prev, ...part };
           if (names(prev) !== names(next) && prev.services?.built) part.services = { ...prev.services, items: pruneServices(prev.services.items, next.categories?.items ?? []), stale: true };
-          if (names(prev) !== names(next) && prev.keywords?.built) part.keywords = { ...prev.keywords, stale: true };
+          if (names(prev) !== names(next) && prev.keywords?.built && !prev.old) part.keywords = { ...prev.keywords, stale: true };
         }
-        if (section === "services" && prev.keywords?.built) {
+        if (section === "services" && prev.keywords?.built && prev.old) part.keywords = { ...prev.keywords, items: scoreKeywords(regroup(prev.keywords.items, { ...prev, ...part }, await mapRows(admin, businessId)), part.services.items, L) };
+        else if (section === "services" && prev.keywords?.built) {
           const sig = (d) => cores(d).map((s) => s.id).sort().join();
           const next = { ...prev, ...part };
           part.keywords = { ...prev.keywords, stale: prev.keywords.stale || sig(prev) !== sig(next), items: scoreKeywords(prev.keywords.items.filter((k) => cores(next).some((s) => s.id === k.serviceId)), next.services?.items ?? [], L) };
+        }
+        const kept = r.data;
+        r.data = { ...prev, ...part };
+        try {
+          if (prev.old && (section === "keywords" || section === "areas")) await apply(admin, r, { keywords: section === "keywords", area: section === "areas" });
+        } catch (e) {
+          r.data = kept;
+          throw e;
         }
         await write(admin, r, { data: { ...prev, ...part } });
         if (section === "connect" && input.value.noAccess && !r.original) await addTasks(admin, businessId, [{ key: "connect", title: "Get Google access from the client", detail: "Onboarding can\u2019t be approved or launched until Google is connected.", link: "/setup" }]);
@@ -2238,6 +2487,7 @@ Deno.serve(async (req) => {
         break;
       case "services":
         await services(admin, r);
+        if (r.data.old && r.data.keywords) await put(admin, r, { keywords: { ...r.data.keywords, items: regroup(r.data.keywords.items, r.data, await mapRows(admin, businessId)) } });
         break;
       case "keywords":
         await keywords(admin, r, L, typeof input.city === "string" ? input.city : void 0);
@@ -2247,10 +2497,18 @@ Deno.serve(async (req) => {
         break;
       case "keyword_add":
         await keywordAdd(admin, r, L, input);
+        if (r.data.old) await apply(admin, r, { keywords: true });
         break;
       case "map":
         await contentMap(admin, r);
         break;
+      case "map_add": {
+        if (!r.data.old) return json({ error: "Unknown action" }, 400);
+        const left = mapLeft(r.data, await mapRows(admin, businessId));
+        const areas = (r.data.areas?.items ?? []).map((a) => a.name);
+        await addTasks(admin, businessId, await addRows(admin, r, buildGroups(r.data).filter((g) => left.includes(g.service)), approvedKeywords(r), areas));
+        break;
+      }
       case "extras":
         await extras(admin, r, input.again === true);
         break;
@@ -2258,7 +2516,7 @@ Deno.serve(async (req) => {
         await text(admin, r);
         break;
       case "approval_link": {
-        for (const s of SCREENS.slice(0, 7)) {
+        for (const s of SCREENS.slice(0, 7).filter((x) => !r.data.old || x.id === "connect" || x.id === "categories")) {
           const m = missing(s.id, progress(r, false), L);
           if (m) throw new Stop(`${s.label}: ${m}`);
         }

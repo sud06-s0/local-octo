@@ -1,6 +1,6 @@
 // src/components/onboarding/ScreensFinish.tsx
 // Onboarding screens 5–9: Keywords, Areas, Content map, Approval, Launch.
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Check, CheckCircle2, ChevronDown, Copy, ExternalLink, Loader2, Plus, RefreshCw, Rocket, Send, X } from 'lucide-react'
 import { Button, Checkbox, Input, Textarea, Toggle } from '../ui/primitives'
@@ -11,8 +11,11 @@ import { GreatWork } from '../GreatWork'
 import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
+import { lazyPage } from '../../lib/lazyPage'
 import { approvedCats, buildChanges, chosenServices, cores, isChopped, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
 import { Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
+
+const ContentMapPage = lazyPage(() => import('../../pages/ContentMap'))
 
 /* ---------------- 5. Keywords ---------------- */
 
@@ -41,20 +44,24 @@ export function Keywords({ c }: { c: Ctx }) {
     setRanking('')
   }
   useEffect(() => {
-    if (!d?.built && !c.locked && !c.busy) void build()
+    if (!d?.built && !c.locked && !c.busy && core.length) void build()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d?.built])
   const put = (next: KwItem[]) => c.edit('keywords', { ...d, items: next })
   const toggle = (k: KwItem) => put(items.map((x) => (x.text === k.text ? { ...x, selected: !x.selected } : x)))
   const sel = items.filter((k) => k.selected)
   const checked = items.filter((k) => k.ranked && !k.failed)
+  const old = !!c.v.data.old
+  const loose = old ? sel.filter((k) => !k.serviceId) : [] // in use already, service not known
   const review = [...new Set(sel.map((k) => k.otherCat).filter(Boolean))]
   return (
     <>
       <Title n={5}>
         Keywords
       </Title>
-      {c.busy === 'keywords' || !d?.built ? (
+      {!core.length && !d?.built ? (
+        <Note>Mark at least one service as Core on screen 4 first.</Note>
+      ) : c.busy === 'keywords' || !d?.built ? (
         <Section>
           <Working>Finding searches and how often people make them in the city…</Working>
         </Section>
@@ -89,8 +96,8 @@ export function Keywords({ c }: { c: Ctx }) {
           <Section
             title={`${sel.length} selected`}
             right={
-              <Button variant="outline" icon={RefreshCw} disabled={!!c.busy || !!ranking || c.locked} onClick={build}>
-                Find again
+              <Button variant="outline" icon={RefreshCw} disabled={!!c.busy || !!ranking || c.locked || !core.length} onClick={build}>
+                {old ? 'Find more keywords' : 'Find again'}
               </Button>
             }
           >
@@ -107,13 +114,29 @@ export function Keywords({ c }: { c: Ctx }) {
               ))}
             </div>
           </Section>
+          {loose.length > 0 && core.length > 0 && (
+            <Section title="Which service is each keyword for?">
+              <ul className="divide-y divide-line rounded-lg border border-line">
+                {loose.map((k) => (
+                  <li key={k.text} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                    <b className="text-[16px] text-ink">{k.text}</b>
+                    <select value="" disabled={c.locked} onChange={(e) => put(items.map((x) => (x.text === k.text ? { ...x, serviceId: e.target.value } : x)))} aria-label={`Service of ${k.text}`} className="h-10 rounded-lg border border-[#c9c9d6] bg-white px-3 text-[15px]">
+                      <option value="">Choose…</option>
+                      {core.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                    </select>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
           {core.map((s) => {
             const list = items.filter((k) => k.serviceId === s.id)
             const top = all[s.id] ? list : list.filter((k, i) => i < 6 || k.selected || k.own)
             const n = list.filter((k) => k.selected).length
             return (
               <Section key={s.id} title={s.name} right={<span className="text-[15px] font-semibold text-ink">{n} selected</span>}>
-                <Table min={820} head={<><Th className="w-[38%]">Keyword</Th><Th>Searches a month</Th><Th>Rank now</Th><Th>Score</Th><Th>Top 5</Th></>}>
+                {!list.length && <p className="text-[15px] text-ink">No keyword yet.</p>}
+                {list.length > 0 && <Table min={820} head={<><Th className="w-[38%]">Keyword</Th><Th>Searches a month</Th><Th>Rank now</Th><Th>Score</Th><Th>Top 5</Th></>}>
                   {top.map((k) => (
                     <Fragment key={k.text}>
                       <tr className={cn(k.selected && 'bg-brand-50')}>
@@ -163,7 +186,7 @@ export function Keywords({ c }: { c: Ctx }) {
                       )}
                     </Fragment>
                   ))}
-                </Table>
+                </Table>}
                 {list.length > top.length || all[s.id] ? (
                   <Button variant="outline" className="mt-3" onClick={() => setAll({ ...all, [s.id]: !all[s.id] })}>
                     {all[s.id] ? 'Show fewer' : `Show all ${list.length}`}
@@ -215,7 +238,9 @@ export function Areas({ c }: { c: Ctx }) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const audit = d?.audit ?? (at ? { ...at, areaKm: 6, unit: 'km' as const, shape: 'square' as const } : undefined)
-  const put = (next: AreaItem[]) => c.edit('areas', { ...d, items: next, audit })
+  // Old clients keep the ranking map they have until someone moves it here
+  const put = (next: AreaItem[]) => c.edit('areas', { ...d, items: next, audit: c.v.data.old ? d?.audit : audit })
+  const found = (c.v.data.foundAreas ?? []).filter((a) => !items.some((x) => norm(x.name) === norm(a.name)))
   const setAudit = (x: Partial<NonNullable<typeof audit>>) => audit && !c.locked && c.edit('areas', { items, audit: { ...audit, ...x } })
   const { maxAreas } = c.v.logic
   return (
@@ -223,6 +248,15 @@ export function Areas({ c }: { c: Ctx }) {
       <Title n={6}>
         Areas
       </Title>
+      {found.length > 0 && !c.locked && (
+        <Section title="Areas already in your content map">
+          <p className="text-[16px] text-ink">{found.map((a) => a.name).join(', ')}</p>
+          <Button className="mt-4" icon={Check} onClick={() => put([...items, ...found].slice(0, maxAreas))}>
+            Use these areas
+          </Button>
+          <p className="mt-2 text-[15px] text-ink/80">A Local Octo website shows these areas too.</p>
+        </Section>
+      )}
       <Section title={`Target areas (${items.length})`}>
         <form
           className="flex flex-wrap gap-2"
@@ -282,7 +316,30 @@ export function Areas({ c }: { c: Ctx }) {
 
 /* ---------------- 7. Content map ---------------- */
 
-export function ContentMap({ c }: { c: Ctx }) {
+/** Old clients: their real Content Map, and one button for main services that aren't in it yet */
+function OldMap({ c }: { c: Ctx }) {
+  const left = c.v.map?.left ?? []
+  return (
+    <>
+      <Title n={7}>
+        Content map
+      </Title>
+      {left.length > 0 && (
+        <Section title="Not in the content map yet">
+          <p className="text-[16px] text-ink">{left.join(', ')}</p>
+          <Button className="mt-4" icon={c.busy === 'map_add' ? Loader2 : Plus} disabled={!!c.busy || c.locked} onClick={() => c.run('map_add')}>
+            Add {left.length === 1 ? 'it' : 'them'} with {left.length === 1 ? 'its' : 'their'} keywords
+          </Button>
+        </Section>
+      )}
+      <Suspense fallback={<Section><Working>Opening the content map…</Working></Section>}>
+        <ContentMapPage key={c.v.map?.rows ?? 0} />
+      </Suspense>
+    </>
+  )
+}
+export const ContentMap = ({ c }: { c: Ctx }) => (c.v.data.old ? <OldMap c={c} /> : <NewMap c={c} />)
+function NewMap({ c }: { c: Ctx }) {
   const d = c.v.data.map
   const groups = d?.groups ?? []
   // Built when it's opened, and again when the keywords or areas behind it changed
@@ -619,9 +676,14 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
               </Done>
             )
           )}
+          {v.data.old && !changes.length ? (
+            <Section title="Approval">
+              <p className="text-[16px] text-ink">Nothing on Google changes, so there is nothing to approve.</p>
+            </Section>
+          ) : (
           <Section title="Approval">
             <div className="flex flex-wrap gap-3">
-              <Button size="lg" icon={c.busy === 'approve' ? Loader2 : Check} disabled={!!c.busy || !t || !site} onClick={async () => (await c.run('approve', { name: 'The client', rejected: [] }))?.approval && c.go(8)}>
+              <Button size="lg" icon={c.busy === 'approve' ? Loader2 : Check} disabled={!!c.busy || !t || (!site && !v.data.old)} onClick={async () => (await c.run('approve', { name: 'The client', rejected: [] }))?.approval && c.go(8)}>
                 Approve
               </Button>
               {!v.approvalUrl && (
@@ -630,7 +692,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
                 </Button>
               )}
             </div>
-            {site === null && <p className="mt-3 text-[15px] font-medium text-ink">Choose the website first.</p>}
+            {site === null && !v.data.old && <p className="mt-3 text-[15px] font-medium text-ink">Choose the website first.</p>}
             {v.approvalUrl && (
               <div className="mt-4 space-y-3">
                 <div className="flex flex-wrap gap-2">
@@ -648,6 +710,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
               </div>
             )}
           </Section>
+          )}
         </>
       )}
     </>
@@ -698,20 +761,21 @@ export function Launch({ c }: { c: Ctx }) {
   )
   // The baseline audit (one heatmap per approved keyword) starts by itself after the approval
   const started = useRef(false)
-  const start = !!v.approval && !v.finished_at && !v.sent && left.length > 0
+  const old = !!v.data.old // was launched long ago: only new changes go to Google
+  const start = !old && !!v.approval && !v.finished_at && !v.sent && left.length > 0
   useEffect(() => {
     if (!start || started.current || c.busy) return
     started.current = true
     void heat(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [start, c.busy])
-  if (!v.approval) return <><Title n={9}>Launch</Title><Note>Not approved yet.</Note></>
+  if (!v.approval && !(old && v.changes.length)) return <><Title n={9}>Launch</Title>{old ? <Section><p className="text-[16px] text-ink">This client is live already. Changes for Google show here after they are approved.</p></Section> : <Note>Not approved yet.</Note>}</>
   return (
     <>
       <Title n={9}>
         Launch
       </Title>
-      <Section title={step(1, !left.length, 'Baseline audit')} sub={`${kws.length - left.length} of ${kws.length} keywords`}>
+      {!old && <Section title={step(1, !left.length, 'Baseline audit')} sub={`${kws.length - left.length} of ${kws.length} keywords`}>
         {closed && (
           <div className="mb-4 space-y-3">
             <Note>The business is closed now, and Google shows closed businesses lower.</Note>
@@ -744,11 +808,11 @@ export function Launch({ c }: { c: Ctx }) {
               )
             })}
         </div>
-      </Section>
-      {(!left.length || v.sent) && (
+      </Section>}
+      {(old || !left.length || v.sent) && (
         <>
           <Section
-            title={step(2, v.sent && !open, 'Changes on Google')}
+            title={step(old ? 1 : 2, old ? !open && !(v.approval && !v.sent) : v.sent && !open, 'Changes on Google')}
             right={
               v.changes.length > 0 && open ? (
                 <Button variant="outline" icon={c.busy === 'status' ? Loader2 : RefreshCw} disabled={!!c.busy} onClick={() => c.run('status')}>
@@ -772,17 +836,17 @@ export function Launch({ c }: { c: Ctx }) {
                     </tr>
                   ))}
                 </Table>
-                {open && <p className="mt-3 text-[15px] text-ink">You can finish now. The rest is sent and checked by itself every hour.</p>}
+                {open && <p className="mt-3 text-[15px] text-ink">{old ? '' : 'You can finish now. '}The rest is sent and checked by itself every hour.</p>}
               </>
             ) : v.sent ? (
               <p className="text-[15px] text-ink">Nothing on the profile changes.</p>
             ) : (
-              <Button size="lg" icon={c.busy === 'send' ? Loader2 : Send} disabled={!!c.busy || left.length > 0} onClick={() => c.run('send')}>
+              <Button size="lg" icon={c.busy === 'send' ? Loader2 : Send} disabled={!!c.busy || (left.length > 0 && !old)} onClick={() => c.run('send')}>
                 Send the approved changes to Google
               </Button>
             )}
           </Section>
-          {v.finished_at ? (
+          {old ? null : v.finished_at ? (
             <Section title={step(3, true, 'Onboarding is finished')}>
               <p className="text-[16px] text-ink">Content can be made now. Turn on the automations you want for this client.</p>
               {v.tasks.length > 0 && (

@@ -1,7 +1,6 @@
 // src/pages/Setup.tsx
-// /setup: the 9-screen onboarding for a new business. Businesses onboarded before it keep the earlier setup steps
-// (SetupWizard) with everything they have. If the onboarding function or its SQL isn't deployed yet, the earlier steps
-// open too, so onboarding never stops.
+// /setup: the 9-screen onboarding. Businesses onboarded before it get the same screens, filled with what they have. Only
+// if the onboarding function or its SQL isn't deployed yet, the earlier steps (SetupWizard) open, so onboarding never stops.
 import { useEffect, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import SetupWizard from './SetupWizard'

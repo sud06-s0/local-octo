@@ -653,6 +653,7 @@ function check(key, f, c, plan, now) {
   switch (key) {
     /* Onboarding */
     case "onb_call":
+      if (onb?.finished && Number(onb.screen ?? 8) < 8) return done(false, `${onb.screen} of 9 parts filled`, "/setup");
       return onb?.finished ? done(true, "Onboarding finished", "/setup", onb.finished) : done(false, onb ? "Onboarding started, not finished" : "Tick it after the call", "/setup");
     case "onb_keywords":
       if (!f.keywords?.length && past(5)) return done(true, "Chosen in onboarding", "/setup");

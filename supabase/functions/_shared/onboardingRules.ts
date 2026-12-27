@@ -173,6 +173,8 @@ export interface ServiceText {
   description: string
 }
 export interface OnbData {
+  old?: boolean // a client from before this onboarding: filled with what is known, all screens open (see onboardingOld.ts)
+  foundAreas?: AreaItem[] // … areas that are in its Content Map already, offered on the Areas screen
   connect?: { ok?: boolean; noAccess?: boolean }
   health?: HealthData
   categories?: { sentence?: string; items: CatItem[]; built?: boolean; incomplete?: boolean; why?: string }
@@ -778,10 +780,36 @@ export interface Progress {
   approval: Approval | null
   heatmaps: string[] // keywords with a saved first heatmap
   sent: boolean // the approved changes were sent (or are waiting for the new name)
+  map?: { rows: number; left: string[] } // old clients: rows in the Content Map, main services without one
+}
+/** Old clients: what is different for them (undefined = the same rule as for a new client). */
+function missingOld(id: ScreenKey, s: Progress, L: OnbLogic): string | undefined {
+  const d = s.data
+  const changes = () => (s.profile ? buildChanges(d, s.profile).length : 0)
+  if (id === 'health' && s.profile && d.health?.reviewCount == null) return 'Not checked yet'
+  if (id === 'services' && !d.services?.built) return 'Not checked yet'
+  if (id === 'keywords') {
+    const n = (d.keywords?.items ?? []).filter((k) => k.selected && !k.serviceId).length
+    if (n && d.services?.built && cores(d).length) return `Choose the service of ${n} keyword${n === 1 ? '' : 's'}`
+  }
+  if (id === 'areas' && !d.areas?.items?.length && d.foundAreas?.length) return 'Confirm the areas'
+  if (id === 'map') return s.map?.left.length ? `Add to the content map: ${s.map.left.join(', ')}` : s.map?.rows ? '' : 'The content map is empty'
+  if (id === 'approval') {
+    if (!s.profile || s.approval || s.sent) return undefined
+    if (!d.text?.services) return 'Description, services and attributes are not checked yet'
+    return changes() ? `${changes()} change${changes() === 1 ? '' : 's'} to approve` : ''
+  }
+  if (id === 'launch') return !s.approval || s.sent ? '' : 'Send the approved changes to Google'
+  void L
+  return undefined
 }
 /** '' when a screen is finished, else what is still missing. */
 export function missing(id: ScreenKey, s: Progress, L: OnbLogic): string {
   const d = s.data
+  if (d.old) {
+    const m = missingOld(id, s, L)
+    if (m !== undefined) return m
+  }
   switch (id) {
     case 'connect':
       if (d.connect?.noAccess && !s.profile) return ''
@@ -838,6 +866,7 @@ export function missing(id: ScreenKey, s: Progress, L: OnbLogic): string {
 }
 /** The furthest screen that may be opened (every screen before it is finished). */
 export function furthest(s: Progress, L: OnbLogic): number {
+  if (s.data.old) return SCREENS.length - 1
   const i = SCREENS.findIndex((x) => missing(x.id, s, L))
   return i < 0 ? SCREENS.length - 1 : i
 }

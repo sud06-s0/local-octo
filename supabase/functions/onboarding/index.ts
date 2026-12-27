@@ -2,7 +2,10 @@
 // The 9-screen onboarding (/setup): Connect → Health check → Categories → Services → Keywords → Areas → Content map →
 // Approval → Launch. Rules: _shared/onboardingRules.ts · Google changes and the hourly follow-up: _shared/onboarding.ts.
 // Signed in, member of the business, and allowed to onboard (agency / "All businesses"). Body { action, businessId, … }:
-//   get                         the onboarding (created for a new business; { old: true } when it was onboarded before this flow)
+//   get                         the onboarding (created for a new business; a client from before this flow gets the same
+//                               screens filled with what the app and Google have, see _shared/onboardingOld.ts. They count as
+//                               finished the whole time, so their content, posts and automations never stop)
+//   map_add                     old clients: Content Map rows for main services that have none
 //   save { section, value }     saves one screen; decisions get the manager's name and time · screen { screen }
 //   connect                     reads the Google profile and keeps an untouched copy
 //   health                      looks at the website, service hours and reviews
@@ -67,6 +70,7 @@ import {
   type Rival,
   type SvcItem,
 } from '../_shared/onboardingRules.ts'
+import { mapLeft, newKeywords, regroup, seedOld, syncOld, type MapRow } from '../_shared/onboardingOld.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -91,7 +95,7 @@ interface Row {
   finished_at: string | null
   original: Any | null
   original_at: string | null
-  data: OnbData & { place?: Place }
+  data: OnbData & { place?: Place; live?: Any /* old clients: the Google profile now, refreshed when opened */; liveAt?: string }
   share_token: string | null
   approval: Approval | null
   approved_items: Any | null
@@ -138,7 +142,10 @@ async function write(admin: SupabaseClient, r: Row, patch: Partial<Row>) {
   if (error) throw new Error(error.message)
 }
 const put = (admin: SupabaseClient, r: Row, part: Partial<Row['data']>) => write(admin, r, { data: { ...r.data, ...part } })
-const profileOf = (r: Row): ProfileCopy | null => (r.original ? copyOf(r.original, r.data.place ?? {}) : null)
+const profileOf = (r: Row): ProfileCopy | null => {
+  const l = r.data.live ?? r.original
+  return l ? copyOf(l, r.data.place ?? {}) : null
+}
 /** Works on screens 3–6 without Google access too: the city, area and position come from Google Maps. */
 const where = (r: Row) => {
   const p = profileOf(r)
@@ -148,18 +155,105 @@ const where = (r: Row) => {
 }
 const progress = (r: Row, sent: boolean): Progress => ({ data: r.data, profile: profileOf(r), approval: r.approval, heatmaps: Object.keys(r.heatmap ?? {}), sent })
 
+/* ---------------- clients from before this onboarding ---------------- */
+
+const mapRows = async (admin: SupabaseClient, businessId: string) => {
+  const { data, error } = await admin.from('content_map_rows').select('keyword, keywords, gbp_service, target_areas').eq('business_id', businessId)
+  if (error) throw new Error(error.message)
+  return (data ?? []) as MapRow[]
+}
+const settingsOf = async (admin: SupabaseClient, businessId: string) => {
+  const { data, error } = await admin.from('businesses').select('profile_settings').eq('id', businessId).maybeSingle()
+  if (error) throw new Error(error.message)
+  return ((data?.profile_settings as Any) ?? {}) as Any
+}
+/** Takes over what changed on Google and on the Business page. Google is read at most once a minute. */
+async function refresh(admin: SupabaseClient, r: Row, force = false) {
+  const id = r.business_id
+  const [settings, rows] = await Promise.all([settingsOf(admin, id), mapRows(admin, id)])
+  let live: Any | null = null
+  if (force || !r.data.liveAt || Date.now() - new Date(r.data.liveAt).getTime() > 60_000) {
+    const loc = await location(admin, id)
+    if (loc) {
+      const [l, a] = await Promise.all([readLocation(loc), gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => null)])
+      live = { ...l, attributes: (a as Any)?.attributes ?? r.data.live?.attributes ?? [] }
+    }
+  }
+  const d: Row['data'] = { ...r.data, ...(live ? { live, liveAt: new Date().toISOString() } : {}) }
+  const p = d.live ? copyOf(d.live, d.place ?? {}) : null
+  const next = r.approval ? d : syncOld(d, p, d.live?.attributes ?? null, settings, rows) // approved: stays as it was approved
+  if (JSON.stringify(next) !== JSON.stringify(r.data)) await write(admin, r, { data: next, ...(live && !r.original ? { original: live, original_at: new Date().toISOString() } : {}) })
+  // A finished round of changes makes room for the next one
+  if (r.approval) {
+    const list = await loadChanges(admin, id)
+    const busy = list.some((c) => c.status === 'waiting' || c.status === 'sent')
+    if (!busy && (list.length || !p || !buildChanges(r.data, p).length)) {
+      await write(admin, r, { approval: null, approved_items: null, share_token: null })
+      await refresh(admin, r)
+    }
+  }
+}
+/** What was chosen here is used by the whole app right away (Business page, posts, rank tracking). */
+async function apply(admin: SupabaseClient, r: Row, what: { keywords?: boolean; area?: boolean }) {
+  const s = await settingsOf(admin, r.business_id)
+  const kw = what.keywords ? newKeywords(s, r.data.keywords?.items ?? []) : null
+  const a = what.area ? r.data.areas?.audit : undefined
+  const area = a && JSON.stringify([a.lat, a.lng, a.areaKm, a.unit, a.shape]) !== JSON.stringify([s.area?.lat, s.area?.lng, s.area?.areaKm, s.area?.unit, s.area?.shape]) ? a : null
+  if (!kw && !area) return
+  if (kw && s.keywordsLockedUntil && new Date(s.keywordsLockedUntil).getTime() > Date.now()) throw new Stop(`Keywords are locked until ${String(s.keywordsLockedUntil).slice(0, 10)}`)
+  if (kw && !kw.keywords.length && (s.keywords ?? []).length) throw new Stop('Keep at least one keyword')
+  const { error } = await admin.from('businesses').update({ profile_settings: { ...s, ...(kw ?? {}), ...(area ? { area } : {}) } }).eq('id', r.business_id)
+  if (error) throw new Error(error.message)
+}
+/** Content Map rows: one per keyword group. Its keyword never has "near me" (that is only for tracking) */
+async function addRows(admin: SupabaseClient, r: Row, groups: NonNullable<OnbData['map']>['groups'], kws: KwItem[], areas: string[]) {
+  const id = r.business_id
+  const { data: have } = await admin.from('content_map_rows').select('keyword').eq('business_id', id)
+  const taken = new Set(((have ?? []) as Any[]).map((x) => norm(String(x.keyword))))
+  const tasks: Parameters<typeof addTasks>[2] = []
+  let position = taken.size
+  for (const g of groups) {
+    const mine = { ...g, keywords: g.keywords.filter((k) => kws.some((x) => x.text === k)) }
+    if (!mine.keywords.length) continue
+    const keyword = contentKeyword(mine, kws)
+    if (taken.has(norm(keyword))) continue
+    const { data: row, error } = await admin
+      .from('content_map_rows')
+      .insert({ business_id: id, keyword, keywords: mine.keywords, category: g.category, gbp_service: g.service, page_url: '', page_status: 'needed', target_areas: g.areas.filter((a) => areas.includes(a)), priority: g.priority, position: position++, confirmed_at: r.approval?.at ?? null })
+      .select('id')
+      .single()
+    if (error) throw new Error(error.message)
+    tasks.push({ key: `page:${row.id}`, title: `Add or build the ${g.service} page`, detail: `Ask the client for the page link, or build the page. Then add the link in Business → Content Map. Blogs about ${g.service} wait until the page is live.`, link: '/business/content-map', days: 7 })
+  }
+  return tasks
+}
+
 async function view(admin: SupabaseClient, r: Row, L: OnbLogic) {
   const [changes, { data: tasks }] = await Promise.all([loadChanges(admin, r.business_id), admin.from('onboarding_tasks').select('id, key, title, detail, link, due_on, done_at').eq('business_id', r.business_id).order('due_on')])
   // Nothing to change on Google counts as sent
   const p = profileOf(r)
   const nothing = !!r.approval && !!p && !buildChanges(r.data, p).some((c) => !r.approval!.rejected.includes(c.id))
+  const old = !!r.data.old
+  const sent = old ? changes.some((c) => c.status === 'waiting' || c.status === 'sent') || nothing : changes.length > 0 || nothing
+  const rows = old ? await mapRows(admin, r.business_id) : []
+  const map = old ? { rows: rows.length, left: mapLeft(r.data, rows) } : undefined
+  if (old) {
+    // For the Master dashboard: 8 = everything is filled
+    const open = SCREENS.filter((s) => missing(s.id, { ...progress(r, sent), map }, L)).length
+    const screen = open ? Math.min(7, SCREENS.length - open) : 8
+    if (screen !== r.screen) await write(admin, r, { screen, ...(screen === 8 ? { finished_at: new Date().toISOString() } : {}) })
+  }
+  const { live: _l, liveAt: _t, ...data } = r.data
   const { heatmap, original: _o, ...rest } = r
   return {
     ...rest,
+    data,
+    map,
+    ...(old ? { finished_at: null } : {}), // its screens can always be changed
     profile: p,
     heatmaps: heatmap ?? {},
     changes: changes.map(({ payload: _p, ...c }) => c),
-    sent: changes.length > 0 || nothing,
+    sent,
     tasks: tasks ?? [],
     logic: L,
     approvalUrl: r.share_token ? `${APP()}/approve/${r.share_token}` : '',
@@ -216,6 +310,10 @@ async function checkPage(url: string, p: Pick<ProfileCopy, 'area' | 'pin' | 'pho
 async function connect(admin: SupabaseClient, r: Row) {
   const loc = await location(admin, r.business_id)
   if (!loc) throw new Stop('Google is not connected yet, or no location is chosen')
+  if (r.data.old) {
+    if (!r.data.place?.id) await put(admin, r, { place: (await readPlace(admin, r.business_id)) ?? undefined })
+    return refresh(admin, r, true)
+  }
   const [l, links] = await Promise.all([readLocation(loc), gbp(loc.token, `${INFO}/${loc.name}/attributes`).catch(() => ({}))])
   const place = await readPlace(admin, r.business_id)
   await write(admin, r, { ...(r.original ? {} : { original: { ...l, attributes: (links as Any).attributes ?? [] }, original_at: new Date().toISOString() }), data: { ...r.data, place: place ?? undefined, connect: { ...r.data.connect, noAccess: false } } })
@@ -407,7 +505,8 @@ async function services(admin: SupabaseClient, r: Row) {
   for (const o of before.values()) if (o.source === 'custom') add({ ...o })
   // Labels are suggestions; the manager's own choices stay
   const labels = new Map(((ai?.labels ?? []) as Any[]).map((x) => [norm(String(x?.name ?? '')), x]))
-  const isNew = (s: SvcItem) => !before.has(norm(s.name))
+  // Old clients: what has no label yet gets one suggested too
+  const isNew = (s: SvcItem) => !before.has(norm(s.name)) || (!!r.data.old && !before.get(norm(s.name))!.label)
   let coreCount = items.filter((s) => s.on && s.label === 'core').length
   for (const s of items) {
     const l = labels.get(norm(s.name))
@@ -493,7 +592,10 @@ async function keywords(admin: SupabaseClient, r: Row, L: OnbLogic, typed?: stri
     taken++
   }
   // The client's own words from before stay
-  for (const k of r.data.keywords?.items ?? []) if (k.own && core.some((s) => s.id === k.serviceId)) add(k.text, k.serviceId, { own: true, reason: k.reason })
+  for (const k of r.data.keywords?.items ?? []) if (k.own && (r.data.old || core.some((s) => s.id === k.serviceId))) add(k.text, k.serviceId, { own: true, reason: k.reason })
+  // Old clients: the keywords in use stay chosen, the new ones are ideas
+  const inUse = new Map((r.data.old ? (r.data.keywords?.items ?? []) : []).filter((k) => k.selected).map((k) => [norm(k.text), k]))
+  for (const k of inUse.values()) if (!items.some((x) => norm(x.text) === norm(k.text))) add(k.text, k.serviceId, { own: true, reason: k.reason })
   let volumeError = ''
   let label = w.city
   try {
@@ -503,7 +605,9 @@ async function keywords(admin: SupabaseClient, r: Row, L: OnbLogic, typed?: stri
   } catch (e) {
     volumeError = e instanceof Error ? e.message : 'Search volume is not available'
   }
-  await put(admin, r, { keywords: { cityName: r.data.keywords?.cityName ?? '', city: label, items: preselect(scoreKeywords(items, all, L), core, L, w.city), built: true, stale: false, volumeError } })
+  const scored = scoreKeywords(items, all, L)
+  const chosen = inUse.size ? scored.map((k) => ({ ...k, selected: inUse.has(norm(k.text)), auto: inUse.has(norm(k.text)) && (inUse.get(norm(k.text))!.auto ?? false) })) : preselect(scored, core, L, w.city)
+  await put(admin, r, { keywords: { cityName: r.data.keywords?.cityName ?? '', city: label, items: chosen, built: true, stale: false, volumeError } })
 }
 
 /** The best 4 of a service are checked on Google Maps: the most searched ones, always one with the area. */
@@ -534,7 +638,7 @@ async function rank(admin: SupabaseClient, r: Row, L: OnbLogic, serviceId: strin
   const byText = new Map(done.map((k) => [k.text, k]))
   const scored = scoreKeywords(all.map((k) => byText.get(k.text) ?? k), r.data.services?.items ?? [], L)
   // Until the manager changes something, the system's choice follows the scores
-  const touched = all.some((k) => k.reason || k.selected !== !!k.auto)
+  const touched = !!r.data.old || all.some((k) => k.reason || k.selected !== !!k.auto)
   await put(admin, r, { keywords: { ...r.data.keywords!, items: touched ? scored : preselect(scored, cores(r.data), L, where(r).city) } })
 }
 async function keywordAdd(admin: SupabaseClient, r: Row, L: OnbLogic, input: Any) {
@@ -601,7 +705,7 @@ async function text(admin: SupabaseClient, r: Row) {
   const loc = await location(admin, r.business_id)
   if (loc) {
     const meta = (await gbp(loc.token, `${INFO}/attributes?parent=${loc.name}&pageSize=200`).catch(() => ({}))) as Any
-    const now = new Map(((r.original?.attributes ?? []) as Any[]).map((a) => [String(a.name), String(a.uriValues?.[0]?.uri ?? '')]))
+    const now = new Map((((r.data.live ?? r.original)?.attributes ?? []) as Any[]).map((a) => [String(a.name), String(a.uriValues?.[0]?.uri ?? '')]))
     for (const m of (meta.attributeMetadata ?? []) as Any[]) {
       if (m.deprecated || m.valueType !== 'URL') continue
       const id = String(m.parent)
@@ -615,7 +719,7 @@ async function text(admin: SupabaseClient, r: Row) {
     const short = String(again?.description ?? '').trim()
     value = wholeSentences(short.length >= 200 && short.length < value.length ? short : value, DESCRIPTION_AIM)
   }
-  await put(admin, r, { text: { ...r.data.text, description: { current: p.description, value: value || p.description, use: !!value }, links } })
+  await put(admin, r, { text: { ...r.data.text, description: { current: p.description, value: value || p.description, use: !!value && !(r.data.old && p.description) /* old clients: the text on Google stays unless someone ticks the new one */ }, links } })
 }
 
 /** A description for every chosen service, and the yes/no attributes Google has for this business. Only prepared here:
@@ -665,7 +769,7 @@ async function extras(admin: SupabaseClient, r: Row, again: boolean) {
   ])
   const written = new Map(texts.flatMap((t) => (t?.describe ?? []) as Any[]).map((x) => [norm(cut(x?.name, 140)), wholeSentences(String(x?.description ?? ''), 300)]))
   const services: ServiceText[] = chosen.map((s) => ({ label: s.label, description: (need.includes(s.label) ? written.get(norm(s.label)) : '') || before(s.label) || s.current }))
-  const now = new Map(((r.original?.attributes ?? []) as Any[]).map((a) => [String(a.name), a.values?.[0]]))
+  const now = new Map((((r.data.live ?? r.original)?.attributes ?? []) as Any[]).map((a) => [String(a.name), a.values?.[0]]))
   const attributes = (meta as Any[])
     .filter((m) => !m.deprecated && m.valueType === 'BOOL')
     .map((m) => {
@@ -691,7 +795,8 @@ async function sheet(r: Row) {
   return { ...items, hash: (await sha256Hex(JSON.stringify(items))).slice(0, 24) }
 }
 async function approve(admin: SupabaseClient, r: Row, L: OnbLogic, input: Any, how: Approval['how']) {
-  for (const s of SCREENS.slice(0, 7)) {
+  // Old clients: only what goes to Google has to be complete
+  for (const s of SCREENS.slice(0, 7).filter((x) => !r.data.old || x.id === 'connect' || x.id === 'categories')) {
     const m = missing(s.id, progress(r, false), L)
     if (m) throw new Stop(how === 'link' ? 'This page is not ready yet. Your account manager will send it again.' : `${s.label}: ${m}`)
   }
@@ -703,8 +808,20 @@ async function approve(admin: SupabaseClient, r: Row, L: OnbLogic, input: Any, h
   if (how === 'link' && input.hash !== s.hash) throw new Stop('Something changed since you opened this page. Reload it and check again.')
   const ids = approvalIds(r.data, p)
   const rejected = ((Array.isArray(input.rejected) ? input.rejected : []) as unknown[]).map(String).filter((x) => ids.includes(x))
-  if (!s.keywords.some((k) => !rejected.includes(k.id))) throw new Stop('Keep at least one keyword, or ask for other keywords')
-  if (!s.areas.some((a) => !rejected.includes(a.id))) throw new Stop('Keep at least one area, or ask for other areas')
+  if ((!r.data.old || s.keywords.length) && !s.keywords.some((k) => !rejected.includes(k.id))) throw new Stop('Keep at least one keyword, or ask for other keywords')
+  if ((!r.data.old || s.areas.length) && !s.areas.some((a) => !rejected.includes(a.id))) throw new Stop('Keep at least one area, or ask for other areas')
+  if (r.data.old) {
+    if (!s.changes.length) throw new Stop('There is nothing to change on Google')
+    // Keywords and areas the client said no to stop being used now; the last round of changes makes room for this one
+    if (rejected.some((x) => /^(kw|area):/.test(x))) {
+      await put(admin, r, {
+        keywords: { ...r.data.keywords!, items: (r.data.keywords?.items ?? []).map((k) => (rejected.includes(`kw:${k.text}`) ? { ...k, selected: false } : k)) },
+        areas: { ...r.data.areas!, items: (r.data.areas?.items ?? []).filter((a) => !rejected.includes(`area:${a.name}`)) },
+      })
+      await apply(admin, r, { keywords: true })
+    }
+    await admin.from('onboarding_changes').delete().eq('business_id', r.business_id)
+  }
   await write(admin, r, { approval: { by, at: new Date().toISOString(), how, approved: ids.filter((x) => !rejected.includes(x)), rejected }, approved_items: s })
 }
 
@@ -759,12 +876,13 @@ async function sendChanges(admin: SupabaseClient, r: Row) {
   const p = profileOf(r)
   if (!r.approval || !p) throw new Stop('The client has not approved yet')
   // The first heatmap must be saved before any change, or later rises and drops can't be measured
-  if (approvedKeywords(r).some((k) => !r.heatmap?.[k.text])) throw new Stop('Run the first heatmap for every keyword first')
+  if (!r.data.old && approvedKeywords(r).some((k) => !r.heatmap?.[k.text])) throw new Stop('Run the first heatmap for every keyword first')
   await startChanges(admin, r.business_id, r.data, p, r.approval)
   await runChanges(admin, r.business_id)
 }
 
 async function finish(admin: SupabaseClient, r: Row, L: OnbLogic) {
+  if (r.data.old) throw new Stop('This client is onboarded already')
   const v = await view(admin, r, L)
   const m = missing('launch', progress(r, v.sent), L)
   if (m) throw new Stop(m)
@@ -775,24 +893,7 @@ async function finish(admin: SupabaseClient, r: Row, L: OnbLogic) {
   const areas = (r.data.areas?.items ?? []).filter((a) => !no.has(`area:${a.name}`)).map((a) => a.name)
   const w = where(r)
 
-  // Content Map: one row per keyword group. Its keyword never has "near me" (that is only for tracking)
-  const { data: have } = await admin.from('content_map_rows').select('keyword').eq('business_id', id)
-  const taken = new Set(((have ?? []) as Any[]).map((x) => norm(String(x.keyword))))
-  const tasks: Parameters<typeof addTasks>[2] = []
-  let position = taken.size
-  for (const g of r.data.map?.groups ?? []) {
-    const mine = { ...g, keywords: g.keywords.filter((k) => kws.some((x) => x.text === k)) }
-    if (!mine.keywords.length) continue
-    const keyword = contentKeyword(mine, kws)
-    if (taken.has(norm(keyword))) continue
-    const { data: row, error } = await admin
-      .from('content_map_rows')
-      .insert({ business_id: id, keyword, keywords: mine.keywords, category: g.category, gbp_service: g.service, page_url: '', page_status: 'needed', target_areas: g.areas.filter((a) => areas.includes(a)), priority: g.priority, position: position++, confirmed_at: r.approval!.at })
-      .select('id')
-      .single()
-    if (error) throw new Error(error.message)
-    tasks.push({ key: `page:${row.id}`, title: `Add or build the ${g.service} page`, detail: `Ask the client for the page link, or build the page. Then add the link in Business → Content Map. Blogs about ${g.service} wait until the page is live.`, link: '/business/content-map', days: 7 })
-  }
+  const tasks = await addRows(admin, r, r.data.map?.groups ?? [], kws, areas)
 
   // Setup tasks from the health check
   const h = { ...(r.data.health ?? {}), ...(no.has('hours') ? { newHours: null } : {}) }
@@ -888,19 +989,27 @@ Deno.serve(async (req) => {
 
     let r = await load(admin, businessId)
     if (!r) {
-      const { data: b } = await admin.from('businesses').select('profile_settings').eq('id', businessId).maybeSingle()
-      // Onboarded before this flow: nothing is created, nothing changes for them
-      if ((b?.profile_settings as Any)?.setupPending !== true) return json({ old: true })
-      const { error } = await admin.from('onboardings').upsert({ business_id: businessId, manager_id: user.id, manager_name: by, data: { place: await readPlace(admin, businessId).catch(() => null) } }, { onConflict: 'business_id', ignoreDuplicates: true })
+      const { data: b } = await admin.from('businesses').select('profile_settings, created_at').eq('id', businessId).maybeSingle()
+      const place = await readPlace(admin, businessId).catch(() => null)
+      const settings = ((b?.profile_settings as Any) ?? {}) as Any
+      // Onboarded before this flow: filled with what is known. finished_at is set from the start, so nothing of theirs stops
+      const old = settings.setupPending !== true
+      const since = String(b?.created_at ?? new Date().toISOString())
+      const row: Any = old
+        ? { business_id: businessId, screen: 0, started_at: since, finished_at: since, data: { old: true, place, ...seedOld(settings, await mapRows(admin, businessId), place?.city ?? '') } }
+        : { business_id: businessId, manager_id: user.id, manager_name: by, data: { place } }
+      const { error } = await admin.from('onboardings').upsert(row, { onConflict: 'business_id', ignoreDuplicates: true })
       if (error) throw new Error(error.message)
       r = (await load(admin, businessId))!
     }
     const done = async (extra: Any = {}) => json({ ...(await view(admin, r!, L)), ...extra })
     if (action === 'get') {
       // Google was connected before onboarding opened (invite link): the copy is taken right away
-      if (!r.original && !r.data.connect?.noAccess) await connect(admin, r).catch((e) => e instanceof Stop || console.error('onboarding connect', String(e)))
+      if (r.data.old) await refresh(admin, r).catch((e) => e instanceof GoogleDisconnected || console.error('onboarding refresh', String(e)))
+      else if (!r.original && !r.data.connect?.noAccess) await connect(admin, r).catch((e) => e instanceof Stop || console.error('onboarding connect', String(e)))
       return done()
     }
+    if (action === 'screen' && r.data.old) return done()
     if (action === 'screen') {
       const n = Math.max(0, Math.min(8, Math.round(Number(input.screen) || 0)))
       await write(admin, r, { screen: n })
@@ -935,7 +1044,7 @@ Deno.serve(async (req) => {
       return done()
     }
     if (action === 'reopen') {
-      if ((await loadChanges(admin, businessId)).some((c) => c.sent_at) || r.finished_at) throw new Stop('Changes were already sent to Google')
+      if ((await loadChanges(admin, businessId)).some((c) => c.sent_at) || (r.finished_at && !r.data.old)) throw new Stop('Changes were already sent to Google')
       await admin.from('onboarding_changes').delete().eq('business_id', businessId)
       // A new link: the old one showed what is being changed now
       await write(admin, r, { approval: null, approved_items: null, share_token: null })
@@ -943,7 +1052,8 @@ Deno.serve(async (req) => {
     }
 
     // ---- Everything below edits a screen: closed once the client has approved ----
-    if (r.finished_at || r.approval) throw new Stop(r.finished_at ? 'Onboarding is finished' : 'The client has approved. Reopen it to change something.')
+    const over = !!r.finished_at && !r.data.old
+    if (over || r.approval) throw new Stop(over ? 'Onboarding is finished' : 'The client has approved. Reopen it to change something.')
     switch (action) {
       case 'save': {
         const section = SECTIONS.find((s) => s === input.section)
@@ -955,12 +1065,21 @@ Deno.serve(async (req) => {
           const names = (d: OnbData) => approvedCats(d).map((c) => norm(c.name)).join('|')
           const next = { ...prev, ...part }
           if (names(prev) !== names(next) && prev.services?.built) part.services = { ...prev.services, items: pruneServices(prev.services.items, next.categories?.items ?? []), stale: true }
-          if (names(prev) !== names(next) && prev.keywords?.built) part.keywords = { ...prev.keywords, stale: true }
+          if (names(prev) !== names(next) && prev.keywords?.built && !prev.old) part.keywords = { ...prev.keywords, stale: true }
         }
-        if (section === 'services' && prev.keywords?.built) {
+        if (section === 'services' && prev.keywords?.built && prev.old) part.keywords = { ...prev.keywords, items: scoreKeywords(regroup(prev.keywords.items, { ...prev, ...part }, await mapRows(admin, businessId)), part.services!.items, L) }
+        else if (section === 'services' && prev.keywords?.built) {
           const sig = (d: OnbData) => cores(d).map((s) => s.id).sort().join()
           const next = { ...prev, ...part }
           part.keywords = { ...prev.keywords, stale: prev.keywords.stale || sig(prev) !== sig(next), items: scoreKeywords(prev.keywords.items.filter((k) => cores(next).some((s) => s.id === k.serviceId)), next.services?.items ?? [], L) }
+        }
+        const kept = r.data
+        r.data = { ...prev, ...part }
+        try {
+          if (prev.old && (section === 'keywords' || section === 'areas')) await apply(admin, r, { keywords: section === 'keywords', area: section === 'areas' })
+        } catch (e) {
+          r.data = kept
+          throw e
         }
         await write(admin, r, { data: { ...prev, ...part } })
         if (section === 'connect' && input.value.noAccess && !r.original) await addTasks(admin, businessId, [{ key: 'connect', title: 'Get Google access from the client', detail: 'Onboarding can’t be approved or launched until Google is connected.', link: '/setup' }])
@@ -977,6 +1096,7 @@ Deno.serve(async (req) => {
         break
       case 'services':
         await services(admin, r)
+        if (r.data.old && r.data.keywords) await put(admin, r, { keywords: { ...r.data.keywords, items: regroup(r.data.keywords.items, r.data, await mapRows(admin, businessId)) } })
         break
       case 'keywords':
         await keywords(admin, r, L, typeof input.city === 'string' ? input.city : undefined)
@@ -986,10 +1106,18 @@ Deno.serve(async (req) => {
         break
       case 'keyword_add':
         await keywordAdd(admin, r, L, input)
+        if (r.data.old) await apply(admin, r, { keywords: true })
         break
       case 'map':
         await contentMap(admin, r)
         break
+      case 'map_add': {
+        if (!r.data.old) return json({ error: 'Unknown action' }, 400)
+        const left = mapLeft(r.data, await mapRows(admin, businessId))
+        const areas = (r.data.areas?.items ?? []).map((a) => a.name)
+        await addTasks(admin, businessId, await addRows(admin, r, buildGroups(r.data).filter((g) => left.includes(g.service)), approvedKeywords(r), areas))
+        break
+      }
       case 'extras':
         await extras(admin, r, input.again === true)
         break
@@ -997,7 +1125,7 @@ Deno.serve(async (req) => {
         await text(admin, r)
         break
       case 'approval_link': {
-        for (const s of SCREENS.slice(0, 7)) {
+        for (const s of SCREENS.slice(0, 7).filter((x) => !r!.data.old || x.id === 'connect' || x.id === 'categories')) {
           const m = missing(s.id, progress(r, false), L)
           if (m) throw new Stop(`${s.label}: ${m}`)
         }

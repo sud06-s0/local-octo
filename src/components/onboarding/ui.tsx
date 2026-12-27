@@ -42,6 +42,7 @@ export interface View {
   heatmaps: Record<string, Heat>
   changes: ChangeView[]
   sent: boolean
+  map?: { rows: number; left: string[] } // old clients (data.old): rows in the Content Map, main services without one
   tasks: { id: string; title: string; detail: string; link: string; done_at: string | null }[]
   logic: OnbLogic
   approvalUrl: string
