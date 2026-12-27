@@ -73,6 +73,75 @@ function safeEqual(a, b) {
   return diff === 0;
 }
 
+// supabase/functions/_shared/groq.ts
+var AiBusy = class extends Error {
+  constructor(wait, daily) {
+    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    this.wait = wait;
+    this.daily = daily;
+  }
+  wait;
+  daily;
+};
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function tryAgainIn(msg) {
+  const m = msg.match(/try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)/i);
+  if (!m) return null;
+  let s = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) s += Number(n) * ({ ms: 1e-3, s: 1, m: 60, h: 3600 }[u.toLowerCase()] ?? 0);
+  return s;
+}
+async function groqText(prompt, maxTokens, o = {}) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  let max = maxTokens;
+  for (let n = 0; ; n++) {
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model,
+        temperature: o.temperature ?? 0.6,
+        max_completion_tokens: max,
+        ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+        ...o.json ? { response_format: { type: "json_object" } } : {},
+        messages: [{ role: "user", content: prompt }]
+      }),
+      signal: AbortSignal.timeout(9e4)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const c = body?.choices?.[0];
+      if (c?.finish_reason === "length") throw new Error("The AI ran out of room for its answer. Try again.");
+      return String(c?.message?.content ?? "").trim();
+    }
+    const msg = String(body?.error?.message ?? `Groq HTTP ${res.status}`);
+    if (n >= 6) throw new Error(`AI: ${msg}`);
+    const size = msg.match(/limit\s+(\d+)[^]*?requested\s+(\d+)/i);
+    if (size && Number(size[2]) > Number(size[1])) {
+      const fits = max - (Number(size[2]) - Number(size[1])) - 50;
+      if (fits < 1e3) throw new Error("This text is too long for the AI plan\u2019s limit per minute.");
+      max = fits;
+      continue;
+    }
+    if (res.status === 400 && /json/i.test(msg) && n < 2) continue;
+    if (res.status !== 429) throw new Error(`AI: ${msg}`);
+    const daily = /per day|\bTPD\b|\bRPD\b/i.test(msg);
+    const wait = Math.max(1, Math.ceil((tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || 20)) + 1));
+    if (!o.until || Date.now() + wait * 1e3 > o.until) throw new AiBusy(wait, daily);
+    await sleep(wait * 1e3);
+  }
+}
+async function groqJson(prompt, maxTokens, o = {}) {
+  const raw = await groqText(prompt, maxTokens, { json: true, ...o });
+  const s = raw.indexOf("{");
+  const e = raw.lastIndexOf("}");
+  if (s < 0 || e <= s) throw new Error("AI returned no content");
+  return JSON.parse(raw.slice(s, e + 1));
+}
+var waitReply = (e, phases) => phases && e instanceof AiBusy && !e.daily && e.wait <= 180 ? { wait: e.wait } : null;
+
 // supabase/functions/_shared/gbp.ts
 function oauthConfig() {
   const clientId = Deno.env.get("GOOGLE_OAUTH_CLIENT_ID") ?? "";
@@ -1725,21 +1794,7 @@ async function servicePage(admin, businessId, content, all, service, p, lib) {
     cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || "Enquire now"), url: String(row?.cta_url ?? "") } : null
   };
 }
-async function groq(prompt, maxTokens) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) throw new Error("GROQ_API_KEY is not set");
-  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model, temperature: 0.6, max_completion_tokens: maxTokens, ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}, response_format: { type: "json_object" }, messages: [{ role: "user", content: prompt }] }),
-    signal: AbortSignal.timeout(9e4)
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
-  return String(body?.choices?.[0]?.message?.content ?? "").trim();
-}
-async function writePage(admin, businessId, row, site, taken) {
+async function writePage(admin, businessId, row, site, taken, until) {
   const { data: items } = await admin.from("content_map_items").select("kind, text, answer, photo_id").eq("row_id", row.id);
   const its = items ?? [];
   const brand = site.content?.brand ?? {};
@@ -1761,11 +1816,10 @@ async function writePage(admin, businessId, row, site, taken) {
     note,
     'Reply with JSON only: {"title":"max 60 chars: service + main area + business name","meta":"max 155 chars, ends with a call to action","h1":"service + main area","intro":"2 sentences","nav":"short menu label, 1\u20133 words","sections":[{"heading":"","body":""}]}'
   ].filter(Boolean).join("\n");
-  const parse = (raw) => JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
-  let j = parse(await groq(prompt(), 4e3));
+  let j = await groqJson(prompt(), 3500, { until });
   const text2 = (o) => [o.title, o.meta, o.h1, o.intro, ...(o.sections ?? []).map((x) => `${x.heading} ${x.body}`)].join(" ");
   if (checkDraft(text2(j), allowed, []) === "invented") {
-    j = parse(await groq(prompt("The last draft used a number that was not given. Use only the numbers in the facts above."), 4e3));
+    j = await groqJson(prompt("The last draft used a number that was not given. Use only the numbers in the facts above."), 3500, { until: Math.max(until ?? 0, Date.now() + 65e3) });
     if (checkDraft(text2(j), allowed, []) === "invented") throw new Error(`"${service}": the AI kept adding details that aren't in the map. Add facts for it and try again.`);
   }
   const fromUrl = (() => {
@@ -1802,7 +1856,7 @@ async function linkRows(admin, businessId, domain, only) {
   }
 }
 var PAGES_PER_RUN = 3;
-async function newPages(admin) {
+async function newPages(admin, until) {
   const { data: rows } = await admin.from("content_map_rows").select("*").not("confirmed_at", "is", null).order("position").limit(1e3);
   const ids = [...new Set((rows ?? []).map((r) => String(r.business_id)))];
   if (!ids.length) return { built: 0 };
@@ -1827,12 +1881,13 @@ async function newPages(admin) {
       if (fails[row.id] && Date.now() - new Date(fails[row.id]).getTime() < 864e5) continue;
       tries++;
       try {
-        const slug = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)));
+        const slug = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until);
         have.push({ business_id: site.business_id, row_id: row.id, slug, content: { service } });
         delete fails[row.id];
         if (site.domain && site.domain_status === "active") await linkRows(admin, site.business_id, site.domain, [row.id]);
         built++;
       } catch (e) {
+        if (e instanceof AiBusy) return { built, busy: e.wait };
         console.error("hosting new page", site.business_id, service, String(e));
         fails[row.id] = (/* @__PURE__ */ new Date()).toISOString();
       }
@@ -1843,8 +1898,9 @@ async function newPages(admin) {
   return { built };
 }
 async function liveSync(admin) {
+  const until = Date.now() + 12e4;
   const lists = await siteLiveSync(admin).catch((e) => ({ error: String(e) }));
-  const pages = await newPages(admin).catch((e) => ({ error: String(e) }));
+  const pages = await newPages(admin, until).catch((e) => ({ error: String(e) }));
   return { lists, pages };
 }
 var slugify2 = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "site";
@@ -1993,21 +2049,24 @@ Deno.serve(async (req) => {
       const { data: rows } = await admin.from("content_map_rows").select("*").eq("business_id", businessId).order("position");
       const { data: pages } = await admin.from("site_pages").select("row_id, slug").eq("business_id", businessId);
       const have = new Map((pages ?? []).map((p) => [p.row_id, p.slug]));
-      const todo = (rows ?? []).filter((r) => input.rowId ? r.id === input.rowId : input.rebuild || !have.has(r.id)).slice(0, 4);
+      const todo = (rows ?? []).filter((r) => input.rowId ? r.id === input.rowId : input.rebuild || !have.has(r.id)).filter((r) => !(input.skip ?? []).includes(r.id)).slice(0, input.phases ? 1 : 4);
       if (!todo.length) return json({ built: [], message: (rows ?? []).length ? "Every keyword already has a page" : "Add keywords in the Content Map first" });
       const taken = new Set((pages ?? []).filter((p) => !todo.some((t) => t.id === p.row_id)).map((p) => p.slug));
       const built = [];
       const failed = [];
+      const until = input.phases ? void 0 : Date.now() + 6e4;
       for (const r of todo) {
         try {
-          built.push(await writePage(admin, businessId, r, site, taken));
+          built.push(await writePage(admin, businessId, r, site, taken, until));
         } catch (e) {
+          const wait = waitReply(e, input.phases);
+          if (wait) return json(wait);
           failed.push(e instanceof Error ? e.message : String(e));
         }
       }
       if (site.domain && site.domain_status === "active") await linkRows(admin, businessId, site.domain);
-      const remaining = (rows ?? []).filter((r) => !input.rowId && !input.rebuild && !have.has(r.id) && !todo.includes(r)).length;
-      return json({ built, failed, remaining });
+      const remaining = (rows ?? []).filter((r) => !input.rowId && !input.rebuild && !have.has(r.id) && !todo.includes(r) && !(input.skip ?? []).includes(r.id)).length;
+      return json({ built, failed, remaining, tried: todo.map((r) => r.id) });
     }
     if (input.action === "unpublish") {
       await admin.from("business_sites").update({ published: false }).eq("business_id", businessId);

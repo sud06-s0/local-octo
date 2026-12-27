@@ -59,6 +59,12 @@ function json(body, status = 200, extra = {}) {
 function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
 }
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
 
 // supabase/functions/_shared/gbp.ts
 function oauthConfig() {
@@ -115,12 +121,15 @@ function mergePages(c, p) {
       ...c.services,
       items: c.services.items.map((i) => i.details?.intro ? i : { ...i, details: p.services.find((x) => key(x.title) === key(i.title))?.details })
     },
-    pages: {
-      intro: { ...p.pages.intro, ...c.pages?.intro ?? {} },
-      aboutMore: c.pages?.aboutMore?.length ? c.pages.aboutMore : p.pages.aboutMore
-    }
+    ...p.pages ? {
+      pages: {
+        intro: { ...p.pages.intro, ...c.pages?.intro ?? {} },
+        aboutMore: c.pages?.aboutMore?.length ? c.pages.aboutMore : p.pages.aboutMore
+      }
+    } : {}
   };
 }
+var needsPages = (c) => !c.pages || c.services.items.some((i) => !i.details?.intro);
 
 // supabase/functions/_shared/profile.ts
 var TRAINING_AREAS = {
@@ -192,6 +201,75 @@ async function chosenAreas(admin, businessId) {
   const names = (data?.data?.areas?.items ?? []).map((a) => String(a.name ?? "")).filter((n) => n.trim() && !no.has(`area:${n}`));
   return [...new Set(names.map((n) => n.trim()))];
 }
+
+// supabase/functions/_shared/groq.ts
+var AiBusy = class extends Error {
+  constructor(wait, daily) {
+    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    this.wait = wait;
+    this.daily = daily;
+  }
+  wait;
+  daily;
+};
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function tryAgainIn(msg) {
+  const m = msg.match(/try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)/i);
+  if (!m) return null;
+  let s = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) s += Number(n) * ({ ms: 1e-3, s: 1, m: 60, h: 3600 }[u.toLowerCase()] ?? 0);
+  return s;
+}
+async function groqText(prompt, maxTokens, o = {}) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+  let max = maxTokens;
+  for (let n = 0; ; n++) {
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model,
+        temperature: o.temperature ?? 0.6,
+        max_completion_tokens: max,
+        ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+        ...o.json ? { response_format: { type: "json_object" } } : {},
+        messages: [{ role: "user", content: prompt }]
+      }),
+      signal: AbortSignal.timeout(9e4)
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const c = body?.choices?.[0];
+      if (c?.finish_reason === "length") throw new Error("The AI ran out of room for its answer. Try again.");
+      return String(c?.message?.content ?? "").trim();
+    }
+    const msg = String(body?.error?.message ?? `Groq HTTP ${res.status}`);
+    if (n >= 6) throw new Error(`AI: ${msg}`);
+    const size = msg.match(/limit\s+(\d+)[^]*?requested\s+(\d+)/i);
+    if (size && Number(size[2]) > Number(size[1])) {
+      const fits = max - (Number(size[2]) - Number(size[1])) - 50;
+      if (fits < 1e3) throw new Error("This text is too long for the AI plan\u2019s limit per minute.");
+      max = fits;
+      continue;
+    }
+    if (res.status === 400 && /json/i.test(msg) && n < 2) continue;
+    if (res.status !== 429) throw new Error(`AI: ${msg}`);
+    const daily = /per day|\bTPD\b|\bRPD\b/i.test(msg);
+    const wait = Math.max(1, Math.ceil((tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || 20)) + 1));
+    if (!o.until || Date.now() + wait * 1e3 > o.until) throw new AiBusy(wait, daily);
+    await sleep(wait * 1e3);
+  }
+}
+async function groqJson(prompt, maxTokens, o = {}) {
+  const raw = await groqText(prompt, maxTokens, { json: true, ...o });
+  const s = raw.indexOf("{");
+  const e = raw.lastIndexOf("}");
+  if (s < 0 || e <= s) throw new Error("AI returned no content");
+  return JSON.parse(raw.slice(s, e + 1));
+}
+var waitReply = (e, phases) => phases && e instanceof AiBusy && !e.daily && e.wait <= 180 ? { wait: e.wait } : null;
 
 // supabase/functions/_shared/logicSchema.ts
 var STYLES = [
@@ -702,27 +780,6 @@ function missingKeywords(text, keywords) {
 // supabase/functions/_shared/blog.ts
 var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
 var DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
-async function groq(prompt, maxTokens) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) throw new Error("GROQ_API_KEY is not set");
-  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model,
-      temperature: 0.7,
-      max_completion_tokens: maxTokens,
-      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
-      response_format: { type: "json_object" },
-      messages: [{ role: "user", content: prompt }]
-    }),
-    signal: AbortSignal.timeout(9e4)
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
-  return String(body?.choices?.[0]?.message?.content ?? "").trim();
-}
 var slugify = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").slice(0, 80).replace(/-+$/, "") || "article";
 async function gbpFacts(admin, businessId, audit) {
   const lines = [];
@@ -825,18 +882,17 @@ async function writeBlogPost(admin, businessId, auto, opts = {}) {
     'Plain text only inside "body": paragraphs separated by a blank line, "## " for subheadings, "- " for bullets. No other markdown, no bold, no links, no emojis, no H1 (the title is separate).',
     'Reply with JSON only: {"title": "max 65 characters, contains the main phrase", "meta_description": "max 155 characters, contains the main phrase, ends with a call to action", "excerpt": "1\u20132 sentences for the blog list, max 220 characters", "body": "..."}'
   ].filter(Boolean).join("\n");
-  const ask = async (p) => {
-    const raw = await groq(p, 5e3);
-    return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
-  };
-  let j = await ask(prompt);
+  const ask = async (p, until) => await groqJson(p, 4e3, { temperature: 0.7, until });
+  let j = await ask(prompt, opts.until);
   const textOf = (x) => `${x.title ?? ""}
 ${x.body ?? ""}`;
   const left = group.length ? missingKeywords(textOf(j), group) : [];
   if (left.length) {
     const again = await ask(
       `Edit this blog article: work in each of these phrases once, word for word, in a sentence where it reads naturally (different sections, never several together, no list of keywords): ${left.map((k) => `"${k}"`).join(", ")}. Change nothing else, add no new facts, prices or numbers, keep the length, the "## " subheadings and the plain-text format. Reply with JSON only, the same shape.
-${JSON.stringify({ title: j.title, meta_description: j.meta_description, excerpt: j.excerpt, body: j.body })}`
+${JSON.stringify({ title: j.title, meta_description: j.meta_description, excerpt: j.excerpt, body: j.body })}`,
+      Date.now() + 65e3
+      // the article is written: wait for the minute limit rather than ask for it again
     ).catch(() => null);
     if (again && String(again.body ?? "").length >= String(j.body ?? "").length * 0.8 && missingKeywords(textOf(again), group).length < left.length) j = { ...j, ...again };
   }
@@ -876,30 +932,6 @@ var t12 = (h, m) => {
   return `${(hh + 11) % 12 + 1}:${String(m ?? 0).padStart(2, "0")} ${hh < 12 ? "AM" : "PM"}`;
 };
 var fmtDate = (d) => d ? new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
-async function groq2(prompt, maxTokens) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
-  const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model,
-      temperature: 0.6,
-      max_completion_tokens: maxTokens,
-      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
-      messages: [{ role: "user", content: prompt }]
-    }),
-    signal: AbortSignal.timeout(9e4)
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`AI: ${body?.error?.message ?? res.status}`);
-  const text = String(body?.choices?.[0]?.message?.content ?? "");
-  const s = text.indexOf("{");
-  const e = text.lastIndexOf("}");
-  if (s < 0 || e <= s) throw new Error("AI returned no content");
-  return JSON.parse(text.slice(s, e + 1));
-}
 async function gather(admin, businessId) {
   const [{ data: b }, { data: audit }, { data: photos }, { data: reviews }, { data: faqs }, profile] = await Promise.all([
     admin.from("businesses").select("id, name, address, phone, website, google_rating, google_review_count, post_settings, video_settings").eq("id", businessId).maybeSingle(),
@@ -1012,17 +1044,7 @@ async function gather(admin, businessId) {
     faqs: (faqs ?? []).map((f) => ({ q: f.question, a: f.answer }))
   };
 }
-async function build(admin, businessId, template) {
-  const g = await gather(admin, businessId);
-  const content = await buildHome(g, template);
-  try {
-    return mergePages(content, await writePages(g, content));
-  } catch (e) {
-    console.error("pages", String(e));
-    return content;
-  }
-}
-async function buildHome(g, template) {
+async function writeHome(g, half, until) {
   const i = g.info;
   const svcSource = i.services.length ? i.services : [i.category, ...i.categories].filter(Boolean).map((n) => ({ name: n, description: "" }));
   const prompt = `You are writing the copy for a local business website (one home page). Use ONLY the facts below; do not invent prices, awards, years or numbers that are not given. Simple, warm Indian English. Local SEO: use the city and the search keywords naturally, never stuffed \u2014 the SEO title and the hero title must each contain the first keyword word for word, and every service, FAQ answer and About paragraph must contain at least one of the keywords word for word.
@@ -1031,27 +1053,30 @@ BUSINESS: ${i.name}
 Category: ${i.category}${i.categories.length ? ` (also: ${i.categories.join(", ")})` : ""}
 City: ${i.city} \xB7 Address: ${i.address}
 Google profile description: ${i.description || "(none)"}
-Services on Google: ${svcSource.map((s2) => s2.name + (s2.description ? ` \u2014 ${s2.description}` : "")).join(" | ") || "(none)"}
+Services on Google: ${svcSource.map((s) => s.name + (s.description ? ` \u2014 ${s.description}` : "")).join(" | ") || "(none)"}
 Search keywords: ${g.keywords.join(", ") || "(none)"}
-${g.extra ? g.extra + "\n" : ""}Service areas: ${i.areas.join(", ") || "(none)"}
+${g.extra ? g.extra.slice(0, 3500) + "\n" : ""}Service areas: ${i.areas.join(", ") || "(none)"}
 What customers say: ${g.reviews.slice(0, 5).map((r) => r.text.slice(0, 200)).join(" | ") || "(none)"}
 Recent Google posts: ${i.posts.map((p) => p.summary.slice(0, 160)).join(" | ") || "(none)"}
 Existing FAQs: ${g.faqs.length ? "yes, keep them" : "none"}
 
 Reply with JSON only, this exact shape:
-{"seo":{"title":"under 60 chars, business type + city","description":"under 155 chars"},
+${half === 1 ? `{"seo":{"title":"under 60 chars, business type + city","description":"under 155 chars"},
  "hero":{"eyebrow":"2-3 words \xB7 city","title":"H1, 6-10 words with main service and city","subtitle":"1-2 sentences","ctaLabel":"Call Now","badges":["3 short trust points from the facts, 2-4 words each"]},
  "about":{"eyebrow":"Our story","title":"About <short name>","paragraphs":["2 or 3 paragraphs, 50-90 words each"]},
- "services":{"eyebrow":"1-2 words","title":"heading","subtitle":"1 sentence","items":[{"title":"service name","text":"30-45 words"}]},
- "gallery":{"eyebrow":"Gallery","title":"heading","subtitle":"1 sentence"},
+ "services":{"eyebrow":"1-2 words","title":"heading","subtitle":"1 sentence","items":[{"title":"service name","text":"30-45 words"}]}}
+Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.length ? " based on the Google services" : ""}.` : `{"gallery":{"eyebrow":"Gallery","title":"heading","subtitle":"1 sentence"},
  "areas":{"eyebrow":"short","title":"heading with city","subtitle":"1 sentence","places":["${i.areas.length ? "the service areas above" : "up to 10 real, well-known localities near the address"}"]},
  "reviews":{"eyebrow":"short","title":"heading","subtitle":"1 sentence"},
  "faqs":{"eyebrow":"FAQs","title":"heading","items":[{"q":"question customers ask","a":"2-3 sentence answer from the facts"}]},
  "news":{"eyebrow":"News \xB7 city","title":"heading","subtitle":"1 sentence","titles":["a short headline for each recent Google post, same order"]},
  "contact":{"eyebrow":"Contact","title":"heading","subtitle":"1 sentence","note":"1 short sentence"},
  "footer":{"about":"1-2 sentences"}}
-Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.length ? " based on the Google services" : ""} and ${g.faqs.length ? "0" : "5"} FAQ items.`;
-  const ai = await groq2(prompt, 6e3);
+Write ${g.faqs.length ? "0" : "5"} FAQ items.`}`;
+  return await groqJson(prompt, half === 1 ? 3500 : 3e3, { until });
+}
+function homeContent(g, template, ai) {
+  const i = g.info;
   const pool = [...g.imgs];
   const take = () => pool.shift() ?? null;
   const hero = take();
@@ -1102,9 +1127,11 @@ Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.len
     footer: { about: s(ai.footer, "about") }
   };
 }
-async function writePages(g, c) {
+var PER_PHASE = 2;
+async function writePages(g, c, skip, until) {
   const i = g.info;
-  const todo = c.services.items.filter((x) => !x.details?.intro);
+  const open = c.services.items.filter((x) => !x.details?.intro && !skip.includes(x.title));
+  const todo = open.slice(0, PER_PHASE);
   const pageIds = c.order.filter((id) => id !== "hero" && !c.hidden.includes(id));
   const prompt = `You write extra text for the inner pages of a local business website. The home page already has the short text shown below; the inner pages must say MORE, with new points, not repeat it. Use ONLY the facts below; do not invent prices, fees, awards, years, staff names, numbers or offers that are not given. Simple, warm Indian English. Use the city and the search keywords naturally.
 
@@ -1114,31 +1141,34 @@ City: ${i.city} \xB7 Address: ${i.address}
 Google profile description: ${i.description || "(none)"}
 Services on Google: ${i.services.map((s) => s.name + (s.description ? ` \u2014 ${s.description}` : "")).join(" | ") || "(none)"}
 Search keywords: ${g.keywords.join(", ") || "(none)"}
-${g.extra ? g.extra + "\n" : ""}Service areas: ${c.areas.places.join(", ") || "(none)"}
+${g.extra ? g.extra.slice(0, 3500) + "\n" : ""}Service areas: ${c.areas.places.join(", ") || "(none)"}
 What customers say: ${g.reviews.slice(0, 6).map((r) => r.text.slice(0, 220)).join(" | ") || "(none)"}
 Home page About text: ${c.about.paragraphs.join(" ")}
 Home page service cards: ${c.services.items.map((x) => `${x.title}: ${x.text}`).join(" | ")}
 
 Reply with JSON only, this exact shape:
-{"services":[${todo.length ? `{"title":"exact service title from the list","intro":"60-90 words","sections":[{"heading":"short heading","body":"70-110 words"}],"faqs":[{"q":"question","a":"2-3 sentences"}]}` : ""}],
- "intro":{${pageIds.map((id) => `"${id}":"1-2 sentences introducing the ${id === "areas" ? "service areas" : id} page"`).join(",")}},
- "aboutMore":["2 more About paragraphs, 60-90 words each, new points (approach, what a visit or a day looks like, why families/customers choose them) from the facts"]}
-${todo.length ? `Write one services entry for EACH of these titles, word for word: ${todo.map((x) => JSON.stringify(x.title)).join(", ")}. Each has 3 sections (e.g. what it includes, how it works / a typical day, who it is for) and 3 FAQs.` : "services stays an empty list."}`;
-  const ai = await groq2(prompt, 9e3);
+${todo.length ? `{"services":[{"title":"exact service title from the list","intro":"60-90 words","sections":[{"heading":"short heading","body":"70-110 words"}],"faqs":[{"q":"question","a":"2-3 sentences"}]}]}
+Write one services entry for EACH of these titles, word for word: ${todo.map((x) => JSON.stringify(x.title)).join(", ")}. Each has 3 sections (e.g. what it includes, how it works / a typical day, who it is for) and 3 FAQs.` : `{"intro":{${pageIds.map((id) => `"${id}":"1-2 sentences introducing the ${id === "areas" ? "service areas" : id} page"`).join(",")}},
+ "aboutMore":["2 more About paragraphs, 60-90 words each, new points (approach, what a visit or a day looks like, why families/customers choose them) from the facts"]}`}`;
+  const ai = await groqJson(prompt, todo.length ? 3800 : 2e3, { until });
   const str = (v) => String(v ?? "").trim();
   return {
-    services: (Array.isArray(ai.services) ? ai.services : []).map((s) => ({
-      title: str(s.title),
+    services: (Array.isArray(ai.services) ? ai.services : []).map((s, k) => ({
+      // The title as it is on the site, also when the AI changed a letter
+      title: todo.find((x) => x.title.trim().toLowerCase() === str(s.title).toLowerCase())?.title ?? todo[k]?.title ?? "",
       details: {
         intro: str(s.intro),
         sections: (Array.isArray(s.sections) ? s.sections : []).map((x) => ({ heading: str(x.heading), body: str(x.body) })).filter((x) => x.heading && x.body).slice(0, 4),
         faqs: (Array.isArray(s.faqs) ? s.faqs : []).map((f) => ({ q: str(f.q), a: str(f.a) })).filter((f) => f.q && f.a).slice(0, 4)
       }
     })).filter((s) => s.title && s.details.intro),
-    pages: {
+    tried: todo.map((x) => x.title),
+    more: todo.length > 0,
+    // the intros come last
+    ...todo.length ? {} : { pages: {
       intro: Object.fromEntries(pageIds.map((id) => [id, str(ai.intro?.[id])]).filter(([, v]) => v)),
       aboutMore: (Array.isArray(ai.aboutMore) ? ai.aboutMore : []).map(str).filter(Boolean).slice(0, 3)
-    }
+    } }
   };
 }
 var SECTIONS = [...DEFAULT_ORDER];
@@ -1160,80 +1190,152 @@ function collectUrls(o, set = /* @__PURE__ */ new Set()) {
   }
   return set;
 }
-function keepDetails(next, prev) {
-  const old = prev.services.items;
-  next.services.items = (next.services.items ?? []).map((i, k) => {
-    if (i.details) return i;
-    const same = old.find((o) => o.title.trim().toLowerCase() === String(i.title ?? "").trim().toLowerCase()) ?? (old.length === next.services.items.length ? old[k] : void 0);
-    return same?.details ? { ...i, details: same.details } : i;
-  });
+var LISTS = {
+  services: { key: "items", show: (x) => ({ title: x.title, text: x.text, image: x.image }), may: ["title", "text", "image"] },
+  gallery: { key: "images", show: (x) => ({ alt: String(x.alt ?? "").slice(0, 80) }), may: ["alt"] },
+  // Customers' words are never rewritten: reviews can only be removed or moved
+  reviews: { key: "items", show: (x) => ({ author: x.author, rating: x.rating, text: String(x.text ?? "").slice(0, 90) }), may: [] },
+  faqs: { key: "items", show: (x) => ({ q: x.q, a: x.a }), may: ["q", "a"] },
+  news: { key: "items", show: (x) => ({ title: x.title, text: String(x.text ?? "").slice(0, 300) }), may: ["title", "text"] }
+};
+var sameKind = (a, b) => a == null || b == null || Array.isArray(a) === Array.isArray(b) && typeof a === typeof b;
+async function planEdit(content, instruction, until) {
+  const parts = ["header", ...content.services.items.map((_, k) => `service:${k}`), ...SECTIONS, "footer"];
+  const out = await groqJson(
+    `A local business website ("${content.brand.name}", ${content.brand.category}, ${content.brand.city}) gets this change request for the WHOLE site: "${instruction}"
+Its parts:
+- header: business name, phone, logo, search result title and description
+${SECTIONS.map((id) => `- ${id}: ${String(content[id]?.title ?? "").slice(0, 80)}`).join("\n")}
+${content.services.items.map((x, k) => `- service:${k}: the longer text of the page "${x.title}"`).join("\n")}
+- footer: short about text, opening hours, social links, email, address
+Which parts must be rewritten? Only the ones the request really changes; none when it is only about colours or the overall style. For a new tone everywhere: every part with text.
+Reply with JSON only: {"parts":["..."],"template":one of ${JSON.stringify(TEMPLATES)} or null,"primary":"#rrggbb" or null} \u2014 template and primary only when the request is about colours or style.`,
+    1500,
+    { until }
+  );
+  const next = structuredClone(content);
+  if (TEMPLATES.includes(out.template)) next.template = out.template;
+  if (typeof out.primary === "string" && /^#[0-9a-f]{6}$/i.test(out.primary)) next.brand.primary = out.primary;
+  return { content: next, targets: parts.filter((p) => (out.parts ?? []).includes(p)) };
+}
+async function edit(content, target, instruction, until) {
+  const next = structuredClone(content);
+  const allowed = collectUrls(content);
+  const svc = target.startsWith("service:") ? next.services.items[Number(target.slice(8))] : void 0;
+  const list = LISTS[target];
+  const whole = target === "header" ? { name: content.brand.name, phone: content.brand.phone, logoUrl: content.brand.logoUrl, primary: content.brand.primary, seo: content.seo } : target === "footer" ? { about: content.footer.about, hours: content.brand.hours, socials: content.brand.socials, phone: content.brand.phone, email: content.brand.email, address: content.brand.address } : svc ? svc.details : SECTIONS.includes(target) ? content[target] : null;
+  if (!whole) {
+    if (target.startsWith("service:")) return content;
+    throw new Error("Unknown section");
+  }
+  const items = list ? whole[list.key] ?? [] : [];
+  const part = list ? Object.fromEntries(Object.entries(whole).filter(([k]) => k !== list.key)) : whole;
+  const out = await groqJson(
+    `You edit one part (${svc ? `the page of the service "${svc.title}"` : `"${target}"`}) of a local business website. Change request: "${instruction}"
+Business: ${content.brand.name} (${content.brand.category}), ${content.brand.city}.
+Current text (JSON):
+${JSON.stringify(part)}
+${list ? `Its list, numbered (JSON):
+${JSON.stringify(items.map((x, n) => ({ n, ...list.show(x) })))}
+` : ""}Rules: keep facts true; don't invent prices, numbers or offers. Image objects ({url, alt}) may only be reused or removed, never new URLs. Colours are "#rrggbb".
+Reply with JSON only, and only with what changes: {"set":{the changed fields of the current text, each complete, same names and shape}${list ? `${list.may.length ? `,"items":[{"n":number,"changed field":"new value"}]` : ""},"order":[only when items are removed, moved${list.may.length && target !== "gallery" ? " or added" : ""}: the numbers of the items that stay, in order${list.may.length && target !== "gallery" ? "; a new item is an object with its fields" : ""}]` : ""}}. Nothing to change: {"set":{}}.`,
+    3500,
+    { until }
+  );
+  const set = {};
+  for (const [k, v] of Object.entries(out.set ?? {})) if (k in part && sameKind(part[k], v) && v !== void 0) set[k] = keepImages(v, part[k], allowed);
+  if (target === "header") {
+    if (typeof set.name === "string" && set.name.trim()) next.brand.name = set.name;
+    if (typeof set.phone === "string") next.brand.phone = set.phone;
+    if (typeof set.primary === "string" && (set.primary === "" || /^#[0-9a-f]{6}$/i.test(set.primary))) next.brand.primary = set.primary;
+    if (set.seo) next.seo = { title: String(set.seo.title ?? next.seo.title), description: String(set.seo.description ?? next.seo.description) };
+  } else if (target === "footer") {
+    if (typeof set.about === "string") next.footer.about = set.about;
+    if (Array.isArray(set.hours)) next.brand.hours = set.hours.map((h) => ({ day: String(h.day ?? ""), time: String(h.time ?? "") }));
+    if (set.socials) next.brand.socials = { ...next.brand.socials, ...set.socials };
+    for (const k of ["phone", "email", "address"]) if (typeof set[k] === "string") next.brand[k] = set[k];
+  } else if (svc) {
+    svc.details = { ...svc.details, ...set };
+  } else {
+    if (target === "reviews") for (const k of ["rating", "count"]) delete set[k];
+    next[target] = { ...whole, ...set };
+    if (list) {
+      const fields = (x, old) => Object.fromEntries(Object.entries(x ?? {}).filter(([k, v]) => list.may.includes(k) && (k === "image" ? true : typeof v === "string")).map(([k, v]) => [k, k === "image" ? keepImages(v, old?.image ?? null, allowed) : v]));
+      const now = items.map((x) => structuredClone(x));
+      for (const x of Array.isArray(out.items) ? out.items : []) if (now[x?.n]) Object.assign(now[x.n], fields(x, now[x.n]));
+      const blank = target === "services" ? { title: "", text: "", image: null } : target === "faqs" ? { q: "", a: "" } : target === "news" ? { date: "", title: "", text: "", image: null, url: "" } : null;
+      const order = Array.isArray(out.order) ? out.order : [];
+      const used = /* @__PURE__ */ new Set();
+      const list2 = order.map((x) => {
+        const n = typeof x === "number" ? x : typeof x?.n === "number" ? x.n : null;
+        if (n != null) return now[n] && !used.has(n) && used.add(n) ? now[n] : null;
+        const made = blank && x && typeof x === "object" ? { ...blank, ...fields(x, null) } : null;
+        return made && (made.title || made.q) ? made : null;
+      }).filter(Boolean);
+      next[target][list.key] = list2.length ? list2 : now;
+    }
+  }
   return next;
 }
-async function edit(content, target, instruction) {
-  const allowed = collectUrls(content);
-  const next = structuredClone(content);
-  if (target === "all") {
-    const copy = {};
-    for (const id of SECTIONS) copy[id] = content[id];
-    copy.footer = content.footer;
-    copy.seo = content.seo;
-    const out2 = await groq2(
-      `You edit a local business website. Change request for the WHOLE site: "${instruction}"
-Business: ${content.brand.name} (${content.brand.category}), ${content.brand.city}.
-Current content (JSON):
-${JSON.stringify(copy)}
-Rules: return the SAME JSON shape with the change applied. Keep facts true; don't invent prices or numbers. Image objects ({url, alt}) may only be reused or moved, never new URLs.
-If the request is about colours or the overall style, also add "theme": {"template": one of ${JSON.stringify(TEMPLATES)} or null, "primary": "#rrggbb" or null}.
-Reply with JSON only.`,
-      9e3
-    );
-    for (const id of [...SECTIONS, "footer", "seo"]) if (out2[id] && typeof out2[id] === "object") next[id] = keepImages(out2[id], content[id], allowed);
-    if (out2.theme?.template && TEMPLATES.includes(out2.theme.template)) next.template = out2.theme.template;
-    if (typeof out2.theme?.primary === "string" && /^#[0-9a-f]{6}$/i.test(out2.theme.primary)) next.brand.primary = out2.theme.primary;
-    return keepDetails(next, content);
+async function finishPages(admin) {
+  const until = Date.now() + 11e4;
+  const { data } = await admin.from("business_sites").select("business_id, updated_at").or(`published.eq.true,built_at.gte.${new Date(Date.now() - 3 * 864e5).toISOString()}`).lt("updated_at", new Date(Date.now() - 10 * 6e4).toISOString()).order("updated_at", { ascending: false }).limit(200);
+  const { data: biz } = await admin.from("businesses").select("id, widget_settings").in("id", (data ?? []).map((x) => x.business_id));
+  const own = new Set((biz ?? []).filter((b) => b.widget_settings?.websiteMode === "own").map((b) => b.id));
+  let phases = 0;
+  for (const x of data ?? []) {
+    if (own.has(x.business_id)) continue;
+    const { data: site } = await admin.from("business_sites").select("content, updated_at").eq("business_id", x.business_id).maybeSingle();
+    let c = site?.content;
+    if (!c?.brand || !needsPages(c)) continue;
+    try {
+      const g = await gather(admin, x.business_id);
+      for (let skip = [], more = true; more && Date.now() < until; ) {
+        const r = await writePages(g, c, skip, until);
+        c = mergePages(c, r);
+        skip = [...skip, ...r.tried];
+        more = r.more;
+        phases++;
+        const { data: saved } = await admin.from("business_sites").update({ content: c }).eq("business_id", x.business_id).eq("updated_at", site.updated_at).select("business_id");
+        if (!saved?.length) break;
+      }
+    } catch (e) {
+      if (e instanceof AiBusy) return { phases, busy: e.wait };
+      console.error("site finish pages", x.business_id, String(e));
+    }
+    if (Date.now() > until) break;
   }
-  const part = target === "header" ? { name: content.brand.name, phone: content.brand.phone, logoUrl: content.brand.logoUrl, primary: content.brand.primary, seo: content.seo } : target === "footer" ? { about: content.footer.about, hours: content.brand.hours, socials: content.brand.socials, phone: content.brand.phone, email: content.brand.email, address: content.brand.address } : content[target];
-  if (!part) throw new Error("Unknown section");
-  const out = await groq2(
-    `You edit one section ("${target}") of a local business website. Change request: "${instruction}"
-Business: ${content.brand.name} (${content.brand.category}), ${content.brand.city}.
-Current section (JSON):
-${JSON.stringify(part)}
-Rules: return the SAME JSON shape with the change applied (you may add or remove list items if asked). Keep facts true; don't invent prices or numbers. Image objects ({url, alt}) may only be reused, reordered or removed, never new URLs. Colours are "#rrggbb".
-Reply with JSON only (just the section object).`,
-    5e3
-  );
-  if (target === "header") {
-    if (typeof out.name === "string" && out.name.trim()) next.brand.name = out.name;
-    if (typeof out.phone === "string") next.brand.phone = out.phone;
-    if (typeof out.primary === "string" && (out.primary === "" || /^#[0-9a-f]{6}$/i.test(out.primary))) next.brand.primary = out.primary;
-    if (out.seo && typeof out.seo === "object") next.seo = { title: String(out.seo.title ?? next.seo.title), description: String(out.seo.description ?? next.seo.description) };
-  } else if (target === "footer") {
-    if (typeof out.about === "string") next.footer.about = out.about;
-    if (Array.isArray(out.hours)) next.brand.hours = out.hours.map((h) => ({ day: String(h.day ?? ""), time: String(h.time ?? "") }));
-    if (out.socials && typeof out.socials === "object") next.brand.socials = { ...next.brand.socials, ...out.socials };
-    for (const k of ["phone", "email", "address"]) if (typeof out[k] === "string") next.brand[k] = out[k];
-  } else {
-    ;
-    next[target] = { ...content[target], ...keepImages(out, part, allowed) };
-  }
-  return keepDetails(next, content);
+  return { phases };
 }
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
   if (req.method !== "POST") return json({ error: "Use POST" }, 405);
   const admin = adminClient();
+  const secret = Deno.env.get("CRON_SECRET") ?? "";
+  if (secret && safeEqual(req.headers.get("x-cron-secret") ?? "", secret)) {
+    const work = finishPages(admin).then((r) => (console.log("site finish pages", JSON.stringify(r)), r)).catch((e) => (console.error("site finish pages", String(e)), { error: String(e) }));
+    const rt = globalThis.EdgeRuntime;
+    if (rt?.waitUntil) {
+      rt.waitUntil(work);
+      return json({ started: true }, 202);
+    }
+    return json(await work);
+  }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
   const input = await req.json().catch(() => ({}));
   const businessId = input.businessId ?? "";
   if (!businessId) return json({ error: "businessId is required" }, 400);
   if (!await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
+  const until = input.phases ? void 0 : Date.now() + 6e4;
   try {
     if (input.action === "build") {
       const template = TEMPLATES.includes(input.template) ? input.template : "warm";
-      const content = await build(admin, businessId, template);
+      const g = await gather(admin, businessId);
+      const home = input.home && typeof input.home === "object" ? input.home : await writeHome(g, 1, until);
+      if (input.phases && !input.home) return json({ home });
+      const content = homeContent(g, template, { ...await writeHome(g, 2, until), ...home });
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const { error } = await admin.from("business_sites").upsert({ business_id: businessId, template, content, built_at: now, updated_at: now });
       if (error) throw new Error(error.message);
@@ -1243,12 +1345,18 @@ Deno.serve(async (req) => {
       const instruction = String(input.instruction ?? "").trim().slice(0, 1e3);
       if (!instruction) return json({ error: "Describe the change" }, 400);
       if (!input.content?.brand) return json({ error: "content is required" }, 400);
-      return json({ content: await edit(input.content, String(input.target ?? "all"), instruction) });
+      const target = String(input.target ?? "all");
+      if (target !== "all") return json({ content: await edit(input.content, target, instruction, until) });
+      const plan = await planEdit(input.content, instruction, until);
+      if (input.phases) return json(plan);
+      let content = plan.content;
+      for (const t of plan.targets) content = await edit(content, t, instruction, until);
+      return json({ content });
     }
     if (input.action === "pages") {
       if (!input.content?.brand) return json({ error: "content is required" }, 400);
       const g = await gather(admin, businessId);
-      return json({ pages: await writePages(g, input.content) });
+      return json({ pages: await writePages(g, input.content, (input.skip ?? []).map(String), until) });
     }
     if (input.action === "service-blog") {
       const [{ data: site }, { data: biz }] = await Promise.all([
@@ -1260,7 +1368,7 @@ Deno.serve(async (req) => {
       const done = (ws.serviceBlogs ?? []).map((s) => s.toLowerCase());
       const next = services.find((s) => !done.includes(s.toLowerCase()));
       if (!next) return json({ done: true });
-      const post = await writeBlogPost(admin, businessId, true, { service: next });
+      const post = await writeBlogPost(admin, businessId, true, { service: next, until });
       const { data: cur } = await admin.from("businesses").select("widget_settings").eq("id", businessId).maybeSingle();
       const w = cur?.widget_settings ?? {};
       await admin.from("businesses").update({ widget_settings: { ...w, serviceBlogs: [...w.serviceBlogs ?? [], next] } }).eq("id", businessId);
@@ -1268,6 +1376,8 @@ Deno.serve(async (req) => {
     }
     return json({ error: "Unknown action" }, 400);
   } catch (e) {
+    const wait = waitReply(e, input.phases);
+    if (wait) return json(wait);
     console.error(e);
     return json({ error: e instanceof Error ? e.message : String(e) }, 500);
   }
