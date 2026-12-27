@@ -508,8 +508,6 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
         </div>
       ) : (
         <div className="space-y-6">
-          {/* Keywords and cities first, then the metres, 4 in a row */}
-          <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0 [&>#biz-cities>*]:h-full">{keywordCards}</div>
           <div className="min-w-0 space-y-6">
             <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               <Card className="flex flex-col p-5">
@@ -539,6 +537,9 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
               {/* The parts of the work (Master dashboard): the owner and employees (All businesses) */}
               {canWork && activeBusinessId && <PartMeters key={activeBusinessId} businessId={activeBusinessId} />}
             </div>
+
+            {/* Keywords and cities, under the boxes */}
+            <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0 [&>#biz-cities>*]:h-full">{keywordCards}</div>
 
             {trainCard}
 
