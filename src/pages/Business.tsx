@@ -510,7 +510,7 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
         <div className="space-y-6">
           <div className="min-w-0 space-y-6">
             <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              <Card className="flex flex-col p-5">
+              <Card className="order-2 flex flex-col p-5">
                 <p className="text-lg font-semibold text-ink">Content Map</p>
                 <p className="mt-1 text-muted">Each keyword tied to a service, a page, areas, facts and customer questions</p>
                 {/* How complete the map is: share of keyword rows with every field filled (0% when not set up) */}
@@ -521,7 +521,7 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
                   {cmap?.rows ? 'Open Content Map' : 'Set up Content Map'}
                 </Link>
               </Card>
-              <Card className="flex flex-col p-5">
+              <Card className="order-2 flex flex-col p-5">
                 <p className="text-lg font-semibold text-ink">Setup score</p>
                 <p className="mt-1 text-muted">This shows if your settings match best practices</p>
                 <div className="my-5">

@@ -10,6 +10,8 @@ import { errText, ops, type ClientBoard } from '../../lib/ops'
 import { countPart, summary, TEXT, type PartCount } from './parts'
 
 const COLORS = ['#9b30d9', '#7c3aed', '#d61fd6']
+/** The first row of boxes; Content Map and Setup score (order-2 on the Business page) come after them */
+const FIRST = ['onboarding', 'activation', 'growth', 'optimisation']
 const WAIT = Object.entries({ onboarding: 'Onboarding', activation: 'Activation', growth: 'Growth', optimisation: 'Optimisation', communication: 'Communication', weekly: 'Weekly system check' })
 
 interface Part {
@@ -50,13 +52,13 @@ export function PartMeters({ businessId }: { businessId: string }) {
     }
   }, [businessId])
 
-  if (error) return <p className="rounded-xl bg-red-50 px-5 py-4 text-[15px] font-medium text-red-800 ring-1 ring-red-200 md:col-span-full">{error}</p>
+  if (error) return <p className="rounded-xl bg-red-50 px-5 py-4 text-[15px] font-medium text-red-800 ring-1 ring-red-200 order-1 sm:col-span-full">{error}</p>
   const parts: Part[] = seen ?? WAIT.map(([key, title]) => ({ key, title, count: null }))
 
   return parts.map(({ key, title, count }, i) => {
     const x = count && summary(count)
     return (
-      <Card key={key} className="flex flex-col p-5">
+      <Card key={key} className={cn('flex flex-col p-5', FIRST.includes(key) ? 'order-1' : 'order-3')}>
         <p className="text-lg font-semibold text-ink">{title}</p>
         <p className="mt-1 text-muted">
           {!count ? 'Checking…' : !count.total ? 'No steps' : (
