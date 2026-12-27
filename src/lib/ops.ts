@@ -103,11 +103,12 @@ export const workPath = (s: Pick<Step, 'id' | 'key' | 'section'>) => `/business/
 const day = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })
 /** "Due 5 Jan" / "Late, due 5 Dec" */
 export const dueLine = (s: StepStage | undefined) => (s?.due ? `${s.late ? 'Late, due' : 'Due'} ${day(s.due)}` : '')
+export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 /** What the number of a deadline means */
 export const DEADLINE: Partial<Record<Repeat, { label: string; max: number; text: (n: number) => string }>> = {
   month: { label: 'Deadline: day of the month (1 to 31)', max: 31, text: (n) => `by day ${n} of the month` },
   two_weeks: { label: 'Deadline: day of the 2 weeks (1 to 14)', max: 14, text: (n) => `by day ${n} of the 2 weeks` },
-  week: { label: 'Deadline: day of the week (1 = Monday, 7 = Sunday)', max: 7, text: (n) => `by day ${n} of the week` },
+  week: { label: 'Deadline', max: 7, text: (n) => `by ${WEEKDAYS[n - 1]}` },
   once: { label: 'Deadline: days after the client was added', max: 365, text: (n) => `in ${n} day${n === 1 ? '' : 's'}` },
 }
 export const errText = (e: unknown) => (e instanceof Error ? e.message : 'Could not do that')

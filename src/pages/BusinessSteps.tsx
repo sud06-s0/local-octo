@@ -196,7 +196,7 @@ function Steps({ id }: { id: string }) {
           {s && st && (
             <div className="min-w-0">
               <Card className={cn('mb-5 flex flex-wrap items-center gap-3 px-5 py-4', finished(st) && 'border-emerald-300 bg-emerald-50')}>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 basis-full sm:flex-1 sm:basis-0">
                   <h1 className="flex items-center gap-2 text-[21px] font-semibold leading-snug text-ink">
                     {finished(st) && <CheckCircle2 className="size-6 shrink-0 text-emerald-600" />}
                     {s.grp && !/^(monthly|every|profile health|pending)/i.test(s.grp) ? `${s.grp}: ${s.title}` : s.title}

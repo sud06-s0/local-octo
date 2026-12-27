@@ -10,6 +10,7 @@ import { OwnWebsiteCard } from '../website/WebsiteChoice'
 import { MyTasks } from '../MyTasks'
 import { ContactFields } from './ClientCards'
 import { MessageModal } from './MessageModal'
+import { WeekData } from './WeekData'
 import { PendingList, type Act } from './PendingList'
 import { useStore } from '../../store/AppStore'
 import { useAuth } from '../../store/AuthProvider'
@@ -25,7 +26,6 @@ const Website = lazyPage(() => import('../../pages/Website'))
 const Photos = lazyPage(() => import('../../pages/Photos'))
 const Posting = lazyPage(() => import('../../pages/Posting'))
 const Videos = lazyPage(() => import('../../pages/Videos'))
-const Calendar = lazyPage(() => import('../../pages/Calendar'))
 const AccountManager = lazyPage(() => import('../../pages/AccountManager'))
 const Automation = lazyPage(() => import('../../pages/Automation'))
 const Audit = lazyPage(() => import('../../pages/Audit'))
@@ -133,6 +133,9 @@ export function Work({ board, step, stage, saving, canEdit, act, onSaveContact, 
   if (msg?.channel === 'call') return <Call key={board.contact.phone} board={board} stage={stage} saving={saving} onSave={onSaveContact} />
   if (msg) return <Card className="p-5"><MessageModal key={`${key}${board.contact.email}${board.contact.phone}`} board={board} step={step} kind={msg.kind} channel={msg.channel as 'email' | 'whatsapp'} canApprove={isOwner} onDone={onDone} /></Card>
 
+  // Weekly system check: only the data of this week
+  if (key.startsWith('wk_')) return <On screen="automation"><WeekData board={board} stepKey={key} stage={stage} /></On>
+
   switch (key) {
     case 'onb_call':
       return <OnboardingWork />
@@ -153,10 +156,7 @@ export function Work({ board, step, stage, saving, canEdit, act, onSaveContact, 
       return <On screen="audit"><Audit /></On>
     case 'onb_website':
     case 'act_website':
-    case 'wk_website':
       return <On screen="automation"><Website /></On>
-    case 'wk_blog':
-      return <On screen="automation"><Website only="blog" /></On>
     case 'opt_website':
       return <On screen="business">{bid && <OwnWebsiteCard businessId={bid} onSaved={onDone} />}</On>
     case 'act_google':
@@ -185,20 +185,12 @@ export function Work({ board, step, stage, saving, canEdit, act, onSaveContact, 
       return <On screen="automation"><Switches /></On>
     case 'act_posts':
     case 'opt_post':
-    case 'wk_gbp':
-    case 'wk_facebook':
-    case 'wk_instagram':
-    case 'wk_linkedin':
       return <On screen="automation"><Posting /></On>
     case 'gro_offer':
       return <On screen="automation"><Posting only="offer" /></On>
     case 'opt_video':
     case 'opt_videos':
-    case 'wk_video':
-    case 'wk_youtube':
       return <On screen="automation"><Videos /></On>
-    case 'wk_calendar':
-      return <On screen="automation"><Calendar /></On>
     case 'act_mail':
       return <On screen="automation"><AccountManager /></On>
     case 'act_train':

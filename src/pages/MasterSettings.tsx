@@ -10,7 +10,7 @@ import { useToast } from '../components/ui/Toast'
 import { PartList } from '../components/master/parts'
 import { DemoVideo } from '../components/master/DemoVideo'
 import { cn } from '../lib/utils'
-import { DEADLINE, errText, ops, REPEAT, videoSource, type MasterList, type Repeat, type Section, type Step } from '../lib/ops'
+import { DEADLINE, errText, ops, REPEAT, videoSource, WEEKDAYS, type MasterList, type Repeat, type Section, type Step } from '../lib/ops'
 
 type Draft = Omit<Step, 'id' | 'position'> & { id?: string }
 const field = 'h-10 w-full rounded-lg border border-line bg-white px-3 text-[15px] text-ink disabled:bg-canvas'
@@ -126,10 +126,17 @@ export default function MasterSettings() {
               </div>
               <div><Label htmlFor="s-grp">Heading above it (optional)</Label><Input id="s-grp" value={step.grp} maxLength={60} onChange={(e) => setStep({ ...step, grp: e.target.value })} /></div>
             </div>
-            {step.section === 'growth' && DEADLINE[step.repeat] && (
+            {['growth', 'weekly'].includes(step.section) && DEADLINE[step.repeat] && (
               <div>
                 <Label htmlFor="s-due">{DEADLINE[step.repeat]!.label}</Label>
-                <Input id="s-due" type="number" min={1} max={DEADLINE[step.repeat]!.max} value={step.deadline ?? ''} placeholder="No deadline" onChange={(e) => setStep({ ...step, deadline: e.target.value ? Number(e.target.value) : null })} />
+                {step.repeat === 'week' ? (
+                  <select id="s-due" className={field} value={step.deadline ?? ''} onChange={(e) => setStep({ ...step, deadline: e.target.value ? Number(e.target.value) : null })}>
+                    <option value="">No deadline</option>
+                    {WEEKDAYS.map((d, i) => <option key={d} value={i + 1}>{d}</option>)}
+                  </select>
+                ) : (
+                  <Input id="s-due" type="number" min={1} max={DEADLINE[step.repeat]!.max} value={step.deadline ?? ''} placeholder="No deadline" onChange={(e) => setStep({ ...step, deadline: e.target.value ? Number(e.target.value) : null })} />
+                )}
               </div>
             )}
             <div>
