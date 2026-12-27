@@ -23,6 +23,13 @@ export const DEFAULT_ORDER: SectionId[] = ['hero', 'about', 'services', 'gallery
 export interface Img {
   url: string
   alt: string
+  src?: string
+  added?: string
+}
+/** Set on items that update by themselves (live.ts): where it came from, and when it was added. */
+interface Live {
+  src?: string
+  added?: string
 }
 
 export interface SiteContent {
@@ -52,9 +59,9 @@ export interface SiteContent {
   services: { eyebrow: string; title: string; subtitle: string; items: ServiceItem[] }
   gallery: { eyebrow: string; title: string; subtitle: string; images: Img[] }
   areas: { eyebrow: string; title: string; subtitle: string; image: Img | null; places: string[] }
-  reviews: { eyebrow: string; title: string; subtitle: string; rating: number | null; count: number | null; items: { author: string; photo: string; rating: number; date: string; text: string }[] }
-  faqs: { eyebrow: string; title: string; items: { q: string; a: string }[] }
-  news: { eyebrow: string; title: string; subtitle: string; items: { date: string; title: string; text: string; image: Img | null; url: string }[] }
+  reviews: { eyebrow: string; title: string; subtitle: string; rating: number | null; count: number | null; items: ({ author: string; photo: string; rating: number; date: string; text: string } & Live)[] }
+  faqs: { eyebrow: string; title: string; items: ({ q: string; a: string } & Live)[] }
+  news: { eyebrow: string; title: string; subtitle: string; items: ({ date: string; title: string; text: string; image: Img | null; url: string } & Live)[] }
   contact: { eyebrow: string; title: string; subtitle: string; note: string }
   footer: { about: string }
   /** Extra text for the menu pages (/about, /services …), so they say more than the home page. Written by AI. */
@@ -65,6 +72,8 @@ export interface SiteContent {
    *  'svc-pages' (the service pages under Services), 'blog', 'page:<slug>' (footer only; the header uses inMenu),
    *  'svc-col' (the footer's Services column). */
   nav?: { hideHeader: string[]; hideFooter: string[] }
+  /** The Privacy policy page's own text; without it the standard text shows (policy.ts). */
+  policy?: { title: string; body: string }
 }
 
 export interface CustomPage {

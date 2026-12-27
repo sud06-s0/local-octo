@@ -16,9 +16,11 @@
 //     that the widget code is still there (_shared/widgetCheck.ts).
 //  6. New clients (_shared/onboarding.ts): approved changes still waiting are sent to Google and checked; a service
 //     page that went live opens the blogs about it. No FAQ or blog before onboarding is finished.
+//  7. Local Octo websites update by themselves: starts the hosting function's 'live-sync' (new Google photos, posts,
+//     reviews and Content Map answers; pages for new services). It works on its own, in the background.
 // Signed-in POST { action: 'blog', businessId } writes one article now ("Write one now" in Website & AI SEO → Blog).
 // See _shared/plan.ts for the plan. Secrets: CRON_SECRET, GROQ_API_KEY (+ the AI provider used for replies).
-import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
+import { adminClient, functionsUrl, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { recordCron } from '../_shared/cronLog.ts'
 import { checkWidgetsDaily } from '../_shared/widgetCheck.ts'
@@ -308,7 +310,10 @@ Deno.serve(async (req) => {
     const widgets = await checkWidgetsDaily(admin0).catch((e) => ({ error: String(e) }))
     // New clients: approved changes still on their way to Google, and pages that went live
     const onboarding = await followUp(admin0).catch((e) => ({ error: String(e) }))
-    return { replies, faqs, blog, synced, social, widgets, onboarding }
+    const websites = await fetch(`${functionsUrl()}/hosting`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': Deno.env.get('CRON_SECRET') ?? '' }, body: JSON.stringify({ action: 'live-sync' }), signal: AbortSignal.timeout(20_000) })
+      .then((r) => r.status)
+      .catch((e) => ({ error: String(e) }))
+    return { replies, faqs, blog, synced, social, widgets, onboarding, websites }
   })
   const rt = (globalThis as Any).EdgeRuntime
   const logged = work.then((r) => console.log('cron', JSON.stringify(r))).catch((e) => console.error('cron', String(e)))

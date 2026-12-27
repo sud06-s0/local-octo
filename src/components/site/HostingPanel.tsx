@@ -379,13 +379,13 @@ export function HostingPanel({ businessId }: { businessId: string }) {
         </section>
       )}
 
-      {/* 3. Service pages (one per Content Map keyword) */}
+      {/* 3. Service pages (one per service) */}
       <section className="rounded-xl border border-line p-4">
         <p className="flex items-center gap-2 text-[17px] font-semibold text-ink">
           <FileText className="size-5 text-brand-700" /> Service pages
         </p>
         <p className="mt-1 text-[15px] text-ink/80">
-          One page per keyword in the <Link to="/business/content-map" className="font-medium text-brand-800 hover:underline">Content Map</Link>, written from its service, areas, facts, answered questions and reviews — with FAQs, photos, reviews and the contact form. Linked from the menu, footer and the home page’s services.
+          One page per service, with its description, basic info, photos, questions, areas and the reviews about it. Services in the <Link to="/business/content-map" className="font-medium text-brand-800 hover:underline">Content Map</Link> get their page by themselves once the map is confirmed and the website is published; you can also write one now.
         </p>
         {pages === null ? (
           <Loader2 className="mt-3 size-5 animate-spin text-brand-700" />

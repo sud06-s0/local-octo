@@ -153,6 +153,8 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
       ) : site && !picking ? (
         <p className="text-sm text-muted">
           Template <b className="text-ink">{THEMES[site.content.template]?.name}</b> · built {fmt(site.built_at)} · last edited {fmt(site.updated_at)}
+          <br />
+          Gallery, Reviews, News, FAQs and the service pages update by themselves every hour from Google and the Content Map. What you edited or deleted stays that way.
         </p>
       ) : (
         <>

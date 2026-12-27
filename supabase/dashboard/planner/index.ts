@@ -43,6 +43,9 @@ async function isMember(admin, userId, businessId) {
   ]);
   return !!member || !!profile?.is_platform_admin;
 }
+function functionsUrl() {
+  return `${Deno.env.get("SUPABASE_URL")}/functions/v1`;
+}
 
 // supabase/functions/_shared/http.ts
 var corsHeaders = {
@@ -278,6 +281,7 @@ var mins = (t) => {
   const [h, m] = t.split(":").map(Number);
   return (h || 0) * 60 + (m || 0);
 };
+var isNearMe = (k) => /\bnear (me|by)\b|\bnearby\b/i.test(k);
 var WEEK = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
 var byDay = (list, day2) => list.filter((x) => x.day === day2).sort((a, b) => mins(a.open) - mins(b.open));
 var dayHours = (list, day2) => byDay(list, day2).map((x) => x.open === "00:00" && x.close === "24:00" ? "Open 24 hours" : `${x.open}\u2013${x.close}`).join(", ") || "Closed";
@@ -286,6 +290,27 @@ var hoursText = (list) => list.length ? WEEK.map((d) => `${dayName(d)}: ${dayHou
 var sameHours = (a, b) => hoursText(a) === hoursText(b);
 var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
 var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
+var SAME = [
+  ["playgroup", "toddler", "playschool"],
+  ["preschool", "nursery"],
+  ["daycare", "creche"],
+  ["kindergarten", "kindergarden", "lkg", "ukg"],
+  ["dentist", "dental"],
+  ["haircut", "hairstyling"]
+];
+var glue = (s) => ` ${norm(s)} `.replace(/ play groups? /g, " playgroup ").replace(/ play schools? /g, " playschool ").replace(/ pre (school|kindergarten) /g, " pre$1 ").replace(/ day ?cares? /g, " daycare ").replace(/ toddlers /g, " toddler ").trim();
+function serviceWords(name) {
+  return [...new Set(glue(name).split(" ").filter((w) => w.length >= 3 && !FILLER.has(w)))].map((w) => SAME.find((g) => g.includes(w))?.[0] ?? w.replace(/(?<=\w{4})s$/, ""));
+}
+function sameService(a, b) {
+  const A = serviceWords(a);
+  const B = serviceWords(b);
+  if (!A.length || !B.length) return norm(a) === norm(b);
+  const syn = SAME.map((g) => g[0]);
+  if (A.some((w) => syn.includes(w) && B.includes(w))) return true;
+  const hit = A.filter((w) => B.includes(w)).length;
+  return hit === Math.min(A.length, B.length) && hit / Math.max(A.length, B.length) >= 0.6;
+}
 
 // supabase/functions/_shared/onboarding.ts
 var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
@@ -1219,6 +1244,44 @@ function istAt(y, m, d, hour2) {
   return new Date(Date.UTC(y, m, d, hour2) - IST_MS);
 }
 
+// supabase/functions/_shared/blogKeywords.ts
+function groupKeywords(row, rows, saved, chosen) {
+  const list = saved.length ? saved : chosen.filter((k) => bestRow(k, rows)?.id === row.id);
+  const out = [];
+  for (const k of [row.keyword, ...list]) if (k?.trim() && !out.some((x) => norm(x) === norm(k))) out.push(k.trim());
+  return out;
+}
+function bestRow(keyword, rows) {
+  const k = serviceWords(keyword);
+  let best = null;
+  let share = 0;
+  for (const r of rows) {
+    const w = serviceWords(r.gbp_service || r.keyword);
+    const s = w.length ? w.filter((x) => k.includes(x)).length / w.length : 0;
+    if (s > share) {
+      best = r;
+      share = s;
+    }
+  }
+  return share > 0.5 ? best : null;
+}
+function writtenKeywords(list) {
+  const out = [];
+  for (const k of list) {
+    const t = (isNearMe(k) ? k.replace(/\bnear ?(me|by)\b/gi, " ") : k).replace(/\s+/g, " ").trim();
+    if (t && !out.some((x) => norm(x) === norm(t))) out.push(t);
+  }
+  return out;
+}
+var SMALL = "(?: (?:in|at|for|of|the|a|and|to|near))?";
+function missingKeywords(text, keywords) {
+  const t = ` ${norm(text)} `;
+  return keywords.filter((k) => {
+    const w = norm(k).split(" ").filter(Boolean);
+    return w.length > 0 && !new RegExp(` ${w.join(`${SMALL} `)}s? `, "u").test(t);
+  });
+}
+
 // supabase/functions/_shared/blog.ts
 var INFO2 = "https://mybusinessbusinessinformation.googleapis.com/v1";
 var DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
@@ -1298,19 +1361,28 @@ async function writeBlogPost(admin, businessId, auto, opts = {}) {
   const used = /* @__PURE__ */ new Map();
   for (const p of existing) used.set(String(p.keyword).toLowerCase(), (used.get(String(p.keyword).toLowerCase()) ?? 0) + 1);
   const service = String(opts.service ?? "").trim();
-  const map = service ? null : await loadMap(admin, businessId).catch(() => null);
+  const fullMap = await loadMap(admin, businessId).catch(() => null);
+  const map = service ? null : fullMap && { ...fullMap };
   if (map) {
     const waits = await pagesNeeded(admin, businessId);
     map.rows = map.rows.filter((x) => !waits.has(x.id));
     if (!map.rows.length) throw new Error("Blogs wait until a service page is live. Add the page in Business \u2192 Content Map.");
   }
   const brief = map ? (await pickBriefs(admin, businessId, "blog", 1, map).catch(() => []))[0] ?? null : null;
+  const row = brief?.row ?? fullMap?.rows.find((r) => sameService(r.gbp_service || r.keyword, service)) ?? null;
+  let group = [];
+  if (row) {
+    const { data: kw } = await admin.from("content_map_rows").select("keywords").eq("id", row.id).maybeSingle();
+    group = writtenKeywords(groupKeywords(row, fullMap?.rows ?? [], kw?.keywords ?? [], keywords));
+  }
+  const areas = row?.target_areas ?? [];
   const rowItems = brief ? map.items.filter((i) => i.row_id === brief.row.id) : [];
   const svcWords = service.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
-  const focus = service ? keywords.find((k) => svcWords.some((w) => k.toLowerCase().includes(w.replace(/(ing|es|s)$/, "")))) ?? service : brief ? brief.keyword : keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : "";
-  const related = brief ? [] : keywords.filter((k) => k !== focus).slice(0, 6);
-  const mapLines = service ? `This article is about the business's service "${service}": what it is, who it is for, what to expect and why choose this business for it.` : brief ? [
-    `This article is about the service "${brief.service}" for people in ${(brief.row.target_areas ?? []).join(", ") || "the area"}. Use the main area in the title if it fits.`,
+  const turn = [...group].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0];
+  const focus = turn ? turn : service ? keywords.find((k) => svcWords.some((w) => k.toLowerCase().includes(w.replace(/(ing|es|s)$/, "")))) ?? service : brief ? brief.keyword : keywords.length ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0] : "";
+  const related = group.length ? group.filter((k) => k !== focus) : brief ? [] : keywords.filter((k) => k !== focus).slice(0, 6);
+  const mapLines = service ? `This article is about the business's service "${service}": what it is, who it is for, what to expect and why choose this business for it.${areas.length ? ` It is for people in ${areas.join(", ")}.` : ""}` : brief ? [
+    `This article is only about the service "${brief.service}" (no other service of the business), for people in ${areas.join(", ") || "the area"}. Use the main area in the title if it fits.`,
     rowItems.some((i) => i.kind === "fact") ? `True facts about this service (use them; never invent others): ${rowItems.filter((i) => i.kind === "fact").map((i) => i.text).join(" | ")}` : "No facts about prices or timings are given: do not state any.",
     rowItems.some((i) => i.kind === "question" && i.answer) ? `Real customer questions with the business's answers (answer them in the article): ${rowItems.filter((i) => i.kind === "question" && i.answer).map((i) => `Q: ${i.text} A: ${i.answer}`).join(" | ")}` : rowItems.some((i) => i.kind === "question") ? `Questions customers ask (cover them without inventing facts): ${rowItems.filter((i) => i.kind === "question").map((i) => i.text).join(" | ")}` : "",
     rowItems.some((i) => i.kind === "proof" && !i.photo_id) ? `Real proof (mention in your own words): ${rowItems.filter((i) => i.kind === "proof" && !i.photo_id).map((i) => i.text).join(" | ")}` : "",
@@ -1327,7 +1399,8 @@ async function writeBlogPost(admin, businessId, auto, opts = {}) {
     profileLines(profile, "website"),
     mapLines,
     focus ? `Main search phrase (SEO): "${focus}". Use it word for word in the title, in the first paragraph, in one subheading and 2\u20133 more times naturally.` : "Pick the main service as the topic.",
-    related.length ? `Also work in 1\u20133 of these where they fit: ${related.join(", ")}.` : "",
+    areas.length > 1 ? `Say where this service is offered, naming these areas once each in a natural sentence or list: ${areas.join(", ")}. Say nothing else about them (no landmarks, distances or travel times).` : "",
+    group.length && related.length ? `Other searches for this same service. Use EACH of them once, word for word, where it reads naturally \u2014 spread over different sections and subheadings, never several in one sentence and never as a list of keywords: ${related.map((k) => `"${k}"`).join(", ")}.` : related.length ? `Also work in 1\u20133 of these where they fit: ${related.join(", ")}.` : "",
     existing.length ? `Earlier articles (pick a clearly different angle, do not repeat these titles): ${existing.slice(0, 30).map((p) => p.title).join(" | ")}` : "",
     "The article must help a local customer: e.g. a guide, how to choose, what to expect, common problems and fixes, costs factors (no actual prices unless given), seasonal advice, or a checklist \u2014 tied to the business's services and area.",
     `Length ${L.minWords}\u2013${L.maxWords} words. Structure: an intro paragraph, 4\u20136 sections each with a "## " subheading, short paragraphs (2\u20134 sentences), one bullet list with "- " lines somewhere, and a closing section "## Get in touch" that invites readers to call or visit using the phone/address above.`,
@@ -1335,8 +1408,21 @@ async function writeBlogPost(admin, businessId, auto, opts = {}) {
     'Plain text only inside "body": paragraphs separated by a blank line, "## " for subheadings, "- " for bullets. No other markdown, no bold, no links, no emojis, no H1 (the title is separate).',
     'Reply with JSON only: {"title": "max 65 characters, contains the main phrase", "meta_description": "max 155 characters, contains the main phrase, ends with a call to action", "excerpt": "1\u20132 sentences for the blog list, max 220 characters", "body": "..."}'
   ].filter(Boolean).join("\n");
-  const raw = await groq2(prompt2, 4e3);
-  const j = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+  const ask = async (p) => {
+    const raw = await groq2(p, 5e3);
+    return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
+  };
+  let j = await ask(prompt2);
+  const textOf = (x) => `${x.title ?? ""}
+${x.body ?? ""}`;
+  const left = group.length ? missingKeywords(textOf(j), group) : [];
+  if (left.length) {
+    const again = await ask(
+      `Edit this blog article: work in each of these phrases once, word for word, in a sentence where it reads naturally (different sections, never several together, no list of keywords): ${left.map((k) => `"${k}"`).join(", ")}. Change nothing else, add no new facts, prices or numbers, keep the length, the "## " subheadings and the plain-text format. Reply with JSON only, the same shape.
+${JSON.stringify({ title: j.title, meta_description: j.meta_description, excerpt: j.excerpt, body: j.body })}`
+    ).catch(() => null);
+    if (again && String(again.body ?? "").length >= String(j.body ?? "").length * 0.8 && missingKeywords(textOf(again), group).length < left.length) j = { ...j, ...again };
+  }
   const title = String(j.title ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
   const body = String(j.body ?? "").replace(/\r/g, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#{3,}\s*/gm, "## ").replace(/^#\s+/gm, "## ").replace(/^\s*[*•]\s+/gm, "- ").replace(/\n{3,}/g, "\n\n").trim().slice(0, 2e4);
   if (!title || body.length < 300) throw new Error("The AI did not return a usable article. Try again.");
@@ -1740,7 +1826,8 @@ Deno.serve(async (req) => {
     const social = await publishDueSocial(admin).catch((e) => (console.error("planner social", String(e)), null));
     const widgets = await checkWidgetsDaily(admin0).catch((e) => ({ error: String(e) }));
     const onboarding = await followUp(admin0).catch((e) => ({ error: String(e) }));
-    return { replies, faqs, blog, synced, social, widgets, onboarding };
+    const websites = await fetch(`${functionsUrl()}/hosting`, { method: "POST", headers: { "Content-Type": "application/json", "x-cron-secret": Deno.env.get("CRON_SECRET") ?? "" }, body: JSON.stringify({ action: "live-sync" }), signal: AbortSignal.timeout(2e4) }).then((r) => r.status).catch((e) => ({ error: String(e) }));
+    return { replies, faqs, blog, synced, social, widgets, onboarding, websites };
   });
   const rt = globalThis.EdgeRuntime;
   const logged = work.then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));

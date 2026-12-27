@@ -4,13 +4,17 @@
 // Inputs: the business's chosen keywords (Profile optimization / onboarding, then the latest audit's), important
 // cities, Train Local Octo (website area), and the Google Business Profile: categories, services, description,
 // phone, hours, service area (live from Google when connected; the latest audit when not), plus a few good reviews.
-// Each article targets a keyword that no earlier article used (then repeats the least-used one).
+// With a Content Map, an article is about ONE service and uses every keyword of that service (content_map_rows.keywords;
+// maps without them: the chosen keywords that name the service), with that service's own areas.
+// Without a map each article targets a keyword that no earlier article used (then repeats the least-used one).
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp } from './gbp.ts'
 import { loadProfile, pickKeywords, profileLines } from './profile.ts'
 import { loadMap, pickBriefs, recordUses } from './contentMap.ts'
 import { CONTENT_CLOSED, contentOpen, pagesNeeded } from './onboarding.ts'
+import { sameService } from './onboardingRules.ts'
 import { extraRules, loadLogic } from './logic.ts'
+import { groupKeywords, missingKeywords, writtenKeywords } from './blogKeywords.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const INFO = 'https://mybusinessbusinessinformation.googleapis.com/v1'
@@ -126,7 +130,8 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
   // Content Map: the article is about the next row in rotation — its service, areas, facts, answered customer
   // questions, proof and page link. No map → the least-used chosen keyword, as before.
   const service = String(opts.service ?? '').trim()
-  const map = service ? null : await loadMap(admin, businessId).catch(() => null)
+  const fullMap = await loadMap(admin, businessId).catch(() => null)
+  const map = service ? null : fullMap && { ...fullMap }
   // Services whose website page isn't built yet wait (new onboarding); their Google posts don't
   if (map) {
     const waits = await pagesNeeded(admin, businessId)
@@ -134,22 +139,34 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     if (!map.rows.length) throw new Error('Blogs wait until a service page is live. Add the page in Business → Content Map.')
   }
   const brief = map ? ((await pickBriefs(admin, businessId, 'blog', 1, map).catch(() => []))[0] ?? null) : null
+  // The keywords of this service: all of them go into the article
+  const row = brief?.row ?? fullMap?.rows.find((r) => sameService(r.gbp_service || r.keyword, service)) ?? null
+  let group: string[] = []
+  if (row) {
+    const { data: kw } = await admin.from('content_map_rows').select('keywords').eq('id', row.id).maybeSingle()
+    group = writtenKeywords(groupKeywords(row, fullMap?.rows ?? [], ((kw as Any)?.keywords ?? []) as string[], keywords))
+  }
+  const areas = (row?.target_areas ?? []) as string[]
   const rowItems = brief ? map!.items.filter((i) => i.row_id === brief.row.id) : []
   // A service article: its focus is the chosen keyword that names the service (else the service itself)
   const svcWords = service.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4)
-  const focus = service
+  // The main phrase takes turns between the service's keywords
+  const turn = [...group].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0]
+  const focus = turn
+    ? turn
+    : service
     ? keywords.find((k) => svcWords.some((w) => k.toLowerCase().includes(w.replace(/(ing|es|s)$/, '')))) ?? service
     : brief
       ? brief.keyword
       : keywords.length
         ? [...keywords].sort((a, b) => (used.get(a.toLowerCase()) ?? 0) - (used.get(b.toLowerCase()) ?? 0))[0]
         : ''
-  const related = brief ? [] : keywords.filter((k) => k !== focus).slice(0, 6)
+  const related = group.length ? group.filter((k) => k !== focus) : brief ? [] : keywords.filter((k) => k !== focus).slice(0, 6)
   const mapLines = service
-    ? `This article is about the business's service "${service}": what it is, who it is for, what to expect and why choose this business for it.`
+    ? `This article is about the business's service "${service}": what it is, who it is for, what to expect and why choose this business for it.${areas.length ? ` It is for people in ${areas.join(', ')}.` : ''}`
     : brief
     ? [
-        `This article is about the service "${brief.service}" for people in ${(brief.row.target_areas ?? []).join(', ') || 'the area'}. Use the main area in the title if it fits.`,
+        `This article is only about the service "${brief.service}" (no other service of the business), for people in ${areas.join(', ') || 'the area'}. Use the main area in the title if it fits.`,
         rowItems.some((i) => i.kind === 'fact') ? `True facts about this service (use them; never invent others): ${rowItems.filter((i) => i.kind === 'fact').map((i) => i.text).join(' | ')}` : 'No facts about prices or timings are given: do not state any.',
         rowItems.some((i) => i.kind === 'question' && i.answer)
           ? `Real customer questions with the business's answers (answer them in the article): ${rowItems
@@ -177,7 +194,10 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     profileLines(profile, 'website'),
     mapLines,
     focus ? `Main search phrase (SEO): "${focus}". Use it word for word in the title, in the first paragraph, in one subheading and 2–3 more times naturally.` : 'Pick the main service as the topic.',
-    related.length ? `Also work in 1–3 of these where they fit: ${related.join(', ')}.` : '',
+    areas.length > 1 ? `Say where this service is offered, naming these areas once each in a natural sentence or list: ${areas.join(', ')}. Say nothing else about them (no landmarks, distances or travel times).` : '',
+    group.length && related.length
+      ? `Other searches for this same service. Use EACH of them once, word for word, where it reads naturally — spread over different sections and subheadings, never several in one sentence and never as a list of keywords: ${related.map((k) => `"${k}"`).join(', ')}.`
+      : related.length ? `Also work in 1–3 of these where they fit: ${related.join(', ')}.` : '',
     existing.length ? `Earlier articles (pick a clearly different angle, do not repeat these titles): ${existing.slice(0, 30).map((p) => p.title).join(' | ')}` : '',
     'The article must help a local customer: e.g. a guide, how to choose, what to expect, common problems and fixes, costs factors (no actual prices unless given), seasonal advice, or a checklist — tied to the business\'s services and area.',
     `Length ${L.minWords}–${L.maxWords} words. Structure: an intro paragraph, 4–6 sections each with a "## " subheading, short paragraphs (2–4 sentences), one bullet list with "- " lines somewhere, and a closing section "## Get in touch" that invites readers to call or visit using the phone/address above.`,
@@ -188,8 +208,20 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     .filter(Boolean)
     .join('\n')
 
-  const raw = await groq(prompt, 4000)
-  const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as Any
+  const ask = async (p: string) => {
+    const raw = await groq(p, 5000)
+    return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as Any
+  }
+  let j = await ask(prompt)
+  // A keyword of the service was left out: one more pass over the same article
+  const textOf = (x: Any) => `${x.title ?? ''}\n${x.body ?? ''}`
+  const left = group.length ? missingKeywords(textOf(j), group) : []
+  if (left.length) {
+    const again = await ask(
+      `Edit this blog article: work in each of these phrases once, word for word, in a sentence where it reads naturally (different sections, never several together, no list of keywords): ${left.map((k) => `"${k}"`).join(', ')}. Change nothing else, add no new facts, prices or numbers, keep the length, the "## " subheadings and the plain-text format. Reply with JSON only, the same shape.\n${JSON.stringify({ title: j.title, meta_description: j.meta_description, excerpt: j.excerpt, body: j.body })}`,
+    ).catch(() => null)
+    if (again && String(again.body ?? '').length >= String(j.body ?? '').length * 0.8 && missingKeywords(textOf(again), group).length < left.length) j = { ...j, ...again }
+  }
   const title = String(j.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 160)
   const body = String(j.body ?? '')
     .replace(/\r/g, '')

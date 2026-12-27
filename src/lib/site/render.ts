@@ -7,6 +7,8 @@
 import type { Img, SectionId, SiteContent } from './types'
 import { SECTION_LABELS } from './types'
 import { THEMES, type Theme } from './themes'
+import { POLICY_SLUG, policyOf } from './policy'
+import { serviceLinks, type MapPage } from './services'
 
 const esc = (s: unknown) =>
   String(s ?? '')
@@ -162,7 +164,7 @@ const BLOG_CSS = `
 .svc-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;align-items:center}.svc-hero h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4.5vw,3rem);line-height:1.15;margin:0 0 14px}
 .svc-btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}.svc-areas{margin-top:14px}
 .facts{padding:24px 26px}.facts h2{margin:0 0 10px;font-family:var(--hf);font-size:1.4rem}.facts ul{margin:0;padding-left:20px}.facts li{margin:6px 0;font-size:1.05rem}
-.chips a{color:inherit;text-decoration:none}.svc h3 a{color:inherit;text-decoration:none}.svc .more{display:inline-block;margin-top:10px;color:var(--p);font-weight:700;text-decoration:none}
+.svc-links li::before{content:none}.svc-sec .article h2:first-child{margin-top:0}.chips a{color:inherit;text-decoration:none}.svc h3 a{color:inherit;text-decoration:none}.svc .more{display:inline-block;margin-top:10px;color:var(--p);font-weight:700;text-decoration:none}
 .map-tap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:180px;border:0;background:var(--alt);color:var(--text);font:inherit;cursor:pointer}.map-tap span{font-weight:700;font-size:1.1rem;color:var(--p)}
 section.svc-sec{padding:56px 0}.svc-sec .article{max-width:780px}
 @media(max-width:860px){.svc-grid{grid-template-columns:1fr;gap:22px}.svc-hero{padding:14px 0 28px}.svc-hero .hero-img img{aspect-ratio:16/10}section.svc-sec{padding:32px 0}.svc-sec .head{margin-bottom:18px}.svc-btns .btn{flex:1;text-align:center}}
@@ -200,7 +202,8 @@ export interface BlogArticle {
   image_url: string | null
   published_at: string
 }
-/** A service page (one per Content Map keyword): written sections + live facts, FAQs, reviews and photos. */
+/** What a service's page adds to the website's own text: the Content Map page (written text, facts, answers, areas)
+ *  and the photos and reviews that are about this service. */
 export interface ServicePage {
   slug: string
   service: string
@@ -212,8 +215,10 @@ export interface ServicePage {
   sections: { heading: string; body: string }[]
   facts: string[]
   faqs: { q: string; a: string }[]
-  reviews: { author: string; rating: number; text: string }[]
+  reviews: { author: string; photo?: string; date?: string; rating: number; text: string }[]
   photos: Img[]
+  /** The first n photos show this service; the rest are the business's other photos. */
+  own: number
   cta: { label: string; url: string } | null
 }
 export type SitePage =
@@ -221,11 +226,11 @@ export type SitePage =
   | { kind: 'section'; id: SectionId }
   | { kind: 'blog'; posts: BlogCard[] }
   | { kind: 'post'; post: BlogArticle }
-  | { kind: 'service'; page: ServicePage }
   /** A page added in the editor: /<slug> */
   | { kind: 'custom'; slug: string }
-  /** One website service's own page: /services/<slug> */
-  | { kind: 'svcitem'; index: number }
+  /** One service's page. index = its service card (-1 = only in the Content Map); page = what the map, photos and reviews add. */
+  | { kind: 'service'; index: number; page: ServicePage | null }
+  | { kind: 'policy' }
   | { kind: 'notfound' }
 
 /** Each menu item has its own page (the home page shows a short version of each with "See all"). */
@@ -278,6 +283,10 @@ export const sectionForPath = (path: string): Exclude<SectionId, 'hero'> | null 
   return ((Object.keys(PAGE_SLUG) as Exclude<SectionId, 'hero'>[]).find((k) => PAGE_SLUG[k] === slug) ?? null)
 }
 
+/** What a section is about, by its heading ('' = something else): the same subject isn't written about twice on a page. */
+const topicOf = (h: string) =>
+  /\bwho\b|\bsuits?\b|right for/i.test(h) ? 'who' : /\bwhy\b|choose/i.test(h) ? 'why' : /\bhow\b|expect|typical|process|steps|\bday\b|\bvisit\b/i.test(h) ? 'how' : /what|includ|about|overview/i.test(h) ? 'what' : ''
+
 export interface RenderOpts {
   editable?: boolean
   page?: SitePage
@@ -289,8 +298,8 @@ export interface RenderOpts {
   noindex?: boolean
   /** Latest articles (Blog menu). */
   posts?: { slug: string; title: string }[]
-  /** Service pages on this site (menu, footer, home service cards link to them). */
-  services?: { slug: string; title: string; service: string }[]
+  /** Pages written from the Content Map: a service's page has their address (services.ts). */
+  services?: MapPage[]
   /** Cloudflare image resizing is on for this site: smaller, modern-format photos. */
   resize?: boolean
 }
@@ -377,7 +386,10 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
     `<div class="head">${s.eyebrow ? `<div class="eyebrow">${esc(s.eyebrow)}</div>` : ''}${s.title ? `<h2>${esc(s.title)}</h2>` : ''}${s.subtitle ? `<p class="muted">${esc(s.subtitle)}</p>` : ''}</div>`
   const callHref = b.phone ? `tel:${tel(b.phone)}` : to('contact')
   const slugs = serviceSlugs(c)
-  const svcHref = (k: number) => `/services/${slugs[k]}`
+  // Every service has one page, with one address
+  const svcLinks = serviceLinks(c, opts.services ?? [], slugs).links
+  const svcHref = (k: number) => svcLinks.find((l) => l.index === k)?.href ?? `/services/${slugs[k]}`
+  const mapOnly = svcLinks.filter((l) => l.index < 0)
 
   // Other pages don't repeat the home page's photos: they take photos the home page doesn't show
   const homeUsed = new Set(
@@ -389,7 +401,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
   for (const i of [...c.gallery.images, ...c.services.items.map((x) => x.image), c.about.image, c.areas.image, c.hero.image, ...c.news.items.map((x) => x.image)])
     if (i?.url && !allPics.some((x) => x.url === i.url)) allPics.push(i)
   let spare = allPics.filter((i) => !homeUsed.has(i.url))
-  if (page.kind === 'svcitem') {
+  if (page.kind === 'service') {
     // A service's page: photos whose description mentions the service first, then a different set per service
     const words = String(c.services.items[page.index]?.title ?? '').toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 3)
     const hit = (i: Img) => words.some((w) => i.alt.toLowerCase().includes(w))
@@ -415,6 +427,8 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
     return x
   }
 
+  // On their own pages, items that came in by themselves lead (they are kept behind the ones the home page shows)
+  const newestFirst = <T extends { added?: string }>(xs: T[]) => [...xs.filter((x) => x.added), ...xs.filter((x) => !x.added)]
   const dd = (href: string, label: string, links: { href: string; label: string }[]) =>
     links.length ? `<div class="dd"><a href="${href}">${esc(label)}</a><div class="dd-m">${links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}</div></div>` : `<a href="${href}">${esc(label)}</a>`
   // Which links the header menu and the footer show (the pages exist either way)
@@ -425,7 +439,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       .filter((id) => id !== 'hero' && inHeader(id))
       .map((id) =>
         id === 'services'
-          ? dd(to(id), SECTION_LABELS[id], inHeader('svc-pages') ? c.services.items.map((i, k) => ({ href: svcHref(k), label: i.title })) : [])
+          ? dd(to(id), SECTION_LABELS[id], inHeader('svc-pages') ? svcLinks.map((l) => ({ href: l.href, label: l.title })) : [])
           : `<a href="${to(id)}">${esc(id === 'news' ? 'News' : SECTION_LABELS[id])}</a>`,
       )
       .join('') +
@@ -452,7 +466,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
     },
     services: () => {
       const s = c.services
-      if (!s.items.length) return ''
+      if (!s.items.length && (short || !mapOnly.length)) return ''
       return sec(
         'services',
         `<div class="wrap">${head(s)}<div class="grid3">${(short ? s.items.slice(0, 6) : s.items)
@@ -461,7 +475,10 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
           const h = svcHref(k)
           return `<article class="card svc">${img(pic(i.image), '', 'lazy', 600)}<div class="body"><h3><a href="${h}">${esc(i.title)}</a></h3><p>${esc(i.text)}</p><a class="more" href="${h}">Learn more →</a></div></article>`
         })
-          .join('')}</div>${seeAll('services', 'See all services', s.items.length > 6)}</div>`,
+          .join('')}${
+          // Services that came in through the Content Map later: on the Services page
+          short ? '' : mapOnly.map((l) => `<article class="card svc">${img(l.map?.photo, '', 'lazy', 600)}<div class="body"><h3><a href="${esc(l.href)}">${esc(l.title)}</a></h3>${l.map?.intro ? `<p>${esc(l.map.intro)}</p>` : ''}<a class="more" href="${esc(l.href)}">Learn more →</a></div></article>`).join('')
+        }</div>${seeAll('services', 'See all services', s.items.length + mapOnly.length > 6)}</div>`,
       )
     },
     gallery: () => {
@@ -490,7 +507,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       const score = r.rating ? `<div class="score"><b>${esc(r.rating.toFixed(1))}</b><div><div style="color:#f5a524;letter-spacing:2px">${stars(r.rating)}</div><small class="muted">${r.count ? `${esc(r.count)} Google reviews` : 'Google reviews'}</small></div></div>` : ''
       return sec(
         'reviews',
-        `<div class="wrap">${head(r)}${score}<div class="rv">${(short ? r.items.slice(0, 3) : r.items)
+        `<div class="wrap">${head(r)}${score}<div class="rv">${(short ? r.items.slice(0, 3) : newestFirst(r.items))
           .map(
             (i) =>
               `<article class="card"><div class="who">${i.photo ? `<img class="av" src="${url(i.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="av">${initial(i.author)}</span>`}<div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`,
@@ -514,7 +531,7 @@ export function renderSite(c: SiteContent, opts: RenderOpts = {}): string {
       if (!n.items.length) return ''
       return sec(
         'news',
-        `<div class="wrap">${head(n)}<div class="grid3">${(short ? n.items.slice(0, 3) : n.items)
+        `<div class="wrap">${head(n)}<div class="grid3">${(short ? n.items.slice(0, 3) : newestFirst(n.items))
           .map(
             (i) =>
               `<article class="card news">${img(pic(i.image))}<div class="body">${i.date ? `<small>${esc(i.date)}</small>` : ''}<h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>${i.url ? `<a class="more" href="${url(i.url)}" target="_blank" rel="noopener">Learn more →</a>` : ''}</div></article>`,
@@ -588,43 +605,104 @@ ${
         ],
       })
     } else body = `<section class="blogpage"><div class="wrap"><p class="muted">This page was deleted.</p></div></section>`
-  } else if (page.kind === 'svcitem') {
-    // One website service's own page
-    const it = c.services.items[page.index]
-    const d = it.details
-    title = `${it.title}${b.city ? ` in ${b.city}` : ''} | ${b.name}`
-    description = (d?.intro || it.text).slice(0, 155)
-    const main = pic(it.image)
-    const more = [pic(it.image), pic(it.image), pic(it.image)].filter((x): x is Img => !!x && x.url !== main?.url)
+  } else if (page.kind === 'service') {
+    // One service's page: the website's own text first (as edited), then what the Content Map, photos and reviews add
+    const it = page.index >= 0 ? c.services.items[page.index] : undefined
+    const m = page.page
+    const d = it?.details
+    const name = it?.title || m?.service || 'Service'
+    const written = !!m?.sections.length
+    const h1 = (written && m?.h1) || name
+    const intro = d?.intro || m?.intro || it?.text || ''
+    const link = svcLinks.find((l) => (it ? l.index === page.index : l.map?.slug === m?.slug))
+    title = (written && m?.title) || `${name}${b.city ? ` in ${b.city}` : ''} | ${b.name}`
+    description = (written && m?.meta) || intro.slice(0, 155)
+    // Two texts about one service: a section on a subject the website's own text already covers is left out
+    const own = d?.sections ?? []
+    const topics = new Set(own.map((x) => topicOf(x.heading)).filter(Boolean))
+    const sections = [...own, ...(m?.sections ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))]
+    const key = (q: string) => q.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    const faqs = [...(d?.faqs ?? []), ...(m?.faqs ?? [])].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k)
+    // Photos of this service first; without any, the site's other photos
+    let photos: Img[]
+    let ownPhotos = m?.own ?? 0
+    if (m?.photos.length) {
+      photos = m.photos
+      if (!ownPhotos && it?.image) {
+        photos = [it.image, ...photos.filter((x) => x.url !== it.image!.url)]
+        ownPhotos = 1
+      }
+    } else {
+      photos = it ? [pic(it.image), pic(it.image), pic(it.image), pic(it.image)].filter((x): x is Img => !!x).filter((x, k, all) => all.findIndex((y) => y.url === x.url) === k) : []
+    }
+    const main = photos[0]
     ogImage = main?.url ?? ogImage
-    // A Content Map page about the same service → link to it
-    const seo = (opts.services ?? []).find((x) => x.title.toLowerCase().includes(it.title.toLowerCase()) || it.title.toLowerCase().includes(x.service.toLowerCase()))
-    const others = c.services.items.map((x, k) => ({ x, k })).filter(({ k }) => k !== page.index)
-    const revs = c.reviews.items.slice(0, 3)
+    const areas = m?.areas.length ? m.areas : c.areas.places.slice(0, 12)
+    const about = m?.reviews ?? []
+    const revs = about.length ? about : c.reviews.items.slice(0, 3)
+    const others = svcLinks.filter((l) => l !== link)
+    const ctaHref = m?.cta?.url && !/^https?:\/\/[^/]+\/?$/.test(m.cta.url) && !m.cta.url.includes(`/${m.slug}`) ? m.cta.url : '#contact'
+    const row = (label: string, v: string) => (v ? `<li><b>${label}:</b> ${v}</li>` : '')
+    const info = `${(m?.facts ?? []).map((f) => `<li>${esc(f)}</li>`).join('')}${row('Open', b.hours.map((h) => `${esc(h.day)} ${esc(h.time)}`).join(' · '))}${row('Phone', b.phone ? `<a href="${callHref}">${esc(b.phone)}</a>` : '')}${row('Address', esc(b.address))}`
+    let odd = false
+    const block = (inner: string) => {
+      odd = !odd
+      return `<section class="svc-sec${odd ? ' alt' : ''}"><div class="wrap">${inner}</div></section>`
+    }
+    const contactPart = () => {
+      altToggle = odd
+      odd = !odd
+      return parts.contact()
+    }
     body = `<section class="svc-hero"><div class="wrap">
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <a href="/services">Services</a> › <span>${esc(it.title)}</span></nav>
-<div class="svc-grid"><div><h1>${esc(it.title)}</h1><p class="lead">${esc(d?.intro || it.text)}</p>
-<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">📞 Call now</a>` : ''}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div>
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › ${visible('services') ? '<a href="/services">Services</a> › ' : ''}<span>${esc(name)}</span></nav>
+<div class="svc-grid"><div><h1>${esc(h1)}</h1>${intro ? `<p class="lead">${esc(intro)}</p>` : ''}
+<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">📞 Call now</a>` : ''}<a class="btn ghost" href="${esc(ctaHref)}">${esc(m?.cta?.label || 'Send an enquiry')}</a></div></div>
 ${main ? `<div class="hero-img">${img(main, '', 'eager', 900)}</div>` : ''}</div></div></section>
-${d?.sections.length ? `<section class="svc-sec alt"><div class="wrap article">${d.sections.map((x) => `<h2>${esc(x.heading)}</h2>${x.body.split(/\n{2,}/).map((p) => `<p>${esc(p)}</p>`).join('')}`).join('')}${seo ? `<p class="svc-more"><a class="more" href="/${esc(seo.slug)}">More about ${esc(seo.title)} →</a></p>` : ''}</div></section>` : seo ? `<section class="svc-sec"><div class="wrap"><a class="more" href="/${esc(seo.slug)}">More about ${esc(seo.title)} →</a></div></section>` : ''}
-${more.length ? `<section class="svc-sec"><div class="wrap">${head({ title: `${it.title} — photos` })}<div class="gal">${more.map((p) => img(p, '', 'lazy', 400)).join('')}</div></div></section>` : ''}
-${d?.faqs.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: `${it.title} — questions` })}<div class="faq">${d.faqs.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('')}</div></div></section>` : ''}
-${revs.length ? `<section class="svc-sec"><div class="wrap">${head({ title: 'What our customers say' })}<div class="rv">${revs.map((i) => `<article class="card"><div class="who"><span class="av">${initial(i.author)}</span><div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`).join('')}</div></div></section>` : ''}
-${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: 'Our other services' })}<ul class="chips">${others.map(({ x, k }) => `<li><a href="${svcHref(k)}">${esc(x.title)}</a></li>`).join('')}</ul></div></section>` : ''}
-<section class="cta-band"><div class="wrap"><h2>${esc(c.contact.title || `Get in touch with ${b.name}`)}</h2><div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">📞 Call now</a>` : ''}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div></section>`
+${info ? block(`<div class="card facts"><h2>At a glance</h2><ul>${info}</ul></div>`) : ''}
+${sections.length ? block(`<div class="article">${sections.map((x) => `<h2>${esc(x.heading)}</h2>${articleBody(x.body)}`).join('')}</div>`) : ''}
+${photos.length > 1 ? block(`${head({ title: ownPhotos > 1 ? `${name} — photos` : 'Our photos' })}<div class="gal">${(ownPhotos > 1 ? photos.slice(1, Math.max(ownPhotos, 5)) : photos.slice(1, 5)).map((p) => img(p, '', 'lazy', 400)).join('')}</div>`) : ''}
+${
+  revs.length
+    ? block(
+        `${head({ title: about.length ? `What customers say about ${name}` : 'What our customers say' })}<div class="rv">${revs
+          .map((r) => `<article class="card"><div class="who">${r.photo ? `<img class="av" src="${url(r.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="av">${initial(r.author)}</span>`}<div><b>${esc(r.author)}</b>${r.date ? `<br><small>${esc(r.date)}</small>` : ''}</div></div><div class="st">${stars(r.rating)}</div><p>${esc(r.text)}</p><small>Google review</small></article>`)
+          .join('')}</div>`,
+      )
+    : ''
+}
+${faqs.length ? block(`${head({ title: `${name} — questions` })}<div class="faq">${faqs.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('')}</div>`) : ''}
+${areas.length ? block(`${head({ title: `Where we offer ${name}` })}<ul class="chips">${areas.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`) : ''}
+${contactPart()}
+${others.length ? block(`${head({ title: 'Our other services' })}<ul class="chips svc-links">${others.map((o) => `<li><a href="${esc(o.href)}">${esc(o.title)}</a></li>`).join('')}</ul>`) : ''}`
     extraLd.push(
-      { '@context': 'https://schema.org', '@type': 'Service', name: it.title, serviceType: it.title, description: d?.intro || it.text, provider: { '@type': 'LocalBusiness', name: b.name, telephone: b.phone || undefined }, areaServed: c.areas.places.length ? c.areas.places : b.city || undefined },
+      {
+        '@context': 'https://schema.org',
+        '@type': 'Service',
+        name,
+        serviceType: name,
+        description: description || intro,
+        areaServed: areas.length ? areas : b.city || undefined,
+        provider: { '@type': 'LocalBusiness', name: b.name, telephone: b.phone || undefined, address: b.address || undefined },
+        url: opts.canonical || undefined,
+      },
       {
         '@context': 'https://schema.org',
         '@type': 'BreadcrumbList',
         itemListElement: [
           { '@type': 'ListItem', position: 1, name: 'Home', item: opts.canonical ? new URL('/', opts.canonical).href : undefined },
-          { '@type': 'ListItem', position: 2, name: 'Services', item: opts.canonical ? new URL('/services', opts.canonical).href : undefined },
-          { '@type': 'ListItem', position: 3, name: it.title, item: opts.canonical || undefined },
+          ...(visible('services') ? [{ '@type': 'ListItem', position: 2, name: 'Services', item: opts.canonical ? new URL('/services', opts.canonical).href : undefined }] : []),
+          { '@type': 'ListItem', position: visible('services') ? 3 : 2, name, item: opts.canonical || undefined },
         ],
       },
     )
-    if (d?.faqs.length) extraLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: d.faqs.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) })
+    if (faqs.length) extraLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: faqs.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) })
+  } else if (page.kind === 'policy' && policyOf(c)) {
+    const po = policyOf(c)!
+    title = `${po.title} | ${b.name}`
+    description = `How ${b.name} uses the details you share on this website.`
+    body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${esc(po.title)}</span></nav><h1>${esc(po.title)}</h1></div></section>
+<section class="svc-sec" style="padding-top:24px"><div class="wrap article">${articleBody(po.body, true)}</div></section>`
   } else if (page.kind === 'blog') {
     title = `Blog | ${b.name}`
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ''}.`
@@ -657,55 +735,6 @@ ${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title
       publisher: { '@type': 'Organization', name: b.name },
       mainEntityOfPage: opts.canonical || undefined,
     })
-  } else if (page.kind === 'service') {
-    const sp = page.page
-    title = sp.title || `${sp.service}${sp.areas[0] ? ` in ${sp.areas[0]}` : ''} | ${b.name}`
-    description = sp.meta || description
-    if (sp.photos[0]) ogImage = sp.photos[0].url
-    const ctaHref = sp.cta?.url && !/^https?:\/\/[^/]+\/?$/.test(sp.cta.url) && !sp.cta.url.includes(`/${sp.slug}`) ? sp.cta.url : '#contact'
-    const others = (opts.services ?? []).filter((x) => x.slug !== sp.slug)
-    body = `<section class="svc-hero"><div class="wrap svc-top">
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> › <span>${esc(sp.service)}</span></nav>
-<div class="svc-grid"><div><h1>${esc(sp.h1 || sp.service)}</h1>${sp.intro ? `<p class="lead">${esc(sp.intro)}</p>` : ''}
-<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">📞 Call now</a>` : ''}<a class="btn ghost" href="${esc(ctaHref)}">${esc(sp.cta?.label || 'Enquire now')}</a></div>
-${sp.areas.length ? `<p class="muted svc-areas">Serving ${esc(sp.areas.join(', '))}</p>` : ''}</div>
-${sp.photos[0] ? `<div class="hero-img">${img(sp.photos[0], '', 'eager', 900)}</div>` : ''}</div></div></section>
-${
-  sp.facts.length
-    ? `<section class="svc-sec alt"><div class="wrap"><div class="card facts"><h2>At a glance</h2><ul>${sp.facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></div></div></section>`
-    : ''
-}
-${sp.sections.map((x, k) => `<section class="svc-sec${k % 2 ? ' alt' : ''}"><div class="wrap article"><h2>${esc(x.heading)}</h2>${articleBody(x.body)}</div></section>`).join('')}
-${sp.photos.length > 1 ? `<section class="svc-sec"><div class="wrap">${head({ title: `${sp.service} — photos` })}<div class="gal">${sp.photos.slice(1, 9).map((p) => img(p, '', 'lazy', 400)).join('')}</div></div></section>` : ''}
-${
-  sp.reviews.length
-    ? `<section class="svc-sec alt"><div class="wrap">${head({ title: 'What customers say' })}<div class="rv">${sp.reviews
-        .map((r) => `<article class="card"><div class="who"><span class="av">${initial(r.author)}</span><div><b>${esc(r.author)}</b></div></div><div class="st">${stars(r.rating)}</div><p>${esc(r.text)}</p><small>Google review</small></article>`)
-        .join('')}</div></div></section>`
-    : ''
-}
-${sp.faqs.length ? `<section class="svc-sec"><div class="wrap">${head({ title: `${sp.service} — questions` })}<div class="faq">${sp.faqs.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('')}</div></div></section>` : ''}
-${parts.contact()}
-${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: 'Other services' })}<ul class="chips">${others.map((o) => `<li><a href="/${esc(o.slug)}">${esc(o.title)}</a></li>`).join('')}</ul></div></section>` : ''}`
-    extraLd.push({
-      '@context': 'https://schema.org',
-      '@type': 'Service',
-      name: sp.service,
-      serviceType: sp.service,
-      description: sp.meta,
-      areaServed: sp.areas.length ? sp.areas : undefined,
-      provider: { '@type': 'LocalBusiness', name: b.name, telephone: b.phone || undefined, address: b.address || undefined },
-      url: opts.canonical || undefined,
-    })
-    extraLd.push({
-      '@context': 'https://schema.org',
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'Home', item: opts.canonical ? new URL('/', opts.canonical).href : undefined },
-        { '@type': 'ListItem', position: 2, name: sp.service, item: opts.canonical || undefined },
-      ],
-    })
-    if (sp.faqs.length) extraLd.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: sp.faqs.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) })
   } else {
     title = `Page not found | ${b.name}`
     body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: 'Page not found', subtitle: 'The page you are looking for is not here.' })}<a class="btn" href="/">Go to the home page</a></div></section>`
@@ -718,11 +747,13 @@ ${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title
     ['Instagram', b.socials.instagram],
     ['YouTube', b.socials.youtube],
   ].filter(([, u]) => u)
+  const policy = policyOf(c)
+  const mapLinks = inFooter('svc-col') && svcLinks.some((l) => l.map) ? svcLinks : [] // every service, once
   const footer = `<footer data-section="footer">${editBtn('footer')}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ''}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ''}${b.address ? `<li>${esc(b.address)}</li>` : ''}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join('')}</ul></div>
-${(opts.services ?? []).length && inFooter('svc-col') ? `<div><b>Services</b><ul style="margin-top:10px">${(opts.services ?? []).map((x) => `<li><a href="/${esc(x.slug)}">${esc(x.title)}</a></li>`).join('')}</ul></div>` : ''}
-<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero' && inFooter(id)).map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}${inFooter('svc-pages') ? c.services.items.map((i, k) => `<li><a href="${svcHref(k)}">${esc(i.title)}</a></li>`).join('') : ''}${(c.customPages ?? []).filter((p) => inFooter(`page:${p.slug}`)).map((p) => `<li><a href="/${esc(p.slug)}">${esc(p.title)}</a></li>`).join('')}${opts.hasBlog && inFooter('blog') ? '<li><a href="/blog">Blog</a></li>' : ''}</ul></div></div>
-<div class="copy">© ${new Date().getFullYear()} ${esc(b.name)}. All rights reserved.</div></div></footer>`
+${mapLinks.length ? `<div><b>Services</b><ul style="margin-top:10px">${mapLinks.map((l) => `<li><a href="${esc(l.href)}">${esc(l.title)}</a></li>`).join('')}</ul></div>` : ''}
+<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== 'hero' && inFooter(id)).map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join('')}${inFooter('svc-pages') ? svcLinks.filter((l) => !mapLinks.includes(l)).map((l) => `<li><a href="${esc(l.href)}">${esc(l.title)}</a></li>`).join('') : ''}${(c.customPages ?? []).filter((p) => inFooter(`page:${p.slug}`)).map((p) => `<li><a href="/${esc(p.slug)}">${esc(p.title)}</a></li>`).join('')}${opts.hasBlog && inFooter('blog') ? '<li><a href="/blog">Blog</a></li>' : ''}</ul></div></div>
+<div class="copy">© ${new Date().getFullYear()} ${esc(b.name)}. All rights reserved.${policy && inFooter('policy') ? ` · <a href="/${POLICY_SLUG}">${esc(policy.title)}</a>` : ''}</div></div></footer>`
 
   const schema = {
     '@context': 'https://schema.org',
@@ -744,7 +775,7 @@ ${(opts.services ?? []).length && inFooter('svc-col') ? `<div><b>Services</b><ul
     ? { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) }
     : null
   // The first big photo starts downloading straight away (largest paint on phones)
-  const firstPic = page.kind === 'home' ? (visible('hero') ? c.hero.image?.url : '') : page.kind === 'service' ? page.page.photos[0]?.url : page.kind === 'svcitem' || page.kind === 'custom' ? ogImage : page.kind === 'post' ? page.post.image_url : ''
+  const firstPic = page.kind === 'home' ? (visible('hero') ? c.hero.image?.url : '') : page.kind === 'service' || page.kind === 'custom' ? ogImage : page.kind === 'post' ? page.post.image_url : ''
   const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(', ')}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : ''
   const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, '\\u003c')}</script>`
 

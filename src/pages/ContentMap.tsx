@@ -28,6 +28,8 @@ export interface LibPhoto {
 interface Row {
   id: string
   keyword: string
+  /** Every keyword of this service; missing until the SQL 20261227000001 was run */
+  keywords?: string[]
   category: string
   gbp_service: string
   page_url: string
@@ -67,7 +69,7 @@ const SOURCE_CLS: Record<Source, string> = {
   photo: 'bg-sky-50 text-sky-900',
 }
 const ADD_SOURCES: Source[] = ['manual', 'call', 'whatsapp', 'review', 'onboarding']
-const ROW_COLS = 'id, keyword, category, gbp_service, page_url, target_areas, priority, cta_label, cta_url, position, confirmed_at'
+const ROW_COLS = '*'
 const ITEM_COLS = 'id, row_id, kind, text, answer, source, photo_id, last_used_at'
 const field = 'w-full rounded-lg border border-line bg-white px-3 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink/40 focus:border-brand-500 focus:ring-3 focus:ring-brand-100'
 const missingField = 'border-amber-400 bg-amber-50/40'
@@ -423,6 +425,7 @@ export function RowCard({
   const [open, setOpen] = useState(defaultOpen)
   const [v, setV] = useState<Row>(row)
   const [area, setArea] = useState('')
+  const [more, setMore] = useState('')
   const [saving, setSaving] = useState(false)
   const [finding, setFinding] = useState(false)
   useEffect(() => setV(row), [row])
@@ -434,6 +437,7 @@ export function RowCard({
     setSaving(true)
     const patch = {
       keyword: v.keyword.trim(),
+      ...(v.keywords ? { keywords: v.keywords } : {}),
       category: v.category.trim(),
       gbp_service: v.gbp_service.trim(),
       page_url: v.page_url.trim(),
@@ -591,6 +595,38 @@ export function RowCard({
                 <FieldLabel label="Keyword" htmlFor={`${listId}-kw`} />
                 <input id={`${listId}-kw`} value={v.keyword} onChange={(e) => set('keyword', e.target.value)} maxLength={120} className={field} />
               </div>
+              {v.keywords && (
+                <div className="md:order-last md:col-span-2">
+                  <FieldLabel label="Other keywords of this service" hint="(every blog about this service uses all of them)" htmlFor={`${listId}-more`} />
+                  <div className="flex min-h-[46px] flex-wrap items-center gap-1.5 rounded-lg border border-line bg-white px-2 py-1.5 focus-within:border-brand-500">
+                    {v.keywords
+                      .filter((k) => k.toLowerCase() !== v.keyword.trim().toLowerCase())
+                      .map((k) => (
+                        <span key={k} className="inline-flex items-center gap-1 rounded-md bg-brand-50 py-1 pl-2.5 pr-1 text-sm text-ink">
+                          {k}
+                          <button onClick={() => set('keywords', v.keywords!.filter((x) => x !== k))} aria-label={`Remove ${k}`} className="rounded p-0.5 text-muted hover:text-ink">
+                            <X className="size-3.5" />
+                          </button>
+                        </span>
+                      ))}
+                    <input
+                      id={`${listId}-more`}
+                      value={more}
+                      maxLength={120}
+                      onChange={(e) => setMore(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ',') && more.trim()) {
+                          e.preventDefault()
+                          if (!v.keywords!.some((x) => x.toLowerCase() === more.trim().toLowerCase())) set('keywords', [...v.keywords!, more.trim()])
+                          setMore('')
+                        }
+                      }}
+                      placeholder="Type a keyword, press Enter"
+                      className="min-w-40 flex-1 bg-transparent px-1 py-1 text-[15px] text-ink outline-none placeholder:text-ink/40"
+                    />
+                  </div>
+                </div>
+              )}
               <div>
                 <FieldLabel label="Google category" missing={!v.category.trim()} htmlFor={`${listId}-c`} />
                 <input id={`${listId}-c`} list={`${listId}-cat`} value={v.category} onChange={(e) => set('category', e.target.value)} className={cn(field, !v.category.trim() && missingField)} placeholder="e.g. Personal trainer" />

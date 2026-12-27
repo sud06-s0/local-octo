@@ -1,0 +1,94 @@
+// src/lib/site/services.ts
+// One page per service on hosted websites. A service can be known twice: as a service card of the website
+// (content.services.items) and as a page written from the Content Map (site_pages). They are matched here by name, so
+// each service has ONE address: the Content Map page's (/<slug>) when it has one, else /services/<slug>.
+// Pure functions: used by render.ts, the hosting function and the editor.
+import { norm, serviceWords } from '../../../supabase/functions/_shared/onboardingRules'
+import type { Img, SiteContent } from './types'
+
+/** A page written from the Content Map, as the menus need it. */
+export interface MapPage {
+  slug: string
+  service: string
+  title: string
+  intro?: string
+  photo?: Img | null
+}
+export interface ServiceLink {
+  href: string
+  title: string
+  /** Which website service card it is; -1 = only in the Content Map */
+  index: number
+  map: MapPage | null
+}
+
+const words = (s: string) => [...serviceWords(s)].sort()
+const same = (a: string, b: string) => {
+  const A = words(a)
+  return A.length ? A.join(' ') === words(b).join(' ') : norm(a) === norm(b)
+}
+/** How alike two service names are (0 = not the same service). */
+const alike = (a: string, b: string) => {
+  const A = words(a)
+  const B = words(b)
+  const hit = A.filter((w) => B.includes(w)).length
+  if (!hit || hit !== Math.min(A.length, B.length)) return 0
+  const share = hit / Math.max(A.length, B.length)
+  return share >= 0.6 ? share : 0
+}
+
+/** Every service of the site once (the website's cards first, in their order), and old addresses → the one that stays. */
+export function serviceLinks(c: SiteContent, maps: MapPage[], itemSlugs: string[]): { links: ServiceLink[]; forward: Record<string, string> } {
+  const items = c.hidden.includes('services') ? [] : (c.services?.items ?? [])
+  const taken = new Set<string>()
+  const forward: Record<string, string> = {}
+  const found: (MapPage | null)[] = items.map((i) => {
+    const m = maps.find((p) => !taken.has(p.slug) && same(p.service, i.title))
+    if (m) taken.add(m.slug)
+    return m ?? null
+  })
+  // Close names ("Dental implants" / "Dental implant surgery"): one page for one card, the closest first
+  const pairs = items
+    .flatMap((i, k) => (found[k] ? [] : maps.filter((p) => !taken.has(p.slug)).map((p) => ({ k, p, s: alike(p.service, i.title) }))))
+    .filter((x) => x.s > 0)
+    .sort((a, b) => b.s - a.s)
+  for (const x of pairs)
+    if (!found[x.k] && !taken.has(x.p.slug)) {
+      found[x.k] = x.p
+      taken.add(x.p.slug)
+    }
+  const links: ServiceLink[] = items.map((i, k) => ({ href: found[k] ? `/${found[k]!.slug}` : `/services/${itemSlugs[k]}`, title: i.title, index: k, map: found[k] }))
+  links.forEach((l, k) => {
+    if (l.map) forward[`/services/${itemSlugs[k]}`] = l.href
+  })
+  for (const p of maps) {
+    if (taken.has(p.slug)) continue
+    // Two keywords of the same service: the first page stays
+    const first = links.find((l) => l.map && same(l.map.service, p.service))
+    if (first) forward[`/${p.slug}`] = first.href
+    else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p })
+  }
+  return { links, forward }
+}
+
+/* ---------------- which reviews and photos are about a service ---------------- */
+
+const stem = (w: string) => w.replace(/(?<=\w{4})(ings?|ers?|es|s)$/, '')
+const tokens = (t: string) => new Set(serviceWords(t).map(stem))
+
+/** Tells whether a text is about `service`, by the words that set it apart from the business's other services, its name
+ *  and its places ("dental" says nothing at a dental clinic; "implant" does). */
+export function aboutService(service: string, others: string[], common: string[]): (text: string) => boolean {
+  const mine = [...tokens(service)]
+  const rest = new Set([...others.filter((o) => !same(o, service)), ...common].flatMap((o) => [...tokens(o)]))
+  const own = mine.filter((w) => w.length >= 3 && !rest.has(w))
+  if (own.length) return (t) => {
+    const T = tokens(t)
+    return own.some((w) => T.has(w))
+  }
+  // Nothing sets it apart: all of its words together, and only when there are at least two
+  return mine.length >= 2 ? (t) => {
+    const T = tokens(t)
+    return mine.every((w) => T.has(w))
+  } : () => false
+}

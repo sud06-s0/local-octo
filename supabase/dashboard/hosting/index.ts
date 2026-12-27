@@ -66,6 +66,273 @@ function json(body, status = 200, extra = {}) {
 function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
 }
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// supabase/functions/_shared/gbp.ts
+function oauthConfig() {
+  const clientId = Deno.env.get("GOOGLE_OAUTH_CLIENT_ID") ?? "";
+  const clientSecret = Deno.env.get("GOOGLE_OAUTH_CLIENT_SECRET") ?? "";
+  if (!clientId || !clientSecret) throw new Error("GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET are not set in Supabase secrets");
+  return { clientId, clientSecret };
+}
+async function tokenRequest(params) {
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(params)
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(body?.error_description || body?.error || `Google token HTTP ${res.status}`);
+    err.code = body?.error;
+    throw err;
+  }
+  return body;
+}
+var GoogleDisconnected = class extends Error {
+};
+async function accessTokenFor(admin, businessId) {
+  const { data: conn } = await admin.from("google_connections").select("*").eq("business_id", businessId).maybeSingle();
+  if (!conn) throw new GoogleDisconnected("Google Business Profile is not connected");
+  const { clientId, clientSecret } = oauthConfig();
+  try {
+    const t = await tokenRequest({ refresh_token: conn.refresh_token, client_id: clientId, client_secret: clientSecret, grant_type: "refresh_token" });
+    return { token: t.access_token, conn };
+  } catch (e) {
+    if (e.code === "invalid_grant") {
+      await admin.from("google_connections").delete().eq("business_id", businessId);
+      throw new GoogleDisconnected("Google access was removed. Connect Google again.");
+    }
+    throw e;
+  }
+}
+async function gbp(token, url2, init = {}) {
+  const res = await fetch(url2, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...init.headers ?? {} } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message || `Google Business Profile HTTP ${res.status}`);
+  return body;
+}
+
+// supabase/functions/_shared/onboardingRules.ts
+var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
+var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
+var SAME = [
+  ["playgroup", "toddler", "playschool"],
+  ["preschool", "nursery"],
+  ["daycare", "creche"],
+  ["kindergarten", "kindergarden", "lkg", "ukg"],
+  ["dentist", "dental"],
+  ["haircut", "hairstyling"]
+];
+var glue = (s) => ` ${norm(s)} `.replace(/ play groups? /g, " playgroup ").replace(/ play schools? /g, " playschool ").replace(/ pre (school|kindergarten) /g, " pre$1 ").replace(/ day ?cares? /g, " daycare ").replace(/ toddlers /g, " toddler ").trim();
+function serviceWords(name) {
+  return [...new Set(glue(name).split(" ").filter((w) => w.length >= 3 && !FILLER.has(w)))].map((w) => SAME.find((g) => g.includes(w))?.[0] ?? w.replace(/(?<=\w{4})s$/, ""));
+}
+
+// src/lib/site/live.ts
+var LIVE = {
+  gallery: { list: "images", home: 8, cap: 80 },
+  reviews: { list: "items", home: 3, cap: 40 },
+  news: { list: "items", home: 3, cap: 15 },
+  faqs: { list: "items", home: 5, cap: 40 }
+};
+var J = (v) => JSON.stringify(v ?? null);
+var cut = (s) => norm(String(s ?? "")).slice(0, 80);
+var isSame = {
+  gallery: (i, v) => i.url === v.url,
+  reviews: (i, v) => norm(i.author) === norm(v.author) && cut(i.text) === cut(v.text),
+  news: (i, v) => cut(i.text) === cut(v.text),
+  faqs: (i, v) => norm(i.q) === norm(v.q)
+};
+function syncPart(part, items, source, seen, o) {
+  const { home, cap } = LIVE[part];
+  let out = [...items ?? []];
+  const next = { ...seen };
+  const has = new Set(source.map((s) => s.key));
+  if (o.all) {
+    for (const key of Object.keys(next))
+      if (!has.has(key)) {
+        out = out.filter((i) => i?.src !== key);
+        delete next[key];
+      }
+  }
+  for (const s of [...source].sort((a, b) => a.at.localeCompare(b.at))) {
+    const old = next[s.key];
+    if (old) {
+      if (J(old) === J(s.value)) continue;
+      out = out.map((i) => i?.src === s.key ? { ...i, ...Object.fromEntries(Object.entries(s.value).filter(([k2]) => J(i[k2]) === J(old[k2]))) } : i);
+      next[s.key] = s.value;
+      continue;
+    }
+    const k = out.findIndex((i) => i && isSame[part](i, s.value));
+    if (k >= 0) {
+      if (!out[k].src) out[k] = { ...out[k], src: s.key };
+      next[s.key] = s.value;
+      continue;
+    }
+    if (s.at <= o.since) continue;
+    const item = { ...s.value, src: s.key, added: o.now };
+    if (part === "faqs") out.push(item);
+    else out.splice(Math.min(home, out.length), 0, item);
+    next[s.key] = s.value;
+  }
+  for (let k = out.length - 1; k >= home && out.length > cap; k--) if (out[k]?.added) out.splice(k, 1);
+  return { items: out, seen: next };
+}
+
+// supabase/functions/_shared/siteLive.ts
+var SITES_PER_RUN = 25;
+var fmtDate = (iso) => iso ? new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
+var last = (name) => String(name ?? "").split("/").pop() ?? "";
+async function google(admin, businessId, name) {
+  const { data: conn } = await admin.from("google_connections").select("location_name, account_name").eq("business_id", businessId).maybeSingle();
+  if (!conn?.location_name || !conn.account_name) return {};
+  const { token } = await accessTokenFor(admin, businessId);
+  const base = `https://mybusiness.googleapis.com/v4/${conn.account_name}/${conn.location_name}`;
+  const out = {};
+  try {
+    const media = [];
+    let page = "";
+    for (let n = 0; n < 5; n++) {
+      const r = await gbp(token, `${base}/media?pageSize=100${page ? `&pageToken=${page}` : ""}`);
+      media.push(...r.mediaItems ?? []);
+      page = r.nextPageToken ?? "";
+      if (!page) break;
+    }
+    const { data: lib, error } = await admin.from("business_photos").select("url, seo_url, seo_description, notes, gbp_media_id, gbp_uploaded_media").eq("business_id", businessId).or("gbp_media_id.not.is.null,gbp_uploaded_media.not.is.null").limit(1e3);
+    if (error) throw new Error(error.message);
+    const known = /* @__PURE__ */ new Map();
+    for (const p of lib ?? []) for (const m of [p.gbp_media_id, p.gbp_uploaded_media]) if (m) known.set(last(m), p);
+    out.gallery = {
+      all: !page,
+      source: media.filter((m) => m.name && m.mediaFormat === "PHOTO" && m.googleUrl && !["LOGO", "PROFILE", "COVER"].includes(m.locationAssociation?.category ?? "")).filter((m) => known.get(last(m.name))?.notes?.usable !== false).map((m) => {
+        const p = known.get(last(m.name));
+        return { key: `g:${last(m.name)}`, at: String(m.createTime ?? ""), value: { url: String(p ? p.seo_url || p.url : m.googleUrl), alt: String(p?.seo_description || p?.notes?.caption || m.description || name) } };
+      })
+    };
+  } catch (e) {
+    console.error("site live photos", businessId, String(e));
+  }
+  try {
+    const r = await gbp(token, `${base}/localPosts?pageSize=50`);
+    const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    const ends = (p) => {
+      const d = p.event?.schedule?.endDate;
+      return d?.year ? `${d.year}-${String(d.month ?? 12).padStart(2, "0")}-${String(d.day ?? 31).padStart(2, "0")}` : "";
+    };
+    out.news = {
+      all: !r.nextPageToken,
+      source: (r.localPosts ?? []).filter((p) => p.name && p.summary && (p.state ?? "LIVE") === "LIVE" && !(ends(p) && ends(p) < today)).map((p) => {
+        const text2 = String(p.summary).trim().slice(0, 600);
+        const photo = String(p.media?.[0]?.googleUrl ?? "");
+        return {
+          key: `p:${last(p.name)}`,
+          at: String(p.createTime ?? ""),
+          value: { date: fmtDate(p.createTime), title: String(p.event?.title || text2.split(/[.!?\n]/)[0]).trim().slice(0, 90), text: text2, image: photo ? { url: photo, alt: name } : null, url: String(p.callToAction?.url ?? p.searchUrl ?? "") }
+        };
+      })
+    };
+  } catch (e) {
+    console.error("site live posts", businessId, String(e));
+  }
+  return out;
+}
+async function ours(admin, businessId, state, reviewsSince) {
+  const seenIds = Object.keys(state.seen?.reviews ?? {}).map((k) => k.slice(2));
+  const cols = "id, author, author_photo_url, rating, text, review_created_at";
+  const good = () => admin.from("reviews").select(cols).eq("business_id", businessId).gte("rating", 4).neq("text", "");
+  const [fresh, old, map, faqs] = await Promise.all([
+    good().gt("review_created_at", reviewsSince || "1970-01-01").order("review_created_at", { ascending: false }).limit(LIVE.reviews.cap),
+    seenIds.length ? good().in("id", seenIds) : Promise.resolve({ data: [], error: null }),
+    admin.from("content_map_items").select("id, text, answer, created_at").eq("business_id", businessId).eq("kind", "question").neq("answer", "").limit(500),
+    admin.from("faqs").select("id, question, answer, created_at").eq("business_id", businessId).limit(500)
+  ]);
+  for (const x of [fresh, old, map, faqs]) if (x.error) throw new Error(x.error.message);
+  const reviews = /* @__PURE__ */ new Map();
+  for (const r of [...fresh.data ?? [], ...old.data ?? []]) reviews.set(r.id, r);
+  return {
+    reviews: {
+      all: true,
+      source: [...reviews.values()].map((r) => ({
+        key: `r:${r.id}`,
+        at: new Date(r.review_created_at).toISOString(),
+        value: { author: String(r.author ?? "Customer"), photo: String(r.author_photo_url ?? ""), rating: Number(r.rating) || 5, date: fmtDate(r.review_created_at), text: String(r.text).slice(0, 700) }
+      }))
+    },
+    faqs: {
+      all: true,
+      source: [
+        ...(faqs.data ?? []).map((f) => ({ key: `f:${f.id}`, at: new Date(f.created_at).toISOString(), value: { q: String(f.question).trim(), a: String(f.answer).trim() } })),
+        ...(map.data ?? []).filter((i) => String(i.answer).trim()).map((i) => ({ key: `m:${i.id}`, at: "9", value: { q: String(i.text).trim(), a: String(i.answer).trim() } }))
+        // answers count from the day they are given
+      ]
+    }
+  };
+}
+async function syncSite(admin, businessId) {
+  const { data: site, error } = await admin.from("business_sites").select("content, live, built_at, updated_at").eq("business_id", businessId).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!site?.content) return 0;
+  const content = site.content;
+  const prev = site.live ?? {};
+  const state = prev.builtAt === site.built_at ? prev : { pageFails: prev.pageFails, builtAt: site.built_at };
+  const builtAt = new Date(site.built_at).toISOString();
+  const listOf = (p) => (content[p]?.[LIVE[p].list] ?? []).filter(Boolean);
+  const since = Object.fromEntries(Object.keys(LIVE).map((p) => [p, state.since?.[p] ?? (listOf(p).length ? builtAt : "")]));
+  const name = String(content.brand?.name ?? "");
+  const [mine, g, { data: b }] = await Promise.all([
+    ours(admin, businessId, state, since.reviews),
+    google(admin, businessId, name).catch((e) => (console.error("site live google", businessId, String(e)), {})),
+    admin.from("businesses").select("google_rating, google_review_count").eq("id", businessId).maybeSingle()
+  ]);
+  const got = { ...mine, ...g };
+  const next = { ...content };
+  const seen = { ...state.seen ?? {} };
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  let changed = 0;
+  for (const p of Object.keys(LIVE)) {
+    if (!got[p]) continue;
+    const before = listOf(p);
+    const r = syncPart(p, before, got[p].source, seen[p] ?? {}, { since: since[p], all: got[p].all, now });
+    seen[p] = r.seen;
+    if (JSON.stringify(before) !== JSON.stringify(r.items)) {
+      changed += r.items.filter((x) => !before.includes(x)).length || 1;
+      next[p] = { ...next[p], [LIVE[p].list]: r.items };
+    }
+  }
+  if (b?.google_rating && b.google_review_count && (Number(b.google_rating) !== content.reviews?.rating || b.google_review_count !== content.reviews?.count)) {
+    next.reviews = { ...next.reviews, rating: Number(b.google_rating), count: b.google_review_count };
+    changed++;
+  }
+  const { data: saved, error: e2 } = await admin.from("business_sites").update({ ...changed ? { content: next } : {}, live: { ...state, builtAt: site.built_at, since, seen }, live_synced_at: now }).eq("business_id", businessId).eq("updated_at", site.updated_at).select("business_id");
+  if (e2) throw new Error(e2.message);
+  return saved?.length ? changed : null;
+}
+async function siteLiveSync(admin) {
+  const { data, error } = await admin.from("business_sites").select("business_id").order("live_synced_at", { ascending: true, nullsFirst: true }).limit(200);
+  if (error) throw new Error(error.message.includes("live_synced_at") ? "Run the SQL 20261227000001 first" : error.message);
+  const ids = (data ?? []).map((x) => String(x.business_id));
+  const { data: biz } = ids.length ? await admin.from("businesses").select("id, widget_settings").in("id", ids) : { data: [] };
+  const own = new Set((biz ?? []).filter((b) => b.widget_settings?.websiteMode === "own").map((b) => b.id));
+  let changed = 0;
+  let done = 0;
+  for (const id of ids.filter((x) => !own.has(x)).slice(0, SITES_PER_RUN)) {
+    try {
+      changed += await syncSite(admin, id) ?? 0;
+      done++;
+    } catch (e) {
+      console.error("site live", id, String(e));
+      await admin.from("business_sites").update({ live_synced_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("business_id", id);
+    }
+  }
+  return { sites: done, changed };
+}
 
 // supabase/functions/_shared/email.ts
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
@@ -227,6 +494,96 @@ var THEMES = {
 };
 var TEMPLATE_IDS = Object.keys(THEMES);
 
+// src/lib/site/policy.ts
+var POLICY_SLUG = "privacy-policy";
+var ownPage = (c) => (c.customPages ?? []).some((p) => /privacy/i.test(p.slug) || /privacy/i.test(p.title));
+function standardPolicy(c) {
+  const b = c.brand;
+  const reach = [b.phone && `call ${b.phone}`, b.email && `write to ${b.email}`, b.address && `visit us at ${b.address}`].filter(Boolean).join(", or ");
+  return `This page explains what ${b.name} does with the details you share on this website.
+
+## What we collect
+When you fill in the contact form, we receive your name, phone number, email address (if you give it) and your message, and which page you sent it from. If you call us from the website, we receive your phone number as with any call.
+
+## Why we collect it
+We use these details to reply to you and to help with the service you asked about.
+
+## Who can see it
+- The team at ${b.name} that handles enquiries.
+- Local Octo, the company that runs this website for us. It stores the enquiry and sends it to us by email.
+- The hosting services that deliver this website. Like any website, they process technical details such as your IP address and browser to show the pages and keep them safe.
+
+## Google content on this website
+The map loads from Google when you tap it. Some photos and customer reviews come from our Google Business Profile. Fonts load from Google Fonts. Google's own privacy policy applies to these.
+
+## Your details, your choice
+You can ask us what details we hold about you, ask us to correct them, or ask us to delete them.${reach ? ` To do so, ${reach}.` : ""}
+
+## Changes
+If this policy changes, the new version is shown on this page.`;
+}
+function policyOf(c) {
+  if (ownPage(c)) return null;
+  return { title: c.policy?.title?.trim() || "Privacy policy", body: c.policy?.body?.trim() || standardPolicy(c) };
+}
+
+// src/lib/site/services.ts
+var words = (s) => [...serviceWords(s)].sort();
+var same = (a, b) => {
+  const A = words(a);
+  return A.length ? A.join(" ") === words(b).join(" ") : norm(a) === norm(b);
+};
+var alike = (a, b) => {
+  const A = words(a);
+  const B = words(b);
+  const hit = A.filter((w) => B.includes(w)).length;
+  if (!hit || hit !== Math.min(A.length, B.length)) return 0;
+  const share = hit / Math.max(A.length, B.length);
+  return share >= 0.6 ? share : 0;
+};
+function serviceLinks(c, maps, itemSlugs) {
+  const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
+  const taken = /* @__PURE__ */ new Set();
+  const forward = {};
+  const found = items.map((i) => {
+    const m = maps.find((p) => !taken.has(p.slug) && same(p.service, i.title));
+    if (m) taken.add(m.slug);
+    return m ?? null;
+  });
+  const pairs = items.flatMap((i, k) => found[k] ? [] : maps.filter((p) => !taken.has(p.slug)).map((p) => ({ k, p, s: alike(p.service, i.title) }))).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+  for (const x of pairs)
+    if (!found[x.k] && !taken.has(x.p.slug)) {
+      found[x.k] = x.p;
+      taken.add(x.p.slug);
+    }
+  const links = items.map((i, k) => ({ href: found[k] ? `/${found[k].slug}` : `/services/${itemSlugs[k]}`, title: i.title, index: k, map: found[k] }));
+  links.forEach((l, k) => {
+    if (l.map) forward[`/services/${itemSlugs[k]}`] = l.href;
+  });
+  for (const p of maps) {
+    if (taken.has(p.slug)) continue;
+    const first = links.find((l) => l.map && same(l.map.service, p.service));
+    if (first) forward[`/${p.slug}`] = first.href;
+    else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
+  }
+  return { links, forward };
+}
+var stem = (w) => w.replace(/(?<=\w{4})(ings?|ers?|es|s)$/, "");
+var tokens = (t) => new Set(serviceWords(t).map(stem));
+function aboutService(service, others, common) {
+  const mine = [...tokens(service)];
+  const rest = new Set([...others.filter((o) => !same(o, service)), ...common].flatMap((o) => [...tokens(o)]));
+  const own = mine.filter((w) => w.length >= 3 && !rest.has(w));
+  if (own.length) return (t) => {
+    const T2 = tokens(t);
+    return own.some((w) => T2.has(w));
+  };
+  return mine.length >= 2 ? (t) => {
+    const T2 = tokens(t);
+    return mine.every((w) => T2.has(w));
+  } : () => false;
+}
+
 // src/lib/site/render.ts
 var esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 var url = (u) => {
@@ -370,7 +727,7 @@ var BLOG_CSS = `
 .svc-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;align-items:center}.svc-hero h1{font-family:var(--hf);font-weight:var(--hw);font-size:clamp(1.9rem,4.5vw,3rem);line-height:1.15;margin:0 0 14px}
 .svc-btns{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}.svc-areas{margin-top:14px}
 .facts{padding:24px 26px}.facts h2{margin:0 0 10px;font-family:var(--hf);font-size:1.4rem}.facts ul{margin:0;padding-left:20px}.facts li{margin:6px 0;font-size:1.05rem}
-.chips a{color:inherit;text-decoration:none}.svc h3 a{color:inherit;text-decoration:none}.svc .more{display:inline-block;margin-top:10px;color:var(--p);font-weight:700;text-decoration:none}
+.svc-links li::before{content:none}.svc-sec .article h2:first-child{margin-top:0}.chips a{color:inherit;text-decoration:none}.svc h3 a{color:inherit;text-decoration:none}.svc .more{display:inline-block;margin-top:10px;color:var(--p);font-weight:700;text-decoration:none}
 .map-tap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:180px;border:0;background:var(--alt);color:var(--text);font:inherit;cursor:pointer}.map-tap span{font-weight:700;font-size:1.1rem;color:var(--p)}
 section.svc-sec{padding:56px 0}.svc-sec .article{max-width:780px}
 @media(max-width:860px){.svc-grid{grid-template-columns:1fr;gap:22px}.svc-hero{padding:14px 0 28px}.svc-hero .hero-img img{aspect-ratio:16/10}section.svc-sec{padding:32px 0}.svc-sec .head{margin-bottom:18px}.svc-btns .btn{flex:1;text-align:center}}
@@ -414,14 +771,11 @@ var serviceSlugs = (c) => {
     return n > 1 ? `${base}-${n}` : base;
   });
 };
-var serviceIndexForPath = (c, path) => {
-  const m = path.replace(/\/+$/, "").toLowerCase().match(/^\/services\/([a-z0-9-]+)$/);
-  return m ? serviceSlugs(c).indexOf(m[1]) : -1;
-};
 var sectionForPath = (path) => {
   const slug = path.replace(/^\/+|\/+$/g, "").toLowerCase();
   return Object.keys(PAGE_SLUG).find((k) => PAGE_SLUG[k] === slug) ?? null;
 };
+var topicOf = (h) => /\bwho\b|\bsuits?\b|right for/i.test(h) ? "who" : /\bwhy\b|choose/i.test(h) ? "why" : /\bhow\b|expect|typical|process|steps|\bday\b|\bvisit\b/i.test(h) ? "how" : /what|includ|about|overview/i.test(h) ? "what" : "";
 var dayLabel = (iso) => {
   const d = new Date(iso);
   return isNaN(+d) ? "" : d.toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
@@ -495,7 +849,9 @@ function renderSite(c, opts = {}) {
   const head = (s) => `<div class="head">${s.eyebrow ? `<div class="eyebrow">${esc(s.eyebrow)}</div>` : ""}${s.title ? `<h2>${esc(s.title)}</h2>` : ""}${s.subtitle ? `<p class="muted">${esc(s.subtitle)}</p>` : ""}</div>`;
   const callHref = b.phone ? `tel:${tel(b.phone)}` : to("contact");
   const slugs = serviceSlugs(c);
-  const svcHref = (k) => `/services/${slugs[k]}`;
+  const svcLinks = serviceLinks(c, opts.services ?? [], slugs).links;
+  const svcHref = (k) => svcLinks.find((l) => l.index === k)?.href ?? `/services/${slugs[k]}`;
+  const mapOnly = svcLinks.filter((l) => l.index < 0);
   const homeUsed = new Set(
     [c.hero.image, c.about.image, ...c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...c.news.items.slice(0, 3).map((i) => i.image)].filter((i) => !!i?.url).map((i) => i.url)
   );
@@ -503,9 +859,9 @@ function renderSite(c, opts = {}) {
   for (const i of [...c.gallery.images, ...c.services.items.map((x) => x.image), c.about.image, c.areas.image, c.hero.image, ...c.news.items.map((x) => x.image)])
     if (i?.url && !allPics.some((x) => x.url === i.url)) allPics.push(i);
   let spare = allPics.filter((i) => !homeUsed.has(i.url));
-  if (page.kind === "svcitem") {
-    const words = String(c.services.items[page.index]?.title ?? "").toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 3);
-    const hit = (i) => words.some((w) => i.alt.toLowerCase().includes(w));
+  if (page.kind === "service") {
+    const words2 = String(c.services.items[page.index]?.title ?? "").toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 3);
+    const hit = (i) => words2.some((w) => i.alt.toLowerCase().includes(w));
     const rest = spare.filter((i) => !hit(i));
     const k = rest.length ? page.index * 3 % rest.length : 0;
     spare = [...spare.filter(hit), ...rest.slice(k), ...rest.slice(0, k)];
@@ -526,11 +882,12 @@ function renderSite(c, opts = {}) {
     usedHere.add(x.url);
     return x;
   };
+  const newestFirst = (xs) => [...xs.filter((x) => x.added), ...xs.filter((x) => !x.added)];
   const dd = (href, label, links) => links.length ? `<div class="dd"><a href="${href}">${esc(label)}</a><div class="dd-m">${links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join("")}</div></div>` : `<a href="${href}">${esc(label)}</a>`;
   const inHeader = (k) => !(c.nav?.hideHeader ?? []).includes(k);
   const inFooter = (k) => !(c.nav?.hideFooter ?? NAV_DEFAULT.hideFooter).includes(k);
   const nav = shown.filter((id) => id !== "hero" && inHeader(id)).map(
-    (id) => id === "services" ? dd(to(id), SECTION_LABELS[id], inHeader("svc-pages") ? c.services.items.map((i, k) => ({ href: svcHref(k), label: i.title })) : []) : `<a href="${to(id)}">${esc(id === "news" ? "News" : SECTION_LABELS[id])}</a>`
+    (id) => id === "services" ? dd(to(id), SECTION_LABELS[id], inHeader("svc-pages") ? svcLinks.map((l) => ({ href: l.href, label: l.title })) : []) : `<a href="${to(id)}">${esc(id === "news" ? "News" : SECTION_LABELS[id])}</a>`
   ).join("") + (c.customPages ?? []).filter((p) => p.inMenu).map((p) => `<a href="/${esc(p.slug)}">${esc(p.title)}</a>`).join("") + (opts.hasBlog && inHeader("blog") ? dd("/blog", "Blog", [...(opts.posts ?? []).slice(0, 6).map((p) => ({ href: `/blog/${p.slug}`, label: p.title })), ...(opts.posts ?? []).length ? [{ href: "/blog", label: "All articles \u2192" }] : []]) : "");
   const parts = {
     hero: () => {
@@ -550,13 +907,14 @@ function renderSite(c, opts = {}) {
     },
     services: () => {
       const s = c.services;
-      if (!s.items.length) return "";
+      if (!s.items.length && (short || !mapOnly.length)) return "";
       return sec(
         "services",
         `<div class="wrap">${head(s)}<div class="grid3">${(short ? s.items.slice(0, 6) : s.items).map((i, k) => {
           const h = svcHref(k);
           return `<article class="card svc">${img(pic(i.image), "", "lazy", 600)}<div class="body"><h3><a href="${h}">${esc(i.title)}</a></h3><p>${esc(i.text)}</p><a class="more" href="${h}">Learn more \u2192</a></div></article>`;
-        }).join("")}</div>${seeAll("services", "See all services", s.items.length > 6)}</div>`
+        }).join("")}${// Services that came in through the Content Map later: on the Services page
+        short ? "" : mapOnly.map((l) => `<article class="card svc">${img(l.map?.photo, "", "lazy", 600)}<div class="body"><h3><a href="${esc(l.href)}">${esc(l.title)}</a></h3>${l.map?.intro ? `<p>${esc(l.map.intro)}</p>` : ""}<a class="more" href="${esc(l.href)}">Learn more \u2192</a></div></article>`).join("")}</div>${seeAll("services", "See all services", s.items.length + mapOnly.length > 6)}</div>`
       );
     },
     gallery: () => {
@@ -583,7 +941,7 @@ function renderSite(c, opts = {}) {
       const score = r.rating ? `<div class="score"><b>${esc(r.rating.toFixed(1))}</b><div><div style="color:#f5a524;letter-spacing:2px">${stars(r.rating)}</div><small class="muted">${r.count ? `${esc(r.count)} Google reviews` : "Google reviews"}</small></div></div>` : "";
       return sec(
         "reviews",
-        `<div class="wrap">${head(r)}${score}<div class="rv">${(short ? r.items.slice(0, 3) : r.items).map(
+        `<div class="wrap">${head(r)}${score}<div class="rv">${(short ? r.items.slice(0, 3) : newestFirst(r.items)).map(
           (i) => `<article class="card"><div class="who">${i.photo ? `<img class="av" src="${url(i.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="av">${initial(i.author)}</span>`}<div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`
         ).join("")}</div>${short && r.items.length > 3 ? seeAll("reviews", "Read more reviews", true) : b.reviewUrl ? `<p style="margin-top:22px"><a class="btn ghost" href="${url(b.reviewUrl)}" target="_blank" rel="noopener">See all reviews on Google</a></p>` : ""}</div>`
       );
@@ -598,7 +956,7 @@ function renderSite(c, opts = {}) {
       if (!n.items.length) return "";
       return sec(
         "news",
-        `<div class="wrap">${head(n)}<div class="grid3">${(short ? n.items.slice(0, 3) : n.items).map(
+        `<div class="wrap">${head(n)}<div class="grid3">${(short ? n.items.slice(0, 3) : newestFirst(n.items)).map(
           (i) => `<article class="card news">${img(pic(i.image))}<div class="body">${i.date ? `<small>${esc(i.date)}</small>` : ""}<h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>${i.url ? `<a class="more" href="${url(i.url)}" target="_blank" rel="noopener">Learn more \u2192</a>` : ""}</div></article>`
         ).join("")}</div>${seeAll("news", "All news", n.items.length > 3)}</div>`
       );
@@ -656,41 +1014,95 @@ ${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc
         ]
       });
     } else body = `<section class="blogpage"><div class="wrap"><p class="muted">This page was deleted.</p></div></section>`;
-  } else if (page.kind === "svcitem") {
-    const it = c.services.items[page.index];
-    const d = it.details;
-    title = `${it.title}${b.city ? ` in ${b.city}` : ""} | ${b.name}`;
-    description = (d?.intro || it.text).slice(0, 155);
-    const main = pic(it.image);
-    const more = [pic(it.image), pic(it.image), pic(it.image)].filter((x) => !!x && x.url !== main?.url);
+  } else if (page.kind === "service") {
+    const it = page.index >= 0 ? c.services.items[page.index] : void 0;
+    const m = page.page;
+    const d = it?.details;
+    const name = it?.title || m?.service || "Service";
+    const written = !!m?.sections.length;
+    const h1 = written && m?.h1 || name;
+    const intro = d?.intro || m?.intro || it?.text || "";
+    const link = svcLinks.find((l) => it ? l.index === page.index : l.map?.slug === m?.slug);
+    title = written && m?.title || `${name}${b.city ? ` in ${b.city}` : ""} | ${b.name}`;
+    description = written && m?.meta || intro.slice(0, 155);
+    const own = d?.sections ?? [];
+    const topics = new Set(own.map((x) => topicOf(x.heading)).filter(Boolean));
+    const sections = [...own, ...(m?.sections ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))];
+    const key = (q) => q.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const faqs = [...d?.faqs ?? [], ...m?.faqs ?? []].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k);
+    let photos;
+    let ownPhotos = m?.own ?? 0;
+    if (m?.photos.length) {
+      photos = m.photos;
+      if (!ownPhotos && it?.image) {
+        photos = [it.image, ...photos.filter((x) => x.url !== it.image.url)];
+        ownPhotos = 1;
+      }
+    } else {
+      photos = it ? [pic(it.image), pic(it.image), pic(it.image), pic(it.image)].filter((x) => !!x).filter((x, k, all) => all.findIndex((y) => y.url === x.url) === k) : [];
+    }
+    const main = photos[0];
     ogImage = main?.url ?? ogImage;
-    const seo = (opts.services ?? []).find((x) => x.title.toLowerCase().includes(it.title.toLowerCase()) || it.title.toLowerCase().includes(x.service.toLowerCase()));
-    const others = c.services.items.map((x, k) => ({ x, k })).filter(({ k }) => k !== page.index);
-    const revs = c.reviews.items.slice(0, 3);
+    const areas = m?.areas.length ? m.areas : c.areas.places.slice(0, 12);
+    const about = m?.reviews ?? [];
+    const revs = about.length ? about : c.reviews.items.slice(0, 3);
+    const others = svcLinks.filter((l) => l !== link);
+    const ctaHref = m?.cta?.url && !/^https?:\/\/[^/]+\/?$/.test(m.cta.url) && !m.cta.url.includes(`/${m.slug}`) ? m.cta.url : "#contact";
+    const row = (label, v) => v ? `<li><b>${label}:</b> ${v}</li>` : "";
+    const info = `${(m?.facts ?? []).map((f) => `<li>${esc(f)}</li>`).join("")}${row("Open", b.hours.map((h) => `${esc(h.day)} ${esc(h.time)}`).join(" \xB7 "))}${row("Phone", b.phone ? `<a href="${callHref}">${esc(b.phone)}</a>` : "")}${row("Address", esc(b.address))}`;
+    let odd = false;
+    const block = (inner) => {
+      odd = !odd;
+      return `<section class="svc-sec${odd ? " alt" : ""}"><div class="wrap">${inner}</div></section>`;
+    };
+    const contactPart = () => {
+      altToggle = odd;
+      odd = !odd;
+      return parts.contact();
+    };
     body = `<section class="svc-hero"><div class="wrap">
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A <a href="/services">Services</a> \u203A <span>${esc(it.title)}</span></nav>
-<div class="svc-grid"><div><h1>${esc(it.title)}</h1><p class="lead">${esc(d?.intro || it.text)}</p>
-<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">\u{1F4DE} Call now</a>` : ""}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div>
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A ${visible("services") ? '<a href="/services">Services</a> \u203A ' : ""}<span>${esc(name)}</span></nav>
+<div class="svc-grid"><div><h1>${esc(h1)}</h1>${intro ? `<p class="lead">${esc(intro)}</p>` : ""}
+<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">\u{1F4DE} Call now</a>` : ""}<a class="btn ghost" href="${esc(ctaHref)}">${esc(m?.cta?.label || "Send an enquiry")}</a></div></div>
 ${main ? `<div class="hero-img">${img(main, "", "eager", 900)}</div>` : ""}</div></div></section>
-${d?.sections.length ? `<section class="svc-sec alt"><div class="wrap article">${d.sections.map((x) => `<h2>${esc(x.heading)}</h2>${x.body.split(/\n{2,}/).map((p) => `<p>${esc(p)}</p>`).join("")}`).join("")}${seo ? `<p class="svc-more"><a class="more" href="/${esc(seo.slug)}">More about ${esc(seo.title)} \u2192</a></p>` : ""}</div></section>` : seo ? `<section class="svc-sec"><div class="wrap"><a class="more" href="/${esc(seo.slug)}">More about ${esc(seo.title)} \u2192</a></div></section>` : ""}
-${more.length ? `<section class="svc-sec"><div class="wrap">${head({ title: `${it.title} \u2014 photos` })}<div class="gal">${more.map((p) => img(p, "", "lazy", 400)).join("")}</div></div></section>` : ""}
-${d?.faqs.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: `${it.title} \u2014 questions` })}<div class="faq">${d.faqs.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join("")}</div></div></section>` : ""}
-${revs.length ? `<section class="svc-sec"><div class="wrap">${head({ title: "What our customers say" })}<div class="rv">${revs.map((i) => `<article class="card"><div class="who"><span class="av">${initial(i.author)}</span><div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`).join("")}</div></div></section>` : ""}
-${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: "Our other services" })}<ul class="chips">${others.map(({ x, k }) => `<li><a href="${svcHref(k)}">${esc(x.title)}</a></li>`).join("")}</ul></div></section>` : ""}
-<section class="cta-band"><div class="wrap"><h2>${esc(c.contact.title || `Get in touch with ${b.name}`)}</h2><div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">\u{1F4DE} Call now</a>` : ""}<a class="btn ghost" href="/contact">Send an enquiry</a></div></div></section>`;
+${info ? block(`<div class="card facts"><h2>At a glance</h2><ul>${info}</ul></div>`) : ""}
+${sections.length ? block(`<div class="article">${sections.map((x) => `<h2>${esc(x.heading)}</h2>${articleBody(x.body)}`).join("")}</div>`) : ""}
+${photos.length > 1 ? block(`${head({ title: ownPhotos > 1 ? `${name} \u2014 photos` : "Our photos" })}<div class="gal">${(ownPhotos > 1 ? photos.slice(1, Math.max(ownPhotos, 5)) : photos.slice(1, 5)).map((p) => img(p, "", "lazy", 400)).join("")}</div>`) : ""}
+${revs.length ? block(
+      `${head({ title: about.length ? `What customers say about ${name}` : "What our customers say" })}<div class="rv">${revs.map((r) => `<article class="card"><div class="who">${r.photo ? `<img class="av" src="${url(r.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="av">${initial(r.author)}</span>`}<div><b>${esc(r.author)}</b>${r.date ? `<br><small>${esc(r.date)}</small>` : ""}</div></div><div class="st">${stars(r.rating)}</div><p>${esc(r.text)}</p><small>Google review</small></article>`).join("")}</div>`
+    ) : ""}
+${faqs.length ? block(`${head({ title: `${name} \u2014 questions` })}<div class="faq">${faqs.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join("")}</div>`) : ""}
+${areas.length ? block(`${head({ title: `Where we offer ${name}` })}<ul class="chips">${areas.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`) : ""}
+${contactPart()}
+${others.length ? block(`${head({ title: "Our other services" })}<ul class="chips svc-links">${others.map((o) => `<li><a href="${esc(o.href)}">${esc(o.title)}</a></li>`).join("")}</ul>`) : ""}`;
     extraLd.push(
-      { "@context": "https://schema.org", "@type": "Service", name: it.title, serviceType: it.title, description: d?.intro || it.text, provider: { "@type": "LocalBusiness", name: b.name, telephone: b.phone || void 0 }, areaServed: c.areas.places.length ? c.areas.places : b.city || void 0 },
+      {
+        "@context": "https://schema.org",
+        "@type": "Service",
+        name,
+        serviceType: name,
+        description: description || intro,
+        areaServed: areas.length ? areas : b.city || void 0,
+        provider: { "@type": "LocalBusiness", name: b.name, telephone: b.phone || void 0, address: b.address || void 0 },
+        url: opts.canonical || void 0
+      },
       {
         "@context": "https://schema.org",
         "@type": "BreadcrumbList",
         itemListElement: [
           { "@type": "ListItem", position: 1, name: "Home", item: opts.canonical ? new URL("/", opts.canonical).href : void 0 },
-          { "@type": "ListItem", position: 2, name: "Services", item: opts.canonical ? new URL("/services", opts.canonical).href : void 0 },
-          { "@type": "ListItem", position: 3, name: it.title, item: opts.canonical || void 0 }
+          ...visible("services") ? [{ "@type": "ListItem", position: 2, name: "Services", item: opts.canonical ? new URL("/services", opts.canonical).href : void 0 }] : [],
+          { "@type": "ListItem", position: visible("services") ? 3 : 2, name, item: opts.canonical || void 0 }
         ]
       }
     );
-    if (d?.faqs.length) extraLd.push({ "@context": "https://schema.org", "@type": "FAQPage", mainEntity: d.faqs.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) });
+    if (faqs.length) extraLd.push({ "@context": "https://schema.org", "@type": "FAQPage", mainEntity: faqs.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) });
+  } else if (page.kind === "policy" && policyOf(c)) {
+    const po = policyOf(c);
+    title = `${po.title} | ${b.name}`;
+    description = `How ${b.name} uses the details you share on this website.`;
+    body = `<section class="pagehead"><div class="wrap"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A <span>${esc(po.title)}</span></nav><h1>${esc(po.title)}</h1></div></section>
+<section class="svc-sec" style="padding-top:24px"><div class="wrap article">${articleBody(po.body, true)}</div></section>`;
   } else if (page.kind === "blog") {
     title = `Blog | ${b.name}`;
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ""}.`;
@@ -714,45 +1126,6 @@ ${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title
       publisher: { "@type": "Organization", name: b.name },
       mainEntityOfPage: opts.canonical || void 0
     });
-  } else if (page.kind === "service") {
-    const sp = page.page;
-    title = sp.title || `${sp.service}${sp.areas[0] ? ` in ${sp.areas[0]}` : ""} | ${b.name}`;
-    description = sp.meta || description;
-    if (sp.photos[0]) ogImage = sp.photos[0].url;
-    const ctaHref = sp.cta?.url && !/^https?:\/\/[^/]+\/?$/.test(sp.cta.url) && !sp.cta.url.includes(`/${sp.slug}`) ? sp.cta.url : "#contact";
-    const others = (opts.services ?? []).filter((x) => x.slug !== sp.slug);
-    body = `<section class="svc-hero"><div class="wrap svc-top">
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> \u203A <span>${esc(sp.service)}</span></nav>
-<div class="svc-grid"><div><h1>${esc(sp.h1 || sp.service)}</h1>${sp.intro ? `<p class="lead">${esc(sp.intro)}</p>` : ""}
-<div class="svc-btns">${b.phone ? `<a class="btn" href="${callHref}">\u{1F4DE} Call now</a>` : ""}<a class="btn ghost" href="${esc(ctaHref)}">${esc(sp.cta?.label || "Enquire now")}</a></div>
-${sp.areas.length ? `<p class="muted svc-areas">Serving ${esc(sp.areas.join(", "))}</p>` : ""}</div>
-${sp.photos[0] ? `<div class="hero-img">${img(sp.photos[0], "", "eager", 900)}</div>` : ""}</div></div></section>
-${sp.facts.length ? `<section class="svc-sec alt"><div class="wrap"><div class="card facts"><h2>At a glance</h2><ul>${sp.facts.map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div></div></section>` : ""}
-${sp.sections.map((x, k) => `<section class="svc-sec${k % 2 ? " alt" : ""}"><div class="wrap article"><h2>${esc(x.heading)}</h2>${articleBody(x.body)}</div></section>`).join("")}
-${sp.photos.length > 1 ? `<section class="svc-sec"><div class="wrap">${head({ title: `${sp.service} \u2014 photos` })}<div class="gal">${sp.photos.slice(1, 9).map((p) => img(p, "", "lazy", 400)).join("")}</div></div></section>` : ""}
-${sp.reviews.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: "What customers say" })}<div class="rv">${sp.reviews.map((r) => `<article class="card"><div class="who"><span class="av">${initial(r.author)}</span><div><b>${esc(r.author)}</b></div></div><div class="st">${stars(r.rating)}</div><p>${esc(r.text)}</p><small>Google review</small></article>`).join("")}</div></div></section>` : ""}
-${sp.faqs.length ? `<section class="svc-sec"><div class="wrap">${head({ title: `${sp.service} \u2014 questions` })}<div class="faq">${sp.faqs.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join("")}</div></div></section>` : ""}
-${parts.contact()}
-${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title: "Other services" })}<ul class="chips">${others.map((o) => `<li><a href="/${esc(o.slug)}">${esc(o.title)}</a></li>`).join("")}</ul></div></section>` : ""}`;
-    extraLd.push({
-      "@context": "https://schema.org",
-      "@type": "Service",
-      name: sp.service,
-      serviceType: sp.service,
-      description: sp.meta,
-      areaServed: sp.areas.length ? sp.areas : void 0,
-      provider: { "@type": "LocalBusiness", name: b.name, telephone: b.phone || void 0, address: b.address || void 0 },
-      url: opts.canonical || void 0
-    });
-    extraLd.push({
-      "@context": "https://schema.org",
-      "@type": "BreadcrumbList",
-      itemListElement: [
-        { "@type": "ListItem", position: 1, name: "Home", item: opts.canonical ? new URL("/", opts.canonical).href : void 0 },
-        { "@type": "ListItem", position: 2, name: sp.service, item: opts.canonical || void 0 }
-      ]
-    });
-    if (sp.faqs.length) extraLd.push({ "@context": "https://schema.org", "@type": "FAQPage", mainEntity: sp.faqs.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) });
   } else {
     title = `Page not found | ${b.name}`;
     body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: "Page not found", subtitle: "The page you are looking for is not here." })}<a class="btn" href="/">Go to the home page</a></div></section>`;
@@ -763,11 +1136,13 @@ ${others.length ? `<section class="svc-sec alt"><div class="wrap">${head({ title
     ["Instagram", b.socials.instagram],
     ["YouTube", b.socials.youtube]
   ].filter(([, u]) => u);
+  const policy = policyOf(c);
+  const mapLinks = inFooter("svc-col") && svcLinks.some((l) => l.map) ? svcLinks : [];
   const footer = `<footer data-section="footer">${editBtn("footer")}<div class="wrap"><div class="cols"><div>${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="" style="height:52px;width:auto;background:#fff;border-radius:10px;padding:3px;margin-bottom:14px">` : ""}<p style="font-family:var(--hf);font-size:1.2rem;margin-bottom:8px"><b>${esc(b.name)}</b></p><p>${esc(c.footer.about)}</p></div>
 <div><b>Contact</b><ul style="margin-top:10px">${b.phone ? `<li><a href="tel:${tel(b.phone)}">${esc(b.phone)}</a></li>` : ""}${b.address ? `<li>${esc(b.address)}</li>` : ""}${socials.map(([n, u]) => `<li><a href="${url(u)}" target="_blank" rel="noopener">${n}</a></li>`).join("")}</ul></div>
-${(opts.services ?? []).length && inFooter("svc-col") ? `<div><b>Services</b><ul style="margin-top:10px">${(opts.services ?? []).map((x) => `<li><a href="/${esc(x.slug)}">${esc(x.title)}</a></li>`).join("")}</ul></div>` : ""}
-<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== "hero" && inFooter(id)).map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join("")}${inFooter("svc-pages") ? c.services.items.map((i, k) => `<li><a href="${svcHref(k)}">${esc(i.title)}</a></li>`).join("") : ""}${(c.customPages ?? []).filter((p) => inFooter(`page:${p.slug}`)).map((p) => `<li><a href="/${esc(p.slug)}">${esc(p.title)}</a></li>`).join("")}${opts.hasBlog && inFooter("blog") ? '<li><a href="/blog">Blog</a></li>' : ""}</ul></div></div>
-<div class="copy">\xA9 ${(/* @__PURE__ */ new Date()).getFullYear()} ${esc(b.name)}. All rights reserved.</div></div></footer>`;
+${mapLinks.length ? `<div><b>Services</b><ul style="margin-top:10px">${mapLinks.map((l) => `<li><a href="${esc(l.href)}">${esc(l.title)}</a></li>`).join("")}</ul></div>` : ""}
+<div><b>Quick links</b><ul style="margin-top:10px">${shown.filter((id) => id !== "hero" && inFooter(id)).map((id) => `<li><a href="${to(id)}">${esc(SECTION_LABELS[id])}</a></li>`).join("")}${inFooter("svc-pages") ? svcLinks.filter((l) => !mapLinks.includes(l)).map((l) => `<li><a href="${esc(l.href)}">${esc(l.title)}</a></li>`).join("") : ""}${(c.customPages ?? []).filter((p) => inFooter(`page:${p.slug}`)).map((p) => `<li><a href="/${esc(p.slug)}">${esc(p.title)}</a></li>`).join("")}${opts.hasBlog && inFooter("blog") ? '<li><a href="/blog">Blog</a></li>' : ""}</ul></div></div>
+<div class="copy">\xA9 ${(/* @__PURE__ */ new Date()).getFullYear()} ${esc(b.name)}. All rights reserved.${policy && inFooter("policy") ? ` \xB7 <a href="/${POLICY_SLUG}">${esc(policy.title)}</a>` : ""}</div></div></footer>`;
   const schema = {
     "@context": "https://schema.org",
     "@type": "LocalBusiness",
@@ -785,7 +1160,7 @@ ${(opts.services ?? []).length && inFooter("svc-col") ? `<div><b>Services</b><ul
     sameAs: socials.map(([, u]) => u).filter(Boolean)
   };
   const faqSchema = home && c.faqs.items.length && visible("faqs") ? { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) } : null;
-  const firstPic = page.kind === "home" ? visible("hero") ? c.hero.image?.url : "" : page.kind === "service" ? page.page.photos[0]?.url : page.kind === "svcitem" || page.kind === "custom" ? ogImage : page.kind === "post" ? page.post.image_url : "";
+  const firstPic = page.kind === "home" ? visible("hero") ? c.hero.image?.url : "" : page.kind === "service" || page.kind === "custom" ? ogImage : page.kind === "post" ? page.post.image_url : "";
   const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(", ")}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : "";
   const ld = (o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, "\\u003c")}</script>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -981,6 +1356,29 @@ var GROUPS = [
     fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
   },
   {
+    id: "onboarding",
+    page: "logic",
+    title: "Onboarding",
+    about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
+    fields: [
+      { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords ticked by the app: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: keywords ticked by the app", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: ticked for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
+      { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
+      { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
+      { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 30 },
+      { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
+      { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
+    ]
+  },
+  {
     id: "keywords",
     page: "logic",
     title: "Keyword research",
@@ -1040,9 +1438,9 @@ function overlap(a, b) {
   const A = new Set(a.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
   const B = new Set(b.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
   if (!A.size) return 0;
-  let same = 0;
-  for (const w of A) if (B.has(w)) same++;
-  return same / A.size;
+  let same2 = 0;
+  for (const w of A) if (B.has(w)) same2++;
+  return same2 / A.size;
 }
 var numbers = (s) => [...s.matchAll(/(?:₹|rs\.?\s?)?\d[\d,.]*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, "").toLowerCase());
 function checkDraft(text2, allowed, recent, limit = 0.6) {
@@ -1214,12 +1612,13 @@ Sitemap: ${origin}/sitemap.xml
   const hasBlog = posts.length > 0;
   const { data: pageRows } = await admin.from("site_pages").select("slug, row_id, content").eq("business_id", site.business_id);
   const pages = pageRows ?? [];
-  const services = pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? "") }));
+  const services = mapPages(pages);
+  const { links, forward } = serviceLinks(content, services, serviceSlugs(content));
   const sectionPages = content.order.filter((id) => id !== "hero" && !content.hidden.includes(id)).map((id) => PAGE_SLUG[id]);
-  const svcItemPages = [...content.hidden.includes("services") ? [] : serviceSlugs(content).map((s) => `services/${s}`), ...(content.customPages ?? []).map((p) => p.slug)];
+  const ownPages = [...links.map((l) => l.href.slice(1)), ...(content.customPages ?? []).map((p) => p.slug), ...policyOf(content) ? [POLICY_SLUG] : []];
   if (path === "/sitemap.xml") {
-    const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...svcItemPages.map((s) => `${origin}/${s}`), ...services.map((x) => `${origin}/${x.slug}`), ...hasBlog ? [`${origin}/blog`] : [], ...posts.map((p) => `${origin}/blog/${p.slug}`)];
-    const first = 1 + sectionPages.length + svcItemPages.length + services.length + (hasBlog ? 1 : 0);
+    const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...ownPages.map((s) => `${origin}/${s}`), ...hasBlog ? [`${origin}/blog`] : [], ...posts.map((p) => `${origin}/blog/${p.slug}`)];
+    const first = 1 + sectionPages.length + ownPages.length + (hasBlog ? 1 : 0);
     const lastmod = (i) => i >= first ? `<lastmod>${posts[i - first]?.published_at?.slice(0, 10) ?? ""}</lastmod>` : "";
     return text(
       `<?xml version="1.0" encoding="UTF-8"?>
@@ -1231,14 +1630,23 @@ Sitemap: ${origin}/sitemap.xml
   }
   const opts = { hasBlog, posts: posts.map((p) => ({ slug: p.slug, title: p.title })), noindex: preview, services, resize: Deno.env.get("SITES_IMAGE_RESIZING") === "on" };
   const secId = sectionForPath(path);
+  if (secId === "services" && links.some((l) => l.index < 0)) {
+    const lib = await library(admin, site.business_id);
+    for (const l of links) if (l.index < 0 && l.map) l.map.photo = serviceData(content, links.map((x) => x.title), l.title, lib).photos[0] ?? null;
+  }
   if (secId && !content.hidden.includes(secId))
     return html(renderSite(content, { ...opts, page: { kind: "section", id: secId }, canonical: `${origin}/${PAGE_SLUG[secId]}` }), 200, robotsHeader);
   const cp = (content.customPages ?? []).find((p) => path === `/${p.slug}` || path === `/${p.slug}/`);
   if (cp) return html(renderSite(content, { ...opts, page: { kind: "custom", slug: cp.slug }, canonical: `${origin}/${cp.slug}` }), 200, robotsHeader);
-  const si = content.hidden.includes("services") ? -1 : serviceIndexForPath(content, path);
-  if (si >= 0) return html(renderSite(content, { ...opts, page: { kind: "svcitem", index: si }, canonical: `${origin}/services/${serviceSlugs(content)[si]}` }), 200, robotsHeader);
-  const sp = pages.find((p) => path === `/${p.slug}` || path === `/${p.slug}/`);
-  if (sp) return html(renderSite(content, { ...opts, page: { kind: "service", page: await servicePage(admin, site.business_id, sp) }, canonical: `${origin}/${sp.slug}` }), 200, robotsHeader);
+  const at = path.replace(/\/+$/, "").toLowerCase();
+  if (forward[at]) return { status: 301, location: `${origin}${forward[at]}` };
+  const link = links.find((l) => l.href === at);
+  if (link) {
+    const row = link.map ? pages.find((p) => p.slug === link.map.slug) : void 0;
+    const page = await servicePage(admin, site.business_id, content, links.map((l) => l.title), link.title, row);
+    return html(renderSite(content, { ...opts, page: { kind: "service", index: link.index, page }, canonical: `${origin}${link.href}` }), 200, robotsHeader);
+  }
+  if (at === `/${POLICY_SLUG}` && policyOf(content)) return html(renderSite(content, { ...opts, page: { kind: "policy" }, canonical: `${origin}/${POLICY_SLUG}` }), 200, robotsHeader);
   if (path === "/" || path === "/index.html") return html(renderSite(content, { ...opts, canonical: `${origin}/` }), 200, robotsHeader);
   if (path === "/blog" || path === "/blog/") return html(renderSite(content, { ...opts, page: { kind: "blog", posts }, canonical: `${origin}/blog` }), 200, robotsHeader);
   const m = path.match(/^\/blog\/([a-z0-9-]{1,90})\/?$/);
@@ -1248,27 +1656,40 @@ Sitemap: ${origin}/sitemap.xml
   }
   return html(renderSite(content, { ...opts, page: { kind: "notfound" } }), 404, { "x-robots-tag": "noindex" });
 }
-var serviceWords = (service) => service.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, ""));
-async function servicePage(admin, businessId, p) {
-  const [{ data: row }, { data: items }, { data: photos }] = await Promise.all([
-    admin.from("content_map_rows").select("keyword, gbp_service, target_areas, cta_label, cta_url").eq("id", p.row_id).maybeSingle(),
-    admin.from("content_map_items").select("kind, text, answer, review_id, photo_id").eq("row_id", p.row_id),
-    admin.from("business_photos").select("id, url, seo_url, seo_description, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(300)
+var mapPages = (pages) => pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? "") }));
+async function library(admin, businessId) {
+  const [{ data: photos }, { data: reviews }] = await Promise.all([
+    admin.from("business_photos").select("id, url, seo_url, seo_description, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(300),
+    admin.from("reviews").select("id, author, author_photo_url, rating, text, review_created_at").eq("business_id", businessId).gte("rating", 4).neq("text", "").order("review_created_at", { ascending: false }).limit(300)
   ]);
-  const c = p.content ?? {};
-  const service = String(row?.gbp_service || row?.keyword || c.service || "");
-  const its = items ?? [];
-  const reviewIds = its.filter((i) => i.kind === "proof" && i.review_id).map((i) => i.review_id);
-  const { data: revs } = reviewIds.length ? await admin.from("reviews").select("author, rating, text").in("id", reviewIds) : { data: [] };
-  const ws = serviceWords(service);
-  const usable = (photos ?? []).filter((ph) => ph.notes?.usable !== false);
-  const shows = (ph) => ws.some((w) => `${ph.seo_description ?? ""} ${ph.notes?.caption ?? ""} ${(ph.notes?.tags ?? []).join(" ")}`.toLowerCase().includes(w));
-  const linked = new Set(its.filter((i) => i.photo_id).map((i) => i.photo_id));
-  const rank = (ph) => linked.has(ph.id) ? 0 : shows(ph) ? 1 : 2;
-  const pics = [...usable].sort((a, b) => rank(a) - rank(b)).slice(0, 9);
+  return { photos: (photos ?? []).filter((p) => p.notes?.usable !== false), reviews: reviews ?? [] };
+}
+var dayOf = (iso) => iso ? new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
+function serviceData(content, all, service, lib, linked = { photos: /* @__PURE__ */ new Set(), reviews: /* @__PURE__ */ new Set() }) {
+  const b = content.brand;
+  const about = aboutService(service, all, [b?.name ?? "", b?.city ?? "", ...content.areas?.places ?? []]);
+  const shows = (p) => about(`${p.seo_description ?? ""} ${p.notes?.caption ?? ""} ${(p.notes?.tags ?? []).join(" ")}`);
+  const mine = [...lib.photos.filter((p) => linked.photos.has(p.id)), ...lib.photos.filter((p) => !linked.photos.has(p.id) && shows(p))].slice(0, 9);
+  const pics = mine.length < 5 ? [...mine, ...lib.photos.filter((p) => !mine.includes(p)).slice(0, 5 - mine.length)] : mine;
+  const revs = [...lib.reviews.filter((r) => linked.reviews.has(r.id)), ...lib.reviews.filter((r) => !linked.reviews.has(r.id) && about(String(r.text)))].slice(0, 8);
   return {
-    slug: p.slug,
-    service,
+    photos: pics.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) })),
+    own: mine.length,
+    reviews: revs.map((r) => ({ author: String(r.author ?? "Customer"), photo: String(r.author_photo_url ?? ""), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) }))
+  };
+}
+async function servicePage(admin, businessId, content, all, service, p, lib) {
+  const L = lib ?? await library(admin, businessId);
+  const [{ data: row }, { data: items }] = p ? await Promise.all([
+    admin.from("content_map_rows").select("keyword, gbp_service, target_areas, cta_label, cta_url").eq("id", p.row_id).maybeSingle(),
+    admin.from("content_map_items").select("kind, text, answer, review_id, photo_id").eq("row_id", p.row_id)
+  ]) : [{ data: null }, { data: [] }];
+  const c = p?.content ?? {};
+  const its = items ?? [];
+  const d = serviceData(content, all, service, L, { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) });
+  return {
+    slug: p?.slug ?? "",
+    service: String(c.service || row?.gbp_service || service),
     areas: row?.target_areas ?? [],
     title: String(c.title ?? ""),
     meta: String(c.meta ?? ""),
@@ -1277,8 +1698,7 @@ async function servicePage(admin, businessId, p) {
     sections: (c.sections ?? []).map((x) => ({ heading: String(x.heading ?? ""), body: String(x.body ?? "") })).filter((x) => x.heading && x.body),
     facts: its.filter((i) => i.kind === "fact").map((i) => String(i.text)),
     faqs: its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
-    reviews: (revs ?? []).map((r) => ({ author: String(r.author ?? "Customer").split(/\s+/)[0], rating: Number(r.rating) || 5, text: String(r.text ?? "") })).filter((r) => r.text),
-    photos: pics.map((ph) => ({ url: String(ph.seo_url || ph.url), alt: String(ph.seo_description || ph.notes?.caption || service) })),
+    ...d,
     cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || "Enquire now"), url: String(row?.cta_url ?? "") } : null
   };
 }
@@ -1332,8 +1752,10 @@ async function writePage(admin, businessId, row, site, taken) {
       return String(row.page_url ?? "").split("/").filter(Boolean).pop() ?? "";
     }
   })();
-  let slug = slugify2(fromUrl || service).slice(0, 60) || "service";
-  if (["blog", "robots-txt", "sitemap-xml", "enquiry", ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`;
+  for (const x of site.content?.customPages ?? []) taken.add(x.slug);
+  const { data: now } = await admin.from("site_pages").select("slug").eq("row_id", row.id).maybeSingle();
+  let slug = now?.slug || slugify2(fromUrl || service).slice(0, 60) || "service";
+  if (["blog", "robots-txt", "sitemap-xml", "enquiry", POLICY_SLUG, ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`;
   for (let n = 2; taken.has(slug); n++) slug = `${slugify2(fromUrl || service).slice(0, 55)}-${n}`;
   taken.add(slug);
   const content = {
@@ -1349,12 +1771,58 @@ async function writePage(admin, businessId, row, site, taken) {
   if (error) throw new Error(error.message);
   return slug;
 }
-async function linkRows(admin, businessId, domain) {
+async function linkRows(admin, businessId, domain, only) {
   const { data } = await admin.from("site_pages").select("row_id, slug").eq("business_id", businessId);
-  for (const p of data ?? []) {
+  for (const p of (data ?? []).filter((x) => !only || only.includes(x.row_id))) {
     const url2 = `https://${domain}/${p.slug}`;
     await admin.from("content_map_rows").update({ page_url: url2, cta_url: `${url2}#contact`, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", p.row_id);
   }
+}
+var PAGES_PER_RUN = 3;
+async function newPages(admin) {
+  const { data: rows } = await admin.from("content_map_rows").select("*").not("confirmed_at", "is", null).order("position").limit(1e3);
+  const ids = [...new Set((rows ?? []).map((r) => String(r.business_id)))];
+  if (!ids.length) return { built: 0 };
+  const [{ data: sites }, { data: pages }, { data: biz }] = await Promise.all([
+    admin.from("business_sites").select("business_id, content, slug, published, domain, domain_status, live").in("business_id", ids).eq("published", true),
+    admin.from("site_pages").select("business_id, row_id, slug, content").in("business_id", ids).limit(1e3),
+    admin.from("businesses").select("id, widget_settings").in("id", ids)
+  ]);
+  const own = new Set((biz ?? []).filter((b) => b.widget_settings?.websiteMode === "own").map((b) => b.id));
+  let built = 0;
+  let tries = 0;
+  for (const site of sites ?? []) {
+    if (own.has(site.business_id)) continue;
+    const have = (pages ?? []).filter((p) => p.business_id === site.business_id);
+    const fails = { ...site.live?.pageFails ?? {} };
+    for (const row of (rows ?? []).filter((r) => r.business_id === site.business_id && !have.some((p) => p.row_id === r.id))) {
+      if (tries >= PAGES_PER_RUN) return { built };
+      const service = String(row.gbp_service || row.keyword);
+      if (serviceLinks({ ...site.content, hidden: ["services"] }, [...mapPages(have), { slug: "-", service, title: service }], []).forward["/-"]) continue;
+      const ownPage2 = String(row.page_url ?? "").replace(/^https?:\/\/[^/]+/, "").replace(/^\/+|[/?#].*$/g, "");
+      if (ownPage2 && [...Object.values(PAGE_SLUG), ...(site.content.customPages ?? []).map((p) => p.slug)].includes(ownPage2)) continue;
+      if (fails[row.id] && Date.now() - new Date(fails[row.id]).getTime() < 864e5) continue;
+      tries++;
+      try {
+        const slug = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)));
+        have.push({ business_id: site.business_id, row_id: row.id, slug, content: { service } });
+        delete fails[row.id];
+        if (site.domain && site.domain_status === "active") await linkRows(admin, site.business_id, site.domain, [row.id]);
+        built++;
+      } catch (e) {
+        console.error("hosting new page", site.business_id, service, String(e));
+        fails[row.id] = (/* @__PURE__ */ new Date()).toISOString();
+      }
+      const { data: cur } = await admin.from("business_sites").select("live").eq("business_id", site.business_id).maybeSingle();
+      await admin.from("business_sites").update({ live: { ...cur?.live ?? {}, pageFails: fails } }).eq("business_id", site.business_id);
+    }
+  }
+  return { built };
+}
+async function liveSync(admin) {
+  const lists = await siteLiveSync(admin).catch((e) => ({ error: String(e) }));
+  const pages = await newPages(admin).catch((e) => ({ error: String(e) }));
+  return { lists, pages };
 }
 var slugify2 = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "site";
 async function uniqueSlug(admin, base, businessId) {
@@ -1436,6 +1904,17 @@ Deno.serve(async (req) => {
       return json({ status: 500, headers: { "content-type": "text/plain; charset=utf-8" }, body: "Something went wrong. Please try again." });
     }
   }
+  if (input.action === "live-sync") {
+    const secret = Deno.env.get("CRON_SECRET") ?? "";
+    if (!secret || !safeEqual(req.headers.get("x-cron-secret") ?? "", secret)) return json({ error: "Not allowed" }, 401);
+    const work = liveSync(admin).then((r) => (console.log("live-sync", JSON.stringify(r)), r));
+    const rt = globalThis.EdgeRuntime;
+    if (rt?.waitUntil) {
+      rt.waitUntil(work);
+      return json({ started: true }, 202);
+    }
+    return json(await work);
+  }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in again" }, 401);
   try {
@@ -1451,6 +1930,19 @@ Deno.serve(async (req) => {
       const slug = site.slug || await uniqueSlug(admin, slugify2(String(site.content?.brand?.name ?? "site")), businessId);
       await admin.from("business_sites").update({ slug, published: true, published_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("business_id", businessId);
       return json({ slug, previewUrl: `https://${slug}.${BASE}`, domain: site.domain, domainStatus: site.domain_status });
+    }
+    if (input.action === "service-data") {
+      const content = site.content;
+      const { data: rows } = await admin.from("site_pages").select("slug, row_id, content").eq("business_id", businessId);
+      const pages = rows ?? [];
+      const maps = mapPages(pages);
+      const { links } = serviceLinks(content, maps, serviceSlugs(content));
+      const lib = await library(admin, businessId);
+      const all = links.map((l) => l.title);
+      const data = {};
+      for (const l of links) data[l.href] = await servicePage(admin, businessId, content, all, l.title, l.map ? pages.find((p) => p.slug === l.map.slug) : void 0, lib);
+      for (const l of links) if (l.index < 0 && l.map) l.map.photo = data[l.href].photos[0] ?? null;
+      return json({ maps, data });
     }
     if (input.action === "enquiry-emails") {
       const emails = [...new Set((input.emails ?? []).map((e) => String(e).trim().toLowerCase()).filter(Boolean))];

@@ -79,7 +79,7 @@ function blankLike(sample: Any): Any {
   if (typeof sample === 'number') return 5
   if (isImg(sample)) return null
   if (Array.isArray(sample)) return []
-  if (sample && typeof sample === 'object') return Object.fromEntries(Object.entries(sample).map(([k, v]) => [k, blankLike(v)]))
+  if (sample && typeof sample === 'object') return Object.fromEntries(Object.entries(sample).filter(([k]) => k !== 'src' && k !== 'added').map(([k, v]) => [k, blankLike(v)]))
   return ''
 }
 
@@ -164,7 +164,7 @@ export function FieldEditor({ value, onChange, library, k = '' }: { value: Any; 
     return (
       <div className="space-y-3">
         {Object.entries(value).map(([key, v]) => {
-          if (key === 'lat' || key === 'lng') return null
+          if (key === 'lat' || key === 'lng' || key === 'src' || key === 'added') return null // src / added: items that update by themselves
           const field = <FieldEditor value={v} k={key} library={library} onChange={(nv) => onChange({ ...value, [key]: nv })} />
           return (
             <div key={key}>

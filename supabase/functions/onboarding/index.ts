@@ -769,7 +769,7 @@ async function finish(admin: SupabaseClient, r: Row, L: OnbLogic) {
     if (taken.has(norm(keyword))) continue
     const { data: row, error } = await admin
       .from('content_map_rows')
-      .insert({ business_id: id, keyword, category: g.category, gbp_service: g.service, page_url: '', page_status: 'needed', target_areas: g.areas.filter((a) => areas.includes(a)), priority: g.priority, position: position++, confirmed_at: r.approval!.at })
+      .insert({ business_id: id, keyword, keywords: mine.keywords, category: g.category, gbp_service: g.service, page_url: '', page_status: 'needed', target_areas: g.areas.filter((a) => areas.includes(a)), priority: g.priority, position: position++, confirmed_at: r.approval!.at })
       .select('id')
       .single()
     if (error) throw new Error(error.message)

@@ -4,7 +4,8 @@
 // Undo / Redo, template + colour, section order and visibility, SEO title and description. Saves automatically.
 // Page picker: the home page, each menu item's own page (/about, /services …), each service's page (/services/<slug>)
 // pages added here one at a time ("Add page": title, your own text, a photo, in the menu or not — /<slug>)
-// and the blog (articles from blog_posts). When the menu pages' extra text is missing, it is written on open (site 'pages').
+// the Privacy policy, services that are only in the Content Map (map:<slug>), and the blog (articles from blog_posts).
+// The website also updates by itself (hosting live-sync): updates made while it is open here are merged before saving. When the menu pages' extra text is missing, it is written on open (site 'pages').
 // Links clicked in the preview open the matching page here.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -13,9 +14,12 @@ import { Button, Checkbox, Input, Label, Textarea } from '../ui/primitives'
 import { Modal } from '../ui/Modal'
 import { useToast } from '../ui/Toast'
 import { db, invokeFn, isLive } from '../../lib/supabase'
-import { NAV_DEFAULT, PAGE_SLUG, customSlug, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type SitePage } from '../../lib/site/render'
+import { NAV_DEFAULT, PAGE_SLUG, customSlug, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage, type SitePage } from '../../lib/site/render'
 import { THEMES, TEMPLATE_IDS } from '../../lib/site/themes'
 import { SECTION_LABELS, mergePages, needsPages, type Img, type CustomPage, type PagesText, type SectionId, type SiteContent, type TemplateId } from '../../lib/site/types'
+import { mergeLive } from '../../lib/site/live'
+import { POLICY_SLUG, policyOf } from '../../lib/site/policy'
+import { serviceLinks, type MapPage } from '../../lib/site/services'
 import { FieldEditor, ImagePicker } from './FieldEditor'
 import { cn } from '../../lib/utils'
 
@@ -72,6 +76,15 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
       .limit(30)
       .then(({ data }) => setPosts((data ?? []) as (BlogArticle & BlogCard)[]))
   }, [businessId, view]) // fresh list when a page is opened (service articles are written in the background)
+  // Service pages: what the Content Map, photos and reviews add to them (by address)
+  const [svc, setSvc] = useState<{ maps: MapPage[]; data: Record<string, ServicePage> }>({ maps: [], data: {} })
+  useEffect(() => {
+    if (!isLive) return
+    invokeFn<{ maps?: MapPage[]; data?: Record<string, ServicePage> }>('hosting', { action: 'service-data', businessId })
+      .then((r) => r.maps && r.data && setSvc({ maps: r.maps, data: r.data }))
+      .catch(() => undefined) // the preview then shows the website's own text only
+  }, [businessId])
+  const links = useMemo(() => serviceLinks(content, svc.maps, serviceSlugs(content)).links, [content, svc.maps])
   const pageFor = useCallback(
     (v: string): SitePage => {
       if (v === 'blog') return { kind: 'blog', posts }
@@ -85,13 +98,36 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
       }
       if (v.startsWith('svc:')) {
         const i = Number(v.slice(4))
-        return content.services.items[i] ? { kind: 'svcitem', index: i } : { kind: 'section', id: 'services' }
+        const l = links.find((x) => x.index === i)
+        return l ? { kind: 'service', index: i, page: svc.data[l.href] ?? null } : { kind: 'section', id: 'services' }
       }
+      if (v.startsWith('map:')) {
+        const l = links.find((x) => x.index < 0 && x.href === `/${v.slice(4)}`)
+        return l ? { kind: 'service', index: -1, page: svc.data[l.href] ?? null } : { kind: 'section', id: 'services' }
+      }
+      if (v === 'policy') return { kind: 'policy' }
       if (v !== 'home' && v in PAGE_SLUG) return { kind: 'section', id: v as SectionId }
       return { kind: 'home' }
     },
-    [posts, content.services.items, content.customPages],
+    [posts, links, svc.data, content.customPages],
   )
+
+  useEffect(() => {
+    if (!isLive) return
+    db()
+      .from('business_sites')
+      .select('content, live_synced_at')
+      .eq('business_id', businessId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!data || syncedAt.current !== undefined) return
+        // Updated by itself between loading the page and opening the editor
+        const server = data.content as SiteContent
+        if (JSON.stringify(server) !== JSON.stringify(baseRef.current)) setContent((c) => mergeLive(c, baseRef.current, server))
+        baseRef.current = server
+        syncedAt.current = data.live_synced_at
+      })
+  }, [businessId])
 
   // Photo library for the image picker
   useEffect(() => {
@@ -113,12 +149,34 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     return out
   }, [library, content])
 
+  const contentRef = useRef(content)
+  contentRef.current = content
+  // The saved website this editor started from, and when it last updated by itself (undefined = not known yet)
+  const baseRef = useRef<SiteContent>(initial)
+  const syncedAt = useRef<string | null | undefined>(undefined)
   const persist = useCallback(
     (next: SiteContent) => {
       window.clearTimeout(saveTimer.current)
       if (!isLive) return
       setSave('saving')
       saveTimer.current = window.setTimeout(async () => {
+        // Updated by itself since it was opened here? Take those updates along
+        const { data: now } = await db().from('business_sites').select('content, live_synced_at').eq('business_id', businessId).maybeSingle()
+        if (now && now.live_synced_at !== syncedAt.current) {
+          const server = now.content as SiteContent
+          if (syncedAt.current !== undefined) {
+            next = mergeLive(next, baseRef.current, server)
+            // Typed on in the meantime: the next save carries both
+            const latest = contentRef.current
+            const base = baseRef.current
+            setContent(mergeLive(latest, base, server))
+            // Undo must not take the updates out again
+            setPast((p) => p.map((c) => mergeLive(c, base, server)))
+            setFuture((f) => f.map((c) => mergeLive(c, base, server)))
+          }
+          baseRef.current = server
+          syncedAt.current = now.live_synced_at
+        }
         const { error } = await db().from('business_sites').update({ content: next, template: next.template, updated_at: new Date().toISOString() }).eq('business_id', businessId)
         setSave(error ? 'error' : 'saved')
         if (error) toast(error.message, 'error')
@@ -128,8 +186,6 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
   )
 
   // The menu pages' extra text (each service's page, page intros, more About text): written once if missing
-  const contentRef = useRef(content)
-  contentRef.current = content
   const pagesRan = useRef(false)
   const [writingPages, setWritingPages] = useState(false)
   useEffect(() => {
@@ -188,14 +244,16 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
   // Preview HTML (debounced while typing)
   const [html, setHtml] = useState(() => renderSite(initial, { editable: true }))
   useEffect(() => {
-    const t = window.setTimeout(() => setHtml(renderSite(content, { editable: true, page: pageFor(view), hasBlog: posts.length > 0, posts })), 250)
+    const t = window.setTimeout(() => setHtml(renderSite(content, { editable: true, page: pageFor(view), hasBlog: posts.length > 0, posts, services: svc.maps })), 250)
     return () => window.clearTimeout(t)
-  }, [content, view, posts, pageFor])
+  }, [content, view, posts, pageFor, svc.maps])
   // A new page opens at the top
   useEffect(() => {
     scrollY.current = 0
   }, [view])
 
+  const linksRef = useRef(links)
+  linksRef.current = links
   // Messages from the preview: a section's "Edit" button was clicked
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
@@ -210,7 +268,11 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         else if ((contentRef.current.customPages ?? []).some((p) => `/${p.slug}` === h.replace(/\/$/, ''))) setView(`page:${h.replace(/^\/|\/$/g, '')}`)
         else if (serviceIndexForPath(contentRef.current, h) >= 0) setView(`svc:${serviceIndexForPath(contentRef.current, h)}`)
         else if (sec) setView(sec)
-        else toast('Service pages open on the live site (Hosting)')
+        else if (h.replace(/\/$/, '') === `/${POLICY_SLUG}`) setView('policy')
+        else {
+          const l = linksRef.current.find((x) => x.href === h.replace(/\/$/, ''))
+          if (l) setView(l.index >= 0 ? `svc:${l.index}` : `map:${l.href.slice(1)}`)
+        }
         return
       }
       if (e.data?.lo !== 'select') return
@@ -219,7 +281,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     }
     window.addEventListener('message', onMsg)
     return () => window.removeEventListener('message', onMsg)
-  }, [toast])
+  }, [])
   const highlight = useCallback((section: Target | null, scroll: boolean) => {
     frame.current?.contentWindow?.postMessage({ lo: 'highlight', section, scroll }, '*')
   }, [])
@@ -283,10 +345,16 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
 
   // Pages added here
   const currentCustom = view.startsWith('page:') ? (content.customPages ?? []).find((p) => p.slug === view.slice(5)) : undefined
+  const isPolicy = view === 'policy' && pageForm?.slug === POLICY_SLUG
   const savePage = () => {
     if (!pageForm) return
     const title = pageForm.title.trim()
     if (!title) return toast('Give the page a title', 'error')
+    if (pageForm.slug === POLICY_SLUG && view === 'policy') {
+      change({ ...content, policy: { title, body: pageForm.body.trim() } })
+      setPageForm(null)
+      return
+    }
     const list = content.customPages ?? []
     const page: CustomPage = { slug: '', title, body: pageForm.body.trim(), image: pageForm.image, inMenu: pageForm.inMenu }
     if (pageForm.slug) {
@@ -301,6 +369,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     setPageForm(null)
     setView(`page:${page.slug}`)
   }
+  const policy = policyOf(content)
   // Menu & footer: which links the header and the footer show (pages stay either way)
   const navCfg = content.nav ?? NAV_DEFAULT
   const setNav = (where: 'hideHeader' | 'hideFooter', key: string, show: boolean) => {
@@ -322,7 +391,8 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
       setHeader: (v: boolean) => change({ ...content, customPages: (content.customPages ?? []).map((x) => (x.slug === p.slug ? { ...x, inMenu: v } : x)) }),
     })),
     ...(posts.length ? [{ key: 'blog', label: 'Blog', header: !navCfg.hideHeader.includes('blog'), footer: !navCfg.hideFooter.includes('blog') }] : []),
-    ...(mapSlugs.length ? [{ key: 'svc-col', label: 'Content Map pages (Services column)', header: null, footer: !navCfg.hideFooter.includes('svc-col') }] : []),
+    ...(policy ? [{ key: 'policy', label: policy.title, header: null, footer: !navCfg.hideFooter.includes('policy') }] : []),
+    ...(mapSlugs.length ? [{ key: 'svc-col', label: 'Services with a Content Map page (Services column)', header: null, footer: !navCfg.hideFooter.includes('svc-col') }] : []),
   ]
   const menuBlock = (
     <div>
@@ -392,9 +462,17 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
           {!content.hidden.includes('services') &&
             serviceSlugs(content).map((slug, i) => (
               <option key={`svc:${i}`} value={`svc:${i}`}>
-                Service: {content.services.items[i].title} (/services/{slug})
+                Service: {content.services.items[i].title} ({links.find((l) => l.index === i)?.href ?? `/services/${slug}`})
               </option>
             ))}
+          {links
+            .filter((l) => l.index < 0)
+            .map((l) => (
+              <option key={l.href} value={`map:${l.href.slice(1)}`}>
+                Service: {l.title} ({l.href}) · from the Content Map
+              </option>
+            ))}
+          {policy && <option value="policy">Page: {policy.title} (/{POLICY_SLUG})</option>}
           {(content.customPages ?? []).map((p) => (
             <option key={`page:${p.slug}`} value={`page:${p.slug}`}>
               Page: {p.title} (/{p.slug})
@@ -410,6 +488,11 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
         <Button variant="outline" size="sm" icon={FilePlus2} onClick={() => setPageForm({ slug: null, title: '', body: '', image: null, inMenu: true })}>
           Add page
         </Button>
+        {view === 'policy' && policy && (
+          <Button variant="outline" size="sm" icon={Pencil} onClick={() => setPageForm({ slug: POLICY_SLUG, title: policy.title, body: policy.body, image: null, inMenu: false })}>
+            Edit page
+          </Button>
+        )}
         {currentCustom && (
           <>
             <Button variant="outline" size="sm" icon={Pencil} onClick={() => setPageForm({ ...currentCustom })}>
@@ -630,11 +713,13 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
               <Textarea id="pg-body" rows={12} value={pageForm.body} onChange={(e) => setPageForm({ ...pageForm, body: e.target.value })} placeholder={'Paste your text.\n\nA blank line starts a new paragraph.\n## A line like this becomes a heading\n- A line like this becomes a bullet point\n1. A line like this becomes a numbered point'} />
               <p className="mt-1 text-xs text-muted">Shown exactly as you write it, line breaks included. Blank line = new paragraph, "## " = heading, "- " = bullet, "1. " = numbered point (each on its own line).</p>
             </div>
+            {!isPolicy && (
             <div>
               <Label>Photo (optional)</Label>
               <ImagePicker value={pageForm.image} library={allImages} onChange={(v) => setPageForm({ ...pageForm, image: v ? { ...v, alt: v.alt || pageForm.title } : null })} />
             </div>
-            <Checkbox checked={pageForm.inMenu} onChange={(v) => setPageForm({ ...pageForm, inMenu: v })} label="Show in the top menu (it's always in the footer links)" />
+            )}
+            {!isPolicy && <Checkbox checked={pageForm.inMenu} onChange={(v) => setPageForm({ ...pageForm, inMenu: v })} label="Show in the top menu (it's always in the footer links)" />}
           </div>
         )}
       </Modal>

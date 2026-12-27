@@ -7,13 +7,16 @@
 //                                  active it 301-redirects there, so the site opens only on the client's domain.
 //     client domain (e.g. www.x.com) = the live site; the bare domain (x.com) 301-redirects to it.
 //     Pages: /  /about /services /gallery /service-areas /reviews /faqs /news /contact (each menu item, shown sections only)
-//            /services/<slug> (one per website service, from content.services.items)
-//            /<slug> (pages added in the editor, content.customPages)
-//            /<service-slug> (one per Content Map keyword, site_pages)  /blog  /blog/<slug>  /robots.txt  /sitemap.xml
+//            one page per service: /<slug> once it has a page from the Content Map (site_pages), until then
+//            /services/<slug>, which then 301-redirects to /<slug> (src/lib/site/services.ts)
+//            /<slug> (pages added in the editor, content.customPages)  /privacy-policy (policy.ts)  /blog  /blog/<slug>  /robots.txt  /sitemap.xml
 //     (anything else → 404 page in the site's template). Photos go through Cloudflare image resizing when the
 //     secret SITES_IMAGE_RESIZING=on (Images → Transformations enabled for localoctosites.com).
 //   POST { action: 'enquiry', host, name, phone, email, message, page, company } — the contact form (Worker path /__enquiry):
 //     saved in site_enquiries and emailed to business_sites.enquiry_emails. "company" is a hidden trap field for bots.
+//   POST { action: 'live-sync' } with x-cron-secret (the planner calls it every hour): websites update by themselves —
+//     new Google photos, posts and reviews and Content Map answers go into the saved website (src/lib/site/live.ts),
+//     and confirmed Content Map services without a page get one. Replies at once and works in the background.
 //   The Worker turns the JSON into the response (Supabase functions can't send HTML themselves) and caches it 5 minutes.
 //
 // Signed in (member of the business):
@@ -27,13 +30,18 @@
 //   { action: 'pages-build', businessId, rowId?, rebuild? } → writes service pages (all rows without one, one row, or
 //        all again) from each row's service, areas, facts, answered questions and proof. When the client's domain is
 //        live, the row's website page + button link are pointed at its page.
+//   { action: 'service-data', businessId }     → for the editor's preview: the Content Map pages with their live parts, and
+//        the photos and reviews about each website service
 //   { action: 'setup' }  (agency)              → uploads the Worker and its route (*/*) to Cloudflare. Run once (and after Worker changes).
 //
 // Secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ZONE_ID, CLOUDFLARE_ACCOUNT_ID; GMAIL_USER, GMAIL_APP_PASSWORD (enquiry emails).
 import { adminClient, functionsUrl, getUser, isAgency, isMember } from '../_shared/supabase.ts'
-import { json, preflight } from '../_shared/http.ts'
+import { json, preflight, safeEqual } from '../_shared/http.ts'
+import { siteLiveSync } from '../_shared/siteLive.ts'
 import { sendGmail } from '../_shared/email.ts'
-import { PAGE_SLUG, renderSite, sectionForPath, serviceIndexForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
+import { PAGE_SLUG, renderSite, sectionForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
+import { aboutService, serviceLinks, type MapPage } from '../../../src/lib/site/services.ts'
+import { POLICY_SLUG, policyOf } from '../../../src/lib/site/policy.ts'
 import { checkDraft } from '../_shared/contentMap.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
@@ -223,15 +231,16 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
   const hasBlog = posts.length > 0
   const { data: pageRows } = await admin.from('site_pages').select('slug, row_id, content').eq('business_id', site.business_id)
   const pages = (pageRows ?? []) as { slug: string; row_id: string; content: Any }[]
-  const services = pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? '') }))
+  const services = mapPages(pages)
+  // One page per service: the address that stays, and the ones that lead to it
+  const { links, forward } = serviceLinks(content, services, serviceSlugs(content))
 
   // Each menu item's own page (only sections that are shown)
   const sectionPages = content.order.filter((id) => id !== 'hero' && !content.hidden.includes(id)).map((id) => PAGE_SLUG[id as keyof typeof PAGE_SLUG])
-  // Each website service's own page: /services/<slug>
-  const svcItemPages = [...(content.hidden.includes('services') ? [] : serviceSlugs(content).map((s) => `services/${s}`)), ...(content.customPages ?? []).map((p) => p.slug)]
+  const ownPages = [...links.map((l) => l.href.slice(1)), ...(content.customPages ?? []).map((p) => p.slug), ...(policyOf(content) ? [POLICY_SLUG] : [])]
   if (path === '/sitemap.xml') {
-    const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...svcItemPages.map((s) => `${origin}/${s}`), ...services.map((x) => `${origin}/${x.slug}`), ...(hasBlog ? [`${origin}/blog`] : []), ...posts.map((p) => `${origin}/blog/${p.slug}`)]
-    const first = 1 + sectionPages.length + svcItemPages.length + services.length + (hasBlog ? 1 : 0)
+    const urls = [`${origin}/`, ...sectionPages.map((s) => `${origin}/${s}`), ...ownPages.map((s) => `${origin}/${s}`), ...(hasBlog ? [`${origin}/blog`] : []), ...posts.map((p) => `${origin}/blog/${p.slug}`)]
+    const first = 1 + sectionPages.length + ownPages.length + (hasBlog ? 1 : 0)
     const lastmod = (i: number) => (i >= first ? `<lastmod>${posts[i - first]?.published_at?.slice(0, 10) ?? ''}</lastmod>` : '')
     return text(
       `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((u, i) => `<url><loc>${xmlEsc(u)}</loc>${lastmod(i)}</url>`).join('')}</urlset>\n`,
@@ -242,14 +251,24 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
 
   const opts = { hasBlog, posts: posts.map((p) => ({ slug: p.slug, title: p.title })), noindex: preview, services, resize: Deno.env.get('SITES_IMAGE_RESIZING') === 'on' }
   const secId = sectionForPath(path)
+  if (secId === 'services' && links.some((l) => l.index < 0)) {
+    // Services that are only in the Content Map get a card with a photo
+    const lib = await library(admin, site.business_id)
+    for (const l of links) if (l.index < 0 && l.map) l.map.photo = serviceData(content, links.map((x) => x.title), l.title, lib).photos[0] ?? null
+  }
   if (secId && !content.hidden.includes(secId))
     return html(renderSite(content, { ...opts, page: { kind: 'section', id: secId }, canonical: `${origin}/${PAGE_SLUG[secId]}` }), 200, robotsHeader)
   const cp = (content.customPages ?? []).find((p) => path === `/${p.slug}` || path === `/${p.slug}/`)
   if (cp) return html(renderSite(content, { ...opts, page: { kind: 'custom', slug: cp.slug }, canonical: `${origin}/${cp.slug}` }), 200, robotsHeader)
-  const si = content.hidden.includes('services') ? -1 : serviceIndexForPath(content, path)
-  if (si >= 0) return html(renderSite(content, { ...opts, page: { kind: 'svcitem', index: si }, canonical: `${origin}/services/${serviceSlugs(content)[si]}` }), 200, robotsHeader)
-  const sp = pages.find((p) => path === `/${p.slug}` || path === `/${p.slug}/`)
-  if (sp) return html(renderSite(content, { ...opts, page: { kind: 'service', page: await servicePage(admin, site.business_id, sp) }, canonical: `${origin}/${sp.slug}` }), 200, robotsHeader)
+  const at = path.replace(/\/+$/, '').toLowerCase()
+  if (forward[at]) return { status: 301, location: `${origin}${forward[at]}` }
+  const link = links.find((l) => l.href === at)
+  if (link) {
+    const row = link.map ? pages.find((p) => p.slug === link.map!.slug) : undefined
+    const page = await servicePage(admin, site.business_id, content, links.map((l) => l.title), link.title, row)
+    return html(renderSite(content, { ...opts, page: { kind: 'service', index: link.index, page }, canonical: `${origin}${link.href}` }), 200, robotsHeader)
+  }
+  if (at === `/${POLICY_SLUG}` && policyOf(content)) return html(renderSite(content, { ...opts, page: { kind: 'policy' }, canonical: `${origin}/${POLICY_SLUG}` }), 200, robotsHeader)
   if (path === '/' || path === '/index.html') return html(renderSite(content, { ...opts, canonical: `${origin}/` }), 200, robotsHeader)
   if (path === '/blog' || path === '/blog/') return html(renderSite(content, { ...opts, page: { kind: 'blog', posts }, canonical: `${origin}/blog` }), 200, robotsHeader)
   const m = path.match(/^\/blog\/([a-z0-9-]{1,90})\/?$/)
@@ -262,30 +281,51 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
 
 /* ---------------- service pages ---------------- */
 
-const serviceWords = (service: string) => service.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4).map((w) => w.replace(/(ing|ers|er|s)$/, ''))
+/** site_pages as the menus and the matching with the website's own service cards need them. */
+const mapPages = (pages: { slug: string; content: Any }[]): MapPage[] =>
+  pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ''), intro: String(p.content?.intro ?? '') }))
 
-/** The page as served: its written sections + the map row's live facts, answered questions, proof and photos. */
-async function servicePage(admin: SupabaseClient, businessId: string, p: { slug: string; row_id: string; content: Any }): Promise<ServicePage> {
-  const [{ data: row }, { data: items }, { data: photos }] = await Promise.all([
-    admin.from('content_map_rows').select('keyword, gbp_service, target_areas, cta_label, cta_url').eq('id', p.row_id).maybeSingle(),
-    admin.from('content_map_items').select('kind, text, answer, review_id, photo_id').eq('row_id', p.row_id),
+/** The business's photos and good reviews, to find the ones about a service. */
+async function library(admin: SupabaseClient, businessId: string) {
+  const [{ data: photos }, { data: reviews }] = await Promise.all([
     admin.from('business_photos').select('id, url, seo_url, seo_description, notes').eq('business_id', businessId).order('created_at', { ascending: false }).limit(300),
+    admin.from('reviews').select('id, author, author_photo_url, rating, text, review_created_at').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(300),
   ])
-  const c = p.content ?? {}
-  const service = String(row?.gbp_service || row?.keyword || c.service || '')
-  const its = (items ?? []) as Any[]
-  const reviewIds = its.filter((i) => i.kind === 'proof' && i.review_id).map((i) => i.review_id)
-  const { data: revs } = reviewIds.length ? await admin.from('reviews').select('author, rating, text').in('id', reviewIds) : { data: [] }
-  const ws = serviceWords(service)
-  const usable = ((photos ?? []) as Any[]).filter((ph) => ph.notes?.usable !== false)
-  const shows = (ph: Any) => ws.some((w) => `${ph.seo_description ?? ''} ${ph.notes?.caption ?? ''} ${(ph.notes?.tags ?? []).join(' ')}`.toLowerCase().includes(w))
-  // Photos linked to this keyword first, then ones whose description shows the service, then the rest
-  const linked = new Set(its.filter((i) => i.photo_id).map((i) => i.photo_id))
-  const rank = (ph: Any) => (linked.has(ph.id) ? 0 : shows(ph) ? 1 : 2)
-  const pics = [...usable].sort((a, b) => rank(a) - rank(b)).slice(0, 9)
+  return { photos: ((photos ?? []) as Any[]).filter((p) => p.notes?.usable !== false), reviews: (reviews ?? []) as Any[] }
+}
+const dayOf = (iso: string) => (iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
+
+/** Photos (own = how many really show the service; then the others, up to 5) and reviews about one service. */
+function serviceData(content: SiteContent, all: string[], service: string, lib: Awaited<ReturnType<typeof library>>, linked: { photos: Set<string>; reviews: Set<string> } = { photos: new Set(), reviews: new Set() }) {
+  const b = content.brand
+  const about = aboutService(service, all, [b?.name ?? '', b?.city ?? '', ...(content.areas?.places ?? [])])
+  const shows = (p: Any) => about(`${p.seo_description ?? ''} ${p.notes?.caption ?? ''} ${(p.notes?.tags ?? []).join(' ')}`)
+  const mine = [...lib.photos.filter((p) => linked.photos.has(p.id)), ...lib.photos.filter((p) => !linked.photos.has(p.id) && shows(p))].slice(0, 9)
+  const pics = mine.length < 5 ? [...mine, ...lib.photos.filter((p) => !mine.includes(p)).slice(0, 5 - mine.length)] : mine
+  const revs = [...lib.reviews.filter((r) => linked.reviews.has(r.id)), ...lib.reviews.filter((r) => !linked.reviews.has(r.id) && about(String(r.text)))].slice(0, 8)
   return {
-    slug: p.slug,
-    service,
+    photos: pics.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) })),
+    own: mine.length,
+    reviews: revs.map((r) => ({ author: String(r.author ?? 'Customer'), photo: String(r.author_photo_url ?? ''), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) })),
+  }
+}
+
+/** What one service's page adds to the website's own text: the Content Map row's written page, facts, answers and areas,
+ *  and the photos and reviews about it. p = its page from the Content Map (undefined: it has none yet). */
+async function servicePage(admin: SupabaseClient, businessId: string, content: SiteContent, all: string[], service: string, p?: { slug: string; row_id: string; content: Any }, lib?: Awaited<ReturnType<typeof library>>): Promise<ServicePage> {
+  const L = lib ?? (await library(admin, businessId))
+  const [{ data: row }, { data: items }] = p
+    ? await Promise.all([
+        admin.from('content_map_rows').select('keyword, gbp_service, target_areas, cta_label, cta_url').eq('id', p.row_id).maybeSingle(),
+        admin.from('content_map_items').select('kind, text, answer, review_id, photo_id').eq('row_id', p.row_id),
+      ])
+    : [{ data: null }, { data: [] }]
+  const c = p?.content ?? {}
+  const its = (items ?? []) as Any[]
+  const d = serviceData(content, all, service, L, { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) })
+  return {
+    slug: p?.slug ?? '',
+    service: String(c.service || row?.gbp_service || service),
     areas: (row?.target_areas ?? []) as string[],
     title: String(c.title ?? ''),
     meta: String(c.meta ?? ''),
@@ -294,8 +334,7 @@ async function servicePage(admin: SupabaseClient, businessId: string, p: { slug:
     sections: ((c.sections ?? []) as Any[]).map((x) => ({ heading: String(x.heading ?? ''), body: String(x.body ?? '') })).filter((x) => x.heading && x.body),
     facts: its.filter((i) => i.kind === 'fact').map((i) => String(i.text)),
     faqs: its.filter((i) => i.kind === 'question' && String(i.answer ?? '').trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
-    reviews: ((revs ?? []) as Any[]).map((r) => ({ author: String(r.author ?? 'Customer').split(/\s+/)[0], rating: Number(r.rating) || 5, text: String(r.text ?? '') })).filter((r) => r.text),
-    photos: pics.map((ph) => ({ url: String(ph.seo_url || ph.url), alt: String(ph.seo_description || ph.notes?.caption || service) })),
+    ...d,
     cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || 'Enquire now'), url: String(row?.cta_url ?? '') } : null,
   }
 }
@@ -355,8 +394,11 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
       return String(row.page_url ?? '').split('/').filter(Boolean).pop() ?? ''
     }
   })()
-  let slug = slugify(fromUrl || service).slice(0, 60) || 'service'
-  if (['blog', 'robots-txt', 'sitemap-xml', 'enquiry', ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`
+  for (const x of (site.content as SiteContent)?.customPages ?? []) taken.add(x.slug)
+  // An existing page keeps its address when it is written again
+  const { data: now } = await admin.from('site_pages').select('slug').eq('row_id', row.id).maybeSingle()
+  let slug = now?.slug || slugify(fromUrl || service).slice(0, 60) || 'service'
+  if (['blog', 'robots-txt', 'sitemap-xml', 'enquiry', POLICY_SLUG, ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`
   for (let n = 2; taken.has(slug); n++) slug = `${slugify(fromUrl || service).slice(0, 55)}-${n}`
   taken.add(slug)
   const content = {
@@ -374,12 +416,65 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
 }
 
 /** Point each mapped keyword's website page + button at its service page on the live domain. */
-async function linkRows(admin: SupabaseClient, businessId: string, domain: string) {
+async function linkRows(admin: SupabaseClient, businessId: string, domain: string, only?: string[]) {
   const { data } = await admin.from('site_pages').select('row_id, slug').eq('business_id', businessId)
-  for (const p of data ?? []) {
+  for (const p of (data ?? []).filter((x) => !only || only.includes(x.row_id))) {
     const url = `https://${domain}/${p.slug}`
     await admin.from('content_map_rows').update({ page_url: url, cta_url: `${url}#contact`, updated_at: new Date().toISOString() }).eq('id', p.row_id)
   }
+}
+
+/* ---------------- websites update by themselves (every hour, from the planner) ---------------- */
+
+const PAGES_PER_RUN = 3 // ~20 s each
+/** Confirmed Content Map services without a page get one, on published Local Octo websites. */
+async function newPages(admin: SupabaseClient) {
+  const { data: rows } = await admin.from('content_map_rows').select('*').not('confirmed_at', 'is', null).order('position').limit(1000)
+  const ids = [...new Set(((rows ?? []) as Any[]).map((r) => String(r.business_id)))]
+  if (!ids.length) return { built: 0 }
+  const [{ data: sites }, { data: pages }, { data: biz }] = await Promise.all([
+    admin.from('business_sites').select('business_id, content, slug, published, domain, domain_status, live').in('business_id', ids).eq('published', true),
+    admin.from('site_pages').select('business_id, row_id, slug, content').in('business_id', ids).limit(1000),
+    admin.from('businesses').select('id, widget_settings').in('id', ids),
+  ])
+  const own = new Set(((biz ?? []) as Any[]).filter((b) => b.widget_settings?.websiteMode === 'own').map((b) => b.id))
+  let built = 0
+  let tries = 0
+  for (const site of (sites ?? []) as Any[]) {
+    if (own.has(site.business_id)) continue
+    const have = ((pages ?? []) as Any[]).filter((p) => p.business_id === site.business_id)
+    const fails = { ...((site.live as Any)?.pageFails ?? {}) } as Record<string, string>
+    for (const row of ((rows ?? []) as Any[]).filter((r) => r.business_id === site.business_id && !have.some((p) => p.row_id === r.id))) {
+      if (tries >= PAGES_PER_RUN) return { built }
+      const service = String(row.gbp_service || row.keyword)
+      // Another keyword of a service that already has its page: one page per service
+      if (serviceLinks({ ...(site.content as SiteContent), hidden: ['services'] }, [...mapPages(have as { slug: string; content: Any }[]), { slug: '-', service, title: service }], []).forward['/-']) continue
+      // Its page is one of the website's own pages already
+      const ownPage = String(row.page_url ?? '').replace(/^https?:\/\/[^/]+/, '').replace(/^\/+|[/?#].*$/g, '')
+      if (ownPage && [...Object.values(PAGE_SLUG), ...((site.content as SiteContent).customPages ?? []).map((p) => p.slug)].includes(ownPage)) continue
+      // The AI couldn't write it with what the map has: tried again a day later
+      if (fails[row.id] && Date.now() - new Date(fails[row.id]).getTime() < 86_400_000) continue
+      tries++
+      try {
+        const slug = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)))
+        have.push({ business_id: site.business_id, row_id: row.id, slug, content: { service } })
+        delete fails[row.id]
+        if (site.domain && site.domain_status === 'active') await linkRows(admin, site.business_id, site.domain, [row.id])
+        built++
+      } catch (e) {
+        console.error('hosting new page', site.business_id, service, String(e))
+        fails[row.id] = new Date().toISOString()
+      }
+      const { data: cur } = await admin.from('business_sites').select('live').eq('business_id', site.business_id).maybeSingle()
+      await admin.from('business_sites').update({ live: { ...((cur?.live as Any) ?? {}), pageFails: fails } }).eq('business_id', site.business_id)
+    }
+  }
+  return { built }
+}
+async function liveSync(admin: SupabaseClient) {
+  const lists = await siteLiveSync(admin).catch((e) => ({ error: String(e) }))
+  const pages = await newPages(admin).catch((e) => ({ error: String(e) }))
+  return { lists, pages }
 }
 
 /* ---------------- publishing & domains ---------------- */
@@ -494,6 +589,18 @@ Deno.serve(async (req) => {
     }
   }
 
+  if (input.action === 'live-sync') {
+    const secret = Deno.env.get('CRON_SECRET') ?? ''
+    if (!secret || !safeEqual(req.headers.get('x-cron-secret') ?? '', secret)) return json({ error: 'Not allowed' }, 401)
+    const work = liveSync(admin).then((r) => (console.log('live-sync', JSON.stringify(r)), r))
+    const rt = (globalThis as Any).EdgeRuntime
+    if (rt?.waitUntil) {
+      rt.waitUntil(work)
+      return json({ started: true }, 202)
+    }
+    return json(await work)
+  }
+
   const user = await getUser(req, admin)
   if (!user) return json({ error: 'Sign in again' }, 401)
 
@@ -512,6 +619,19 @@ Deno.serve(async (req) => {
       const slug = site.slug || (await uniqueSlug(admin, slugify(String((site.content as SiteContent)?.brand?.name ?? 'site')), businessId))
       await admin.from('business_sites').update({ slug, published: true, published_at: new Date().toISOString() }).eq('business_id', businessId)
       return json({ slug, previewUrl: `https://${slug}.${BASE}`, domain: site.domain, domainStatus: site.domain_status })
+    }
+    if (input.action === 'service-data') {
+      const content = site.content as SiteContent
+      const { data: rows } = await admin.from('site_pages').select('slug, row_id, content').eq('business_id', businessId)
+      const pages = (rows ?? []) as { slug: string; row_id: string; content: Any }[]
+      const maps = mapPages(pages)
+      const { links } = serviceLinks(content, maps, serviceSlugs(content))
+      const lib = await library(admin, businessId)
+      const all = links.map((l) => l.title)
+      const data: Record<string, ServicePage> = {}
+      for (const l of links) data[l.href] = await servicePage(admin, businessId, content, all, l.title, l.map ? pages.find((p) => p.slug === l.map!.slug) : undefined, lib)
+      for (const l of links) if (l.index < 0 && l.map) l.map.photo = data[l.href].photos[0] ?? null
+      return json({ maps, data })
     }
     if (input.action === 'enquiry-emails') {
       const emails = [...new Set(((input.emails ?? []) as unknown[]).map((e) => String(e).trim().toLowerCase()).filter(Boolean))]

@@ -2044,7 +2044,7 @@ async function finish(admin, r, L) {
     if (!mine.keywords.length) continue;
     const keyword = contentKeyword(mine, kws);
     if (taken.has(norm(keyword))) continue;
-    const { data: row, error: error2 } = await admin.from("content_map_rows").insert({ business_id: id, keyword, category: g.category, gbp_service: g.service, page_url: "", page_status: "needed", target_areas: g.areas.filter((a) => areas.includes(a)), priority: g.priority, position: position++, confirmed_at: r.approval.at }).select("id").single();
+    const { data: row, error: error2 } = await admin.from("content_map_rows").insert({ business_id: id, keyword, keywords: mine.keywords, category: g.category, gbp_service: g.service, page_url: "", page_status: "needed", target_areas: g.areas.filter((a) => areas.includes(a)), priority: g.priority, position: position++, confirmed_at: r.approval.at }).select("id").single();
     if (error2) throw new Error(error2.message);
     tasks.push({ key: `page:${row.id}`, title: `Add or build the ${g.service} page`, detail: `Ask the client for the page link, or build the page. Then add the link in Business \u2192 Content Map. Blogs about ${g.service} wait until the page is live.`, link: "/business/content-map", days: 7 });
   }
