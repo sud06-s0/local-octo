@@ -2,8 +2,8 @@
 // Master dashboard (/master): every client with how far each part is. Only the owner's login (ops_owner) sees it.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { Loader2, RefreshCw, Search, SlidersHorizontal } from 'lucide-react'
-import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
+import { ChevronRight, Loader2, RefreshCw, Search, SlidersHorizontal } from 'lucide-react'
+import { Avatar, Button, Card, Input, PageHeader } from '../components/ui/primitives'
 import { cn } from '../lib/utils'
 import { CHIP, isLate, summary } from '../components/master/parts'
 import { errText, ops, type OverviewClient, type Section } from '../lib/ops'
@@ -76,38 +76,33 @@ export default function Master() {
               )
             })}
           </div>
-          <div className="relative mb-3 max-w-sm">
+          <div className="relative mb-4 max-w-sm">
             <Search className="pointer-events-none absolute left-3 top-3 size-4 text-muted" />
             <Input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search clients" aria-label="Search clients" className="pl-9" />
           </div>
-          <Card className="overflow-x-auto p-0">
-            <table className="w-full text-left">
-              <thead className="border-b border-line">
-                <tr className="text-[15px] text-muted">
-                  <th className="sticky left-0 z-10 min-w-[160px] bg-white px-4 py-3 font-medium sm:min-w-[230px] sm:px-5">Client</th>
-                  {data.sections.map((s) => <th key={s.key} className="px-2 py-3 font-medium"><span className="block px-2">{s.title}</span></th>)}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {rows.map((c) => (
-                  <tr key={c.id} className="group">
-                    <td className="sticky left-0 z-10 bg-white px-4 py-3.5 group-hover:bg-canvas sm:px-5">
-                      <Link to={`/master/${c.id}`} className="block text-[16px] font-semibold leading-snug text-ink hover:text-brand-800">{c.name}</Link>
-                    </td>
-                    {c.sections.map((s) => {
-                      const x = summary(s)
-                      return (
-                        <td key={s.key} className="px-2 py-3.5 group-hover:bg-canvas">
-                          <Link to={`/master/${c.id}?part=${s.key}`} title={`${s.done} of ${s.total} done`} className={cn('inline-block whitespace-nowrap rounded-md px-2 py-1 text-[15px] font-medium hover:underline', CHIP[x.tone])}>{x.text}</Link>
-                        </td>
-                      )
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!rows.length && <p className="px-4 py-10 text-center text-[15px] text-muted">{find ? 'No client with this name' : filter === 'all' ? 'No clients yet' : 'No clients here'}</p>}
-          </Card>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {rows.map((c) => (
+              <Card key={c.id} className="overflow-hidden border-line p-0">
+                <Link to={`/master/${c.id}`} className="group flex min-h-[76px] items-center gap-3 border-b border-line px-5 py-3.5 hover:bg-canvas">
+                  {c.logo ? <img src={c.logo} alt="" className="size-10 shrink-0 rounded-lg border border-line bg-white object-contain" /> : <span className="shrink-0"><Avatar name={c.name} /></span>}
+                  <span title={c.name} className="line-clamp-2 min-w-0 flex-1 text-[17px] font-semibold leading-snug text-ink group-hover:text-brand-800">{c.name}</span>
+                  <ChevronRight className="size-5 shrink-0 text-muted" />
+                </Link>
+                <div className="px-3 py-2">
+                  {c.sections.map((s) => {
+                    const x = summary(s)
+                    return (
+                      <Link key={s.key} to={`/master/${c.id}?part=${s.key}`} title={`${s.done} of ${s.total} done`} className="flex items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-[16px] text-ink hover:bg-canvas">
+                        {data.sections.find((d) => d.key === s.key)?.title}
+                        <span className={cn('whitespace-nowrap rounded-md px-2 py-0.5 text-[15px] font-medium', CHIP[x.tone])}>{x.text}</span>
+                      </Link>
+                    )
+                  })}
+                </div>
+              </Card>
+            ))}
+          </div>
+          {!rows.length && <Card className="px-4 py-10 text-center text-[15px] text-muted">{find ? 'No client with this name' : filter === 'all' ? 'No clients yet' : 'No clients here'}</Card>}
         </>
       )}
     </div>
