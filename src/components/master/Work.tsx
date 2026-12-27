@@ -2,7 +2,7 @@
 // Business steps: the real work of each step, on the step itself. These are the app's own pages and forms, so whatever is
 // done here is saved in the same place. What a login may open there still follows Settings → Users (Edit / View / Hide).
 import { Suspense, useState, type ReactNode } from 'react'
-import { ExternalLink, Loader2, Phone } from 'lucide-react'
+import { ExternalLink, Loader2 } from 'lucide-react'
 import { Button, Card, Toggle } from '../ui/primitives'
 import { ReviewLinkCard } from '../ReviewSlugField'
 import { SocialControls, useSocialStatus, type Platform } from '../SocialConnect'
@@ -107,41 +107,12 @@ function Details({ board, saving, onSave }: { board: ClientBoard; saving: boolea
   )
 }
 
-function Call({ board, saving, onSave }: { board: ClientBoard; saving: boolean; onSave: (c: Contact) => void }) {
-  const phone = board.contact.phone.replace(/[^\d+]/g, '')
-  if (!phone) return <Details board={board} saving={saving} onSave={onSave} />
-  return (
-    <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
-      <div>
-        <p className="text-[18px] font-semibold text-ink">{board.contact.name || board.name}</p>
-        <p className="text-[17px] text-ink">{board.contact.phone}</p>
-      </div>
-      <a href={`tel:${phone}`} className="inline-flex h-11 items-center gap-2 rounded-lg bg-brand-700 px-5 text-[16px] font-medium text-white hover:bg-brand-800">
-        <Phone className="size-5" /> Call
-      </a>
-    </Card>
-  )
-}
-
 export function Work({ board, step, stage, saving, canEdit, act, onSaveContact, onDone }: { board: ClientBoard; step: Step; stage: StepStage; saving: boolean; canEdit: boolean; act: Act; onSaveContact: (c: Contact) => void; onDone: () => void }) {
   const { activeBusinessId: bid } = useStore()
-  const { isOwner } = useAuth()
   const key = step.key ?? ''
   const profile = (...only: string[]) => <On screen="business"><ProfileSteps only={only} /></On>
-  if (MESSAGE[key])
-    return (
-      <MessageData
-        board={board}
-        step={step}
-        stage={stage}
-        saving={saving}
-        canEdit={canEdit}
-        canApprove={isOwner}
-        act={act}
-        onDone={onDone}
-        call={<Call key={board.contact.phone} board={board} saving={saving} onSave={onSaveContact} />}
-      />
-    )
+  // Communication: only how each one stands
+  if (MESSAGE[key]) return <MessageData board={board} step={step} stage={stage} saving={saving} canEdit={canEdit} act={act} />
   // Weekly system check: only the data of this week
   if (key.startsWith('wk_')) return <On screen="automation"><WeekData board={board} stepKey={key} stage={stage} /></On>
 
