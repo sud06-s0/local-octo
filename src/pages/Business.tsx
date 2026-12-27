@@ -66,6 +66,7 @@ export default function Business() {
   const [photoCount, setPhotoCount] = useState(0)
   const [logo, setLogo] = useState(false)
   const [location, setLocation] = useState<LatLng | null>(null)
+  const [locating, setLocating] = useState(true)
 
   const [kwOpen, setKwOpen] = useState(false)
   const [kwDraft, setKwDraft] = useState('')
@@ -118,12 +119,17 @@ export default function Business() {
     setAudit(undefined)
     setIdeas(null)
     setCenter(null)
+    setLocation(null)
+    setLocating(true)
+    // These two ask Google / an edge function and can be slow: they fill in later, the page doesn't wait for them
+    const place = invokeFn<{ lat: number | null; lng: number | null }>('audit', { action: 'center', businessId: activeBusinessId }).catch(() => ({ lat: null, lng: null }))
+    // Same rating as the Profile optimization page
+    const rating = invokeFn<{ score: number | null }>('optimize', { action: 'summary', businessId: activeBusinessId }).catch(() => ({ score: null }))
     Promise.all([
       db().from('businesses').select('profile_settings, post_settings').eq('id', activeBusinessId).maybeSingle(),
       db().from('business_audits').select('report').eq('business_id', activeBusinessId).order('created_at', { ascending: false }).limit(1),
       db().from('business_photos').select('id', { count: 'exact', head: true }).eq('business_id', activeBusinessId),
-      invokeFn<{ lat: number | null; lng: number | null }>('audit', { action: 'center', businessId: activeBusinessId }).catch(() => ({ lat: null, lng: null })),
-    ]).then(([b, a, ph, loc]) => {
+    ]).then(([b, a, ph]) => {
       if (off) return
       if (b.error) setLoadError(b.error.message.includes('profile_settings') ? 'Run the SQL for the business page first (20261203000001_business_profile.sql).' : b.error.message)
       const s = { ...EMPTY, ...((b.data?.profile_settings as Partial<ProfileSettings> | null) ?? {}) }
@@ -131,20 +137,22 @@ export default function Business() {
       setLogo(!!(b.data?.post_settings as { logoUrl?: string } | null)?.logoUrl)
       const r = (a.data?.[0]?.report ?? null) as { optimizationScore?: number; scores?: { profileScore?: number } } | null
       setAudit(r ? { score: r.optimizationScore ?? r.scores?.profileScore ?? null } : null)
-      // Same rating as the Profile optimization page
-      invokeFn<{ score: number | null }>('optimize', { action: 'summary', businessId: activeBusinessId })
-        .then((s) => s.score != null && setAudit({ score: s.score }))
-        .catch(() => {})
+      void rating.then((x) => !off && x.score != null && setAudit({ score: x.score }))
       setPhotoCount(ph.count ?? 0)
-      const here = loc.lat != null && loc.lng != null ? { lat: loc.lat, lng: loc.lng } : null
-      setLocation(here)
       if (s.area) {
         setCenter({ lat: s.area.lat, lng: s.area.lng })
         setAreaKm(s.area.areaKm)
         setUnit(s.area.unit ?? 'mi')
         setShape(s.area.shape === 'square' ? 'square' : 'circle')
-      } else setCenter(here)
+      }
       setLoaded(true)
+      void place.then((loc) => {
+        if (off) return
+        const here = loc.lat != null && loc.lng != null ? { lat: loc.lat, lng: loc.lng } : null
+        setLocation(here)
+        setLocating(false)
+        if (!s.area) setCenter((cur) => cur ?? here)
+      })
     })
     return () => {
       off = true
@@ -240,7 +248,7 @@ export default function Business() {
   // Same score as the Suggested Settings page (lib/setup.ts)
   const [setupScore, setSetupScore] = useState<number | null>(null)
   useEffect(() => {
-    if (!activeBusinessId || mode !== 'live') return
+    if (!activeBusinessId || mode !== 'live' || !loaded) return setSetupScore(null) // once, when the page's data is in
     loadSetup(activeBusinessId, state.settings, google)
       .then((r) => setSetupScore(r.score))
       .catch(() => setSetupScore(null))
@@ -462,7 +470,7 @@ export default function Business() {
                 {center ? (
                   <AreaPicker center={center} onCenter={setCenter} areaKm={areaKm} onArea={setAreaKm} unit={unit} onUnit={setUnit} shape={shape} onShape={setShape} business={location} onSearch={geocode} />
                 ) : (
-                  <p className="text-sm text-muted">The business location isn't known yet. Connect Google or add the address in Settings.</p>
+                  <p className="text-sm text-muted">{locating ? 'Finding the business location…' : "The business location isn't known yet. Connect Google or add the address in Settings."}</p>
                 )}
                 <p className="mt-3 text-sm text-muted">New audits start from this area. Drag the map or search a place to move it.</p>
               </Card>

@@ -7,18 +7,43 @@ import { Card } from '../ui/primitives'
 import { Gauge } from '../ui/Gauge'
 import { cn } from '../../lib/utils'
 import { errText, ops, type ClientBoard } from '../../lib/ops'
-import { countPart, summary, TEXT } from './parts'
+import { countPart, summary, TEXT, type PartCount } from './parts'
 
 const COLORS = ['#9b30d9', '#7c3aed', '#d61fd6']
 const WAIT = ['Onboarding', 'Activation', 'Growth', 'Optimisation', 'Communication', 'Weekly system check']
 
+interface Part {
+  key: string
+  title: string
+  count: PartCount | null
+}
+/** The numbers of the last visit (kept in this browser), shown at once while they are checked again */
+const store = (id: string) => `lo.meters.${id}`
+const lastSeen = (id: string): Part[] | null => {
+  try {
+    const v = JSON.parse(localStorage.getItem(store(id)) ?? 'null')
+    return Array.isArray(v) && v.every((x) => x?.key && x.title && x.count) ? v : null
+  } catch {
+    return null
+  }
+}
+
 export function PartMeters({ businessId }: { businessId: string }) {
-  const [board, setBoard] = useState<ClientBoard | null>(null)
+  const [seen, setSeen] = useState<Part[] | null>(() => lastSeen(businessId))
   const [error, setError] = useState('')
   useEffect(() => {
     let off = false
     ops<ClientBoard>('client', { businessId })
-      .then((b) => !off && setBoard(b))
+      .then((b) => {
+        if (off) return
+        const now = b.sections.filter((s) => s.key !== 'content_map').map((s) => ({ key: s.key, title: s.title, count: countPart(b, s.key) }))
+        setSeen(now)
+        try {
+          localStorage.setItem(store(businessId), JSON.stringify(now))
+        } catch {
+          /* no storage: loads normally next time */
+        }
+      })
       .catch((e) => !off && setError(errText(e)))
     return () => {
       off = true
@@ -26,7 +51,7 @@ export function PartMeters({ businessId }: { businessId: string }) {
   }, [businessId])
 
   if (error) return <p className="rounded-xl bg-red-50 px-5 py-4 text-[15px] font-medium text-red-800 ring-1 ring-red-200 md:col-span-full">Master dashboard metres: {error}</p>
-  const parts = board ? board.sections.filter((s) => s.key !== 'content_map').map((s) => ({ key: s.key, title: s.title, count: countPart(board, s.key) })) : WAIT.map((title) => ({ key: title, title, count: null }))
+  const parts: Part[] = seen ?? WAIT.map((title) => ({ key: title, title, count: null }))
 
   return parts.map(({ key, title, count }, i) => {
     const x = count && summary(count)
