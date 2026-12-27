@@ -39,6 +39,30 @@ export function periodOf(repeat: Repeat, t: number): string {
   return isoDay(w)
 }
 
+/** The moment a step must be done by (end of that day, IST), or null. start = when the client was added: a client added
+ *  after a period began gets the same number of days, counted from then. */
+export function dueAt(repeat: Repeat, deadline: number | null | undefined, start: number, t: number): number | null {
+  if (!deadline || repeat === 'live') return null
+  const day0 = Math.floor((start + IST) / DAY) * DAY - IST
+  if (repeat === 'once') return day0 + deadline * DAY
+  let from = weekStart(t)
+  let end = from + 7 * DAY
+  if (repeat === 'two_weeks') {
+    from -= (Math.round((from + IST) / (7 * DAY)) % 2) * 7 * DAY
+    end = from + 14 * DAY
+  }
+  if (repeat === 'month') {
+    from = monthStart(t)
+    end = monthStart(from + 32 * DAY)
+  }
+  return Math.min(end, Math.max(from, day0) + deadline * DAY)
+}
+/** "Pending from client": what was added by hand and isn't received yet. Empty = nothing to do, it isn't counted. */
+export function pendingState(open: { due_on: string | null }[]): { stage: 'todo' | 'idle'; text: string; due: number | null } {
+  const dates = open.map((x) => x.due_on).filter(Boolean).sort() as string[]
+  return { stage: open.length ? 'todo' : 'idle', text: open.length ? `${open.length} pending` : 'Nothing pending', due: dates.length ? Date.parse(`${dates[0]}T00:00:00Z`) - IST + DAY : null }
+}
+
 const ago = (iso: string | null | undefined, now: number) => {
   if (!iso) return Infinity
   return (now - new Date(iso).getTime()) / DAY
@@ -142,10 +166,6 @@ export function check(key: string, f: Any, c: Client, plan: number | null, now: 
       return done(M.rows > 0 && M.open === 0, mapText(M), '/business/content-map')
     case 'gro_photos':
       return done(ph.unused >= 5, `${plural(ph.unused ?? 0, 'unused photo')} in the queue (5 needed)`, '/automation/images')
-    case 'gro_pending': {
-      const w = [P.drafts && plural(P.drafts, 'post'), V.ready && plural(V.ready, 'video')].filter(Boolean)
-      return live(!w.length, w.length ? `Waiting for approval: ${w.join(', ')}` : 'Nothing waiting in the app', '/dashboard')
-    }
 
     /* Optimisation: flags */
     case 'opt_keywords': {

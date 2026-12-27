@@ -12,7 +12,7 @@ import { countPart, LOOK, PartList, StageSelect, summary, TEXT } from '../compon
 import { MessageModal } from '../components/master/MessageModal'
 import { useStore } from '../store/AppStore'
 import { cn } from '../lib/utils'
-import { byLine, errText, finished, MESSAGE, ops, when, workPath, type ClientBoard, type Step } from '../lib/ops'
+import { byLine, dueLine, errText, finished, MESSAGE, ops, when, workPath, type ClientBoard, type Step } from '../lib/ops'
 
 
 export default function MasterClient() {
@@ -60,6 +60,7 @@ export default function MasterClient() {
   const at = new Map(board.stages.map((s) => [s.id, s]))
   const part = board.sections.find((s) => s.key === params.get('part')) ?? board.sections[0]
   const steps = board.steps.filter((s) => s.section === part?.key)
+  const counted = steps.filter((s) => at.get(s.id)!.stage !== 'idle').length
   const open = steps.filter((s) => !finished(at.get(s.id)!))
   const closed = steps.filter((s) => finished(at.get(s.id)!))
   const act = async (key: string, action: string, body: Record<string, unknown>, done?: string) => {
@@ -94,6 +95,7 @@ export default function MasterClient() {
             <div className="min-w-0">
               <p className="text-[16px] font-medium leading-snug text-ink">{s.title}</p>
               {st.text && <p className="mt-0.5 text-[15px] leading-snug text-muted">{st.text}</p>}
+              {dueLine(st) && <p className={cn('mt-0.5 text-[15px]', st.late ? 'font-medium text-red-700' : 'text-muted')}>{dueLine(st)}</p>}
               {st.at && <p className="mt-0.5 text-sm text-muted">{saving === s.id ? 'Saving…' : byLine(st)}</p>}
             </div>
           </div>
@@ -138,7 +140,7 @@ export default function MasterClient() {
                 <h2 className="text-[20px] font-semibold text-ink">
                   {part.title}
                   <span className="ml-2.5 text-[15px] font-normal text-muted">
-                    {closed.length} of {steps.length} done
+                    {closed.length} of {counted} done
                     {part.days && open.length > 0 && part.due !== null ? <span className={cn(part.due < 0 && 'font-medium text-red-700')}> · {part.due < 0 ? `${-part.due} day${part.due === -1 ? '' : 's'} late` : part.due === 0 ? 'due today' : `${part.due} day${part.due === 1 ? '' : 's'} left`}</span> : null}
                   </span>
                 </h2>

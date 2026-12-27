@@ -7,6 +7,7 @@
 //   { action: 'client', businessId, fresh? }        one client: every step with its stage, what the system sees, messages
 //   { action: 'stage', businessId, stepId, stage }  Done / WIP / Stuck / not started ('system' = let the system decide)
 //   { action: 'section-done', businessId, section } marks the open steps of a section done
+//   { action: 'pending-add', businessId, title, due? } · 'pending-done' { id, done } · 'pending-delete' { id }   what the client must send
 //   { action: 'client-save', businessId, contact }  name, email, phone, citations
 //   { action: 'master' }                            the master list (sections + steps), the same for every client
 //   { action: 'step-save', step } · 'step-delete' { id } · 'order' { ids } · 'section-save' { section } · 'section-order' { keys }
@@ -27,7 +28,7 @@ import { INFO, location, readLocation } from '../_shared/onboarding.ts'
 import { loadLogic } from '../_shared/logic.ts'
 import { istDate, postWeekdays } from '../_shared/plan.ts'
 import { createTemplate, findTemplateByName, type MetaConfig } from '../_shared/waTemplates.ts'
-import { check, monthStart, periodOf, stageOf, weekStart, type Client, type Progress, type Repeat, type Result, type Seen, type Stage } from '../_shared/opsRules.ts'
+import { check, dueAt, monthStart, pendingState, periodOf, stageOf, weekStart, type Client, type Progress, type Repeat, type Result, type Seen, type Stage } from '../_shared/opsRules.ts'
 
 // deno-lint-ignore no-explicit-any
 type Any = any
@@ -38,7 +39,7 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 const emailOk = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)
 const clip = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n)
 const must = <T>(r: { data: T; error: Any }): T => {
-  if (r.error) throw new Stop(/ops_|schema cache|does not exist/.test(r.error.message) ? 'Run the SQL 20261227000004 first' : r.error.message)
+  if (r.error) throw new Stop(/ops_|schema cache|does not exist/.test(r.error.message) ? 'Run the SQL of the Master dashboard first (20261227000004, 20261228000002)' : r.error.message)
   return r.data
 }
 
@@ -53,6 +54,8 @@ interface Step {
   repeat: Repeat
   video: string
   how: string
+  /** Must be done by this day of the month / two weeks / week, or days after the client was added */
+  deadline: number | null
 }
 interface Section {
   key: string
@@ -61,7 +64,7 @@ interface Section {
   days: number | null
   enabled: boolean
 }
-const STEP_COLS = 'id, key, section, grp, title, position, enabled, repeat, video, how'
+const STEP_COLS = 'id, key, section, grp, title, position, enabled, repeat, video, how, deadline'
 
 async function master(admin: SupabaseClient) {
   const [a, b] = await Promise.all([admin.from('ops_sections').select('key, title, position, days, enabled').order('position'), admin.from('ops_steps').select(STEP_COLS).is('deleted_at', null).order('position').order('created_at')])
@@ -128,8 +131,11 @@ async function refreshGoogle(admin: SupabaseClient, businessId: string) {
 
 /* ---------------- stages ---------------- */
 
-interface Out extends Result {
+interface Out extends Omit<Result, 'stage'> {
   id: string
+  stage: Result['stage'] | 'idle' // idle = nothing to do, not counted
+  due: string | null
+  late: boolean
   text: string
   to: string
 }
@@ -148,14 +154,20 @@ async function progress(admin: SupabaseClient, ids: string[] | null, steps: Step
   }
 }
 /** Every step of one client; `write` collects steps seen done for the first time. */
-function stages(businessId: string, steps: Step[], f: Any, c: Client, plan: number | null, prog: Map<string, Progress>, now: number, write: Any[]): Out[] {
+function stages(businessId: string, steps: Step[], f: Any, c: Client, plan: number | null, prog: Map<string, Progress>, open: Any[], now: number, write: Any[]): Out[] {
+  const start = new Date(f.onboarding?.started ?? f.created_at).getTime()
+  const by = (due: number | null, busy: boolean) => ({ due: due && busy ? new Date(due - 1).toISOString() : null, late: !!due && busy && now >= due })
   return steps.map((s) => {
+    if (s.key === 'gro_pending') {
+      const p = pendingState(open)
+      return { id: s.id, stage: p.stage, by: null, at: null, who: '', text: p.text, to: '', ...by(p.due, true) }
+    }
     const period = periodOf(s.repeat, now)
     const mine = prog.get(`${businessId}|${s.id}|${period}`)
     const seen: Seen = s.key ? check(s.key, f, c, plan, now) : null
     const r = stageOf(s.repeat, seen, mine, now)
     if (r.record) write.push({ business_id: businessId, step_id: s.id, period, stage: 'done', by: 'auto', at: r.record })
-    return { id: s.id, stage: r.stage, by: r.by, at: r.at, who: r.who ?? '', text: seen?.text ?? '', to: seen?.to ?? '' }
+    return { id: s.id, stage: r.stage, by: r.by, at: r.at, who: r.who ?? '', text: seen?.text ?? '', to: seen?.to ?? '', ...by(dueAt(s.repeat, s.deadline, start, now), r.stage !== 'done' && r.stage !== 'ok') }
   })
 }
 async function keep(admin: SupabaseClient, write: Any[]) {
@@ -173,14 +185,15 @@ async function overview(admin: SupabaseClient, now: number) {
   const { sections, steps } = await master(admin)
   const on = sections.filter((s) => s.enabled)
   const list = steps.filter((s) => s.enabled && on.some((x) => x.key === s.section))
-  const [F, prog, c, m] = await Promise.all([facts(admin, now), progress(admin, null, list, now), admin.from('ops_clients').select('business_id, citations, google, google_at').limit(1000), admin.from('ops_messages').select('business_id, kind, repeat, status').eq('status', 'scheduled').limit(1000)])
+  const [F, prog, c, m, w] = await Promise.all([facts(admin, now), progress(admin, null, list, now), admin.from('ops_clients').select('business_id, citations, google, google_at').limit(1000), admin.from('ops_messages').select('business_id, kind, repeat, status').eq('status', 'scheduled').limit(1000), admin.from('ops_pending').select('business_id, due_on').is('done_at', null).limit(1000)])
+  const waits = (must(w) ?? []) as Any[]
   const clients = new Map(((must(c) ?? []) as Any[]).map((r) => [r.business_id, r]))
   const msgs = (must(m) ?? []) as Any[]
   const write: Any[] = []
   const rows = await Promise.all(
     [...F].map(async ([id, raw]) => {
       const f = weekly(raw, msgs, id)
-      const st = stages(id, list, f, clientOf(clients.get(id)), await postPlan(admin, id, f, now), prog, now, write)
+      const st = stages(id, list, f, clientOf(clients.get(id)), await postPlan(admin, id, f, now), prog, waits.filter((x) => x.business_id === id), now, write)
       const by = new Map(st.map((x) => [x.id, x]))
       return {
         id,
@@ -188,9 +201,9 @@ async function overview(admin: SupabaseClient, now: number) {
         logo: f.logo,
         added: f.created_at,
         sections: on.map((s) => {
-          const mine = list.filter((x) => x.section === s.key).map((x) => by.get(x.id)!)
+          const mine = list.filter((x) => x.section === s.key).map((x) => by.get(x.id)!).filter((x) => x.stage !== 'idle')
           const done = mine.filter((x) => x.stage === 'done' || x.stage === 'ok').length
-          return { key: s.key, total: mine.length, done, flags: mine.filter((x) => x.stage === 'flag').length, stuck: mine.filter((x) => x.stage === 'stuck').length, due: done < mine.length ? dueIn(s, f, now) : null }
+          return { key: s.key, total: mine.length, done, flags: mine.filter((x) => x.stage === 'flag').length, stuck: mine.filter((x) => x.stage === 'stuck').length, late: mine.filter((x) => x.late).length, due: done < mine.length ? dueIn(s, f, now) : null }
         }),
       }
     }),
@@ -205,11 +218,12 @@ async function client(admin: SupabaseClient, id: string, fresh: boolean, now: nu
   const { sections, steps } = await master(admin)
   const on = sections.filter((s) => s.enabled)
   const list = steps.filter((s) => s.enabled && on.some((x) => x.key === s.section))
-  const [F, prog, c, m] = await Promise.all([
+  const [F, prog, c, m, w] = await Promise.all([
     facts(admin, now),
     progress(admin, [id], list, now),
     admin.from('ops_clients').select('*').eq('business_id', id).maybeSingle(),
     admin.from('ops_messages').select('id, business_id, step_id, kind, channel, recipient, subject, repeat, status, send_at, sent_at, error').eq('business_id', id).order('created_at', { ascending: false }).limit(60),
+    admin.from('ops_pending').select('id, title, due_on, added_by, done_at, created_at').eq('business_id', id).order('due_on', { nullsFirst: false }).order('created_at').limit(300),
   ])
   const raw = F.get(id)
   if (!raw) throw new Stop('Client not found')
@@ -217,7 +231,8 @@ async function client(admin: SupabaseClient, id: string, fresh: boolean, now: nu
   const msgs = (must(m) ?? []) as Any[]
   const f = weekly(raw, msgs, id)
   const write: Any[] = []
-  const out = stages(id, list, f, clientOf(row), await postPlan(admin, id, f, now), prog, now, write)
+  const items = (must(w) ?? []) as Any[]
+  const out = stages(id, list, f, clientOf(row), await postPlan(admin, id, f, now), prog, items.filter((x) => !x.done_at), now, write)
   await keep(admin, write)
   const am = f.am?.report
   return {
@@ -232,6 +247,7 @@ async function client(admin: SupabaseClient, id: string, fresh: boolean, now: nu
     stages: out,
     contact: { name: row?.contact_name ?? '', email: row?.email || (am?.to === 'people' ? ((am.emails ?? [])[0] ?? '') : ''), phone: row?.phone ?? '', citations: row?.citations ?? null },
     messages: msgs,
+    items, // pending from client
   }
 }
 
@@ -402,7 +418,7 @@ async function cron(admin: SupabaseClient) {
 
 /* ---------------- requests ---------------- */
 
-const EMPLOYEE = ['client', 'stage', 'section-done', 'client-save', 'draft', 'send', 'schedule', 'unschedule', 'wa-status']
+const EMPLOYEE = ['client', 'stage', 'section-done', 'client-save', 'draft', 'send', 'schedule', 'unschedule', 'wa-status', 'pending-add', 'pending-done', 'pending-delete']
 
 Deno.serve(async (req) => {
   const pre = preflight(req)
@@ -462,6 +478,20 @@ Deno.serve(async (req) => {
         if (open.length) must(await admin.from('ops_progress').upsert(open.map((s) => ({ business_id: id, step_id: s.id, period: periodOf(s.repeat, now), stage: 'done', by: 'you', note: who, at: new Date(now).toISOString() })), { onConflict: 'business_id,step_id,period' }))
         return json({ ok: true })
       }
+      case 'pending-add': {
+        const title = clip(input.title, 200)
+        const due = String(input.due ?? '')
+        if (!title) throw new Stop('Write what is pending')
+        if (due && (!/^\d{4}-\d{2}-\d{2}$/.test(due) || Number.isNaN(Date.parse(due)))) throw new Stop('Choose a valid date')
+        must(await admin.from('ops_pending').insert({ business_id: id, title, due_on: due || null, added_by: who }))
+        return json({ ok: true })
+      }
+      case 'pending-done':
+        must(await admin.from('ops_pending').update({ done_at: input.done === false ? null : new Date(now).toISOString() }).eq('id', String(input.id)).eq('business_id', id))
+        return json({ ok: true })
+      case 'pending-delete':
+        must(await admin.from('ops_pending').delete().eq('id', String(input.id)).eq('business_id', id))
+        return json({ ok: true })
       case 'client-save': {
         const c = input.contact ?? {}
         const n = c.citations === null || c.citations === '' || c.citations === undefined ? null : Math.max(0, Math.round(Number(c.citations)))
@@ -478,6 +508,9 @@ Deno.serve(async (req) => {
         const x = input.step ?? {}
         const row = { title: clip(x.title, 120), grp: clip(x.grp, 60), section: String(x.section), enabled: x.enabled !== false, repeat: String(x.repeat), video: clip(x.video, 600), how: clip(x.how, 3000) }
         if (!row.title) throw new Stop('Give the step a name')
+        const most = ({ once: 365, month: 31, two_weeks: 14, week: 7 } as Any)[row.repeat] ?? 0
+        const day = Math.round(Number(x.deadline))
+        if (x.deadline !== undefined) Object.assign(row, { deadline: day >= 1 && most ? Math.min(day, most) : null })
         if (x.id) {
           // How often a step the system checks comes back is part of the check
           const old = must(await admin.from('ops_steps').select('key').eq('id', x.id).maybeSingle()) as Any

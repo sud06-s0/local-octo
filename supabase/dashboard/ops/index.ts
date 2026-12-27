@@ -596,6 +596,26 @@ function periodOf(repeat, t) {
   }
   return isoDay(w);
 }
+function dueAt(repeat, deadline, start, t) {
+  if (!deadline || repeat === "live") return null;
+  const day0 = Math.floor((start + IST) / DAY) * DAY - IST;
+  if (repeat === "once") return day0 + deadline * DAY;
+  let from = weekStart(t);
+  let end = from + 7 * DAY;
+  if (repeat === "two_weeks") {
+    from -= Math.round((from + IST) / (7 * DAY)) % 2 * 7 * DAY;
+    end = from + 14 * DAY;
+  }
+  if (repeat === "month") {
+    from = monthStart(t);
+    end = monthStart(from + 32 * DAY);
+  }
+  return Math.min(end, Math.max(from, day0) + deadline * DAY);
+}
+function pendingState(open) {
+  const dates = open.map((x) => x.due_on).filter(Boolean).sort();
+  return { stage: open.length ? "todo" : "idle", text: open.length ? `${open.length} pending` : "Nothing pending", due: dates.length ? Date.parse(`${dates[0]}T00:00:00Z`) - IST + DAY : null };
+}
 var ago = (iso, now) => {
   if (!iso) return Infinity;
   return (now - new Date(iso).getTime()) / DAY;
@@ -690,10 +710,6 @@ function check(key, f, c, plan, now) {
       return done(M.rows > 0 && M.open === 0, mapText(M), "/business/content-map");
     case "gro_photos":
       return done(ph.unused >= 5, `${plural(ph.unused ?? 0, "unused photo")} in the queue (5 needed)`, "/automation/images");
-    case "gro_pending": {
-      const w = [P.drafts && plural(P.drafts, "post"), V.ready && plural(V.ready, "video")].filter(Boolean);
-      return live(!w.length, w.length ? `Waiting for approval: ${w.join(", ")}` : "Nothing waiting in the app", "/dashboard");
-    }
     /* Optimisation: flags */
     case "opt_keywords": {
       const words = new Set((f.keywords ?? []).flatMap((k) => serviceWords(String(k))));
@@ -818,10 +834,10 @@ var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&
 var emailOk = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 var clip = (v, n) => String(v ?? "").trim().slice(0, n);
 var must = (r) => {
-  if (r.error) throw new Stop(/ops_|schema cache|does not exist/.test(r.error.message) ? "Run the SQL 20261227000004 first" : r.error.message);
+  if (r.error) throw new Stop(/ops_|schema cache|does not exist/.test(r.error.message) ? "Run the SQL of the Master dashboard first (20261227000004, 20261228000002)" : r.error.message);
   return r.data;
 };
-var STEP_COLS = "id, key, section, grp, title, position, enabled, repeat, video, how";
+var STEP_COLS = "id, key, section, grp, title, position, enabled, repeat, video, how, deadline";
 async function master(admin) {
   const [a, b] = await Promise.all([admin.from("ops_sections").select("key, title, position, days, enabled").order("position"), admin.from("ops_steps").select(STEP_COLS).is("deleted_at", null).order("position").order("created_at")]);
   return { sections: must(a), steps: must(b) };
@@ -890,14 +906,20 @@ async function progress(admin, ids, steps, now) {
     if (rows.length < 1e3) return out;
   }
 }
-function stages(businessId, steps, f, c, plan, prog, now, write) {
+function stages(businessId, steps, f, c, plan, prog, open, now, write) {
+  const start = new Date(f.onboarding?.started ?? f.created_at).getTime();
+  const by = (due, busy) => ({ due: due && busy ? new Date(due - 1).toISOString() : null, late: !!due && busy && now >= due });
   return steps.map((s) => {
+    if (s.key === "gro_pending") {
+      const p = pendingState(open);
+      return { id: s.id, stage: p.stage, by: null, at: null, who: "", text: p.text, to: "", ...by(p.due, true) };
+    }
     const period = periodOf(s.repeat, now);
     const mine = prog.get(`${businessId}|${s.id}|${period}`);
     const seen = s.key ? check(s.key, f, c, plan, now) : null;
     const r = stageOf(s.repeat, seen, mine, now);
     if (r.record) write.push({ business_id: businessId, step_id: s.id, period, stage: "done", by: "auto", at: r.record });
-    return { id: s.id, stage: r.stage, by: r.by, at: r.at, who: r.who ?? "", text: seen?.text ?? "", to: seen?.to ?? "" };
+    return { id: s.id, stage: r.stage, by: r.by, at: r.at, who: r.who ?? "", text: seen?.text ?? "", to: seen?.to ?? "", ...by(dueAt(s.repeat, s.deadline, start, now), r.stage !== "done" && r.stage !== "ok") };
   });
 }
 async function keep(admin, write) {
@@ -912,14 +934,15 @@ async function overview(admin, now) {
   const { sections, steps } = await master(admin);
   const on = sections.filter((s) => s.enabled);
   const list = steps.filter((s) => s.enabled && on.some((x) => x.key === s.section));
-  const [F, prog, c, m] = await Promise.all([facts(admin, now), progress(admin, null, list, now), admin.from("ops_clients").select("business_id, citations, google, google_at").limit(1e3), admin.from("ops_messages").select("business_id, kind, repeat, status").eq("status", "scheduled").limit(1e3)]);
+  const [F, prog, c, m, w] = await Promise.all([facts(admin, now), progress(admin, null, list, now), admin.from("ops_clients").select("business_id, citations, google, google_at").limit(1e3), admin.from("ops_messages").select("business_id, kind, repeat, status").eq("status", "scheduled").limit(1e3), admin.from("ops_pending").select("business_id, due_on").is("done_at", null).limit(1e3)]);
+  const waits = must(w) ?? [];
   const clients = new Map((must(c) ?? []).map((r) => [r.business_id, r]));
   const msgs = must(m) ?? [];
   const write = [];
   const rows = await Promise.all(
     [...F].map(async ([id, raw]) => {
       const f = weekly(raw, msgs, id);
-      const st = stages(id, list, f, clientOf(clients.get(id)), await postPlan(admin, id, f, now), prog, now, write);
+      const st = stages(id, list, f, clientOf(clients.get(id)), await postPlan(admin, id, f, now), prog, waits.filter((x) => x.business_id === id), now, write);
       const by = new Map(st.map((x) => [x.id, x]));
       return {
         id,
@@ -927,9 +950,9 @@ async function overview(admin, now) {
         logo: f.logo,
         added: f.created_at,
         sections: on.map((s) => {
-          const mine = list.filter((x) => x.section === s.key).map((x) => by.get(x.id));
+          const mine = list.filter((x) => x.section === s.key).map((x) => by.get(x.id)).filter((x) => x.stage !== "idle");
           const done = mine.filter((x) => x.stage === "done" || x.stage === "ok").length;
-          return { key: s.key, total: mine.length, done, flags: mine.filter((x) => x.stage === "flag").length, stuck: mine.filter((x) => x.stage === "stuck").length, due: done < mine.length ? dueIn(s, f, now) : null };
+          return { key: s.key, total: mine.length, done, flags: mine.filter((x) => x.stage === "flag").length, stuck: mine.filter((x) => x.stage === "stuck").length, late: mine.filter((x) => x.late).length, due: done < mine.length ? dueIn(s, f, now) : null };
         })
       };
     })
@@ -943,11 +966,12 @@ async function client(admin, id, fresh, now) {
   const { sections, steps } = await master(admin);
   const on = sections.filter((s) => s.enabled);
   const list = steps.filter((s) => s.enabled && on.some((x) => x.key === s.section));
-  const [F, prog, c, m] = await Promise.all([
+  const [F, prog, c, m, w] = await Promise.all([
     facts(admin, now),
     progress(admin, [id], list, now),
     admin.from("ops_clients").select("*").eq("business_id", id).maybeSingle(),
-    admin.from("ops_messages").select("id, business_id, step_id, kind, channel, recipient, subject, repeat, status, send_at, sent_at, error").eq("business_id", id).order("created_at", { ascending: false }).limit(60)
+    admin.from("ops_messages").select("id, business_id, step_id, kind, channel, recipient, subject, repeat, status, send_at, sent_at, error").eq("business_id", id).order("created_at", { ascending: false }).limit(60),
+    admin.from("ops_pending").select("id, title, due_on, added_by, done_at, created_at").eq("business_id", id).order("due_on", { nullsFirst: false }).order("created_at").limit(300)
   ]);
   const raw = F.get(id);
   if (!raw) throw new Stop("Client not found");
@@ -955,7 +979,8 @@ async function client(admin, id, fresh, now) {
   const msgs = must(m) ?? [];
   const f = weekly(raw, msgs, id);
   const write = [];
-  const out = stages(id, list, f, clientOf(row), await postPlan(admin, id, f, now), prog, now, write);
+  const items = must(w) ?? [];
+  const out = stages(id, list, f, clientOf(row), await postPlan(admin, id, f, now), prog, items.filter((x) => !x.done_at), now, write);
   await keep(admin, write);
   const am = f.am?.report;
   return {
@@ -970,7 +995,9 @@ async function client(admin, id, fresh, now) {
     steps: list,
     stages: out,
     contact: { name: row?.contact_name ?? "", email: row?.email || (am?.to === "people" ? (am.emails ?? [])[0] ?? "" : ""), phone: row?.phone ?? "", citations: row?.citations ?? null },
-    messages: msgs
+    messages: msgs,
+    items
+    // pending from client
   };
 }
 var KINDS = ["weekly", "reviews", "report", "photos"];
@@ -1155,7 +1182,7 @@ async function cron(admin) {
   const o = await overview(admin, Date.now());
   return { sent, looked, clients: o.clients.length };
 }
-var EMPLOYEE = ["client", "stage", "section-done", "client-save", "draft", "send", "schedule", "unschedule", "wa-status"];
+var EMPLOYEE = ["client", "stage", "section-done", "client-save", "draft", "send", "schedule", "unschedule", "wa-status", "pending-add", "pending-done", "pending-delete"];
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
@@ -1209,6 +1236,20 @@ Deno.serve(async (req) => {
         if (open.length) must(await admin.from("ops_progress").upsert(open.map((s) => ({ business_id: id, step_id: s.id, period: periodOf(s.repeat, now), stage: "done", by: "you", note: who, at: new Date(now).toISOString() })), { onConflict: "business_id,step_id,period" }));
         return json({ ok: true });
       }
+      case "pending-add": {
+        const title = clip(input.title, 200);
+        const due = String(input.due ?? "");
+        if (!title) throw new Stop("Write what is pending");
+        if (due && (!/^\d{4}-\d{2}-\d{2}$/.test(due) || Number.isNaN(Date.parse(due)))) throw new Stop("Choose a valid date");
+        must(await admin.from("ops_pending").insert({ business_id: id, title, due_on: due || null, added_by: who }));
+        return json({ ok: true });
+      }
+      case "pending-done":
+        must(await admin.from("ops_pending").update({ done_at: input.done === false ? null : new Date(now).toISOString() }).eq("id", String(input.id)).eq("business_id", id));
+        return json({ ok: true });
+      case "pending-delete":
+        must(await admin.from("ops_pending").delete().eq("id", String(input.id)).eq("business_id", id));
+        return json({ ok: true });
       case "client-save": {
         const c = input.contact ?? {};
         const n = c.citations === null || c.citations === "" || c.citations === void 0 ? null : Math.max(0, Math.round(Number(c.citations)));
@@ -1224,6 +1265,9 @@ Deno.serve(async (req) => {
         const x = input.step ?? {};
         const row = { title: clip(x.title, 120), grp: clip(x.grp, 60), section: String(x.section), enabled: x.enabled !== false, repeat: String(x.repeat), video: clip(x.video, 600), how: clip(x.how, 3e3) };
         if (!row.title) throw new Stop("Give the step a name");
+        const most = { once: 365, month: 31, two_weeks: 14, week: 7 }[row.repeat] ?? 0;
+        const day2 = Math.round(Number(x.deadline));
+        if (x.deadline !== void 0) Object.assign(row, { deadline: day2 >= 1 && most ? Math.min(day2, most) : null });
         if (x.id) {
           const old = must(await admin.from("ops_steps").select("key").eq("id", x.id).maybeSingle());
           const { repeat, ...rest } = row;

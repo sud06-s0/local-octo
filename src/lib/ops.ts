@@ -22,10 +22,15 @@ export interface Step {
   repeat: Repeat
   video: string
   how: string
+  /** Must be done by this day of the month / two weeks / week, or days after the client was added */
+  deadline?: number | null
 }
 export interface StepStage {
   id: string
-  stage: Stage | 'ok' | 'flag'
+  stage: Stage | 'ok' | 'flag' | 'idle' // idle = nothing to do, not counted
+  /** Deadline (while it isn't done) */
+  due?: string | null
+  late?: boolean
   by: 'you' | 'auto' | null
   at: string | null
   /** The employee who set it */
@@ -42,7 +47,7 @@ export interface OverviewClient {
   name: string
   logo: string
   added: string
-  sections: { key: string; total: number; done: number; flags: number; stuck: number; due: number | null }[]
+  sections: { key: string; total: number; done: number; flags: number; stuck: number; late?: number; due: number | null }[]
 }
 export type MessageKind = 'weekly' | 'reviews' | 'report' | 'photos'
 export interface OpsMessage {
@@ -57,6 +62,14 @@ export interface OpsMessage {
   send_at: string
   sent_at: string | null
   error: string | null
+}
+export interface PendingItem {
+  id: string
+  title: string
+  due_on: string | null
+  added_by: string
+  done_at: string | null
+  created_at: string
 }
 export interface Contact {
   name: string
@@ -77,6 +90,8 @@ export interface ClientBoard {
   stages: StepStage[]
   contact: Contact
   messages: OpsMessage[]
+  /** Pending from client, added by hand */
+  items?: PendingItem[]
 }
 
 export const ops = <T = { ok: true }>(action: string, body: Record<string, unknown> = {}) => invokeFn<T>('ops', { action, ...body })
@@ -85,6 +100,16 @@ export const finished = (s: StepStage | undefined) => s?.stage === 'done' || s?.
 export const byLine = (s: StepStage) => (s.at ? `${when(s.at)} · ${s.by === 'auto' ? 'by the system' : `by ${s.who || 'you'}`}` : '')
 /** Where the work of a step is done (Business page) */
 export const workPath = (s: Pick<Step, 'id' | 'key' | 'section'>) => `/business/steps/${s.section}/${s.key ?? s.id}`
+const day = (iso: string) => new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })
+/** "Due 5 Jan" / "Late, due 5 Dec" */
+export const dueLine = (s: StepStage | undefined) => (s?.due ? `${s.late ? 'Late, due' : 'Due'} ${day(s.due)}` : '')
+/** What the number of a deadline means */
+export const DEADLINE: Partial<Record<Repeat, { label: string; max: number; text: (n: number) => string }>> = {
+  month: { label: 'Deadline: day of the month (1 to 31)', max: 31, text: (n) => `by day ${n} of the month` },
+  two_weeks: { label: 'Deadline: day of the 2 weeks (1 to 14)', max: 14, text: (n) => `by day ${n} of the 2 weeks` },
+  week: { label: 'Deadline: day of the week (1 = Monday, 7 = Sunday)', max: 7, text: (n) => `by day ${n} of the week` },
+  once: { label: 'Deadline: days after the client was added', max: 365, text: (n) => `in ${n} day${n === 1 ? '' : 's'}` },
+}
 export const errText = (e: unknown) => (e instanceof Error ? e.message : 'Could not do that')
 
 export const REPEAT: Record<Repeat, string> = { once: 'Once', week: 'Every week', two_weeks: 'Every 2 weeks', month: 'Every month', live: 'Always checked' }

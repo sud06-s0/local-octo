@@ -10,6 +10,7 @@ import { OwnWebsiteCard } from '../website/WebsiteChoice'
 import { MyTasks } from '../MyTasks'
 import { ContactFields } from './ClientCards'
 import { MessageModal } from './MessageModal'
+import { PendingList, type Act } from './PendingList'
 import { useStore } from '../../store/AppStore'
 import { useAuth } from '../../store/AuthProvider'
 import { lazyPage } from '../../lib/lazyPage'
@@ -123,7 +124,7 @@ function Call({ board, stage, saving, onSave }: { board: ClientBoard; stage: Ste
   )
 }
 
-export function Work({ board, step, stage, saving, onSaveContact, onDone }: { board: ClientBoard; step: Step; stage: StepStage; saving: boolean; onSaveContact: (c: Contact) => void; onDone: () => void }) {
+export function Work({ board, step, stage, saving, canEdit, act, onSaveContact, onDone }: { board: ClientBoard; step: Step; stage: StepStage; saving: boolean; canEdit: boolean; act: Act; onSaveContact: (c: Contact) => void; onDone: () => void }) {
   const { activeBusinessId: bid } = useStore()
   const { isOwner } = useAuth()
   const key = step.key ?? ''
@@ -221,6 +222,7 @@ export function Work({ board, step, stage, saving, onSaveContact, onDone }: { bo
     case 'opt_frequency':
       return <On screen="contacts"><Contacts /></On>
     case 'gro_pending':
+      return <PendingList board={board} canEdit={canEdit} saving={saving} act={act} />
     case 'opt_tasks':
       return <On screen="dashboard"><MyTasks /></On>
     case 'opt_citations':

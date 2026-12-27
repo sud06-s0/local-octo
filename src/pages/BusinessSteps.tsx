@@ -13,7 +13,7 @@ import { OnboardingWork, ProfileAudit, Work } from '../components/master/Work'
 import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
 import { cn } from '../lib/utils'
-import { byLine, errText, finished, ops, workPath, type ClientBoard, type Step } from '../lib/ops'
+import { byLine, dueLine, errText, finished, ops, workPath, type ClientBoard, type Step } from '../lib/ops'
 
 /** The last look at each business, shown at once when the page opens again */
 const seen = new Map<string, ClientBoard>()
@@ -125,6 +125,7 @@ function Steps({ id }: { id: string }) {
   const call = steps.find((x) => x.key === 'onb_call') // its demo video is the one of the running onboarding
   const st = s && at.get(s.id)
   const next = steps[found + 1]
+  const counted = steps.filter((x) => at.get(x.id)?.stage !== 'idle').length
   const done = steps.filter((x) => finished(at.get(x.id))).length
   const title = board.sections.find((x) => x.key === part)?.title
 
@@ -150,7 +151,7 @@ function Steps({ id }: { id: string }) {
         <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[270px_minmax(0,1fr)]">
           <Card className="min-w-0 overflow-hidden p-0 lg:sticky lg:top-[106px] lg:max-h-[calc(100vh-126px)] lg:overflow-y-auto">
             <p className="flex items-center justify-between border-b border-line px-4 py-3 text-[17px] font-semibold text-ink">
-              {title} <span className="text-[15px] font-medium text-muted">{done}/{steps.length}</span>
+              {title} <span className="text-[15px] font-medium text-muted">{done}/{counted}</span>
             </p>
             <ol className="flex overflow-x-auto p-1.5 lg:block">
               {part === 'optimisation' && (
@@ -175,7 +176,10 @@ function Steps({ id }: { id: string }) {
                       ) : (
                         <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-full border text-sm font-semibold', y.stage === 'flag' ? 'border-amber-600 text-amber-800' : 'border-gray-400 text-ink')}>{i + 1}</span>
                       )}
-                      {x.title}
+                      <span className="min-w-0">
+                        {x.title}
+                        {dueLine(y) && <span className={cn('block text-sm font-normal', y.late ? 'font-medium text-red-700' : 'text-muted')}>{dueLine(y)}</span>}
+                      </span>
                     </Link>
                   </li>
                 )
@@ -197,6 +201,7 @@ function Steps({ id }: { id: string }) {
                     {finished(st) && <CheckCircle2 className="size-6 shrink-0 text-emerald-600" />}
                     {s.grp && !/^(monthly|every|profile health|pending)/i.test(s.grp) ? `${s.grp}: ${s.title}` : s.title}
                   </h1>
+                  {dueLine(st) && <p className={cn('mt-0.5 text-[15px]', st.late ? 'font-medium text-red-700' : 'text-ink/75')}>{dueLine(st)}</p>}
                   {(st.at || st.stage === 'flag') && <p className={cn('mt-0.5 text-[15px]', st.stage === 'flag' ? 'text-amber-800' : 'text-ink/75')}>{st.stage === 'flag' ? st.text : byLine(st)}</p>}
                 </div>
                 <DemoButton open={demo === s.id} onClick={() => setDemo(demo === s.id ? '' : s.id)} />
@@ -205,13 +210,13 @@ function Steps({ id }: { id: string }) {
                 {demo === s.id && <Demo step={s} />}
               </Card>
 
-              <Work key={s.id} board={board} step={s} stage={st} saving={saving} onSaveContact={(contact) => act('client-save', { contact }, 'Saved')} onDone={() => load()} />
+              <Work key={s.id} board={board} step={s} stage={st} saving={saving} onSaveContact={(contact) => act('client-save', { contact }, 'Saved')} onDone={() => load()} canEdit={canEdit} act={act} />
               {part === 'communication' && <div className="mt-5"><Messages board={board} disabled={saving || !canEdit} onCancel={(m) => act('unschedule', { id: m }, 'Cancelled')} /></div>}
 
               <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
                 {found > 0 || part === 'optimisation' ? <Link to={found > 0 ? workPath(steps[found - 1]) : AUDIT} className={cn(linkBtn, 'border-line bg-white text-ink hover:bg-canvas')}><ArrowLeft className="size-4" /> Back</Link> : <span />}
                 <div className="flex flex-wrap gap-2">
-                  {!finished(st) && canEdit && (
+                  {!finished(st) && canEdit && s.key !== 'gro_pending' && (
                     <Button variant="outline" size="lg" icon={Check} disabled={saving} onClick={async () => (await act('stage', { stepId: s.id, stage: 'done' }, 'Marked done')) && next && navigate(workPath(next))}>
                       Mark done
                     </Button>

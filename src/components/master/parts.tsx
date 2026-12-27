@@ -10,24 +10,28 @@ export interface PartCount {
   done: number
   flags: number
   stuck: number
+  /** Steps past their own deadline */
+  late?: number
   due: number | null
 }
 /** Counts the steps of one part of a client */
 export function countPart(b: ClientBoard, key: string): PartCount {
   const ids = new Set(b.steps.filter((s) => s.section === key).map((s) => s.id))
-  const mine = b.stages.filter((s) => ids.has(s.id))
+  const mine = b.stages.filter((s) => ids.has(s.id) && s.stage !== 'idle')
   const n = (...stages: string[]) => mine.filter((x) => stages.includes(x.stage)).length
-  return { total: mine.length, done: n('done', 'ok'), flags: n('flag'), stuck: n('stuck'), due: b.sections.find((s) => s.key === key)?.due ?? null }
+  return { total: mine.length, done: n('done', 'ok'), flags: n('flag'), stuck: n('stuck'), late: mine.filter((x) => x.late).length, due: b.sections.find((s) => s.key === key)?.due ?? null }
 }
 export type Tone = 'red' | 'amber' | 'green' | 'plain'
-export const isLate = (s: PartCount) => s.due !== null && s.due < 0 && s.done < s.total
+const partLate = (s: PartCount) => s.due !== null && s.due < 0 && s.done < s.total
+export const isLate = (s: PartCount) => partLate(s) || !!s.late
 
 /** The one thing to know about a part, most important first */
 export function summary(s: PartCount): { tone: Tone; text: string } {
   if (!s.total) return { tone: 'plain', text: '–' }
   if (s.done === s.total) return { tone: 'green', text: 'Done' }
   if (s.stuck) return { tone: 'red', text: `${s.stuck} stuck` }
-  if (isLate(s)) return { tone: 'red', text: `${-s.due!} day${s.due === -1 ? '' : 's'} late` }
+  if (s.late && !partLate(s)) return { tone: 'red', text: `${s.late} late` }
+  if (partLate(s)) return { tone: 'red', text: `${-s.due!} day${s.due === -1 ? '' : 's'} late` }
   if (s.flags) return { tone: 'amber', text: `${s.flags} to fix` }
   return { tone: 'plain', text: `${s.total - s.done} to do` }
 }
@@ -62,6 +66,7 @@ export function PartList({ parts, active, onPick }: { parts: { key: string; titl
 
 /** Icon and colours of a stage */
 export const LOOK: Record<StepStage['stage'], { icon: LucideIcon; color: string; select: string }> = {
+  idle: { icon: Circle, color: 'text-gray-400', select: 'border-line text-ink' },
   todo: { icon: Circle, color: 'text-gray-400', select: 'border-line text-ink' },
   wip: { icon: Clock, color: 'text-amber-700', select: 'border-amber-300 text-amber-800' },
   stuck: { icon: OctagonAlert, color: 'text-red-700', select: 'border-red-300 text-red-700' },
@@ -72,6 +77,7 @@ export const LOOK: Record<StepStage['stage'], { icon: LucideIcon; color: string;
 
 /** Done / WIP / Stuck of one step */
 export function StageSelect({ step, stage, disabled, onChange }: { step: Step; stage: StepStage; disabled: boolean; onChange: (stage: string) => void }) {
+  if (step.key === 'gro_pending') return null // follows its list
   if (stage.stage === 'ok') return <span className="w-[136px] px-3 text-[15px] font-medium text-emerald-700">OK</span>
   return (
     <select
