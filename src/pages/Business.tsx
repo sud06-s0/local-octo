@@ -243,11 +243,11 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
     [google, business.reviewLink, reviewSlug, p, logo, photoCount, audit],
   )
   // Same score as the Suggested Settings page (lib/setup.ts)
-  const [setupScore, setSetupScore] = useState<number | null>(null)
+  const [setupScore, setSetupScore] = useState<{ score: number; done: number; total: number } | null>(null)
   useEffect(() => {
     if (!activeBusinessId || mode !== 'live' || !loaded || only) return setSetupScore(null) // once, when the page's data is in
     loadSetup(activeBusinessId, state.settings, google)
-      .then((r) => setSetupScore(r.score))
+      .then(setSetupScore)
       .catch(() => setSetupScore(null))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBusinessId, mode, google?.connected, loaded, p, logo, photoCount])
@@ -512,20 +512,20 @@ export default function Business({ only }: { only?: 'keywords' | 'train' }) {
             <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               <Card className="order-2 flex flex-col p-5">
                 <p className="text-lg font-semibold text-ink">Content Map</p>
-                <p className="mt-1 text-muted">Each keyword tied to a service, a page, areas, facts and customer questions</p>
+                <p className="mt-1 text-muted">{cmap ? `${cmap.rows ? Math.round((cmap.complete / cmap.rows) * 100) : 0}%` : 'Checking…'}</p>
                 {/* How complete the map is: share of keyword rows with every field filled (0% when not set up) */}
                 <div className="my-5">
-                  <Gauge value={cmap === null ? null : cmap.rows ? Math.round((cmap.complete / cmap.rows) * 100) : 0} color="#7c3aed" />
+                  <Gauge count={cmap && { done: cmap.complete, total: cmap.rows }} color="#7c3aed" />
                 </div>
                 <Link to="/business/content-map" className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50">
                   {cmap?.rows ? 'Open Content Map' : 'Set up Content Map'}
                 </Link>
               </Card>
-              <Card className="order-2 flex flex-col p-5">
+              <Card className="order-5 flex flex-col p-5">
                 <p className="text-lg font-semibold text-ink">Setup score</p>
-                <p className="mt-1 text-muted">This shows if your settings match best practices</p>
+                <p className="mt-1 text-muted">{setupScore ? `${setupScore.score}%` : 'Checking…'}</p>
                 <div className="my-5">
-                  <Gauge value={setupScore} color="#d61fd6" />
+                  <Gauge count={setupScore} color="#d61fd6" />
                 </div>
                 <button
                   onClick={() => navigate('/business/setup')}

@@ -10,7 +10,7 @@ import { errText, ops, type ClientBoard } from '../../lib/ops'
 import { countPart, summary, TEXT, type PartCount } from './parts'
 
 const COLORS = ['#9b30d9', '#7c3aed', '#d61fd6']
-/** The first row of boxes; Content Map and Setup score (order-2 on the Business page) come after them */
+/** Order of the boxes: these four, Content Map (order-2, Business page), weekly check, communication, Setup score (order-5) */
 const FIRST = ['onboarding', 'activation', 'growth', 'optimisation']
 const WAIT = Object.entries({ onboarding: 'Onboarding', activation: 'Activation', growth: 'Growth', optimisation: 'Optimisation', communication: 'Communication', weekly: 'Weekly system check' })
 
@@ -58,18 +58,18 @@ export function PartMeters({ businessId }: { businessId: string }) {
   return parts.map(({ key, title, count }, i) => {
     const x = count && summary(count)
     return (
-      <Card key={key} className={cn('flex flex-col p-5', FIRST.includes(key) ? 'order-1' : 'order-3')}>
+      <Card key={key} className={cn('flex flex-col p-5', FIRST.includes(key) ? 'order-1' : key === 'weekly' ? 'order-3' : 'order-4')}>
         <p className="text-lg font-semibold text-ink">{title}</p>
         <p className="mt-1 text-muted">
           {!count ? 'Checking…' : !count.total ? 'No steps' : (
             <>
-              {count.done} of {count.total} done
+              {Math.round((count.done / count.total) * 100)}%
               {x && x.text !== 'Done' && !x.text.endsWith('to do') && <span className={cn('font-medium', TEXT[x.tone])}> · {x.text}</span>}
             </>
           )}
         </p>
         <div className="my-5">
-          <Gauge value={count?.total ? Math.round((count.done / count.total) * 100) : null} color={COLORS[i % 3]} />
+          <Gauge count={count?.total ? count : null} color={COLORS[i % 3]} />
         </div>
         <Link aria-label={`Open steps: ${title}`} to={`/business/steps/${key}`} className="mx-auto mt-auto inline-flex h-11 w-full max-w-72 items-center justify-center rounded-lg border border-brand-700 font-medium text-brand-800 hover:bg-brand-50">
           Open steps

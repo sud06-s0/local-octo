@@ -190,5 +190,5 @@ export async function loadSetup(businessId: string, settings: Settings, google: 
   })
   const all = withMatch.flatMap((x) => x.items).filter((i) => i.ok !== null)
   const score = all.length ? Math.round((all.filter((i) => i.ok).length / all.length) * 1000) / 10 : 0
-  return { sections: withMatch, score }
+  return { sections: withMatch, score, done: all.filter((i) => i.ok).length, total: all.length }
 }
