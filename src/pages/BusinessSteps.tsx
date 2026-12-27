@@ -3,9 +3,8 @@
 // step, done right here. Every change is looked at again, so the step turns green here and on the Master dashboard.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { ArrowLeft, ArrowRight, Check, CheckCircle2, Gauge, Loader2, PlayCircle, RefreshCw } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, CheckCircle2, Gauge, Loader2, PlayCircle, RefreshCw, X } from 'lucide-react'
 import { Button, Card } from '../components/ui/primitives'
-import { Modal } from '../components/ui/Modal'
 import { useToast } from '../components/ui/Toast'
 import { DemoVideo } from '../components/master/DemoVideo'
 import { Messages } from '../components/master/ClientCards'
@@ -14,7 +13,7 @@ import { OnboardingWork, ProfileAudit, Work } from '../components/master/Work'
 import { useStore } from '../store/AppStore'
 import { useAuth } from '../store/AuthProvider'
 import { cn } from '../lib/utils'
-import { byLine, errText, finished, ops, workPath, type ClientBoard } from '../lib/ops'
+import { byLine, errText, finished, ops, workPath, type ClientBoard, type Step } from '../lib/ops'
 
 /** The last look at each business, shown at once when the page opens again */
 const seen = new Map<string, ClientBoard>()
@@ -36,7 +35,7 @@ function Steps({ id }: { id: string }) {
   const [error, setError] = useState('')
   const [checking, setChecking] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [demo, setDemo] = useState(false)
+  const [demo, setDemo] = useState('') // the step whose demo video is open
   const alive = useRef(true)
   const turn = useRef(0)
 
@@ -123,6 +122,7 @@ function Steps({ id }: { id: string }) {
     }
   }
   const s = steps[found]
+  const call = steps.find((x) => x.key === 'onb_call') // its demo video is the one of the running onboarding
   const st = s && at.get(s.id)
   const next = steps[found + 1]
   const done = steps.filter((x) => finished(at.get(x.id))).length
@@ -134,7 +134,16 @@ function Steps({ id }: { id: string }) {
       {error && <div className="mb-5 rounded-xl bg-red-50 px-5 py-4 text-[15px] font-medium text-red-800 ring-1 ring-red-200">{error}</div>}
 
       {whole ? (
-        <OnboardingWork />
+        <>
+          {call && (
+            <Card className="mb-5 flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+              <p className="text-[21px] font-semibold text-ink">{title}</p>
+              <DemoButton open={demo === call.id} onClick={() => setDemo(demo === call.id ? '' : call.id)} />
+              {demo === call.id && <Demo step={call} />}
+            </Card>
+          )}
+          <OnboardingWork />
+        </>
       ) : !steps.length ? (
         <Card className="p-8 text-[16px] text-ink">{title ? 'There are no steps here.' : 'This part is switched off.'}</Card>
       ) : (
@@ -190,9 +199,10 @@ function Steps({ id }: { id: string }) {
                   </h1>
                   {(st.at || st.stage === 'flag') && <p className={cn('mt-0.5 text-[15px]', st.stage === 'flag' ? 'text-amber-800' : 'text-ink/75')}>{st.stage === 'flag' ? st.text : byLine(st)}</p>}
                 </div>
-                {(s.video || s.how) && <Button variant="soft" icon={PlayCircle} onClick={() => setDemo(true)}>{s.video ? 'Demo' : 'How to'}</Button>}
+                <DemoButton open={demo === s.id} onClick={() => setDemo(demo === s.id ? '' : s.id)} />
                 <button type="button" onClick={() => load(true)} disabled={checking} aria-label="Check again" title="Check again" className="rounded-lg p-2 text-ink hover:bg-canvas disabled:opacity-50"><RefreshCw className={cn('size-5', checking && 'animate-spin')} /></button>
                 <StageSelect step={s} stage={st} disabled={saving || !canEdit} onChange={(stage) => act('stage', { stepId: s.id, stage })} />
+                {demo === s.id && <Demo step={s} />}
               </Card>
 
               <Work key={s.id} board={board} step={s} stage={st} saving={saving} onSaveContact={(contact) => act('client-save', { contact }, 'Saved')} onDone={() => load()} />
@@ -213,15 +223,6 @@ function Steps({ id }: { id: string }) {
           )}
         </div>
       )}
-
-      {demo && s && (
-        <Modal open onClose={() => setDemo(false)} title={s.title} size="lg">
-          <div className="space-y-4">
-            {s.video && <DemoVideo video={s.video} title={s.title} />}
-            {s.how && <p className="whitespace-pre-wrap text-[16px] leading-relaxed text-ink">{s.how}</p>}
-          </div>
-        </Modal>
-      )}
     </div>
   )
 }
@@ -234,5 +235,30 @@ function Back() {
     <Link to="/business" className="mb-4 inline-flex items-center gap-1.5 text-[15px] font-medium text-brand-800 hover:underline">
       <ArrowLeft className="size-4" /> Business
     </Link>
+  )
+}
+
+function DemoButton({ open, onClick }: { open: boolean; onClick: () => void }) {
+  return (
+    <Button variant="soft" icon={open ? X : PlayCircle} aria-expanded={open} onClick={onClick}>
+      {open ? 'Hide demo video' : 'Show demo video'}
+    </Button>
+  )
+}
+/** Opens under the button. Added per step in Master settings. */
+function Demo({ step }: { step: Step }) {
+  const { isOwner } = useAuth()
+  return (
+    <div className="w-full space-y-4 border-t border-line pt-4">
+      {step.video ? (
+        <div className="max-w-4xl"><DemoVideo video={step.video} title={step.title} /></div>
+      ) : (
+        <p className="text-[16px] text-ink">
+          No demo video added for this step yet.{' '}
+          {isOwner && <Link to="/master/settings" className="font-medium text-brand-800 underline">Add it in Master settings</Link>}
+        </p>
+      )}
+      {step.how && <p className="whitespace-pre-wrap text-[16px] leading-relaxed text-ink">{step.how}</p>}
+    </div>
   )
 }
