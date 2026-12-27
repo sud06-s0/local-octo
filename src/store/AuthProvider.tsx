@@ -20,6 +20,8 @@ interface AuthState {
   refreshMfa: () => Promise<void>
   /** Agency accounts add businesses and submit WhatsApp templates; clients only use what they're given. */
   isAgency: boolean
+  /** The one login that has the Master dashboard (ops_owner) */
+  isOwner: boolean
   /** Can onboard businesses (Setup): the agency, and client logins given "All businesses" (Settings → Users) */
   canOnboard: boolean
   /** true once the account type (agency / client) has loaded */
@@ -65,19 +67,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [roleFor, setRoleFor] = useState<string | null>(null)
   const [perms, setPerms] = useState<Record<ScreenId, Access>>(withDefaults(null))
   const [allBusinesses, setAllBusinesses] = useState(false)
+  const [isOwner, setIsOwner] = useState(false)
 
   // Account type from the profile (agency / client)
   const userId = session?.user?.id
   useEffect(() => {
     if (!supabase || !userId) {
       if (isLive) setIsAgency(false)
+      setIsOwner(false)
       setRoleFor(null)
       return
     }
     Promise.all([
       supabase.from('profiles').select('account_type, is_platform_admin').eq('id', userId).maybeSingle(),
       supabase.from('user_permissions').select('permissions, all_businesses').eq('user_id', userId).maybeSingle(),
-    ]).then(([{ data }, { data: p }]) => {
+      supabase.rpc('is_ops_owner'),
+    ]).then(([{ data }, { data: p }, { data: owner }]) => {
+      setIsOwner(owner === true)
       setIsAgency(data?.account_type === 'agency' || !!data?.is_platform_admin)
       setPerms(withDefaults(p?.permissions as Record<string, string> | null))
       setAllBusinesses(p?.all_businesses === true)
@@ -112,6 +118,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         : DEMO_USER,
       recovering,
       isAgency,
+      isOwner,
       canOnboard: isAgency || allBusinesses,
       roleReady,
       access: (screen) => (isAgency ? 'edit' : perms[screen]),
@@ -121,7 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, session, rawSession, mfa, recovering, isAgency, allBusinesses, roleReady, perms])
+  }, [ready, session, rawSession, mfa, recovering, isAgency, isOwner, allBusinesses, roleReady, perms])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

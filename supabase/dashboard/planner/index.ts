@@ -1858,7 +1858,8 @@ Deno.serve(async (req) => {
     const onboarding = await followUp(admin0).catch((e) => ({ error: String(e) }));
     await fetch(`${functionsUrl()}/site`, { method: "POST", headers: { "Content-Type": "application/json", "x-cron-secret": Deno.env.get("CRON_SECRET") ?? "" }, body: "{}", signal: AbortSignal.timeout(2e4) }).catch((e) => console.error("planner site", String(e)));
     const websites = await fetch(`${functionsUrl()}/hosting`, { method: "POST", headers: { "Content-Type": "application/json", "x-cron-secret": Deno.env.get("CRON_SECRET") ?? "" }, body: JSON.stringify({ action: "live-sync" }), signal: AbortSignal.timeout(2e4) }).then((r) => r.status).catch((e) => ({ error: String(e) }));
-    return { replies, faqs, blog, synced, social, widgets, onboarding, websites };
+    const ops = await fetch(`${functionsUrl()}/ops`, { method: "POST", headers: { "Content-Type": "application/json", "x-cron-secret": Deno.env.get("CRON_SECRET") ?? "" }, body: JSON.stringify({ action: "cron" }), signal: AbortSignal.timeout(2e4) }).then((r) => r.status).catch((e) => ({ error: String(e) }));
+    return { replies, faqs, blog, synced, social, widgets, onboarding, websites, ops };
   });
   const rt = globalThis.EdgeRuntime;
   const logged = work.then((r) => console.log("cron", JSON.stringify(r))).catch((e) => console.error("cron", String(e)));

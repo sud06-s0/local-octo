@@ -46,6 +46,9 @@ const Competition = lazyPage(() => import('./pages/Competition'))
 const UploadPage = lazyPage(() => import('./pages/UploadPage'))
 const InvitePage = lazyPage(() => import('./pages/InvitePage'))
 const SocialInvitePage = lazyPage(() => import('./pages/SocialInvitePage'))
+const Master = lazyPage(() => import('./pages/Master'))
+const MasterClient = lazyPage(() => import('./pages/MasterClient'))
+const MasterSettings = lazyPage(() => import('./pages/MasterSettings'))
 const NotFound = lazyPage(() => import('./pages/NotFound'))
 const Login = lazyPage(() => import('./pages/Login'))
 const TwoStep = lazyPage(() => import('./pages/TwoStep'))
@@ -104,6 +107,13 @@ function AgencyOnly({ children }: { children: React.ReactNode }) {
   const { isAgency, roleReady } = useAuth()
   if (!roleReady) return <FullPageSpinner />
   return isAgency ? <>{children}</> : <Navigate to="/dashboard" replace />
+}
+
+/** Master dashboard: only the login in ops_owner */
+function OwnerOnly({ children }: { children: React.ReactNode }) {
+  const { isOwner, roleReady } = useAuth()
+  if (!roleReady) return <FullPageSpinner />
+  return isOwner ? <>{children}</> : <Navigate to="/dashboard" replace />
 }
 
 /** Businesses list: agency, and client logins that can open more than one business */
@@ -180,6 +190,9 @@ function Gate() {
           <Route path="rules" element={<AgencyOnly><ContentRules /></AgencyOnly>} />
           <Route path="logic" element={<AgencyOnly><Logic /></AgencyOnly>} />
         </Route>
+        <Route path="master" element={<OwnerOnly><Master /></OwnerOnly>} />
+        <Route path="master/settings" element={<OwnerOnly><MasterSettings /></OwnerOnly>} />
+        <Route path="master/:id" element={<OwnerOnly><MasterClient /></OwnerOnly>} />
         <Route path="no-access" element={<div className="p-10 text-center text-muted">You don't have access to any screens yet.</div>} />
         <Route path="*" element={<NotFound />} />
       </Route>

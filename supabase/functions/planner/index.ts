@@ -18,6 +18,7 @@
 //     page that went live opens the blogs about it. No FAQ or blog before onboarding is finished.
 //  7. Local Octo websites update by themselves: starts the hosting function's 'live-sync' (new Google photos, posts,
 //     reviews and Content Map answers; pages for new services). It works on its own, in the background.
+//  8. Master dashboard: starts the ops function's 'cron' (scheduled client messages, Google profile looks).
 // Signed-in POST { action: 'blog', businessId } writes one article now ("Write one now" in Website & AI SEO → Blog).
 // See _shared/plan.ts for the plan. Secrets: CRON_SECRET, GROQ_API_KEY (+ the AI provider used for replies).
 import { adminClient, functionsUrl, getUser, isMember } from '../_shared/supabase.ts'
@@ -300,7 +301,11 @@ Deno.serve(async (req) => {
     const websites = await fetch(`${functionsUrl()}/hosting`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': Deno.env.get('CRON_SECRET') ?? '' }, body: JSON.stringify({ action: 'live-sync' }), signal: AbortSignal.timeout(20_000) })
       .then((r) => r.status)
       .catch((e) => ({ error: String(e) }))
-    return { replies, faqs, blog, synced, social, widgets, onboarding, websites }
+    // Master dashboard: scheduled client messages and what got done (works on its own, in the background)
+    const ops = await fetch(`${functionsUrl()}/ops`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-cron-secret': Deno.env.get('CRON_SECRET') ?? '' }, body: JSON.stringify({ action: 'cron' }), signal: AbortSignal.timeout(20_000) })
+      .then((r) => r.status)
+      .catch((e) => ({ error: String(e) }))
+    return { replies, faqs, blog, synced, social, widgets, onboarding, websites, ops }
   })
   const rt = (globalThis as Any).EdgeRuntime
   const logged = work.then((r) => console.log('cron', JSON.stringify(r))).catch((e) => console.error('cron', String(e)))

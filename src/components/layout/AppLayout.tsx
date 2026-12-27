@@ -49,6 +49,7 @@ export function AppLayout() {
       ['/audit', 'Audit'],
       ['/settings/integrations', 'Integrations'],
       ['/settings', 'Settings'],
+      ['/master', 'Master dashboard'],
       ['/setup', 'Setup'],
     ]
     const hit = titles.find(([p]) => pathname === p || pathname.startsWith(`${p}/`))
@@ -70,7 +71,7 @@ export function AppLayout() {
         if (off) return
         const on = (data?.profile_settings as { setupPending?: boolean } | null)?.setupPending === true
         setPending({ id: activeBusinessId, on })
-        if (on && canOnboard) navigate('/setup') // choosing a new business goes straight into its onboarding
+        if (on && canOnboard && !window.location.pathname.startsWith('/master')) navigate('/setup') // choosing a new business goes straight into its onboarding
         // Switched (from a business being onboarded) to one that's already onboarded: leave the Setup screen
         else if (!on && window.location.pathname.startsWith('/setup')) navigate('/dashboard')
       })
@@ -126,7 +127,7 @@ export function AppLayout() {
                 </div>
               }
             >
-              {locked && !OPEN_WHILE_SETUP.includes(pathname) ? (
+              {locked && !OPEN_WHILE_SETUP.includes(pathname) && !pathname.startsWith('/master') ? (
                 <Navigate to="/setup" replace />
               ) : (
                 <>

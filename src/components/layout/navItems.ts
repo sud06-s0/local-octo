@@ -1,6 +1,7 @@
 // src/components/layout/navItems.ts
 import {
   Activity,
+  ListChecks,
   Building2,
   Store,
   ChartLine,
@@ -20,6 +21,8 @@ export interface NavItem {
   icon: LucideIcon
   badge?: string
   agencyOnly?: boolean
+  /** Only the login that has the Master dashboard */
+  ownerOnly?: boolean
   /** Hidden for agency logins (they open it from another page instead) */
   clientOnly?: boolean
   /** Client logins see it only when they can open more than one business (agency always) */
@@ -35,6 +38,7 @@ export interface NavItem {
 }
 
 export const navItems: NavItem[] = [
+  { to: '/master', label: 'Master dashboard', icon: ListChecks, ownerOnly: true },
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, screen: 'dashboard' },
   // Agency, and client logins with more than one business (e.g. "All businesses"), get the list of businesses
   { to: '/businesses', label: 'Businesses', icon: Store, multiBusiness: true },
