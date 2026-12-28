@@ -1887,19 +1887,35 @@ async function categories(admin, r, L) {
     if (searchError) trouble.push(`Google\u2019s category search failed: ${cut(searchError, 220)}`);
     for (const c of found.flat()) if (listed.size < 220) listed.set(norm(c.name), c);
   }
+  const numbered = [...listed.values()].filter((c) => !current.some((x) => norm(x.name) === norm(c.name)));
   const ai = await groqJson(
     [
       ...facts,
       `Categories used by nearby competitors: ${names.join(", ") || "unknown"}.`,
-      listed.size ? `Google's official categories to choose from: ${[...listed.values()].map((c) => c.name).join(", ")}.` : "",
+      numbered.length ? `Google's official categories to choose from, with their numbers: ${numbered.map((c, i) => `${i + 1}. ${c.name}`).join("; ")}.` : "",
       '1) Its own categories now: for each, fits = true when it completes "This business IS a \u2026" truthfully, else false.',
       `2) Suggest ${Math.min(5, L.suggestCats)} to ${L.suggestCats} MORE categories${listed.size ? " from the official list" : " (real Google Business Profile categories)"} for the owner to choose from, closest first, with fits = true. A category belongs here when it names this kind of business or something the facts say it sells or does; a wider or a more specific name for the same work is fine. Leave out lines of business the facts don't mention, and never add one only because competitors use it. Give fewer only when the list really has no more that belong.`,
-      'Copy each name exactly. reason: at most 8 words naming the fact, e.g. "day care is on the website". Reply with JSON: {"categories":[{"name":"exact category name","fits":true,"reason":"\u2026"}]}'
+      'Services are not categories: never answer with a service from the profile. Copy each name exactly, with its number (n) when it is from the official list. reason: at most 8 words naming the fact, e.g. "day care is on the website". Reply with JSON: {"categories":[{"n":12,"name":"exact category name","fits":true,"reason":"\u2026"}]}'
     ].filter(Boolean).join("\n"),
     3e3,
     aiFailed
   );
-  const said = (ai?.categories ?? []).map((c) => ({ name: cut(c.name, 100), fits: c.fits === true, reason: cut(c.reason, 90) })).filter((c) => c.name);
+  const named = (c) => {
+    const name = cut(c.name, 100);
+    return !name || !(listed.has(norm(name)) || current.some((x) => norm(x.name) === norm(name))) ? numbered[Number(c.n) - 1]?.name ?? name : name;
+  };
+  const said = (ai?.categories ?? []).map((c) => ({ name: named(c), fits: c.fits === true, reason: cut(c.reason, 90) })).filter((c) => c.name);
+  if (ai && numbered.length && !said.some((c) => c.fits && numbered.some((x) => norm(x.name) === norm(c.name)))) {
+    const again = await groqJson(
+      [...facts, `Google categories: ${numbered.map((c, i) => `${i + 1}. ${c.name}`).join("; ")}.`, `Which of these numbered categories name this kind of business, or something the facts say it sells or does? At most ${L.suggestCats}, closest first. None if none belongs. reason: at most 8 words naming the fact. Reply with JSON: {"pick":[{"n":12,"reason":"\u2026"}]}`].join("\n"),
+      1200,
+      aiFailed
+    );
+    for (const x of (again?.pick ?? []).slice(0, L.suggestCats)) {
+      const c = numbered[Number(x?.n ?? x) - 1];
+      if (c) said.push({ name: c.name, fits: true, reason: cut(x?.reason, 90) });
+    }
+  }
   const official = [];
   if (loc) {
     const known = new Map([...listed].map(([k, c]) => [k, c.id]));
@@ -1920,7 +1936,7 @@ async function categories(admin, r, L) {
     r.data.categories?.items ?? []
   );
   const picked = said.filter((c) => c.fits && !current.some((x) => norm(x.name) === norm(c.name))).map((c) => c.name);
-  const why = items.some((c) => c.suggested) ? "" : [...new Set(trouble)].join(". ") || `Looked up: ${looked.join(", ") || "nothing"}. Google has ${listed.size} categories for these words. ${picked.length ? `The AI chose ${picked.join(", ")}, but Google\u2019s list does not have them` : "The AI chose none of them"}`;
+  const why = items.some((c) => c.suggested) ? "" : [...new Set(trouble)].join(". ") || "No other Google category fits the services of this business";
   console.log("category suggestions", JSON.stringify({ looked, listed: [...listed.values()].map((c) => c.name).slice(0, 60), picked, trouble }));
   await put(admin, r, { categories: { sentence, items, built: true, incomplete, why } });
 }

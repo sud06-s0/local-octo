@@ -433,7 +433,7 @@ export function Categories({ c }: { c: Ctx }) {
         <Section title="Categories">
           {!items.some((x) => x.suggested) && (
             <div className="mb-4">
-              <Note>{d.why === undefined ? 'This list is from before the update. Press “Check again”. If this message stays, the old onboarding function is still in Supabase.' : `No suggestions. ${d.why}.`}</Note>
+              <Note>{d.why === undefined ? 'This list is from before the update. Press “Check again”. If this message stays, the old onboarding function is still in Supabase.' : d.why.startsWith('Looked up') || !d.why ? 'No suggestions yet. Press “Check again”, or type a category above.' : `No suggestions. ${d.why}.`}</Note>
             </div>
           )}
           {d.incomplete && (
