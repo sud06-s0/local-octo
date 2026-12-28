@@ -2,8 +2,8 @@
 // The content map as cards: one per service, with every keyword that belongs to it. Used by the onboarding (screen 7,
 // clients from before it) and by the Content Map page (Activation → Fill Content Map), so both always look the same.
 import { groupKeywords } from '../../supabase/functions/_shared/blogKeywords'
-import { isNearMe, norm, type OnbData, type SvcItem } from '../../supabase/functions/_shared/onboardingRules'
-import { db } from './supabase'
+import { cores, isNearMe, norm, serviceWords, type OnbData, type SvcItem } from '../../supabase/functions/_shared/onboardingRules'
+import { db, invokeFn } from './supabase'
 
 export interface MapRow {
   id: string
@@ -72,19 +72,46 @@ export function mapCards<R extends MapRow>(rows: R[], all: SvcItem[], chosen: Ch
   return { cards, unplaced: chosen.filter((k) => !place.has(k.text)) }
 }
 
+/** A row whose service is no main service any more ("Nursery Preschool Program") goes to the main service that took its
+ *  place ("Nursery program"): the one its keyword is chosen for, else the one that shares a word only few services have.
+ *  '' = none fits, somebody has to decide. */
+export function newService(row: MapRow, d: OnbData, chosen: Chosen[]): string {
+  const main = cores(d)
+  const s = d.services?.items.find((x) => x.on && norm(x.name) === norm(row.gbp_service))
+  if (!main.length || s?.label === 'core' || (s?.label === 'duplicate' && main.some((m) => m.id === s.parent))) return ''
+  const used = main.filter((m) => chosen.some((k) => k.serviceId === m.id))
+  const byKeyword = used.find((m) => chosen.some((k) => k.serviceId === m.id && norm(k.text) === norm(row.keyword)))
+  if (byKeyword) return byKeyword.name
+  // "preschool" and "program" are in every name of a school and say nothing. The words as written count too: for
+  // serviceWords a nursery is a preschool
+  const words = (x: string) => unique([...norm(x).split(' ').filter((w) => w.length >= 3).map((w) => w.replace(/(?<=\w{4})s$/, '')), ...serviceWords(x)])
+  const names = main.map((m) => new Set(words(m.name)))
+  const special = new Set(words(row.gbp_service || row.keyword).filter((w) => names.filter((n) => n.has(w)).length <= Math.max(1, Math.floor(main.length / 3))))
+  const best = used.map((m) => ({ m, n: words(m.name).filter((w) => special.has(w)).length })).sort((a, b) => b.n - a.n)[0]
+  return best?.n ? best.m.name : ''
+}
+const unseen = new Set<string>() // businesses changed in the background: the next screen that asks is told
 let queue: Promise<unknown> = Promise.resolve()
 /** Puts the chosen keywords into the client's Content Map rows, so posts, blogs and pages use them too. A row keeps its
  *  facts, questions, proof and page; only its keywords change. Rows of a service without a chosen keyword stay as they are.
  *  Returns what went wrong ('' = fine) and whether something changed. One at a time. */
-export function syncKeywords(businessId: string, d: OnbData | null | undefined): Promise<{ changed: boolean; error: string }> {
+export function syncKeywords(businessId: string, d: OnbData | null | undefined, background = false): Promise<{ changed: boolean; error: string }> {
   const run = async () => {
     const items = (d?.keywords?.items ?? []).filter((k) => k.selected)
     if (!keywordsDecide(d, items)) return { changed: false, error: '' }
     const { data, error } = await db().from('content_map_rows').select('id, keyword, keywords, category, gbp_service, target_areas, priority').eq('business_id', businessId).order('position')
     if (error) return { changed: false, error: error.message }
+    // Old services first go to the main service that replaced them, with their facts and page
+    const moved = new Map<string, string>()
+    const rows = ((data ?? []) as MapRow[]).map((r) => {
+      const to = newService(r, d!, items)
+      if (!to) return r
+      moved.set(r.id, to)
+      return { ...r, gbp_service: to }
+    })
     const total = new Map(items.map((k) => [norm(k.text), k.total]))
-    const patches: { id: string; keyword: string; keywords: string[] }[] = []
-    for (const card of mapCards((data ?? []) as MapRow[], d!.services!.items, items, true).cards) {
+    const patches: { id: string; keyword: string; keywords: string[]; gbp_service?: string }[] = []
+    for (const card of mapCards(rows, d!.services!.items, items, true).cards) {
       if (!card.keywords.length) continue
       // Best first; "near me" is only for tracking, so last
       const best = [...card.keywords].sort((a, b) => Number(isNearMe(a)) - Number(isNearMe(b)) || (total.get(norm(b)) ?? 0) - (total.get(norm(a)) ?? 0))
@@ -97,11 +124,21 @@ export function syncKeywords(businessId: string, d: OnbData | null | undefined):
           taken.push(keyword)
         }
         const words = (l: string[]) => unique(l).map(norm).sort().join('|')
-        if (keyword !== r.keyword || words(r.keywords ?? []) !== words(card.keywords)) patches.push({ id: r.id, keyword, keywords: card.keywords })
+        if (keyword !== r.keyword || words(r.keywords ?? []) !== words(card.keywords) || moved.has(r.id)) patches.push({ id: r.id, keyword, keywords: card.keywords, ...(moved.has(r.id) ? { gbp_service: moved.get(r.id) } : {}) })
       }
     }
     const done = await Promise.all(patches.map(({ id, ...x }) => db().from('content_map_rows').update({ ...x, updated_at: new Date().toISOString() }).eq('id', id)))
-    return { changed: patches.length > 0, error: done.find((x) => x.error)?.error?.message ?? '' }
+    const bad = done.find((x) => x.error)?.error?.message ?? ''
+    // A main service that has no row yet gets one with its keywords. When that isn't possible now, the button stays
+    const has = new Set(mapCards(rows, d!.services!.items, items, true).cards.map((x) => x.key))
+    const missing = cores(d!).some((s) => !has.has(norm(s.name)) && items.some((k) => k.serviceId === s.id && !isNearMe(k.text)))
+    const added = !bad && missing && (await invokeFn('onboarding', { action: 'map_add', businessId }).then(() => true, () => false))
+    const changed = patches.length > 0 || added
+    if (background) {
+      if (changed) unseen.add(businessId)
+      return { changed, error: bad }
+    }
+    return { changed: unseen.delete(businessId) || changed, error: bad }
   }
   const p = queue.then(run, run)
   queue = p.catch(() => {})

@@ -57,7 +57,7 @@ export function Keywords({ c }: { c: Ctx }) {
   latest.current = c.v.data
   useEffect(
     () => () => {
-      if (changed.current) void syncKeywords(c.bid, latest.current).then((r) => r.error && toast(`Content map: ${r.error}`, 'error'))
+      if (changed.current) void syncKeywords(c.bid, latest.current, true).then((r) => r.error && toast(`Content map: ${r.error}`, 'error'))
     },
     [], // eslint-disable-line react-hooks/exhaustive-deps
   )
@@ -444,9 +444,9 @@ function OldMap({ c }: { c: Ctx }) {
     let off = false
     // First the keywords chosen on screen 5 go into the map, then it is shown
     syncKeywords(c.bid, canEdit ? c.v.data : null)
-      .then((r) => {
+      .then(async (r) => {
         if (r.error) toast(r.error, 'error')
-        if (r.changed && !off) void c.run('get')
+        if (r.changed && !off) await c.run('get')
         return db().from('content_map_rows').select('id, keyword, keywords, category, gbp_service, target_areas, priority').eq('business_id', c.bid).order('position')
       })
       .then(({ data, error }) => {
@@ -491,7 +491,7 @@ function OldMap({ c }: { c: Ctx }) {
   return (
     <>
       <Title n={7}>Content map</Title>
-      {left.length > 0 && (
+      {!!rows && left.length > 0 && (
         <Section title="Not in the content map yet">
           <p className="text-[16px] text-ink">{left.join(', ')}</p>
           <Button className="mt-4" icon={c.busy === 'map_add' ? Loader2 : Plus} disabled={!!c.busy || c.locked} onClick={() => c.run('map_add')}>
