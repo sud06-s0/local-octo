@@ -244,6 +244,16 @@ export function Areas({ c }: { c: Ctx }) {
   const known = c.v.data.foundAreas ?? []
   const used = known.some((a) => items.some((x) => norm(x.name) === norm(a.name)))
   const found = used ? [] : known.filter((a) => !no.includes(a.name))
+  // Old clients: an area that is deleted here goes out of their Content Map too (a new client's map is built from this list)
+  const unmap = async (names: string[]) => {
+    if (!c.v.data.old || !names.length) return
+    const gone = new Set(names.map(norm))
+    const { data, error } = await db().from('content_map_rows').select('id, target_areas').eq('business_id', c.bid)
+    const change = ((data ?? []) as { id: string; target_areas: string[] | null }[]).filter((x) => x.target_areas?.some((a) => gone.has(norm(a))))
+    const done = await Promise.all(change.map((x) => db().from('content_map_rows').update({ target_areas: x.target_areas!.filter((a) => !gone.has(norm(a))), updated_at: new Date().toISOString() }).eq('id', x.id)))
+    const bad = error ?? done.find((x) => x.error)?.error
+    if (bad) toast(`Not removed from the content map: ${bad.message}`, 'error')
+  }
   const setAudit = (x: Partial<NonNullable<typeof audit>>) => audit && !c.locked && c.edit('areas', { items, audit: { ...audit, ...x } })
   const { maxAreas } = c.v.logic
   return (
@@ -263,7 +273,10 @@ export function Areas({ c }: { c: Ctx }) {
               </li>
             ))}
           </ul>
-          <Button className="mt-4" icon={Check} onClick={() => put([...items, ...found].slice(0, maxAreas))}>
+          <Button className="mt-4" icon={Check} onClick={() => {
+              put([...items, ...found].slice(0, maxAreas))
+              void unmap(no.filter((n) => !items.some((x) => norm(x.name) === norm(n))))
+            }}>
             Use these areas
           </Button>
           <p className="mt-2 text-[15px] text-ink/80">A Local Octo website shows these areas too.</p>
@@ -297,7 +310,10 @@ export function Areas({ c }: { c: Ctx }) {
             <li key={a.name} className="flex items-center gap-3 px-4 py-3">
               <b className="text-[16px] text-ink">{a.name}</b>
               <span className={cn('text-[15px]', (a.km ?? 0) > 15 ? 'font-semibold text-amber-900' : 'text-ink/80')}>{a.km == null ? 'Distance not known' : `${a.km} km away`}</span>
-              <button type="button" disabled={c.locked} onClick={() => put(items.filter((x) => x !== a))} aria-label={`Remove ${a.name}`} className="ml-auto rounded p-1.5 text-red-800 hover:bg-red-50">
+              <button type="button" disabled={c.locked} onClick={() => {
+                put(items.filter((x) => x !== a))
+                void unmap([a.name])
+              }} aria-label={`Remove ${a.name}`} className="ml-auto rounded p-1.5 text-red-800 hover:bg-red-50">
                 <X className="size-5" />
               </button>
             </li>
