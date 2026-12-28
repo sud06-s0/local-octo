@@ -241,6 +241,8 @@ export interface Approval {
 
 /* ---------------- small helpers ---------------- */
 
+/** The same Google category is written differently in places: “Pre-school” on a profile, “Preschool” on Maps. */
+export const catKey = (s: string) => norm(s).replace(/ /g, '')
 export const norm = (s: string) =>
   s
     .toLowerCase()
@@ -439,8 +441,8 @@ export function buildCats(
   before: CatItem[] = [],
 ): CatItem[] {
   const top = rivals.slice(0, 10)
-  const uses = (name: string) => top.filter((r) => [r.category, ...r.others].some((c) => norm(c) === norm(name))).length
-  const asMain = (name: string) => top.filter((r) => norm(r.category) === norm(name)).length
+  const uses = (name: string) => top.filter((r) => [r.category, ...r.others].some((c) => catKey(c) === catKey(name))).length
+  const asMain = (name: string) => top.filter((r) => catKey(r.category) === catKey(name)).length
   const old = new Map(before.map((c) => [norm(c.name), c]))
   const why = (name: string, extra: string) => {
     const u = uses(name)
@@ -460,7 +462,7 @@ export function buildCats(
   }))
   // A category must say what the business IS: never suggested only because competitors have it. Best fit first
   const extra = official
-    .filter((o) => o.fits && !out.some((c) => norm(c.name) === norm(o.name)))
+    .filter((o) => o.fits && !out.some((c) => catKey(c.name) === catKey(o.name)))
     .slice(0, L.suggestCats)
     .map((o): CatItem => ({
       id: o.id,
@@ -642,12 +644,12 @@ export function keywordProblem(items: KwItem[], coreList: SvcItem[], L: OnbLogic
 export function judgeRivals(rivals: Rival[], cats: { name: string }[]): { wrongKind: boolean; otherCat: string } {
   const top = rivals.slice(0, 10)
   if (top.length < 3) return { wrongKind: false, otherCat: '' }
-  const ok = new Set(cats.map((c) => norm(c.name)))
-  const fits = top.filter((r) => [r.category, ...r.others].some((c) => ok.has(norm(c)))).length
+  const ok = new Set(cats.map((c) => catKey(c.name)))
+  const fits = top.filter((r) => [r.category, ...r.others].some((c) => ok.has(catKey(c)))).length
   const mains = new Map<string, number>()
   for (const r of top) if (r.category) mains.set(r.category, (mains.get(r.category) ?? 0) + 1)
   const [name, n] = [...mains].sort((a, b) => b[1] - a[1])[0] ?? ['', 0]
-  return { wrongKind: fits / top.length < 0.3, otherCat: n > top.length / 2 && !ok.has(norm(name)) ? name : '' }
+  return { wrongKind: fits / top.length < 0.3, otherCat: n > top.length / 2 && !ok.has(catKey(name)) ? name : '' }
 }
 
 /* ---------------- screen 6: areas ---------------- */

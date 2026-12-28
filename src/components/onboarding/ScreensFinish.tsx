@@ -11,7 +11,7 @@ import { GreatWork } from '../GreatWork'
 import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { approvedCats, buildChanges, chosenServices, cores, isChopped, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
+import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
 import { groupKeywords } from '../../../supabase/functions/_shared/blogKeywords'
 import { Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
 
@@ -51,7 +51,8 @@ export function Keywords({ c }: { c: Ctx }) {
   const checked = items.filter((k) => k.ranked && !k.failed)
   const old = !!c.v.data.old
   const loose = old ? sel.filter((k) => !k.serviceId) : [] // in use already, service not known
-  const review = [...new Set(sel.map((k) => k.otherCat).filter(Boolean))]
+  const approved = new Set(approvedCats(c.v.data).map((x) => catKey(x.name)))
+  const review = [...new Set(sel.map((k) => k.otherCat).filter((x) => x && !approved.has(catKey(x))))]
   return (
     <>
       <Title n={5}>

@@ -730,6 +730,7 @@ function wholeSentences(text2, max) {
   }
   return out;
 }
+var catKey = (s) => norm(s).replace(/ /g, "");
 var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 var ALIASES2 = { bangalore: "bengaluru", bombay: "mumbai", calcutta: "kolkata", madras: "chennai", gurgaon: "gurugram", mysore: "mysuru", trivandrum: "thiruvananthapuram", cochin: "kochi", baroda: "vadodara", poona: "pune" };
 var cityKey = (s) => ALIASES2[norm(s)] ?? norm(s);
@@ -866,8 +867,8 @@ var approvedCats = (d) => {
 };
 function buildCats(current, official, rivals, L, before = []) {
   const top = rivals.slice(0, 10);
-  const uses = (name) => top.filter((r) => [r.category, ...r.others].some((c) => norm(c) === norm(name))).length;
-  const asMain = (name) => top.filter((r) => norm(r.category) === norm(name)).length;
+  const uses = (name) => top.filter((r) => [r.category, ...r.others].some((c) => catKey(c) === catKey(name))).length;
+  const asMain = (name) => top.filter((r) => catKey(r.category) === catKey(name)).length;
   const old = new Map(before.map((c) => [norm(c.name), c]));
   const why = (name, extra2) => {
     const u = uses(name);
@@ -885,7 +886,7 @@ function buildCats(current, official, rivals, L, before = []) {
     by: old.get(norm(c.name))?.by,
     at: old.get(norm(c.name))?.at
   }));
-  const extra = official.filter((o) => o.fits && !out.some((c) => norm(c.name) === norm(o.name))).slice(0, L.suggestCats).map((o) => ({
+  const extra = official.filter((o) => o.fits && !out.some((c) => catKey(c.name) === catKey(o.name))).slice(0, L.suggestCats).map((o) => ({
     id: o.id,
     name: o.name,
     googleServices: o.googleServices,
@@ -1035,12 +1036,12 @@ function keywordProblem(items, coreList, L) {
 function judgeRivals(rivals, cats2) {
   const top = rivals.slice(0, 10);
   if (top.length < 3) return { wrongKind: false, otherCat: "" };
-  const ok = new Set(cats2.map((c) => norm(c.name)));
-  const fits = top.filter((r) => [r.category, ...r.others].some((c) => ok.has(norm(c)))).length;
+  const ok = new Set(cats2.map((c) => catKey(c.name)));
+  const fits = top.filter((r) => [r.category, ...r.others].some((c) => ok.has(catKey(c)))).length;
   const mains = /* @__PURE__ */ new Map();
   for (const r of top) if (r.category) mains.set(r.category, (mains.get(r.category) ?? 0) + 1);
   const [name, n] = [...mains].sort((a, b) => b[1] - a[1])[0] ?? ["", 0];
-  return { wrongKind: fits / top.length < 0.3, otherCat: n > top.length / 2 && !ok.has(norm(name)) ? name : "" };
+  return { wrongKind: fits / top.length < 0.3, otherCat: n > top.length / 2 && !ok.has(catKey(name)) ? name : "" };
 }
 function areaProblem(name, p, have, L) {
   const n = norm(name);
