@@ -1029,8 +1029,6 @@ function keywordProblem(items, coreList, L) {
   }
   const min = minNeeded(coreList, L);
   if (sel.length < min) return `Choose at least ${min} keywords`;
-  const noReason = sel.find((k) => !k.auto && !k.reason?.trim());
-  if (noReason) return `Write a short reason for choosing \u201C${noReason.text}\u201D`;
   return "";
 }
 function judgeRivals(rivals, cats2) {

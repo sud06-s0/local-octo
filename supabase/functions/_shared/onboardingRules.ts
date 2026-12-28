@@ -144,7 +144,7 @@ export interface KwItem {
   selected: boolean
   auto?: boolean // chosen by the system
   own?: boolean // the client's own words
-  reason?: string // why it was swapped in / out
+  reason?: string // set for the client's own words (nobody is asked for a reason)
   rivals?: Rival[]
 }
 export interface AreaItem {
@@ -636,8 +636,6 @@ export function keywordProblem(items: KwItem[], coreList: SvcItem[], L: OnbLogic
   }
   const min = minNeeded(coreList, L)
   if (sel.length < min) return `Choose at least ${min} keywords`
-  const noReason = sel.find((k) => !k.auto && !k.reason?.trim())
-  if (noReason) return `Write a short reason for choosing “${noReason.text}”`
   return ''
 }
 /** Top Maps results vs the approved categories: a different kind of business, or a category worth another look. */

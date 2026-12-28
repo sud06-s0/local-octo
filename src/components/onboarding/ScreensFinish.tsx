@@ -26,7 +26,6 @@ export function Keywords({ c }: { c: Ctx }) {
   const [all, setAll] = useState<Record<string, boolean>>({})
   const [text, setText] = useState('')
   const [svc, setSvc] = useState('')
-  const [reason, setReason] = useState('')
   const [ranking, setRanking] = useState('')
   const google = c.v.profile?.locality || c.v.data.place?.city || ''
   const saved = d?.cityName || google
@@ -144,7 +143,6 @@ export function Keywords({ c }: { c: Ctx }) {
                           <Checkbox checked={k.selected} onChange={() => !c.locked && !k.wrongKind && toggle(k)} label={<b className={cn(!k.selected && 'font-medium')}>{k.text}</b>} className={cn('items-start', k.wrongKind && 'opacity-60')} />
                           {k.wrongKind && <p className="mt-1 text-[14px] font-medium text-red-800">Rejected: the top results are a different kind of business</p>}
                           {(k.found != null || k.low) && <p className="mt-1 text-[14px] text-ink/75">People already find the business with it{k.low ? ' (low)' : `, about ${k.found} times a month`}</p>}
-                          {k.selected && !k.auto && <Input className="mt-2 max-w-xs" value={k.reason ?? ''} disabled={c.locked} onChange={(e) => put(items.map((x) => (x.text === k.text ? { ...x, reason: e.target.value } : x)))} placeholder="Why this one? (needed)" aria-label={`Reason for ${k.text}`} />}
                         </Td>
                         <Td>
                           {k.volume ? k.volume.toLocaleString('en-IN') : 'No data'}
@@ -200,9 +198,8 @@ export function Keywords({ c }: { c: Ctx }) {
               className="flex flex-wrap gap-2"
               onSubmit={async (e) => {
                 e.preventDefault()
-                if (await c.run('keyword_add', { text, serviceId: svc || core[0]?.id, reason })) {
+                if (await c.run('keyword_add', { text, serviceId: svc || core[0]?.id })) {
                   setText('')
-                  setReason('')
                 }
               }}
             >
@@ -214,7 +211,6 @@ export function Keywords({ c }: { c: Ctx }) {
                   </option>
                 ))}
               </select>
-              <Input className="max-w-xs" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Short reason" aria-label="Reason" />
               <Button type="submit" variant="outline" icon={c.busy === 'keyword_add' ? Loader2 : Plus} disabled={!text.trim() || !!c.busy || c.locked}>
                 Add and check
               </Button>
