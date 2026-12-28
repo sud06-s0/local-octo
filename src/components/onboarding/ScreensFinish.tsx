@@ -1,8 +1,8 @@
 // src/components/onboarding/ScreensFinish.tsx
 // Onboarding screens 5–9: Keywords, Areas, Content map, Approval, Launch.
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { Check, CheckCircle2, ChevronDown, Copy, ExternalLink, Loader2, Plus, RefreshCw, Rocket, Send, X } from 'lucide-react'
+import { Check, CheckCircle2, ChevronDown, Copy, ExternalLink, GripVertical, Loader2, Plus, RefreshCw, Rocket, Send, X } from 'lucide-react'
 import { Button, Checkbox, Input, Textarea, Toggle } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { AreaPickerView, type GeoResult } from '../audit/AreaPicker'
@@ -11,7 +11,7 @@ import { GreatWork } from '../GreatWork'
 import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, isNearMe, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
+import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, isNearMe, norm, scoreKeywords, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
 import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, withArea, type MapRow } from '../../lib/contentMap'
 import { MapCard, NoKeyword } from '../content/MapCard'
 import { useAuth } from '../../store/AuthProvider'
@@ -61,6 +61,31 @@ export function Keywords({ c }: { c: Ctx }) {
     },
     [], // eslint-disable-line react-hooks/exhaustive-deps
   )
+  // A keyword under the wrong service: drag its row to the right one, or pick it in the Service column
+  const [drag, setDrag] = useState('') // the keyword being dragged
+  const [over, setOver] = useState('') // the service it is held over
+  const canPlace = !c.locked && !c.busy && !ranking
+  const canMove = canPlace && core.length > 1
+  const move = (text: string, serviceId: string) => {
+    const k = items.find((x) => x.text === text)
+    if (!k || !serviceId || k.serviceId === serviceId || !canPlace) return
+    put(scoreKeywords(items.map((x) => (x === k ? { ...x, serviceId, moved: true } : x)), c.v.data.services?.items ?? [], c.v.logic))
+    toast(`“${text}” moved to ${core.find((s) => s.id === serviceId)?.name}`)
+  }
+  const dropOn = (serviceId: string) => ({
+    onDragOver: (e: DragEvent) => {
+      if (!drag) return
+      e.preventDefault()
+      if (over !== serviceId) setOver(serviceId)
+    },
+    onDrop: (e: DragEvent) => {
+      if (!drag) return
+      e.preventDefault()
+      move(drag, serviceId)
+      setDrag('')
+      setOver('')
+    },
+  })
   const toggle = (k: KwItem) => put(items.map((x) => (x.text === k.text ? { ...x, selected: !x.selected } : x)))
   const sel = items.filter((k) => k.selected)
   const checked = items.filter((k) => k.ranked && !k.failed)
@@ -134,7 +159,7 @@ export function Keywords({ c }: { c: Ctx }) {
                 {loose.map((k) => (
                   <li key={k.text} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
                     <b className="text-[16px] text-ink">{k.text}</b>
-                    <select value="" disabled={c.locked} onChange={(e) => put(items.map((x) => (x.text === k.text ? { ...x, serviceId: e.target.value } : x)))} aria-label={`Service of ${k.text}`} className="h-10 rounded-lg border border-[#c9c9d6] bg-white px-3 text-[15px]">
+                    <select value="" disabled={!canPlace} onChange={(e) => move(k.text, e.target.value)} aria-label={`Service of ${k.text}`} className="h-10 rounded-lg border border-[#c9c9d6] bg-white px-3 text-[15px]">
                       <option value="">Choose…</option>
                       {core.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                     </select>
@@ -145,17 +170,33 @@ export function Keywords({ c }: { c: Ctx }) {
           )}
           {core.map((s) => {
             const list = items.filter((k) => k.serviceId === s.id)
-            const top = all[s.id] ? list : list.filter((k, i) => i < 6 || k.selected || k.own)
+            const top = all[s.id] ? list : list.filter((k, i) => i < 6 || k.selected || k.own || k.moved)
             const n = list.filter((k) => k.selected).length
             return (
-              <Section key={s.id} title={s.name} right={<span className="text-[15px] font-semibold text-ink">{n} selected</span>}>
+              <div key={s.id} {...dropOn(s.id)} className={cn('rounded-xl', drag && over === s.id && 'outline-3 outline-brand-500')}>
+              <Section title={s.name} right={<span className="text-[15px] font-semibold text-ink">{n} selected</span>}>
                 {!list.length && <p className="text-[15px] text-ink">No keyword yet.</p>}
-                {list.length > 0 && <Table min={820} head={<><Th className="w-[38%]">Keyword</Th><Th>Searches a month</Th><Th>Rank now</Th><Th>Score</Th><Th>Top 5</Th></>}>
+                {list.length > 0 && <Table min={core.length > 1 ? 850 : 820} head={<><Th className="w-[30%]">Keyword</Th><Th>Searches a month</Th><Th>Rank now</Th><Th>Score</Th><Th>Top 5</Th>{core.length > 1 && <Th>Service</Th>}</>}>
                   {top.map((k) => (
                     <Fragment key={k.text}>
-                      <tr className={cn(k.selected && 'bg-brand-50')}>
+                      <tr
+                        draggable={canMove}
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('text/plain', k.text)
+                          e.dataTransfer.effectAllowed = 'move'
+                          setTimeout(() => setDrag(k.text)) // after the browser took the picture of the row
+                        }}
+                        onDragEnd={() => {
+                          setDrag('')
+                          setOver('')
+                        }}
+                        className={cn(k.selected && 'bg-brand-50', canMove && 'cursor-grab', drag === k.text && 'opacity-50')}
+                      >
                         <Td>
-                          <Checkbox checked={k.selected} onChange={() => !c.locked && !k.wrongKind && toggle(k)} label={<b className={cn(!k.selected && 'font-medium')}>{k.text}</b>} className={cn('items-start', k.wrongKind && 'opacity-60')} />
+                          <div className="flex items-start gap-1.5">
+                            {canMove && <GripVertical aria-hidden className="mt-0.5 size-4 shrink-0 text-ink/50" />}
+                            <Checkbox checked={k.selected} onChange={() => !c.locked && !k.wrongKind && toggle(k)} label={<b className={cn(!k.selected && 'font-medium')}>{k.text}</b>} className={cn('items-start', k.wrongKind && 'opacity-60')} />
+                          </div>
                           {k.wrongKind && <p className="mt-1 text-[14px] font-medium text-red-800">Rejected: the top results are a different kind of business</p>}
                           {(k.found != null || k.low) && <p className="mt-1 text-[14px] text-ink/75">People already find the business with it{k.low ? ' (low)' : `, about ${k.found} times a month`}</p>}
                         </Td>
@@ -177,10 +218,21 @@ export function Keywords({ c }: { c: Ctx }) {
                             '–'
                           )}
                         </Td>
+                        {core.length > 1 && (
+                          <Td>
+                            <select value={k.serviceId} disabled={!canMove} onChange={(e) => move(k.text, e.target.value)} aria-label={`Service of ${k.text}`} className="h-9 w-36 rounded-lg border border-[#c9c9d6] bg-white px-2 text-[14px] text-ink disabled:opacity-60">
+                              {core.map((x) => (
+                                <option key={x.id} value={x.id}>
+                                  {x.name}
+                                </option>
+                              ))}
+                            </select>
+                          </Td>
+                        )}
                       </tr>
                       {open === k.text && (
                         <tr>
-                          <td colSpan={5} className="bg-canvas px-4 py-4">
+                          <td colSpan={core.length > 1 ? 6 : 5} className="bg-canvas px-4 py-4">
                             <p className="mb-2 text-[15px] font-semibold text-ink">Top competitors for “{k.text}”</p>
                             <ul className="space-y-2">
                               {k.rivals!.map((r) => (
@@ -206,8 +258,21 @@ export function Keywords({ c }: { c: Ctx }) {
                   </Button>
                 ) : null}
               </Section>
+              </div>
             )
           })}
+          {drag && (
+            <div className="fixed inset-x-0 bottom-28 z-40 mx-auto w-fit max-w-[92vw] rounded-xl border border-line bg-white p-4 shadow-xl">
+              <p className="mb-2 text-[15px] font-semibold text-ink">Move “{drag}” to</p>
+              <div className="flex flex-wrap gap-2">
+                {core.filter((s) => s.id !== items.find((k) => k.text === drag)?.serviceId).map((s) => (
+                  <div key={s.id} {...dropOn(s.id)} className={cn('rounded-lg border-2 border-dashed px-4 py-3 text-[15px] font-medium text-ink', over === s.id ? 'border-brand-700 bg-brand-100' : 'border-[#c9c9d6]')}>
+                    {s.name}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <Section title="Add the client’s own words">
             <form
               className="flex flex-wrap gap-2"
@@ -514,8 +579,9 @@ function NewMap({ c }: { c: Ctx }) {
   const groups = d?.groups ?? []
   // Built when it's opened, and again when the keywords or areas behind it changed
   const words = (list: string[]) => [...list].sort().join('|')
+  const at = (serviceId: string, text: string) => `${serviceId}:${text}` // a keyword moved to another service counts too
   const areaNames = (c.v.data.areas?.items ?? []).map((a) => a.name)
-  const old = words((c.v.data.keywords?.items ?? []).filter((k) => k.selected).map((k) => k.text)) !== words(groups.flatMap((g) => g.keywords)) || groups.some((g) => g.areas.some((a) => !areaNames.includes(a)))
+  const old = words((c.v.data.keywords?.items ?? []).filter((k) => k.selected).map((k) => at(k.serviceId, k.text))) !== words(groups.flatMap((g) => g.keywords.map((k) => at(g.serviceId, k)))) || groups.some((g) => g.areas.some((a) => !areaNames.includes(a)))
   useEffect(() => {
     if ((!d?.built || old) && !c.locked && !c.busy) void c.run('map')
     // eslint-disable-next-line react-hooks/exhaustive-deps

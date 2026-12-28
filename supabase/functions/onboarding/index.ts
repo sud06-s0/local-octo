@@ -578,6 +578,8 @@ async function keywords(admin: SupabaseClient, r: Row, L: OnbLogic, typed?: stri
     if (old) Object.assign(old, extra)
     else if (t && t.length <= 80) items.push({ ...blank(t, serviceId), ...extra })
   }
+  // Keywords somebody moved to another service stay there
+  for (const k of r.data.keywords?.items ?? []) if (k.moved && core.some((s) => s.id === k.serviceId)) add(k.text, k.serviceId, { moved: true, ...(k.own ? { own: true, reason: k.reason } : {}) })
   for (const s of core) {
     const words = Object.entries(ai ?? {}).find(([k]) => norm(k) === norm(s.name))?.[1]
     const dup = all.filter((x) => x.on && x.label === 'duplicate' && x.parent === s.id).map((x) => x.name)
@@ -638,7 +640,7 @@ async function rank(admin: SupabaseClient, r: Row, L: OnbLogic, serviceId: strin
   const byText = new Map(done.map((k) => [k.text, k]))
   const scored = scoreKeywords(all.map((k) => byText.get(k.text) ?? k), r.data.services?.items ?? [], L)
   // Until the manager changes something, the system's choice follows the scores
-  const touched = !!r.data.old || all.some((k) => k.reason || k.selected !== !!k.auto)
+  const touched = !!r.data.old || all.some((k) => k.reason || k.moved || k.selected !== !!k.auto)
   await put(admin, r, { keywords: { ...r.data.keywords!, items: touched ? scored : preselect(scored, cores(r.data), L, where(r).city) } })
 }
 async function keywordAdd(admin: SupabaseClient, r: Row, L: OnbLogic, input: Any) {

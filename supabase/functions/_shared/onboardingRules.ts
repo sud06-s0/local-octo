@@ -144,6 +144,7 @@ export interface KwItem {
   selected: boolean
   auto?: boolean // chosen by the system
   own?: boolean // the client's own words
+  moved?: boolean // put under this service by hand: it stays there
   reason?: string // set for the client's own words (nobody is asked for a reason)
   rivals?: Rival[]
 }
