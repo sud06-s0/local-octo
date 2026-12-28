@@ -12,7 +12,7 @@ import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
-import { deletedAreas, dropAreas, hasArea, mapCards, withArea, type MapRow } from '../../lib/contentMap'
+import { deletedAreas, dropAreas, hasArea, mapCards, unique, withArea, type MapRow } from '../../lib/contentMap'
 import { MapCard } from '../content/MapCard'
 import { Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
 
@@ -236,14 +236,33 @@ export function Areas({ c }: { c: Ctx }) {
   const audit = d?.audit ?? (at ? { ...at, areaKm: 6, unit: 'km' as const, shape: 'square' as const } : undefined)
   // Old clients keep the ranking map they have until someone moves it here
   const put = (next: AreaItem[]) => c.edit('areas', { ...d, items: next, audit: c.v.data.old ? d?.audit : audit })
-  // Offered until they are used. After that the list below is the one to edit, so a removed area doesn't come back here
-  const [no, setNo] = useState<string[]>([])
-  const known = c.v.data.foundAreas ?? []
-  const used = known.some((a) => items.some((x) => norm(x.name) === norm(a.name)))
-  const found = used ? [] : known.filter((a) => !no.includes(a.name))
-  // Old clients: an area that is deleted here goes out of their Content Map too (a new client's map is built from this list)
-  const unmap = async (names: string[]) => {
-    const bad = c.v.data.old ? await dropAreas(c.bid, names) : ''
+  // Old clients: the areas of their Content Map as it is now, and the cities of the Business page, are offered until they are
+  // in the list below. Read each time this opens, because the map can be made or changed later
+  const old = !!c.v.data.old
+  const [inMap, setInMap] = useState<string[]>([])
+  const [cities, setCities] = useState<string[]>([])
+  useEffect(() => {
+    if (!old) return
+    let off = false
+    void Promise.all([db().from('content_map_rows').select('target_areas').eq('business_id', c.bid).order('position'), db().from('businesses').select('profile_settings').eq('id', c.bid).maybeSingle()]).then(([m, b]) => {
+      if (off) return
+      if (m.error) toast(m.error.message, 'error')
+      const gone = new Set(deletedAreas(c.v.data).map(norm)) // deleted here before
+      setInMap(unique(((m.data ?? []) as { target_areas: string[] | null }[]).flatMap((x) => x.target_areas ?? [])).filter((a) => !gone.has(norm(a))))
+      const list = (b.data?.profile_settings as { cities?: string[] } | null)?.cities
+      setCities((Array.isArray(list) ? list : []).filter((a) => norm(a) !== norm(pl?.city ?? '')))
+    })
+    return () => {
+      off = true
+    }
+  }, [c.bid, old]) // eslint-disable-line react-hooks/exhaustive-deps
+  const found = unique([...inMap, ...(items.length ? [] : cities)]).filter((a) => !items.some((x) => norm(x.name) === norm(a)))
+  // An area that is deleted here goes out of their Content Map too (a new client's map is built from this list)
+  const unmap = async (area: string) => {
+    if (!old) return
+    setInMap((cur) => cur.filter((a) => norm(a) !== norm(area)))
+    setCities((cur) => cur.filter((a) => norm(a) !== norm(area)))
+    const bad = await dropAreas(c.bid, [area])
     if (bad) toast(`Not removed from the content map: ${bad}`, 'error')
   }
   const setAudit = (x: Partial<NonNullable<typeof audit>>) => audit && !c.locked && c.edit('areas', { items, audit: { ...audit, ...x } })
@@ -254,21 +273,18 @@ export function Areas({ c }: { c: Ctx }) {
         Areas
       </Title>
       {found.length > 0 && !c.locked && (
-        <Section title="Areas already in your content map">
+        <Section title="Areas you already use">
           <ul className="flex flex-wrap gap-2">
             {found.map((a) => (
-              <li key={a.name} className="inline-flex items-center gap-1 rounded-lg border border-line bg-canvas py-1 pr-1 pl-3 text-[16px] text-ink">
-                {a.name}
-                <button type="button" onClick={() => setNo([...no, a.name])} aria-label={`Remove ${a.name}`} className="rounded p-1.5 text-red-800 hover:bg-red-50">
+              <li key={a} className="inline-flex items-center gap-1 rounded-lg border border-line bg-canvas py-1 pr-1 pl-3 text-[16px] text-ink">
+                {a}
+                <button type="button" onClick={() => void unmap(a)} aria-label={`Remove ${a}`} className="rounded p-1.5 text-red-800 hover:bg-red-50">
                   <X className="size-4" />
                 </button>
               </li>
             ))}
           </ul>
-          <Button className="mt-4" icon={Check} onClick={() => {
-              put([...items, ...found].slice(0, maxAreas))
-              void unmap(no.filter((n) => !items.some((x) => norm(x.name) === norm(n))))
-            }}>
+          <Button className="mt-4" icon={Check} disabled={items.length >= maxAreas} onClick={() => put([...items, ...found.map((name) => ({ name, km: null }))].slice(0, maxAreas))}>
             Use these areas
           </Button>
           <p className="mt-2 text-[15px] text-ink/80">A Local Octo website shows these areas too.</p>
@@ -304,7 +320,7 @@ export function Areas({ c }: { c: Ctx }) {
               <span className={cn('text-[15px]', (a.km ?? 0) > 15 ? 'font-semibold text-amber-900' : 'text-ink/80')}>{a.km == null ? 'Distance not known' : `${a.km} km away`}</span>
               <button type="button" disabled={c.locked} onClick={() => {
                 put(items.filter((x) => x !== a))
-                void unmap([a.name])
+                void unmap(a.name)
               }} aria-label={`Remove ${a.name}`} className="ml-auto rounded p-1.5 text-red-800 hover:bg-red-50">
                 <X className="size-5" />
               </button>
