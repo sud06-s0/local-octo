@@ -18,8 +18,9 @@ import { uploadFile } from '../lib/storage'
 import { useStore } from '../store/AppStore'
 import { db, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
-import { deletedAreas, dropAreas, hasArea, mapCards, unique, withArea, type MapCardData } from '../lib/contentMap'
-import { MapCard } from '../components/content/MapCard'
+import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, addKeywordToBusiness, withArea, type MapCardData } from '../lib/contentMap'
+import { MapCard, NoKeyword } from '../components/content/MapCard'
+import { useAuth } from '../store/AuthProvider'
 import { Section } from '../components/onboarding/ui'
 import { catOn, norm, type OnbData } from '../../supabase/functions/_shared/onboardingRules'
 
@@ -405,7 +406,7 @@ function Box({ tone, icon: Icon, title, count, what, warn, action, children }: {
 }
 
 /** One keyword's page and button; with Edit also the keyword, its service and the other keywords. Saved with Save. */
-function RowDetails({ row, many, editing, options, onSaved, onRemoved }: { row: Row; many: boolean; editing: boolean; options: Options | null; onSaved: (row: Row) => void; onRemoved: () => void }) {
+function RowDetails({ row, many, choice, editing, options, onSaved, onRemoved }: { row: Row; many: boolean; choice: string[] | null /* chosen in the onboarding: only these */; editing: boolean; options: Options | null; onSaved: (row: Row) => void; onRemoved: () => void }) {
   const toast = useToast()
   const [v, setV] = useState<Row>(row)
   const [more, setMore] = useState('')
@@ -459,7 +460,20 @@ function RowDetails({ row, many, editing, options, onSaved, onRemoved }: { row: 
           <>
             <div>
               <FieldLabel label="Keyword" htmlFor={`${id}-kw`} />
-              <input id={`${id}-kw`} value={v.keyword} onChange={(e) => set('keyword', e.target.value)} maxLength={120} className={field} />
+              {choice ? (
+                <>
+                  <select id={`${id}-kw`} value={v.keyword} onChange={(e) => set('keyword', e.target.value)} className={field}>
+                    {unique([v.keyword, ...choice]).map((k) => (
+                      <option key={k}>{k}</option>
+                    ))}
+                  </select>
+                  <Link to="/business/steps/onboarding/onb_call" className="mt-1.5 inline-block text-sm font-medium text-brand-800 hover:underline">
+                    Choose other keywords in Onboarding
+                  </Link>
+                </>
+              ) : (
+                <input id={`${id}-kw`} value={v.keyword} onChange={(e) => set('keyword', e.target.value)} maxLength={120} className={field} />
+              )}
             </div>
             <div>
               <FieldLabel label="Google service" missing={!v.gbp_service.trim()} htmlFor={`${id}-s`} />
@@ -468,7 +482,7 @@ function RowDetails({ row, many, editing, options, onSaved, onRemoved }: { row: 
                 <p className="mt-1 text-sm text-amber-900">Not on the Google profile yet. Add it in Business → Onboarding → Services so they match.</p>
               )}
             </div>
-            {v.keywords && (
+            {v.keywords && !choice && (
               <div className="md:col-span-2">
                 <FieldLabel label="Other keywords of this service" hint="(every blog about this service uses all of them)" htmlFor={`${id}-more`} />
                 <div className="flex min-h-[46px] flex-wrap items-center gap-1.5 rounded-lg border border-line bg-white px-2 py-1.5 focus-within:border-brand-500">
@@ -548,6 +562,7 @@ function ServiceCard({
   setItems,
   reload,
   defaultOpen,
+  strict,
 }: {
   businessId: string
   card: MapCardData<Row>
@@ -563,6 +578,7 @@ function ServiceCard({
   setItems: (change: (items: Item[]) => Item[]) => void
   reload: () => Promise<unknown>
   defaultOpen: boolean
+  strict: boolean // the keywords are chosen in the onboarding
 }) {
   const toast = useToast()
   const [open, setOpen] = useState(defaultOpen)
@@ -678,12 +694,28 @@ function ServiceCard({
         </form>
       }
     >
+      {strict && !card.keywords.length && (
+        <NoKeyword
+          was={rows.map((r) => r.keyword)}
+          onRemove={async () => {
+            const { error } = await db().from('content_map_rows').delete().in('id', rows.map((r) => r.id))
+            if (error) return toast(error.message, 'error')
+            setRows((cur) => cur.filter((x) => !rows.some((r) => r.id === x.id)))
+            setItems((cur) => cur.filter((i) => !rows.some((r) => r.id === i.row_id)))
+          }}
+        >
+          <Link to="/business/steps/onboarding/onb_call" className="inline-flex h-10 items-center rounded-lg border border-line bg-white px-4 text-[15px] font-medium text-ink hover:bg-canvas">
+            Choose a keyword
+          </Link>
+        </NoKeyword>
+      )}
       <div className="mt-5 space-y-4 border-t border-line pt-5">
         {rows.map((r) => (
           <RowDetails
             key={r.id}
             row={r}
             many={rows.length > 1}
+            choice={strict ? card.keywords : null}
             editing={editing}
             options={options}
             onSaved={(next) => setRows((cur) => cur.map((x) => (x.id === next.id ? next : x)))}
@@ -814,7 +846,17 @@ export default function ContentMap() {
     const known = (onb?.keywords?.items ?? []).filter((k) => k.selected)
     return used.map((text) => ({ text, serviceId: known.find((k) => norm(k.text) === norm(text))?.serviceId ?? '' }))
   }, [onb, used])
-  const { cards, unplaced } = useMemo(() => mapCards(rows ?? [], onb?.services?.items ?? [], chosen), [rows, onb, chosen])
+  // Clients from before the onboarding: once every keyword has its service, the map follows that choice
+  const strict = keywordsDecide(onb, chosen)
+  const canEdit = useAuth().access('business') === 'edit'
+  const { cards, unplaced } = useMemo(() => mapCards(rows ?? [], onb?.services?.items ?? [], chosen, strict), [rows, onb, chosen, strict])
+  useEffect(() => {
+    if (!strict || !canEdit || !activeBusinessId) return
+    void syncKeywords(activeBusinessId, onb).then((r) => {
+      if (r.error) toast(r.error, 'error')
+      if (r.changed) void load()
+    })
+  }, [strict, canEdit, onb]) // eslint-disable-line react-hooks/exhaustive-deps
   const areas = unique([...(onb?.areas?.items ?? []).map((a) => a.name), ...(rows ?? []).flatMap((r) => r.target_areas)])
   const categories = unique([...(onb?.categories?.items ?? []).filter(catOn).map((x) => x.name), ...(options?.categories ?? [])])
 
@@ -889,6 +931,11 @@ export default function ContentMap() {
     if (error) return toast(error.message, 'error')
     setNewKw(null)
     setRows([...(rows ?? []), data as Row])
+    if (onb?.old) {
+      const bad = await addKeywordToBusiness(activeBusinessId!, keyword)
+      if (bad) toast(`Not added to the Business page: ${bad}`, 'error')
+      else setUsed((cur) => unique([...cur, keyword]))
+    }
     void fill((data as Row).id)
   }
   const confirm = async () => {
@@ -1007,6 +1054,7 @@ export default function ContentMap() {
             {cards.map((card) => (
               <ServiceCard
                 key={card.rows[0].id}
+                strict={strict}
                 defaultOpen={card.rows.some((r) => r.id === firstOpen)}
                 businessId={activeBusinessId!}
                 card={card}

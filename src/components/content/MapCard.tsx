@@ -2,7 +2,7 @@
 // One service of the content map: its keywords, services, Google category, priority and areas. The same card in the
 // onboarding (screen 7) and on the Content Map page.
 import type { ReactNode } from 'react'
-import { Checkbox } from '../ui/primitives'
+import { Button, Checkbox } from '../ui/primitives'
 import { Choice, Section } from '../onboarding/ui'
 
 /** One service of the content map */
@@ -28,7 +28,7 @@ export function MapCard(p: {
       <dl className="grid gap-x-8 gap-y-4 md:grid-cols-2">
         <div>
           <dt className="text-[15px] font-semibold text-ink">Keywords</dt>
-          <dd className="mt-1 text-[15px] break-words text-ink">{p.keywords.join(', ')}</dd>
+          <dd className="mt-1 text-[15px] break-words text-ink">{p.keywords.join(', ') || 'None chosen'}</dd>
         </div>
         <div>
           <dt className="text-[15px] font-semibold text-ink">Services</dt>
@@ -64,5 +64,23 @@ export function MapCard(p: {
       </dl>
       {p.children}
     </Section>
+  )
+}
+/** A service that is in the map from before, but has no chosen keyword any more */
+export function NoKeyword({ was, onRemove, children }: { was: string[]; onRemove?: () => void; children?: ReactNode }) {
+  return (
+    <div className="mt-5 rounded-lg bg-amber-50 px-4 py-3 text-[15px] text-amber-950 ring-1 ring-amber-300">
+      <p>
+        No keyword is chosen for this service. Until you choose one or remove the service, posts and blogs still use the old one: <b>{was.join(', ')}</b>
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {children}
+        {onRemove && (
+          <Button variant="outline" onClick={() => window.confirm('Remove this service from the content map? Its facts, questions and proof are deleted, and its page on a Local Octo website too.') && onRemove()}>
+            Remove from the map
+          </Button>
+        )}
+      </div>
+    </div>
   )
 }

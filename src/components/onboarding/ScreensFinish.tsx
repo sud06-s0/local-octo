@@ -11,14 +11,16 @@ import { GreatWork } from '../GreatWork'
 import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
-import { deletedAreas, dropAreas, hasArea, mapCards, unique, withArea, type MapRow } from '../../lib/contentMap'
-import { MapCard } from '../content/MapCard'
+import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, isNearMe, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
+import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, withArea, type MapRow } from '../../lib/contentMap'
+import { MapCard, NoKeyword } from '../content/MapCard'
+import { useAuth } from '../../store/AuthProvider'
 import { Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
 
 /* ---------------- 5. Keywords ---------------- */
 
 export function Keywords({ c }: { c: Ctx }) {
+  const toast = useToast()
   const d = c.v.data.keywords
   const items = d?.items ?? []
   const core = cores(c.v.data)
@@ -45,7 +47,20 @@ export function Keywords({ c }: { c: Ctx }) {
     if (!d?.built && !c.locked && !c.busy && core.length) void build()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d?.built])
-  const put = (next: KwItem[]) => c.edit('keywords', { ...d, items: next })
+  const put = (next: KwItem[]) => {
+    changed.current = true
+    c.edit('keywords', { ...d, items: next })
+  }
+  // Old clients: leaving the screen puts the new choice into their Content Map
+  const changed = useRef(false)
+  const latest = useRef(c.v.data)
+  latest.current = c.v.data
+  useEffect(
+    () => () => {
+      if (changed.current) void syncKeywords(c.bid, latest.current).then((r) => r.error && toast(`Content map: ${r.error}`, 'error'))
+    },
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  )
   const toggle = (k: KwItem) => put(items.map((x) => (x.text === k.text ? { ...x, selected: !x.selected } : x)))
   const sel = items.filter((k) => k.selected)
   const checked = items.filter((k) => k.ranked && !k.failed)
@@ -355,17 +370,20 @@ export function Areas({ c }: { c: Ctx }) {
 /** Old clients: the same cards, one per service, from the Content Map rows they have. A change is saved in those rows. */
 function OldMap({ c }: { c: Ctx }) {
   const toast = useToast()
+  const canEdit = useAuth().access('business') === 'edit'
   const left = c.v.map?.left ?? []
   const [rows, setRows] = useState<MapRow[] | null>(null)
   const [areas, setAreas] = useState<string[]>([])
   const count = c.v.map?.rows ?? 0
   useEffect(() => {
     let off = false
-    db()
-      .from('content_map_rows')
-      .select('id, keyword, keywords, category, gbp_service, target_areas, priority')
-      .eq('business_id', c.bid)
-      .order('position')
+    // First the keywords chosen on screen 5 go into the map, then it is shown
+    syncKeywords(c.bid, canEdit ? c.v.data : null)
+      .then((r) => {
+        if (r.error) toast(r.error, 'error')
+        if (r.changed && !off) void c.run('get')
+        return db().from('content_map_rows').select('id, keyword, keywords, category, gbp_service, target_areas, priority').eq('business_id', c.bid).order('position')
+      })
       .then(({ data, error }) => {
         if (off) return
         if (error) toast(error.message, 'error')
@@ -386,7 +404,9 @@ function OldMap({ c }: { c: Ctx }) {
   }, [c.bid, count]) // eslint-disable-line react-hooks/exhaustive-deps
   // One card per Core service, its duplicates included, like for a new client
   const services = (c.v.data.services?.items ?? []).filter((s) => s.on)
-  const { cards, unplaced: rest } = mapCards(rows ?? [], services, (c.v.data.keywords?.items ?? []).filter((k) => k.selected))
+  const chosen = (c.v.data.keywords?.items ?? []).filter((k) => k.selected)
+  const strict = keywordsDecide(c.v.data, chosen)
+  const { cards, unplaced: rest } = mapCards(rows ?? [], services, chosen, strict)
   const unplaced = rows ? rest : []
   const loose = unplaced.filter((k) => !services.some((s) => s.id === k.serviceId))
   // The service is known, but it isn't in the map: only "near me" keywords, and those are only tracked
@@ -438,7 +458,27 @@ function OldMap({ c }: { c: Ctx }) {
               onCategory={(x) => void save(mine, () => ({ category: x }))}
               onPriority={(priority) => void save(mine, () => ({ priority }))}
               onArea={(a, on) => void save(mine, (r) => ({ target_areas: withArea(r, a, on) }))}
-            />
+            >
+              {strict && !keywords.length && (
+                <NoKeyword
+                  was={mine.map((r) => r.keyword)}
+                  onRemove={
+                    c.locked
+                      ? undefined
+                      : async () => {
+                          const { error } = await db().from('content_map_rows').delete().in('id', mine.map((r) => r.id))
+                          if (error) return toast(error.message, 'error')
+                          setRows((cur) => (cur ?? []).filter((r) => !mine.some((m) => m.id === r.id)))
+                          void c.run('get')
+                        }
+                  }
+                >
+                  <Button variant="outline" onClick={() => c.go(4)}>
+                    Choose a keyword
+                  </Button>
+                </NoKeyword>
+              )}
+            </MapCard>
           )
         })
       )}
@@ -446,7 +486,7 @@ function OldMap({ c }: { c: Ctx }) {
         <Section key={s.name} title={s.name}>
           <p className="text-[15px] font-semibold text-ink">Keywords</p>
           <p className="mt-1 text-[15px] text-ink">{s.keywords.join(', ')}</p>
-          <p className="mt-3 text-[16px] text-ink">Not in the content map yet. It needs one keyword without “near me”.</p>
+          <p className="mt-3 text-[16px] text-ink">Not in the content map yet. {s.keywords.every(isNearMe) ? 'It needs one keyword without “near me”.' : 'Its keyword is still on another service in the map. Remove that service from the map, or choose another keyword.'}</p>
           <Button className="mt-4" variant="outline" onClick={() => c.go(4)}>
             Choose a keyword
           </Button>
