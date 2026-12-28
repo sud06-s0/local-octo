@@ -1,6 +1,6 @@
 // src/components/onboarding/ScreensFinish.tsx
 // Onboarding screens 5–9: Keywords, Areas, Content map, Approval, Launch.
-import { Fragment, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Check, CheckCircle2, ChevronDown, Copy, ExternalLink, Loader2, Plus, RefreshCw, Rocket, Send, X } from 'lucide-react'
 import { Button, Checkbox, Input, Textarea, Toggle } from '../ui/primitives'
@@ -11,11 +11,8 @@ import { GreatWork } from '../GreatWork'
 import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { lazyPage } from '../../lib/lazyPage'
 import { approvedCats, buildChanges, chosenServices, cores, isChopped, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
 import { Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
-
-const ContentMapPage = lazyPage(() => import('../../pages/ContentMap'))
 
 /* ---------------- 5. Keywords ---------------- */
 
@@ -316,14 +313,62 @@ export function Areas({ c }: { c: Ctx }) {
 
 /* ---------------- 7. Content map ---------------- */
 
-/** Old clients: their real Content Map, and one button for main services that aren't in it yet */
+interface OldRow {
+  id: string
+  keyword: string
+  keywords?: string[] | null
+  category: string
+  gbp_service: string
+  target_areas: string[] | null
+  priority: 'high' | 'normal'
+}
+/** Old clients: the same cards, one per service, from the Content Map rows they have. A change is saved in those rows. */
 function OldMap({ c }: { c: Ctx }) {
+  const toast = useToast()
   const left = c.v.map?.left ?? []
+  const [rows, setRows] = useState<OldRow[] | null>(null)
+  const [areas, setAreas] = useState<string[]>([])
+  const count = c.v.map?.rows ?? 0
+  useEffect(() => {
+    let off = false
+    db()
+      .from('content_map_rows')
+      .select('id, keyword, keywords, category, gbp_service, target_areas, priority')
+      .eq('business_id', c.bid)
+      .order('position')
+      .then(({ data, error }) => {
+        if (off) return
+        if (error) toast(error.message, 'error')
+        const list = (data ?? []) as OldRow[]
+        setRows(list)
+        // Every area that can be ticked: the chosen ones and those already in the map
+        const seen = new Set<string>()
+        setAreas([...(c.v.data.areas?.items ?? []).map((a) => a.name), ...list.flatMap((r) => r.target_areas ?? [])].filter((a) => !seen.has(norm(a)) && seen.add(norm(a))))
+      })
+    return () => {
+      off = true
+    }
+  }, [c.bid, count]) // eslint-disable-line react-hooks/exhaustive-deps
+  const groups = new Map<string, OldRow[]>()
+  for (const r of rows ?? []) {
+    const k = norm(r.gbp_service) || r.id
+    groups.set(k, [...(groups.get(k) ?? []), r])
+  }
+  const save = async (mine: OldRow[], change: (r: OldRow) => Partial<OldRow>) => {
+    const before = rows
+    const next = new Map(mine.map((r) => [r.id, change(r)]))
+    setRows((cur) => (cur ?? []).map((r) => (next.has(r.id) ? { ...r, ...next.get(r.id) } : r)))
+    const done = await Promise.all([...next].map(([id, patch]) => db().from('content_map_rows').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id)))
+    const bad = done.find((x) => x.error)
+    if (bad?.error) {
+      setRows(before)
+      toast(bad.error.message, 'error')
+    }
+  }
+  const cats = approvedCats(c.v.data).map((x) => x.name)
   return (
     <>
-      <Title n={7}>
-        Content map
-      </Title>
+      <Title n={7}>Content map</Title>
       {left.length > 0 && (
         <Section title="Not in the content map yet">
           <p className="text-[16px] text-ink">{left.join(', ')}</p>
@@ -332,10 +377,100 @@ function OldMap({ c }: { c: Ctx }) {
           </Button>
         </Section>
       )}
-      <Suspense fallback={<Section><Working>Opening the content map…</Working></Section>}>
-        <ContentMapPage key={c.v.map?.rows ?? 0} />
-      </Suspense>
+      {!rows ? (
+        <Section>
+          <Working>Opening the content map…</Working>
+        </Section>
+      ) : !rows.length && !left.length ? (
+        <Note>The content map is empty. Mark the core services on screen 4 and choose their keywords on screen 5 first.</Note>
+      ) : (
+        [...groups].map(([key, mine]) => {
+          const seen = new Set<string>()
+          const words = mine.flatMap((r) => [r.keyword, ...(r.keywords ?? [])]).filter((k) => norm(k) && !seen.has(norm(k)) && seen.add(norm(k)))
+          const name = mine[0].gbp_service || mine[0].keyword
+          const category = mine.find((r) => r.category)?.category ?? ''
+          const has = (r: OldRow, a: string) => (r.target_areas ?? []).some((x) => norm(x) === norm(a))
+          return (
+            <MapCard
+              key={key}
+              title={name}
+              keywords={words}
+              services={mine[0].gbp_service ? [mine[0].gbp_service] : []}
+              category={category}
+              categories={[...(cats.includes(category) ? [] : [category]), ...cats]}
+              priority={mine.some((r) => r.priority === 'high') ? 'high' : 'normal'}
+              areas={areas}
+              picked={areas.filter((a) => mine.some((r) => has(r, a)))}
+              locked={c.locked}
+              onCategory={(x) => void save(mine, () => ({ category: x }))}
+              onPriority={(priority) => void save(mine, () => ({ priority }))}
+              onArea={(a, on) => void save(mine, (r) => ({ target_areas: on ? (has(r, a) ? (r.target_areas ?? []) : [...(r.target_areas ?? []), a]) : (r.target_areas ?? []).filter((x) => norm(x) !== norm(a)) }))}
+            />
+          )
+        })
+      )}
+      {!!rows?.length && (
+        <Link to="/business/content-map" className="inline-flex items-center gap-2 text-[15px] font-semibold text-brand-800 hover:underline">
+          <ExternalLink className="size-4" /> Facts, questions and proof
+        </Link>
+      )}
     </>
+  )
+}
+/** One service of the content map */
+function MapCard(p: {
+  title: string
+  keywords: string[]
+  services: string[]
+  category: string
+  categories: string[]
+  priority: 'high' | 'normal'
+  areas: string[]
+  picked: string[]
+  locked: boolean
+  onCategory: (x: string) => void
+  onPriority: (x: 'high' | 'normal') => void
+  onArea: (area: string, on: boolean) => void
+}) {
+  return (
+    <Section title={p.title}>
+      <dl className="grid gap-x-8 gap-y-4 md:grid-cols-2">
+        <div>
+          <dt className="text-[15px] font-semibold text-ink">Keywords</dt>
+          <dd className="mt-1 text-[15px] text-ink">{p.keywords.join(', ')}</dd>
+        </div>
+        <div>
+          <dt className="text-[15px] font-semibold text-ink">Services</dt>
+          <dd className="mt-1 text-[15px] text-ink">{p.services.join(', ') || 'Not set'}</dd>
+        </div>
+        <div>
+          <dt className="text-[15px] font-semibold text-ink">Google category</dt>
+          <dd className="mt-1">
+            <select value={p.category} disabled={p.locked} onChange={(e) => p.onCategory(e.target.value)} aria-label={`Category for ${p.title}`} className="h-10 max-w-full rounded-lg border border-line bg-white px-3 text-[15px]">
+              {p.categories.map((x) => (
+                <option key={x} value={x}>
+                  {x || 'Choose…'}
+                </option>
+              ))}
+            </select>
+          </dd>
+        </div>
+        <div>
+          <dt className="text-[15px] font-semibold text-ink">Priority</dt>
+          <dd className="mt-1">
+            <Choice label={`${p.title} priority`} value={p.priority} disabled={p.locked} options={[['high', 'High'], ['normal', 'Normal']]} onChange={p.onPriority} />
+          </dd>
+        </div>
+        <div className="md:col-span-2">
+          <dt className="text-[15px] font-semibold text-ink">Target areas</dt>
+          <dd className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
+            {p.areas.map((a) => (
+              <Checkbox key={a} checked={p.picked.includes(a)} onChange={(on) => !p.locked && p.onArea(a, on)} label={a} />
+            ))}
+          </dd>
+        </div>
+      </dl>
+    </Section>
   )
 }
 export const ContentMap = ({ c }: { c: Ctx }) => (c.v.data.old ? <OldMap c={c} /> : <NewMap c={c} />)
@@ -364,42 +499,21 @@ function NewMap({ c }: { c: Ctx }) {
       ) : (
         <>
           {groups.map((g) => (
-            <Section key={g.serviceId} title={g.service}>
-              <dl className="grid gap-x-8 gap-y-4 md:grid-cols-2">
-                <div>
-                  <dt className="text-[15px] font-semibold text-ink">Keywords</dt>
-                  <dd className="mt-1 text-[15px] text-ink">{g.keywords.join(', ')}</dd>
-                </div>
-                <div>
-                  <dt className="text-[15px] font-semibold text-ink">Services</dt>
-                  <dd className="mt-1 text-[15px] text-ink">{g.services.join(', ')}</dd>
-                </div>
-                <div>
-                  <dt className="text-[15px] font-semibold text-ink">Google category</dt>
-                  <dd className="mt-1">
-                    <select value={g.category} disabled={c.locked} onChange={(e) => put(g.serviceId, { category: e.target.value })} aria-label={`Category for ${g.service}`} className="h-10 rounded-lg border border-line bg-white px-3 text-[15px]">
-                      {cats.map((x) => (
-                        <option key={x.name}>{x.name}</option>
-                      ))}
-                    </select>
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[15px] font-semibold text-ink">Priority</dt>
-                  <dd className="mt-1">
-                    <Choice label={`${g.service} priority`} value={g.priority} disabled={c.locked} options={[['high', 'High'], ['normal', 'Normal']]} onChange={(priority) => put(g.serviceId, { priority })} />
-                  </dd>
-                </div>
-                <div className="md:col-span-2">
-                  <dt className="text-[15px] font-semibold text-ink">Target areas</dt>
-                  <dd className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
-                    {(c.v.data.areas?.items ?? []).map((a) => (
-                      <Checkbox key={a.name} checked={g.areas.includes(a.name)} onChange={(on) => !c.locked && put(g.serviceId, { areas: on ? [...g.areas, a.name] : g.areas.filter((x) => x !== a.name) })} label={a.name} />
-                    ))}
-                  </dd>
-                </div>
-              </dl>
-            </Section>
+            <MapCard
+              key={g.serviceId}
+              title={g.service}
+              keywords={g.keywords}
+              services={g.services}
+              category={g.category}
+              categories={cats.map((x) => x.name)}
+              priority={g.priority}
+              areas={(c.v.data.areas?.items ?? []).map((a) => a.name)}
+              picked={g.areas}
+              locked={c.locked}
+              onCategory={(category) => put(g.serviceId, { category })}
+              onPriority={(priority) => put(g.serviceId, { priority })}
+              onArea={(a, on) => put(g.serviceId, { areas: on ? [...g.areas, a] : g.areas.filter((x) => x !== a) })}
+            />
           ))}
           <Button variant="outline" icon={RefreshCw} disabled={!!c.busy || c.locked} onClick={() => c.run('map')}>
             Build the map again
