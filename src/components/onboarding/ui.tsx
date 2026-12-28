@@ -1,8 +1,9 @@
 // src/components/onboarding/ui.tsx
 // Onboarding: the shared state the 9 screens get, and the small pieces they are built from (large text, strong contrast).
-import type { ReactNode } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react'
 import { cn } from '../../lib/utils'
+import { useToast } from '../ui/Toast'
 import type { Approval, Colour, OnbData, OnbLogic, ProfileCopy } from '../../../supabase/functions/_shared/onboardingRules'
 
 export type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -93,8 +94,21 @@ export function Working({ children }: { children: ReactNode }) {
     </p>
   )
 }
-export function Note({ tone = 'amber', children }: { tone?: 'amber' | 'red' | 'green' | 'blue'; children: ReactNode }) {
-  const c = { amber: 'bg-amber-50 text-amber-950 ring-amber-300', red: 'bg-red-50 text-red-950 ring-red-300', green: 'bg-emerald-50 text-emerald-950 ring-emerald-300', blue: 'bg-sky-50 text-sky-950 ring-sky-300' }[tone]
+/** Messages for the screen: what a client can't read (server and service errors) becomes one plain sentence; the original
+ *  is in the browser console. */
+const TECHNICAL = /DataForSEO|Groq|\bAPI\b|HTTP|SQL|JSON|supabase|function|column|relation|row-level|permission denied|token|undefined|null|fetch|non-2xx|status code|invalid field|timed? ?out|\bkey\b|migration/i
+export function plainMessage(m: string): string {
+  if (!TECHNICAL.test(m) && m.length <= 160) return m
+  console.error('onboarding:', m)
+  return 'That did not work. Please try again.'
+}
+export function usePlainToast(): ReturnType<typeof useToast> {
+  const toast = useToast()
+  return useCallback(((m, tone) => toast(tone === 'error' ? plainMessage(m) : m, tone)) as typeof toast, [toast])
+}
+/** A plain line. No warning colours: the client often watches these screens. */
+export function Note({ tone = 'plain', children }: { tone?: 'plain' | 'red' | 'green' | 'blue'; children: ReactNode }) {
+  const c = { plain: 'bg-canvas text-ink ring-line', red: 'bg-red-50 text-red-950 ring-red-300', green: 'bg-emerald-50 text-emerald-950 ring-emerald-300', blue: 'bg-sky-50 text-sky-950 ring-sky-300' }[tone]
   return <div className={cn('rounded-lg px-4 py-3 text-[15px] ring-1', c)}>{children}</div>
 }
 const COLOURS = {

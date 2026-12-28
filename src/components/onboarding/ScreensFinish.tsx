@@ -4,7 +4,6 @@ import { Fragment, useEffect, useRef, useState, type DragEvent, type ReactNode }
 import { Link } from 'react-router'
 import { Check, CheckCircle2, ChevronDown, Copy, ExternalLink, GripVertical, Loader2, Plus, RefreshCw, Rocket, Send, X } from 'lucide-react'
 import { Button, Checkbox, Input, Textarea, Toggle } from '../ui/primitives'
-import { useToast } from '../ui/Toast'
 import { AreaPickerView, type GeoResult } from '../audit/AreaPicker'
 import { RankMap, rankText, type DrillResult } from '../audit/RankMap'
 import { GreatWork } from '../GreatWork'
@@ -15,12 +14,12 @@ import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, i
 import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, withArea, type MapRow } from '../../lib/contentMap'
 import { MapCard, NoKeyword } from '../content/MapCard'
 import { useAuth } from '../../store/AuthProvider'
-import { Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
+import { Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx, usePlainToast } from './ui'
 
 /* ---------------- 5. Keywords ---------------- */
 
 export function Keywords({ c }: { c: Ctx }) {
-  const toast = useToast()
+  const toast = usePlainToast()
   const d = c.v.data.keywords
   const items = d?.items ?? []
   const core = cores(c.v.data)
@@ -89,6 +88,10 @@ export function Keywords({ c }: { c: Ctx }) {
   const toggle = (k: KwItem) => put(items.map((x) => (x.text === k.text ? { ...x, selected: !x.selected } : x)))
   const sel = items.filter((k) => k.selected)
   const checked = items.filter((k) => k.ranked && !k.failed)
+  // For us, not for the screen: why searches are missing
+  useEffect(() => {
+    if (d?.volumeError) console.warn('Search volume:', d.volumeError)
+  }, [d?.volumeError])
   const old = !!c.v.data.old
   const loose = old ? sel.filter((k) => !k.serviceId) : [] // in use already, service not known
   const approved = new Set(approvedCats(c.v.data).map((x) => catKey(x.name)))
@@ -112,10 +115,8 @@ export function Keywords({ c }: { c: Ctx }) {
             </Section>
           )}
           {d.stale && <Note>Categories or services changed after these keywords were found. Find them again so they match.</Note>}
-          {d.volumeError && <Note>Search volume is not available right now ({d.volumeError}). Scores are incomplete.</Note>}
-          {items.some((k) => k.failed) && <Note>Google Maps could not be checked for some keywords, so their score is incomplete. You can go on, or find the keywords again.</Note>}
-          {!ranking && checked.length > 0 && checked.every((k) => k.rank == null) && <Note tone="red">This business is not in the top 20 for any keyword. Go back to Categories and check the main one, then check the name and address.</Note>}
-          {review.length > 0 && <Note>Review categories: most top results for a chosen keyword are “{review.join('”, “')}”, which is not approved on screen 3.</Note>}
+          {!ranking && checked.length > 0 && checked.every((k) => k.rank == null) && <Note>Not in the top 20 on Google Maps for these keywords yet.</Note>}
+          {review.length > 0 && <Note>Many of the top businesses for these keywords use the category “{review.join('”, “')}”.</Note>}
           <Section title="City">
             <form
               className="flex flex-wrap items-center gap-2"
@@ -305,7 +306,7 @@ export function Keywords({ c }: { c: Ctx }) {
 /* ---------------- 6. Areas ---------------- */
 
 export function Areas({ c }: { c: Ctx }) {
-  const toast = useToast()
+  const toast = usePlainToast()
   const d = c.v.data.areas
   const items = d?.items ?? []
   const p = c.v.profile
@@ -397,7 +398,7 @@ export function Areas({ c }: { c: Ctx }) {
           {items.map((a) => (
             <li key={a.name} className="flex items-center gap-3 px-4 py-3">
               <b className="text-[16px] text-ink">{a.name}</b>
-              <span className={cn('text-[15px]', (a.km ?? 0) > 15 ? 'font-semibold text-amber-900' : 'text-ink/80')}>{a.km == null ? 'Distance not known' : `${a.km} km away`}</span>
+              <span className={cn('text-[15px]', (a.km ?? 0) > 15 ? 'font-semibold text-ink' : 'text-ink/80')}>{a.km == null ? 'Distance not known' : `${a.km} km away`}</span>
               <button type="button" disabled={c.locked} onClick={() => {
                 put(items.filter((x) => x !== a))
                 void unmap(a.name)
@@ -434,7 +435,7 @@ export function Areas({ c }: { c: Ctx }) {
 
 /** Old clients: the same cards, one per service, from the Content Map rows they have. A change is saved in those rows. */
 function OldMap({ c }: { c: Ctx }) {
-  const toast = useToast()
+  const toast = usePlainToast()
   const canEdit = useAuth().access('business') === 'edit'
   const left = c.v.map?.left ?? []
   const [rows, setRows] = useState<MapRow[] | null>(null)
@@ -637,7 +638,7 @@ function Done({ title, text, edit, onEdit, children }: { title: string; text: st
   )
 }
 export function ApprovalScreen({ c }: { c: Ctx }) {
-  const toast = useToast()
+  const toast = usePlainToast()
   const { v } = c
   const p = v.profile
   const t = v.data.text
@@ -755,13 +756,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
           )}
           {t && !t.services && c.busy !== 'extras' && (
             <Section title="Service descriptions and attributes">
-              <Note>
-                {c.failed?.action !== 'extras'
-                  ? 'Not loaded yet.'
-                  : /unknown action/i.test(c.failed.message)
-                    ? 'The old onboarding function is still in Supabase. Replace it with supabase/dashboard/onboarding/index.ts, then press “Load again”.'
-                    : `Could not load: ${c.failed.message}`}
-              </Note>
+              <Note>{c.failed?.action === 'extras' ? 'This did not load. Press “Load again”.' : 'Not loaded yet.'}</Note>
               <Button className="mt-4" icon={RefreshCw} disabled={!!c.busy} onClick={() => c.run('extras')}>
                 Load again
               </Button>

@@ -3,17 +3,16 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ImagePlus, Link2, Loader2, MapPin, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Button, Checkbox, Input } from '../ui/primitives'
-import { useToast } from '../ui/Toast'
 import { openGooglePicker } from '../GoogleConnectFlow'
 import { useStore } from '../../store/AppStore'
 import { db } from '../../lib/supabase'
 import { uploadFile } from '../../lib/storage'
 import { cn } from '../../lib/utils'
 import { catOn, clock, cores, healthItems, suggestName, type CatItem, type HealthData, type HealthKey, type SvcItem, dayHours, dayName, hoursProblem, sameHours, WEEK, type Hour } from '../../../supabase/functions/_shared/onboardingRules'
-import { Choice, ColourTag, Note, Section, Table, Td, Th, Title, Working, type Any, type Ctx } from './ui'
+import { Choice, ColourTag, Note, Section, Table, Td, Th, Title, Working, type Any, type Ctx, plainMessage, usePlainToast } from './ui'
 
 function Upload({ bid, name, label, onDone }: { bid: string; name: string; label: string; onDone: (url: string) => void }) {
-  const toast = useToast()
+  const toast = usePlainToast()
   const [busy, setBusy] = useState(false)
   return (
     <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-[#c9c9d6] bg-white px-4 text-[15px] font-medium text-ink hover:bg-canvas">
@@ -44,7 +43,7 @@ function Upload({ bid, name, label, onDone }: { bid: string; name: string; label
 
 export function Connect({ c, logo, onLogo }: { c: Ctx; logo: string; onLogo: (url: string) => void }) {
   const { google, connectGoogle } = useStore()
-  const toast = useToast()
+  const toast = usePlainToast()
   const p = c.v.profile
   const ready = !!google?.connected && !google.needsLocation
   // Google was just connected, or the location picked: copy the profile
@@ -339,6 +338,10 @@ export function Health({ c }: { c: Ctx }) {
 export function Categories({ c }: { c: Ctx }) {
   const d = c.v.data.categories
   const items = d?.items ?? []
+  // For us, not for the screen: why nothing is suggested
+  useEffect(() => {
+    if (d?.why) console.warn('Categories:', d.why)
+  }, [d?.why])
   const [q, setQ] = useState('')
   const [found, setFound] = useState<{ id: string; name: string }[] | string | null>(null)
   const put = (next: CatItem[]) => c.edit('categories', { ...d, items: next })
@@ -363,7 +366,7 @@ export function Categories({ c }: { c: Ctx }) {
       const { list } = await c.ask<{ list: { id: string; name: string }[] }>('category_find', { q: text })
       if (latest.current === text) setFound(list.length ? list : 'Google has no category with these words.')
     } catch (e) {
-      if (latest.current === text) setFound(e instanceof Error ? e.message : 'Google’s list did not open. Try again.')
+      if (latest.current === text) setFound(e instanceof Error ? plainMessage(e.message) : 'Google’s list did not open. Try again.')
     }
   }
   useEffect(() => {
@@ -433,12 +436,7 @@ export function Categories({ c }: { c: Ctx }) {
         <Section title="Categories">
           {!items.some((x) => x.suggested) && (
             <div className="mb-4">
-              <Note>{d.why === undefined ? 'This list is from before the update. Press “Check again”. If this message stays, the old onboarding function is still in Supabase.' : d.why.startsWith('Looked up') || !d.why ? 'No suggestions yet. Press “Check again”, or type a category above.' : `No suggestions. ${d.why}.`}</Note>
-            </div>
-          )}
-          {d.incomplete && (
-            <div className="mb-4">
-              <Note>The competitor check did not finish, so some counts are missing. You can go on, or check again.</Note>
+              <Note>No more suggestions. Type a category above to add one.</Note>
             </div>
           )}
           <Table min={900} head={<><Th>Category</Th><Th>Now</Th><Th>Reason</Th><Th>Competitors</Th><Th>Google services</Th><Th>Decision</Th></>}>
@@ -451,7 +449,7 @@ export function Categories({ c }: { c: Ctx }) {
                 <Td>{x.current ? (x.main ? 'Main' : 'Extra') : x.suggested ? 'Suggested' : 'Added'}</Td>
                 <Td>
                   {x.reason}
-                  {x.current && !x.main && x.onProfile === 0 && <span className="mt-1 block font-semibold text-amber-900">No services under it on the profile</span>}
+                  {x.current && !x.main && x.onProfile === 0 && <span className="mt-1 block font-semibold text-ink">No services under it on the profile</span>}
                 </Td>
                 <Td>{x.of ? `${x.usedBy} of ${x.of}` : '–'}</Td>
                 <Td>{x.current || x.suggested ? x.googleServices : '–'}</Td>

@@ -69,9 +69,9 @@ export function MapCard(p: {
 /** A service that is in the map from before, but has no chosen keyword any more */
 export function NoKeyword({ was, onRemove, children }: { was: string[]; onRemove?: () => void; children?: ReactNode }) {
   return (
-    <div className="mt-5 rounded-lg bg-amber-50 px-4 py-3 text-[15px] text-amber-950 ring-1 ring-amber-300">
+    <div className="mt-5 rounded-lg bg-canvas px-4 py-3 text-[15px] text-ink ring-1 ring-line">
       <p>
-        No keyword is chosen for this service. Until you choose one or remove the service, posts and blogs still use the old one: <b>{was.join(', ')}</b>
+        No keyword chosen for this service yet. Used until then: <b>{was.join(', ')}</b>
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         {children}

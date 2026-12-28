@@ -7,18 +7,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Check, Loader2, Lock } from 'lucide-react'
 import { Button } from '../ui/primitives'
-import { useToast } from '../ui/Toast'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { furthest, missing, SCREENS, type OnbData, type Progress } from '../../../supabase/functions/_shared/onboardingRules'
 import { Categories, Connect, Health, Services } from './ScreensStart'
 import { ApprovalScreen, Areas, ContentMap, Keywords, Launch } from './ScreensFinish'
 import type { Any, Ctx, View } from './ui'
+import { usePlainToast } from './ui'
 
 const progressOf = (v: View): Progress => ({ data: v.data, profile: v.profile, approval: v.approval, heatmaps: Object.keys(v.heatmaps), sent: v.sent, map: v.map })
 
 export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
-  const toast = useToast()
+  const toast = usePlainToast()
   const [v, setV] = useState(first)
   const old = !!first.data.old
   const [at, setAt] = useState(() => (first.finished_at ? 8 : old ? Math.max(0, SCREENS.findIndex((s) => missing(s.id, progressOf(first), first.logic))) : first.screen))
