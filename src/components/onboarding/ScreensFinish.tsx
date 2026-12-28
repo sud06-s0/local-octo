@@ -385,7 +385,10 @@ function OldMap({ c }: { c: Ctx }) {
     const card = own && groups.has(own) ? own : [...groups].find(([, list]) => list.some((r) => r.id === row?.id))?.[0]
     if (card) place.set(k.text, card)
   }
-  const loose = rows ? chosen.filter((k) => !place.has(k.text) && !left.some((n) => norm(n) === norm(services.find((s) => s.id === k.serviceId)?.name ?? ''))) : []
+  const unplaced = rows ? chosen.filter((k) => !place.has(k.text)) : []
+  const loose = unplaced.filter((k) => !services.some((s) => s.id === k.serviceId))
+  // The service is known, but it isn't in the map: only "near me" keywords, and those are only tracked
+  const waiting = services.map((s) => ({ name: s.name, keywords: unplaced.filter((k) => k.serviceId === s.id).map((k) => k.text) })).filter((s) => s.keywords.length && !left.some((n) => norm(n) === norm(s.name)))
   const save = async (mine: OldRow[], change: (r: OldRow) => Partial<OldRow>) => {
     const before = rows
     const next = new Map(mine.map((r) => [r.id, change(r)]))
@@ -443,6 +446,16 @@ function OldMap({ c }: { c: Ctx }) {
           )
         })
       )}
+      {waiting.map((s) => (
+        <Section key={s.name} title={s.name}>
+          <p className="text-[15px] font-semibold text-ink">Keywords</p>
+          <p className="mt-1 text-[15px] text-ink">{s.keywords.join(', ')}</p>
+          <p className="mt-3 text-[16px] text-ink">Not in the content map yet. It needs one keyword without “near me”.</p>
+          <Button className="mt-4" variant="outline" onClick={() => c.go(4)}>
+            Choose a keyword
+          </Button>
+        </Section>
+      ))}
       {!!rows?.length && loose.length > 0 && (
         <Section title="Keywords without a service">
           <p className="text-[16px] text-ink">{loose.map((k) => k.text).join(', ')}</p>
