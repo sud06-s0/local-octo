@@ -532,13 +532,16 @@ async function resolveLocation(city, state) {
   }
   return { code: 2356, label: "India" };
 }
+var volumeOk = (k) => !!k.trim() && k.length <= 80 && k.trim().split(/\s+/).length <= 10;
 async function cityVolume(keywords2, city, state) {
   const auth = dfsAuth();
   const loc = await resolveLocation(city, state);
+  const ask = keywords2.filter(volumeOk);
+  if (!ask.length) return { label: loc.label, values: Object.fromEntries(keywords2.map((k) => [k, null])) };
   const res = await fetch("https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: auth },
-    body: JSON.stringify([{ keywords: keywords2.map((k) => k.slice(0, 80)), location_code: loc.code, language_code: "en" }]),
+    body: JSON.stringify([{ keywords: ask, location_code: loc.code, language_code: "en" }]),
     signal: AbortSignal.timeout(6e4)
   });
   const body = await res.json().catch(() => ({}));
@@ -1995,7 +1998,7 @@ async function realSearches(admin, businessId) {
     pageSize: "100"
   });
   const r = await gbp(loc.token, `https://businessprofileperformance.googleapis.com/v1/${loc.name}/searchkeywords/impressions/monthly?${q}`).catch(() => ({}));
-  return (r.searchKeywordsCounts ?? []).map((k) => ({ text: clean(String(k.searchKeyword ?? "")), count: k.insightsValue?.value ? Math.round(Number(k.insightsValue.value) / 3) : null, low: !k.insightsValue?.value })).filter((k) => k.text);
+  return (r.searchKeywordsCounts ?? []).map((k) => ({ text: clean(String(k.searchKeyword ?? "")), count: k.insightsValue?.value ? Math.round(Number(k.insightsValue.value) / 3) : null, low: !k.insightsValue?.value })).filter((k) => volumeOk(k.text));
 }
 var blank = (text2, serviceId) => ({ text: text2, serviceId, volume: null, rank: null, ranked: false, sV: 0, sD: 0, sC: 0, total: 0, selected: false });
 async function keywords(admin, r, L, typed) {

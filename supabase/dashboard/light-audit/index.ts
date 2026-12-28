@@ -297,6 +297,29 @@ var GROUPS = [
     fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
   },
   {
+    id: "onboarding",
+    page: "logic",
+    title: "Onboarding",
+    about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
+    fields: [
+      { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords ticked by the app: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: keywords ticked by the app", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: ticked for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
+      { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
+      { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
+      { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 30 },
+      { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
+      { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
+    ]
+  },
+  {
     id: "keywords",
     page: "logic",
     title: "Keyword research",
@@ -383,13 +406,16 @@ async function resolveLocation(city, state) {
   }
   return { code: 2356, label: "India" };
 }
+var volumeOk = (k) => !!k.trim() && k.length <= 80 && k.trim().split(/\s+/).length <= 10;
 async function cityVolume(keywords, city, state) {
   const auth = dfsAuth();
   const loc = await resolveLocation(city, state);
+  const ask = keywords.filter(volumeOk);
+  if (!ask.length) return { label: loc.label, values: Object.fromEntries(keywords.map((k) => [k, null])) };
   const res = await fetch("https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: auth },
-    body: JSON.stringify([{ keywords: keywords.map((k) => k.slice(0, 80)), location_code: loc.code, language_code: "en" }]),
+    body: JSON.stringify([{ keywords: ask, location_code: loc.code, language_code: "en" }]),
     signal: AbortSignal.timeout(6e4)
   });
   const body = await res.json().catch(() => ({}));

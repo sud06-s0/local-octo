@@ -446,13 +446,17 @@ async function resolveLocation(city: string, state: string): Promise<{ code: num
 }
 
 /** Search volume (monthly average) for the keywords in a city. */
+/** Google Ads takes at most 10 words / 80 characters per keyword, and one that is longer makes the whole request fail. */
+export const volumeOk = (k: string) => !!k.trim() && k.length <= 80 && k.trim().split(/\s+/).length <= 10
 export async function cityVolume(keywords: string[], city: string, state: string): Promise<{ label: string; values: Record<string, number | null> }> {
   const auth = dfsAuth()
   const loc = await resolveLocation(city, state)
+  const ask = keywords.filter(volumeOk) // the others have no figure
+  if (!ask.length) return { label: loc.label, values: Object.fromEntries(keywords.map((k) => [k, null])) }
   const res = await fetch('https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: auth },
-    body: JSON.stringify([{ keywords: keywords.map((k) => k.slice(0, 80)), location_code: loc.code, language_code: 'en' }]),
+    body: JSON.stringify([{ keywords: ask, location_code: loc.code, language_code: 'en' }]),
     signal: AbortSignal.timeout(60_000),
   })
   const body = await res.json().catch(() => ({}))

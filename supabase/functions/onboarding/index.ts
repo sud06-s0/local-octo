@@ -26,7 +26,7 @@ import { adminClient, canOnboard, getUser, isAgency, isMember } from '../_shared
 import { json, preflight, sha256Hex } from '../_shared/http.ts'
 import { gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import { loadLogic } from '../_shared/logic.ts'
-import { cityVolume, clean, websiteTerms } from '../_shared/keywordResearch.ts'
+import { cityVolume, clean, volumeOk, websiteTerms } from '../_shared/keywordResearch.ts'
 import { mapsSearch, type MapsHit } from '../_shared/mapsSearch.ts'
 import { places, rankAtDot, rankKeywordSquare } from '../_shared/rankGrid.ts'
 import { publicPageUrl } from '../_shared/widgetCheck.ts'
@@ -543,7 +543,7 @@ async function realSearches(admin: SupabaseClient, businessId: string): Promise<
     pageSize: '100',
   })
   const r = (await gbp(loc.token, `https://businessprofileperformance.googleapis.com/v1/${loc.name}/searchkeywords/impressions/monthly?${q}`).catch(() => ({}))) as Any
-  return ((r.searchKeywordsCounts ?? []) as Any[]).map((k) => ({ text: clean(String(k.searchKeyword ?? '')), count: k.insightsValue?.value ? Math.round(Number(k.insightsValue.value) / 3) : null, low: !k.insightsValue?.value })).filter((k) => k.text)
+  return ((r.searchKeywordsCounts ?? []) as Any[]).map((k) => ({ text: clean(String(k.searchKeyword ?? '')), count: k.insightsValue?.value ? Math.round(Number(k.insightsValue.value) / 3) : null, low: !k.insightsValue?.value })).filter((k) => volumeOk(k.text)) // whole addresses people typed are no keywords
 }
 
 const blank = (text: string, serviceId: string): KwItem => ({ text, serviceId, volume: null, rank: null, ranked: false, sV: 0, sD: 0, sC: 0, total: 0, selected: false })
