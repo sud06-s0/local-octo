@@ -237,7 +237,11 @@ export function Areas({ c }: { c: Ctx }) {
   const audit = d?.audit ?? (at ? { ...at, areaKm: 6, unit: 'km' as const, shape: 'square' as const } : undefined)
   // Old clients keep the ranking map they have until someone moves it here
   const put = (next: AreaItem[]) => c.edit('areas', { ...d, items: next, audit: c.v.data.old ? d?.audit : audit })
-  const found = (c.v.data.foundAreas ?? []).filter((a) => !items.some((x) => norm(x.name) === norm(a.name)))
+  // Offered until they are used. After that the list below is the one to edit, so a removed area doesn't come back here
+  const [no, setNo] = useState<string[]>([])
+  const known = c.v.data.foundAreas ?? []
+  const used = known.some((a) => items.some((x) => norm(x.name) === norm(a.name)))
+  const found = used ? [] : known.filter((a) => !no.includes(a.name))
   const setAudit = (x: Partial<NonNullable<typeof audit>>) => audit && !c.locked && c.edit('areas', { items, audit: { ...audit, ...x } })
   const { maxAreas } = c.v.logic
   return (
@@ -247,7 +251,16 @@ export function Areas({ c }: { c: Ctx }) {
       </Title>
       {found.length > 0 && !c.locked && (
         <Section title="Areas already in your content map">
-          <p className="text-[16px] text-ink">{found.map((a) => a.name).join(', ')}</p>
+          <ul className="flex flex-wrap gap-2">
+            {found.map((a) => (
+              <li key={a.name} className="inline-flex items-center gap-1 rounded-lg border border-line bg-canvas py-1 pr-1 pl-3 text-[16px] text-ink">
+                {a.name}
+                <button type="button" onClick={() => setNo([...no, a.name])} aria-label={`Remove ${a.name}`} className="rounded p-1.5 text-red-800 hover:bg-red-50">
+                  <X className="size-4" />
+                </button>
+              </li>
+            ))}
+          </ul>
           <Button className="mt-4" icon={Check} onClick={() => put([...items, ...found].slice(0, maxAreas))}>
             Use these areas
           </Button>
