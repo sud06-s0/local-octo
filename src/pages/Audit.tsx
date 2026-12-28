@@ -1,6 +1,8 @@
 // src/pages/Audit.tsx
 // Audit / rank report for the selected business. Agency logins: unlimited runs. Client logins: 1 run per calendar month.
 // Before running: pick 3 to 8 keywords and the audit area (centre + square size in km or miles, up to 100 km).
+// Keywords in use now that the last audit didn't have are listed as pending, with the date of the next audit (30 days
+// after the last one). They are only checked once someone adds them and runs the audit.
 // "Download PDF" prints the report; "Copy public link" gives a page anyone can open (/audit-report/<token>).
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -16,6 +18,8 @@ import { AreaPicker, type AreaShape, type AreaUnit, type GeoResult, type LatLng 
 import { DEFAULT_LOGIC, useLogic } from '../lib/logic'
 
 const MIN_KEYWORDS = 3
+const NEXT_AUDIT_DAYS = 30
+const day = (t: number) => new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
 const MAX_KEYWORDS_DEFAULT = 8
 
 interface Saved {
@@ -65,6 +69,7 @@ export default function Audit() {
   const toast = useToast()
   const [current, setCurrent] = useState<Saved | null>(null)
   const [keywords, setKeywords] = useState<string[]>([])
+  const [inUse, setInUse] = useState<string[]>([]) // the business's keywords now (Business page / onboarding)
   const [draft, setDraft] = useState('')
   const [showCustom, setShowCustom] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -123,6 +128,7 @@ export default function Audit() {
     let off = false
     setLoading(true)
     setCurrent(null)
+    setInUse([])
     setSuggestions(null)
     setBusiness(null)
     setCenter(null)
@@ -164,6 +170,7 @@ export default function Audit() {
             }
             // “near me” keywords of the new onboarding are tracked here too
             const all = [...(ps.keywords ?? []), ...(ps.trackKeywords ?? [])]
+            setInUse([...new Set(all.map((k) => k.trim().toLowerCase()).filter(Boolean))])
             if (!row && all.length) setKeywords(all.slice(0, MAX_KEYWORDS).map((k) => k.toLowerCase()))
           })
       })
@@ -187,6 +194,9 @@ export default function Audit() {
     }
   }, [mode, activeBusinessId]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const audited = new Set((current?.keywords ?? []).map((k) => k.trim().toLowerCase()))
+  const pending = inUse.filter((k) => !audited.has(k) && !keywords.includes(k))
+  const nextAudit = current ? new Date(current.created_at).getTime() + NEXT_AUDIT_DAYS * 86_400_000 : 0
   const toggleKeyword = (k: string) => {
     if (keywords.includes(k)) return setKeywords(keywords.filter((x) => x !== k))
     if (keywords.length >= MAX_KEYWORDS) return toast(`Max ${MAX_KEYWORDS} keywords. Remove one to add another.`)
@@ -362,6 +372,23 @@ export default function Audit() {
               <p className="text-sm text-muted">None yet — pick from the suggestions or add your own.</p>
             )}
           </div>
+
+          {current && pending.length > 0 && (
+            <div className="mt-4 rounded-xl border border-line p-4">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                <p className="font-medium text-ink">Pending for the next audit ({pending.length})</p>
+                <span className="text-sm font-semibold text-ink">{nextAudit > Date.now() ? `Next audit: ${day(nextAudit)}` : `Last audit: ${day(new Date(current.created_at).getTime())}`}</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {pending.map((k) => (
+                  <button key={k} type="button" onClick={() => toggleKeyword(k)} aria-label={`Add ${k} to the audit`} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-sm font-medium text-ink hover:bg-canvas">
+                    <Plus className="size-3.5" />
+                    {titleCase(k)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </Step>
 
         <Step n={2} title="Location & area">
