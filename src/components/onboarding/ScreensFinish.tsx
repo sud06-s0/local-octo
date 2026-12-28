@@ -446,7 +446,7 @@ function OldMap({ c }: { c: Ctx }) {
     syncKeywords(c.bid, canEdit ? c.v.data : null)
       .then(async (r) => {
         if (r.error) toast(r.error, 'error')
-        if (r.changed && !off) await c.run('get')
+        if (r.changed) await c.run('get') // also when this ran again meanwhile: the list on top must know
         return db().from('content_map_rows').select('id, keyword, keywords, category, gbp_service, target_areas, priority').eq('business_id', c.bid).order('position')
       })
       .then(({ data, error }) => {
