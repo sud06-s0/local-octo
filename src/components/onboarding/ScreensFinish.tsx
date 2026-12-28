@@ -12,8 +12,9 @@ import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
-import { groupKeywords } from '../../../supabase/functions/_shared/blogKeywords'
-import { Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
+import { deletedAreas, dropAreas, hasArea, mapCards, withArea, type MapRow } from '../../lib/contentMap'
+import { MapCard } from '../content/MapCard'
+import { Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
 
 /* ---------------- 5. Keywords ---------------- */
 
@@ -227,22 +228,6 @@ export function Keywords({ c }: { c: Ctx }) {
 
 /* ---------------- 6. Areas ---------------- */
 
-/** Takes areas out of every Content Map row; '' = done, else why not */
-async function dropAreas(businessId: string, names: string[]): Promise<string> {
-  if (!names.length) return ''
-  const gone = new Set(names.map(norm))
-  const { data, error } = await db().from('content_map_rows').select('id, target_areas').eq('business_id', businessId)
-  if (error) return error.message
-  const change = ((data ?? []) as { id: string; target_areas: string[] | null }[]).filter((x) => x.target_areas?.some((a) => gone.has(norm(a))))
-  const done = await Promise.all(change.map((x) => db().from('content_map_rows').update({ target_areas: x.target_areas!.filter((a) => !gone.has(norm(a))), updated_at: new Date().toISOString() }).eq('id', x.id)))
-  return done.find((x) => x.error)?.error?.message ?? ''
-}
-/** Old clients: areas the Content Map had that were deleted on the Areas screen (nothing before that list is confirmed) */
-function deletedAreas(d: Ctx['v']['data']): string[] {
-  const has = new Set((d.areas?.items ?? []).map((a) => norm(a.name)))
-  const known = (d.foundAreas ?? []).map((a) => a.name)
-  return known.some((a) => has.has(norm(a))) ? known.filter((a) => !has.has(norm(a))) : []
-}
 export function Areas({ c }: { c: Ctx }) {
   const toast = useToast()
   const d = c.v.data.areas
@@ -355,20 +340,11 @@ export function Areas({ c }: { c: Ctx }) {
 
 /* ---------------- 7. Content map ---------------- */
 
-interface OldRow {
-  id: string
-  keyword: string
-  keywords?: string[] | null
-  category: string
-  gbp_service: string
-  target_areas: string[] | null
-  priority: 'high' | 'normal'
-}
 /** Old clients: the same cards, one per service, from the Content Map rows they have. A change is saved in those rows. */
 function OldMap({ c }: { c: Ctx }) {
   const toast = useToast()
   const left = c.v.map?.left ?? []
-  const [rows, setRows] = useState<OldRow[] | null>(null)
+  const [rows, setRows] = useState<MapRow[] | null>(null)
   const [areas, setAreas] = useState<string[]>([])
   const count = c.v.map?.rows ?? 0
   useEffect(() => {
@@ -384,8 +360,8 @@ function OldMap({ c }: { c: Ctx }) {
         // The list on the Areas screen counts: what was deleted there isn't in the map either
         const deleted = deletedAreas(c.v.data)
         const gone = new Set(deleted.map(norm))
-        const stale = ((data ?? []) as OldRow[]).some((r) => r.target_areas?.some((a) => gone.has(norm(a))))
-        const list = ((data ?? []) as OldRow[]).map((r) => ({ ...r, target_areas: (r.target_areas ?? []).filter((a) => !gone.has(norm(a))) }))
+        const stale = ((data ?? []) as MapRow[]).some((r) => r.target_areas?.some((a) => gone.has(norm(a))))
+        const list = ((data ?? []) as MapRow[]).map((r) => ({ ...r, target_areas: (r.target_areas ?? []).filter((a) => !gone.has(norm(a))) }))
         if (stale) void dropAreas(c.bid, deleted).then((bad) => bad && toast(bad, 'error'))
         setRows(list)
         // Every area that can be ticked: the chosen ones and those already in the map
@@ -398,30 +374,12 @@ function OldMap({ c }: { c: Ctx }) {
   }, [c.bid, count]) // eslint-disable-line react-hooks/exhaustive-deps
   // One card per Core service, its duplicates included, like for a new client
   const services = (c.v.data.services?.items ?? []).filter((s) => s.on)
-  const coreOf = (name: string) => {
-    const s = services.find((x) => norm(x.name) === norm(name))
-    return s?.label === 'duplicate' ? (services.find((x) => x.id === s.parent)?.name ?? name) : name
-  }
-  const groups = new Map<string, OldRow[]>()
-  for (const r of rows ?? []) {
-    const k = norm(coreOf(r.gbp_service)) || r.id
-    groups.set(k, [...(groups.get(k) ?? []), r])
-  }
-  // The chosen keywords: under the service picked on screen 5, else the row it names best (the same rule blogs use)
-  const chosen = (c.v.data.keywords?.items ?? []).filter((k) => k.selected)
-  const mapped = (rows ?? []).map((r) => ({ id: r.id, keyword: r.keyword, gbp_service: r.gbp_service }))
-  const place = new Map<string, string>() // keyword → card
-  for (const k of chosen) {
-    const own = norm(services.find((s) => s.id === k.serviceId)?.name ?? '')
-    const row = mapped.find((r) => groupKeywords(r, mapped, [], [k.text]).length > 1 || norm(r.keyword) === norm(k.text))
-    const card = own && groups.has(own) ? own : [...groups].find(([, list]) => list.some((r) => r.id === row?.id))?.[0]
-    if (card) place.set(k.text, card)
-  }
-  const unplaced = rows ? chosen.filter((k) => !place.has(k.text)) : []
+  const { cards, unplaced: rest } = mapCards(rows ?? [], services, (c.v.data.keywords?.items ?? []).filter((k) => k.selected))
+  const unplaced = rows ? rest : []
   const loose = unplaced.filter((k) => !services.some((s) => s.id === k.serviceId))
   // The service is known, but it isn't in the map: only "near me" keywords, and those are only tracked
   const waiting = services.map((s) => ({ name: s.name, keywords: unplaced.filter((k) => k.serviceId === s.id).map((k) => k.text) })).filter((s) => s.keywords.length && !left.some((n) => norm(n) === norm(s.name)))
-  const save = async (mine: OldRow[], change: (r: OldRow) => Partial<OldRow>) => {
+  const save = async (mine: MapRow[], change: (r: MapRow) => Partial<MapRow>) => {
     const before = rows
     const next = new Map(mine.map((r) => [r.id, change(r)]))
     setRows((cur) => (cur ?? []).map((r) => (next.has(r.id) ? { ...r, ...next.get(r.id) } : r)))
@@ -451,29 +409,23 @@ function OldMap({ c }: { c: Ctx }) {
       ) : !rows.length && !left.length ? (
         <Note>The content map is empty. Mark the core services on screen 4 and choose their keywords on screen 5 first.</Note>
       ) : (
-        [...groups].map(([key, mine]) => {
-          const seen = new Set<string>()
-          const words = mine.flatMap((r) => [r.keyword, ...(r.keywords ?? [])]).concat(chosen.filter((k) => place.get(k.text) === key).map((k) => k.text)).filter((k) => norm(k) && !seen.has(norm(k)) && seen.add(norm(k)))
-          const core = services.find((s) => norm(s.name) === key)
-          const name = core?.name ?? (mine[0].gbp_service || mine[0].keyword)
-          const names = [name, ...mine.map((r) => r.gbp_service), ...services.filter((s) => core && s.label === 'duplicate' && s.parent === core.id).map((s) => s.name)]
+        cards.map(({ key, name, keywords, services: names, rows: mine }) => {
           const category = mine.find((r) => r.category)?.category ?? ''
-          const has = (r: OldRow, a: string) => (r.target_areas ?? []).some((x) => norm(x) === norm(a))
           return (
             <MapCard
               key={key}
               title={name}
-              keywords={words}
-              services={mine[0].gbp_service ? names.filter((n, i) => n && names.findIndex((x) => norm(x) === norm(n)) === i) : []}
+              keywords={keywords}
+              services={names}
               category={category}
               categories={[...(cats.includes(category) ? [] : [category]), ...cats]}
               priority={mine.some((r) => r.priority === 'high') ? 'high' : 'normal'}
               areas={areas}
-              picked={areas.filter((a) => mine.some((r) => has(r, a)))}
+              picked={areas.filter((a) => mine.some((r) => hasArea(r, a)))}
               locked={c.locked}
               onCategory={(x) => void save(mine, () => ({ category: x }))}
               onPriority={(priority) => void save(mine, () => ({ priority }))}
-              onArea={(a, on) => void save(mine, (r) => ({ target_areas: on ? (has(r, a) ? (r.target_areas ?? []) : [...(r.target_areas ?? []), a]) : (r.target_areas ?? []).filter((x) => norm(x) !== norm(a)) }))}
+              onArea={(a, on) => void save(mine, (r) => ({ target_areas: withArea(r, a, on) }))}
             />
           )
         })
@@ -502,62 +454,6 @@ function OldMap({ c }: { c: Ctx }) {
         </Link>
       )}
     </>
-  )
-}
-/** One service of the content map */
-function MapCard(p: {
-  title: string
-  keywords: string[]
-  services: string[]
-  category: string
-  categories: string[]
-  priority: 'high' | 'normal'
-  areas: string[]
-  picked: string[]
-  locked: boolean
-  onCategory: (x: string) => void
-  onPriority: (x: 'high' | 'normal') => void
-  onArea: (area: string, on: boolean) => void
-}) {
-  return (
-    <Section title={p.title}>
-      <dl className="grid gap-x-8 gap-y-4 md:grid-cols-2">
-        <div>
-          <dt className="text-[15px] font-semibold text-ink">Keywords</dt>
-          <dd className="mt-1 text-[15px] text-ink">{p.keywords.join(', ')}</dd>
-        </div>
-        <div>
-          <dt className="text-[15px] font-semibold text-ink">Services</dt>
-          <dd className="mt-1 text-[15px] text-ink">{p.services.join(', ') || 'Not set'}</dd>
-        </div>
-        <div>
-          <dt className="text-[15px] font-semibold text-ink">Google category</dt>
-          <dd className="mt-1">
-            <select value={p.category} disabled={p.locked} onChange={(e) => p.onCategory(e.target.value)} aria-label={`Category for ${p.title}`} className="h-10 max-w-full rounded-lg border border-line bg-white px-3 text-[15px]">
-              {p.categories.map((x) => (
-                <option key={x} value={x}>
-                  {x || 'Choose…'}
-                </option>
-              ))}
-            </select>
-          </dd>
-        </div>
-        <div>
-          <dt className="text-[15px] font-semibold text-ink">Priority</dt>
-          <dd className="mt-1">
-            <Choice label={`${p.title} priority`} value={p.priority} disabled={p.locked} options={[['high', 'High'], ['normal', 'Normal']]} onChange={p.onPriority} />
-          </dd>
-        </div>
-        <div className="md:col-span-2">
-          <dt className="text-[15px] font-semibold text-ink">Target areas</dt>
-          <dd className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
-            {p.areas.map((a) => (
-              <Checkbox key={a} checked={p.picked.includes(a)} onChange={(on) => !p.locked && p.onArea(a, on)} label={a} />
-            ))}
-          </dd>
-        </div>
-      </dl>
-    </Section>
   )
 }
 export const ContentMap = ({ c }: { c: Ctx }) => (c.v.data.old ? <OldMap c={c} /> : <NewMap c={c} />)
