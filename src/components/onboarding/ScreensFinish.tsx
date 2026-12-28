@@ -12,6 +12,7 @@ import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { approvedCats, buildChanges, chosenServices, cores, isChopped, norm, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
+import { groupKeywords } from '../../../supabase/functions/_shared/blogKeywords'
 import { Choice, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx } from './ui'
 
 /* ---------------- 5. Keywords ---------------- */
@@ -362,11 +363,28 @@ function OldMap({ c }: { c: Ctx }) {
       off = true
     }
   }, [c.bid, count]) // eslint-disable-line react-hooks/exhaustive-deps
+  // One card per Core service, its duplicates included, like for a new client
+  const services = (c.v.data.services?.items ?? []).filter((s) => s.on)
+  const coreOf = (name: string) => {
+    const s = services.find((x) => norm(x.name) === norm(name))
+    return s?.label === 'duplicate' ? (services.find((x) => x.id === s.parent)?.name ?? name) : name
+  }
   const groups = new Map<string, OldRow[]>()
   for (const r of rows ?? []) {
-    const k = norm(r.gbp_service) || r.id
+    const k = norm(coreOf(r.gbp_service)) || r.id
     groups.set(k, [...(groups.get(k) ?? []), r])
   }
+  // The chosen keywords: under the service picked on screen 5, else the row it names best (the same rule blogs use)
+  const chosen = (c.v.data.keywords?.items ?? []).filter((k) => k.selected)
+  const mapped = (rows ?? []).map((r) => ({ id: r.id, keyword: r.keyword, gbp_service: r.gbp_service }))
+  const place = new Map<string, string>() // keyword → card
+  for (const k of chosen) {
+    const own = norm(services.find((s) => s.id === k.serviceId)?.name ?? '')
+    const row = mapped.find((r) => groupKeywords(r, mapped, [], [k.text]).length > 1 || norm(r.keyword) === norm(k.text))
+    const card = own && groups.has(own) ? own : [...groups].find(([, list]) => list.some((r) => r.id === row?.id))?.[0]
+    if (card) place.set(k.text, card)
+  }
+  const loose = rows ? chosen.filter((k) => !place.has(k.text) && !left.some((n) => norm(n) === norm(services.find((s) => s.id === k.serviceId)?.name ?? ''))) : []
   const save = async (mine: OldRow[], change: (r: OldRow) => Partial<OldRow>) => {
     const before = rows
     const next = new Map(mine.map((r) => [r.id, change(r)]))
@@ -399,8 +417,10 @@ function OldMap({ c }: { c: Ctx }) {
       ) : (
         [...groups].map(([key, mine]) => {
           const seen = new Set<string>()
-          const words = mine.flatMap((r) => [r.keyword, ...(r.keywords ?? [])]).filter((k) => norm(k) && !seen.has(norm(k)) && seen.add(norm(k)))
-          const name = mine[0].gbp_service || mine[0].keyword
+          const words = mine.flatMap((r) => [r.keyword, ...(r.keywords ?? [])]).concat(chosen.filter((k) => place.get(k.text) === key).map((k) => k.text)).filter((k) => norm(k) && !seen.has(norm(k)) && seen.add(norm(k)))
+          const core = services.find((s) => norm(s.name) === key)
+          const name = core?.name ?? (mine[0].gbp_service || mine[0].keyword)
+          const names = [name, ...mine.map((r) => r.gbp_service), ...services.filter((s) => core && s.label === 'duplicate' && s.parent === core.id).map((s) => s.name)]
           const category = mine.find((r) => r.category)?.category ?? ''
           const has = (r: OldRow, a: string) => (r.target_areas ?? []).some((x) => norm(x) === norm(a))
           return (
@@ -408,7 +428,7 @@ function OldMap({ c }: { c: Ctx }) {
               key={key}
               title={name}
               keywords={words}
-              services={mine[0].gbp_service ? [mine[0].gbp_service] : []}
+              services={mine[0].gbp_service ? names.filter((n, i) => n && names.findIndex((x) => norm(x) === norm(n)) === i) : []}
               category={category}
               categories={[...(cats.includes(category) ? [] : [category]), ...cats]}
               priority={mine.some((r) => r.priority === 'high') ? 'high' : 'normal'}
@@ -421,6 +441,14 @@ function OldMap({ c }: { c: Ctx }) {
             />
           )
         })
+      )}
+      {!!rows?.length && loose.length > 0 && (
+        <Section title="Keywords without a service">
+          <p className="text-[16px] text-ink">{loose.map((k) => k.text).join(', ')}</p>
+          <Button className="mt-4" variant="outline" onClick={() => c.go(4)}>
+            Choose the service
+          </Button>
+        </Section>
       )}
       {!!rows?.length && (
         <Link to="/business/content-map" className="inline-flex items-center gap-2 text-[15px] font-semibold text-brand-800 hover:underline">
