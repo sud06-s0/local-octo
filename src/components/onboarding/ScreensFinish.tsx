@@ -227,6 +227,22 @@ export function Keywords({ c }: { c: Ctx }) {
 
 /* ---------------- 6. Areas ---------------- */
 
+/** Takes areas out of every Content Map row; '' = done, else why not */
+async function dropAreas(businessId: string, names: string[]): Promise<string> {
+  if (!names.length) return ''
+  const gone = new Set(names.map(norm))
+  const { data, error } = await db().from('content_map_rows').select('id, target_areas').eq('business_id', businessId)
+  if (error) return error.message
+  const change = ((data ?? []) as { id: string; target_areas: string[] | null }[]).filter((x) => x.target_areas?.some((a) => gone.has(norm(a))))
+  const done = await Promise.all(change.map((x) => db().from('content_map_rows').update({ target_areas: x.target_areas!.filter((a) => !gone.has(norm(a))), updated_at: new Date().toISOString() }).eq('id', x.id)))
+  return done.find((x) => x.error)?.error?.message ?? ''
+}
+/** Old clients: areas the Content Map had that were deleted on the Areas screen (nothing before that list is confirmed) */
+function deletedAreas(d: Ctx['v']['data']): string[] {
+  const has = new Set((d.areas?.items ?? []).map((a) => norm(a.name)))
+  const known = (d.foundAreas ?? []).map((a) => a.name)
+  return known.some((a) => has.has(norm(a))) ? known.filter((a) => !has.has(norm(a))) : []
+}
 export function Areas({ c }: { c: Ctx }) {
   const toast = useToast()
   const d = c.v.data.areas
@@ -246,13 +262,8 @@ export function Areas({ c }: { c: Ctx }) {
   const found = used ? [] : known.filter((a) => !no.includes(a.name))
   // Old clients: an area that is deleted here goes out of their Content Map too (a new client's map is built from this list)
   const unmap = async (names: string[]) => {
-    if (!c.v.data.old || !names.length) return
-    const gone = new Set(names.map(norm))
-    const { data, error } = await db().from('content_map_rows').select('id, target_areas').eq('business_id', c.bid)
-    const change = ((data ?? []) as { id: string; target_areas: string[] | null }[]).filter((x) => x.target_areas?.some((a) => gone.has(norm(a))))
-    const done = await Promise.all(change.map((x) => db().from('content_map_rows').update({ target_areas: x.target_areas!.filter((a) => !gone.has(norm(a))), updated_at: new Date().toISOString() }).eq('id', x.id)))
-    const bad = error ?? done.find((x) => x.error)?.error
-    if (bad) toast(`Not removed from the content map: ${bad.message}`, 'error')
+    const bad = c.v.data.old ? await dropAreas(c.bid, names) : ''
+    if (bad) toast(`Not removed from the content map: ${bad}`, 'error')
   }
   const setAudit = (x: Partial<NonNullable<typeof audit>>) => audit && !c.locked && c.edit('areas', { items, audit: { ...audit, ...x } })
   const { maxAreas } = c.v.logic
@@ -370,7 +381,12 @@ function OldMap({ c }: { c: Ctx }) {
       .then(({ data, error }) => {
         if (off) return
         if (error) toast(error.message, 'error')
-        const list = (data ?? []) as OldRow[]
+        // The list on the Areas screen counts: what was deleted there isn't in the map either
+        const deleted = deletedAreas(c.v.data)
+        const gone = new Set(deleted.map(norm))
+        const stale = ((data ?? []) as OldRow[]).some((r) => r.target_areas?.some((a) => gone.has(norm(a))))
+        const list = ((data ?? []) as OldRow[]).map((r) => ({ ...r, target_areas: (r.target_areas ?? []).filter((a) => !gone.has(norm(a))) }))
+        if (stale) void dropAreas(c.bid, deleted).then((bad) => bad && toast(bad, 'error'))
         setRows(list)
         // Every area that can be ticked: the chosen ones and those already in the map
         const seen = new Set<string>()
