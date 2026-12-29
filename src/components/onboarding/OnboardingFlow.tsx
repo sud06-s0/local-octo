@@ -139,7 +139,10 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
   const gaps = TABS.map((s, i) => ({ i, label: s.label, why: old ? lacks(i, v, state, v.logic) : '' })).filter((x) => x.why)
   const far = furthest(state, v.logic)
   const max = v.finished_at ? LAUNCH : far < 8 ? far : auditOpen(v) ? AUDIT : LAUNCH
-  const cur = Math.min(at, max)
+  // Approval edits the earlier parts in place: once it is open it stays open, also while a part is not complete for a moment
+  const [stay, setStay] = useState(false)
+  const cur = at === 7 && stay && !v.finished_at ? 7 : Math.min(at, max)
+  useEffect(() => setStay(cur === 7), [cur])
   const why = lacks(cur, v, state, v.logic)
 
   // Narrow screens: keep the open tab in view

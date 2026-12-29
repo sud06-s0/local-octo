@@ -10,11 +10,12 @@ import { GreatWork } from '../GreatWork'
 import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, isNearMe, norm, scoreKeywords, type AreaItem, type KwItem, type MapGroup } from '../../../supabase/functions/_shared/onboardingRules'
+import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, isNearMe, missing, norm, scoreKeywords, type AreaItem, type KwItem, type MapGroup, type OnbData, type ScreenKey } from '../../../supabase/functions/_shared/onboardingRules'
 import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, withArea, type MapRow } from '../../lib/contentMap'
 import { MapCard, NoKeyword } from '../content/MapCard'
 import { useAuth } from '../../store/AuthProvider'
-import { Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx, usePlainToast } from './ui'
+import { Categories, Health, Services } from './ScreensStart'
+import { Inline, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx, usePlainToast } from './ui'
 
 /* ---------------- 5. Keywords ---------------- */
 
@@ -575,16 +576,20 @@ function OldMap({ c }: { c: Ctx }) {
   )
 }
 export const ContentMap = ({ c }: { c: Ctx }) => (c.v.data.old ? <OldMap c={c} /> : <NewMap c={c} />)
+/** The keywords or areas behind a new client's content map changed since it was built */
+function mapOutdated(data: OnbData) {
+  const groups = data.map?.groups ?? []
+  const words = (list: string[]) => [...list].sort().join('|')
+  const at = (serviceId: string, text: string) => `${serviceId}:${text}` // a keyword moved to another service counts too
+  const areaNames = (data.areas?.items ?? []).map((a) => a.name)
+  return words((data.keywords?.items ?? []).filter((k) => k.selected).map((k) => at(k.serviceId, k.text))) !== words(groups.flatMap((g) => g.keywords.map((k) => at(g.serviceId, k)))) || groups.some((g) => g.areas.some((a) => !areaNames.includes(a)))
+}
 function NewMap({ c }: { c: Ctx }) {
   const d = c.v.data.map
   const groups = d?.groups ?? []
   // Built when it's opened, and again when the keywords or areas behind it changed
-  const words = (list: string[]) => [...list].sort().join('|')
-  const at = (serviceId: string, text: string) => `${serviceId}:${text}` // a keyword moved to another service counts too
-  const areaNames = (c.v.data.areas?.items ?? []).map((a) => a.name)
-  const old = words((c.v.data.keywords?.items ?? []).filter((k) => k.selected).map((k) => at(k.serviceId, k.text))) !== words(groups.flatMap((g) => g.keywords.map((k) => at(g.serviceId, k)))) || groups.some((g) => g.areas.some((a) => !areaNames.includes(a)))
   useEffect(() => {
-    if ((!d?.built || old) && !c.locked && !c.busy) void c.run('map')
+    if ((!d?.built || mapOutdated(c.v.data)) && !c.locked && !c.busy) void c.run('map')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const put = (id: string, x: Partial<MapGroup>) => c.edit('map', { ...d, groups: groups.map((g) => (g.serviceId === id ? { ...g, ...x } : g)) })
@@ -637,12 +642,76 @@ function Done({ title, text, edit, onEdit, children }: { title: string; text: st
     </Section>
   )
 }
+type PartId = Extract<ScreenKey, 'health' | 'categories' | 'services' | 'keywords' | 'areas'>
+const PART_SCREEN = { health: Health, categories: Categories, services: Services, keywords: Keywords, areas: Areas }
+/** One earlier screen on Approval: its summary, and its own editor right here when Edit is clicked */
+function Part({ c, id, title, text, edit, gap, open, onOpen, onClose, children }: { c: Ctx; id: PartId; title: string; text: string; edit: string; gap: string; open: boolean; onOpen: () => void; onClose: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null)
+  const Screen = PART_SCREEN[id]
+  const close = () => {
+    onClose()
+    setTimeout(() => box.current?.scrollIntoView({ block: 'start' })) // the editor is long: back to this part, not the middle of the page
+  }
+  return (
+    <div ref={box} className="scroll-mt-[190px]">
+      {open ? (
+        <section aria-label={edit} className="rounded-xl border-2 border-brand-700 bg-white p-4 sm:p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-[20px] font-semibold text-ink">{edit}</h3>
+            <Button icon={Check} onClick={close}>
+              Done
+            </Button>
+          </div>
+          <div className="space-y-5">
+            <Inline.Provider value>
+              <Screen c={c} />
+            </Inline.Provider>
+          </div>
+          <div className="mt-5 flex flex-wrap items-center gap-4">
+            <Button icon={Check} onClick={close}>
+              Done
+            </Button>
+            {gap && <p className="text-[15px] font-medium text-ink">{gap}</p>}
+          </div>
+        </section>
+      ) : gap ? (
+        <Section title={title}>
+          <div className="-mt-3 mb-4 space-y-1 text-[16px] leading-relaxed text-ink/90">{children}</div>
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-line bg-canvas px-6 py-5">
+            <p className="text-[17px] font-medium text-ink">{gap}</p>
+            <Button onClick={onOpen}>{edit}</Button>
+          </div>
+        </Section>
+      ) : (
+        <Done title={title} text={text} edit={edit} onEdit={onOpen}>
+          {children}
+        </Done>
+      )}
+    </div>
+  )
+}
 export function ApprovalScreen({ c }: { c: Ctx }) {
   const toast = usePlainToast()
   const { v } = c
   const p = v.profile
   const t = v.data.text
   const [editing, setEditing] = useState<'' | 'description' | 'links'>('')
+  const [part, setPart] = useState<PartId | ''>('') // the earlier screen that is open here
+  const [closed, setClosed] = useState(0) // how often one was closed again
+  const state = { data: v.data, profile: v.profile, approval: v.approval, heatmaps: [], sent: v.sent, map: v.map }
+  const partOf = (id: PartId) => ({ c, id, gap: missing(id, state, v.logic), open: part === id, onOpen: () => setPart(id), onClose: () => (setPart(''), setClosed((n) => n + 1)) })
+  // For Google an old client only needs its categories; a new client needs every part
+  const unfinished = !!part || (v.data.old ? (['categories'] as const) : (['health', 'categories', 'services', 'keywords', 'areas', 'map'] as const)).some((id) => missing(id, state, v.logic))
+  // What the next screens do when they open, after something was changed here: services that fit the new categories, then the
+  // content map with the new keywords and areas
+  const redone = useRef('')
+  const redo = !closed || part || c.locked || c.busy ? '' : v.data.services?.stale ? 'services' : !v.data.old && v.data.map?.built && mapOutdated(v.data) && !missing('keywords', state, v.logic) && !missing('areas', state, v.logic) ? 'map' : ''
+  useEffect(() => {
+    if (!redo || redone.current.includes(`${closed}${redo}`)) return
+    redone.current += `${closed}${redo} `
+    void c.run(redo)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [redo, closed])
   // Local Octo website or their own: the same answer as on Website & AI SEO (widget_settings.websiteMode)
   const [site, setSite] = useState<WebsiteMode | null | undefined>(undefined) // undefined = loading
   const [siteBusy, setSiteBusy] = useState<WebsiteMode | null>(null)
@@ -682,11 +751,11 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
   const need = !!p && !!t && (!t.services || !!missingText)
   useEffect(() => {
     const key = missingText || 'first'
-    if (!need || c.locked || c.busy || tried.current === key) return
+    if (!need || part || redo || c.locked || c.busy || tried.current === key) return
     tried.current = key
     void c.run('extras')
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [need, missingText, c.busy, c.locked])
+  }, [need, missingText, c.busy, c.locked, part, redo])
   if (!p) return <><Title n={8}>Approval</Title><Note>Connect Google on screen 1 first. Approval needs the real profile to show what changes.</Note></>
   const changes = buildChanges(v.data, p)
   const of = (g: string) => changes.filter((x) => x.group === g)
@@ -735,20 +804,20 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
               <Working>Writing a description and loading the profile links…</Working>
             </Section>
           )}
-          <Done title="Business details" text="your business details are checked!" edit="Edit Details" onEdit={() => c.go(1)}>
+          <Part {...partOf('health')} title="Business details" text="your business details are checked!" edit="Edit Details">
             {of('name').length ? <p><b>Business name:</b> {p.title} → {of('name')[0].after}</p> : <p>{p.title}</p>}
             {of('website').map((x) => <p key={x.id}><b>Website link:</b> {x.before} → {x.after}</p>)}
             {of('hours').map((x) => <div key={x.id}><b>New opening hours</b><p className="whitespace-pre-line">{x.after}</p></div>)}
-          </Done>
-          <Done title="Categories" text="your categories are ready!" edit="Edit Categories" onEdit={() => c.go(2)}>
+          </Part>
+          <Part {...partOf('categories')} title="Categories" text="your categories are ready!" edit="Edit Categories">
             <p>{approvedCats(v.data).map((x) => x.name).join(', ')}</p>
             {main && <p><b>Main category:</b> {main.before} → {main.after}</p>}
             {lines('categories')}
-          </Done>
-          <Done title="Services" text="your services are ready!" edit="Edit Services" onEdit={() => c.go(3)}>
+          </Part>
+          <Part {...partOf('services')} title="Services" text="your services are ready!" edit="Edit Services">
             <p>{cores(v.data).map((x) => x.name).join(', ')}</p>
             {lines('services')}
-          </Done>
+          </Part>
           {c.busy === 'extras' && !t?.services && (
             <Section title="Service descriptions">
               <Working>Writing a description for each chosen service and loading the attributes…</Working>
@@ -829,12 +898,12 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
                 </Button>
               </Section>
             ))}
-          <Done title="Keywords" text={`${n(kws.length, 'keyword', 'keywords')} ready!`} edit="Edit Keywords" onEdit={() => c.go(4)}>
+          <Part {...partOf('keywords')} title="Keywords" text={`${n(kws.length, 'keyword', 'keywords')} ready!`} edit="Edit Keywords">
             <p>{kws.join(', ')}</p>
-          </Done>
-          <Done title="Target areas" text={`${n(areas.length, 'target area', 'target areas')} ready!`} edit="Edit Areas" onEdit={() => c.go(5)}>
+          </Part>
+          <Part {...partOf('areas')} title="Target areas" text={`${n(areas.length, 'target area', 'target areas')} ready!`} edit="Edit Areas">
             <p>{areas.join(', ')}</p>
-          </Done>
+          </Part>
           {t?.description &&
             (editing === 'description' ? (
               <Section title="Business description">
@@ -893,11 +962,11 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
           ) : (
           <Section title="Approval">
             <div className="flex flex-wrap gap-3">
-              <Button size="lg" icon={c.busy === 'approve' ? Loader2 : Check} disabled={!!c.busy || !t || (!site && !v.data.old)} onClick={async () => (await c.run('approve', { name: 'The client', rejected: [] }))?.approval && c.go(8)}>
+              <Button size="lg" icon={c.busy === 'approve' ? Loader2 : Check} disabled={!!c.busy || !t || unfinished || (!site && !v.data.old)} onClick={async () => (await c.run('approve', { name: 'The client', rejected: [] }))?.approval && c.go(8)}>
                 Approve
               </Button>
               {!v.approvalUrl && (
-                <Button size="lg" variant="outline" icon={c.busy === 'approval_link' ? Loader2 : Send} disabled={!!c.busy || !t} onClick={() => c.run('approval_link')}>
+                <Button size="lg" variant="outline" icon={c.busy === 'approval_link' ? Loader2 : Send} disabled={!!c.busy || !t || unfinished} onClick={() => c.run('approval_link')}>
                   Send a private link
                 </Button>
               )}

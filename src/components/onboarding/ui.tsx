@@ -1,6 +1,6 @@
 // src/components/onboarding/ui.tsx
 // Onboarding: the shared state the 9 screens get, and the small pieces they are built from (large text, strong contrast).
-import { useCallback, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, type ReactNode } from 'react'
 import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { useToast } from '../ui/Toast'
@@ -62,7 +62,10 @@ export interface Ctx {
   ask: <T>(action: string, extra?: Any) => Promise<T> // an answer that isn't the onboarding itself
 }
 
+/** A screen opened inside Approval has its heading there already */
+export const Inline = createContext(false)
 export function Title({ n, children }: { n: number; children: ReactNode }) {
+  if (useContext(Inline)) return null
   return (
     <div>
       <h2 className="text-[24px] leading-tight font-semibold text-ink">
