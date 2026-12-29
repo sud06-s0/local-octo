@@ -6,7 +6,7 @@
 // (set any time — while building, at publishing or later), plus the latest ones received.
 // Agency: "Set up hosting" uploads the Cloudflare Worker (once, and again after Worker changes).
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Copy, ExternalLink, Eye, FileText, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, UploadCloud, Wrench, X } from 'lucide-react'
+import { CheckCircle2, Copy, ExternalLink, Eye, FileText, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, UploadCloud, Wrench, X, Plus } from 'lucide-react'
 import { Link } from 'react-router'
 import { Button, Input } from '../ui/primitives'
 import { Modal } from '../ui/Modal'
@@ -40,6 +40,9 @@ interface PageRow {
   slug: string | null
   /** The service has its page at this address already (another keyword of it) */
   opens?: string | null
+  /** Why it needs no page of its own (null: it has or should get one), and the page that covers it */
+  reason?: string | null
+  uses?: string | null
   /** Which text goes first on the page; check = not compared yet; null = there is only this one */
   text?: 'new' | 'website' | 'check' | null
   /** live = as on the website; the others wait for "Sync with website" */
@@ -167,7 +170,21 @@ export function HostingPanel({ businessId }: { businessId: string }) {
       setBuilding('')
     }
   }
-  const buildPages = async (rowId?: string, rebuild = false) => {
+  /** A page of its own for a service that is like another one. Its text is there already → no AI, else it is written. */
+  const createAnyway = async (pg: PageRow) => {
+    if (!pg.slug) return buildPages(pg.rowId, false, true)
+    setBuilding(pg.rowId)
+    try {
+      await invokeFn('hosting', { action: 'page-apart', businessId, rowId: pg.rowId })
+      await loadPages()
+      toast('It gets its own page. Click Sync with website to put it online')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not create the page', 'error')
+    } finally {
+      setBuilding('')
+    }
+  }
+  const buildPages = async (rowId?: string, rebuild = false, anyway = false) => {
     setBuilding(rowId ?? 'all')
     try {
       let made = 0
@@ -175,7 +192,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
       // One page per call; keep going until none are left (the AI's limit per minute is waited out)
       const skip: string[] = []
       for (let round = 0; round < 40; round++) {
-        const r = await askAi<{ built: string[]; kept?: string[]; failed?: string[]; remaining?: number; message?: string; tried?: string[] }>('hosting', { action: 'pages-build', businessId, rowId, rebuild, skip }, setAiWait)
+        const r = await askAi<{ built: string[]; kept?: string[]; failed?: string[]; remaining?: number; message?: string; tried?: string[] }>('hosting', { action: 'pages-build', businessId, rowId, rebuild, anyway, skip }, setAiWait)
         skip.push(...(r.tried ?? []))
         if (r.built.length) void loadPages()
         made += r.built.length
@@ -264,6 +281,9 @@ export function HostingPanel({ businessId }: { businessId: string }) {
   const live = row.domain_status === 'active' && row.domain
   const spin = (a: string) => (busy === a ? Loader2 : undefined)
 
+  // Services like another one are listed below, with the reason (a page being deleted stays above, with its Undo)
+  const notNeeded = (pages ?? []).filter((pg) => pg.reason && pg.state !== 'removing')
+  const wanted = (pages ?? []).filter((pg) => !notNeeded.includes(pg))
   const waiting = (pages ?? []).filter((pg) => pg.state && pg.state !== 'live').length
 
   return (
@@ -472,14 +492,12 @@ export function HostingPanel({ businessId }: { businessId: string }) {
           <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">No keywords in the Content Map yet — add them there first.</p>
         ) : (
           <>
-            <ul className="mt-3 divide-y divide-line rounded-lg border border-line">
-              {pages.map((pg) => (
+            {!!wanted.length && <ul className="mt-3 divide-y divide-line rounded-lg border border-line">
+              {wanted.map((pg) => (
                 <li key={pg.rowId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
                   <div className="min-w-0">
                     <p className="text-[15px] font-medium text-ink">{pg.service}</p>
-                    {pg.opens && pg.state !== 'removing' ? (
-                      <span className="text-sm text-ink/70">Same service: uses {pg.opens}</span>
-                    ) : pg.state === 'removing' ? (
+                    {pg.state === 'removing' ? (
                       <span className="text-sm text-ink/70 line-through">/{pg.slug}</span>
                     ) : pg.state === 'new' ? (
                       <span className="text-sm text-ink/70">/{pg.slug}</span>
@@ -502,14 +520,12 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                       <Button size="sm" variant="outline" disabled={!!building} onClick={() => void deletePage(pg, true)}>Undo</Button>
                     ) : (
                       <>
-                        {(pg.state === 'new' || pg.state === 'changed') && !pg.opens && (
+                        {(pg.state === 'new' || pg.state === 'changed') && (
                           <Button size="sm" variant="outline" icon={building === `see-${pg.rowId}` ? Loader2 : Eye} disabled={!!building} onClick={() => void previewPage(pg)}>Preview</Button>
                         )}
-                        {!pg.opens && (
-                          <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : RefreshCw} disabled={!!building} onClick={() => buildPages(pg.rowId)}>
-                            {building === pg.rowId && aiWait ? `Goes on in ${aiWait} s` : pg.slug ? 'Rewrite' : 'Write page'}
-                          </Button>
-                        )}
+                        <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : RefreshCw} disabled={!!building} onClick={() => buildPages(pg.rowId)}>
+                          {building === pg.rowId && aiWait ? `Goes on in ${aiWait} s` : pg.slug ? 'Rewrite' : 'Write page'}
+                        </Button>
                         {pg.slug && (
                           <button onClick={() => void deletePage(pg)} disabled={!!building} aria-label={`Delete the page ${pg.service} /${pg.slug}`} title="Delete page" className="rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-40">
                             <Trash2 className="size-4" />
@@ -520,22 +536,48 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                   </div>
                 </li>
               ))}
-            </ul>
+            </ul>}
             <div className="mt-3 flex flex-wrap items-center gap-2">
               {pages.some((pg) => pg.text === 'check') && (
                 <Button variant="outline" icon={building === 'compare' ? Loader2 : RefreshCw} disabled={!!building} onClick={() => void comparePages()}>
                   {building === 'compare' ? (aiWait ? `Goes on in ${aiWait} s` : 'Comparing…') : 'Compare and keep the better text'}
                 </Button>
               )}
-              {pages.some((pg) => !pg.slug && !pg.opens) && (
+              {wanted.some((pg) => !pg.slug) && (
                 <Button icon={building === 'all' ? Loader2 : FileText} disabled={!!building} onClick={() => buildPages()}>
-                  {building === 'all' ? (aiWait ? `AI limit per minute, goes on in ${aiWait} s` : 'Writing pages…') : `Write ${pages.filter((pg) => !pg.slug && !pg.opens).length} missing page${pages.filter((pg) => !pg.slug && !pg.opens).length === 1 ? '' : 's'}`}
+                  {building === 'all' ? (aiWait ? `AI limit per minute, goes on in ${aiWait} s` : 'Writing pages…') : `Write ${wanted.filter((pg) => !pg.slug).length} missing page${wanted.filter((pg) => !pg.slug).length === 1 ? '' : 's'}`}
                 </Button>
               )}
               <p className="text-sm text-ink/70">
                 {live ? 'Each keyword’s website page and post buttons point to its page.' : 'Once the client’s domain is live, each keyword’s website page and post buttons switch to its page.'} Facts, answers and reviews added to the map show on the page within about 5 minutes; rewrite to refresh the text. A deleted page’s old address leads to the page of that service, or to Services.
               </p>
             </div>
+            {!!notNeeded.length && (
+              <div className="mt-5">
+                <p className="text-[16px] font-semibold text-ink">No own page needed ({notNeeded.length})</p>
+                <p className="mt-0.5 text-[15px] text-ink/80">Not written, so no AI is used for them. You can still create one.</p>
+                <ul className="mt-2 divide-y divide-line rounded-lg border border-line bg-canvas">
+                  {notNeeded.map((pg) => (
+                    <li key={pg.rowId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2.5">
+                      <div className="min-w-0 flex-1 basis-64">
+                        <p className="text-[15px] font-medium text-ink">{pg.service}</p>
+                        <p className="text-[15px] text-ink/80">{pg.reason}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : Plus} disabled={!!building} onClick={() => void createAnyway(pg)}>
+                          {building === pg.rowId && aiWait ? `Goes on in ${aiWait} s` : 'Create anyway'}
+                        </Button>
+                        {pg.slug && (
+                          <button onClick={() => void deletePage(pg)} disabled={!!building} aria-label={`Delete the page ${pg.service} /${pg.slug}`} title="Delete page" className="rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-40">
+                            <Trash2 className="size-4" />
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </>
         )}
       </section>

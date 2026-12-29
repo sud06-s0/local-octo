@@ -13,6 +13,8 @@ export interface MapPage {
   title: string
   intro?: string
   photo?: Img | null
+  /** Made as a page of its own on purpose ("Create anyway"): never joined with another one */
+  apart?: boolean
 }
 export interface ServiceLink {
   href: string
@@ -52,7 +54,8 @@ const alike = (a: string, b: string) => {
 }
 
 /** Every service of the site once (the website's cards first, in their order), and old addresses → the one that stays. */
-export function serviceLinks(c: SiteContent, maps: MapPage[], itemSlugs: string[]): { links: ServiceLink[]; forward: Record<string, string> } {
+export function serviceLinks(c: SiteContent, every: MapPage[], itemSlugs: string[]): { links: ServiceLink[]; forward: Record<string, string> } {
+  const maps = every.filter((p) => !p.apart)
   const items = c.hidden.includes('services') ? [] : (c.services?.items ?? [])
   const taken = new Set<string>()
   const brand = new Set(serviceWords(c.brand?.name ?? ''))
@@ -90,6 +93,7 @@ export function serviceLinks(c: SiteContent, maps: MapPage[], itemSlugs: string[
     if (first) forward[`/${p.slug}`] = first.href
     else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p })
   }
+  for (const p of every) if (p.apart) links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p })
   return { links, forward }
 }
 

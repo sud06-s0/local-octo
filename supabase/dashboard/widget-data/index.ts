@@ -100,7 +100,8 @@ var alike = (a, b) => {
   const share = hit / Math.max(A.length, B.length);
   return share >= 0.6 ? share : 0;
 };
-function serviceLinks(c, maps, itemSlugs) {
+function serviceLinks(c, every, itemSlugs) {
+  const maps = every.filter((p) => !p.apart);
   const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
   const taken = /* @__PURE__ */ new Set();
   const brand = new Set(serviceWords(c.brand?.name ?? ""));
@@ -133,6 +134,7 @@ function serviceLinks(c, maps, itemSlugs) {
     if (first) forward[`/${p.slug}`] = first.href;
     else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
   }
+  for (const p of every) if (p.apart) links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
   return { links, forward };
 }
 var stem = (w) => w.replace(/(?<=\w{4})(ings?|ers?|es|s)$/, "");
@@ -154,7 +156,7 @@ function aboutService(service, others, common) {
 // supabase/functions/_shared/servicePages.ts
 var mapPages = (pages) => (
   // Always in the same order: of several pages of one service it is always the same one that stays
-  pages.filter((p) => !p.content?.fresh).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? "") }))
+  pages.filter((p) => !p.content?.fresh).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? ""), ...p.content?.apart ? { apart: true } : {} }))
 );
 async function library(admin, businessId) {
   const [{ data: photos }, { data: reviews }] = await Promise.all([

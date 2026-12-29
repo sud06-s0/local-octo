@@ -21,7 +21,7 @@ export const nextPages = <T extends PageRow>(pages: T[]): T[] => pages.filter((p
 /** site_pages as the menus and the matching with the website's own service cards need them: only pages that are online. */
 export const mapPages = (pages: PageRow[]): MapPage[] =>
   // Always in the same order: of several pages of one service it is always the same one that stays
-  pages.filter((p) => !p.content?.fresh).sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ''), intro: String(p.content?.intro ?? '') }))
+  pages.filter((p) => !p.content?.fresh).sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ''), intro: String(p.content?.intro ?? ''), ...(p.content?.apart ? { apart: true } : {}) }))
 
 /** The business's photos and good reviews, to find the ones about a service. */
 export async function library(admin: SupabaseClient, businessId: string) {
