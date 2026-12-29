@@ -372,7 +372,7 @@ export function PhotoLibrary({ refresh, settingsOnly = false }: { refresh: numbe
             <input type="radio" name="seo-auto" checked={!!settings.auto} onChange={() => setSetting('auto', true)} className="mt-1 size-4 accent-white" />
             <span>
               Yes, optimize them for me
-              <span className="block text-sm text-white/85">New photos are described, renamed and geotagged 3 at a time every 30 seconds (Settings → Rules → Photos).</span>
+              <span className="block text-sm text-white/85">One uploaded photo a day is described, renamed and geotagged, oldest first. Optimizing by hand below has no limit.</span>
             </span>
           </label>
           <label className="mt-2 flex cursor-pointer items-center gap-2.5 text-[15px]">

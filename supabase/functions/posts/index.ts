@@ -274,9 +274,14 @@ Reply with JSON only: {"posts": ["...", "..."]}`
 
 /* ---------------- publish ---------------- */
 
+/** Errors of Google that pass. A lost connection isn't one: the post may have gone out, and would be there twice */
+const PASSING = /internal error|try again|temporar|unavailable|quota|rate limit|too many|HTTP 5\d\d|HTTP 429|deadline/i
+const triesOf = (error: unknown) => Number(String(error ?? '').match(/\(tried (\d+) times\)$/)?.[1] ?? 1)
+
 async function publish(admin: SupabaseClient, postId: string) {
   const { data: owner } = await admin.from('business_posts').select('business_id').eq('id', postId).maybeSingle()
   if (owner && !(await contentOpen(admin, owner.business_id))) return { ok: false, error: CONTENT_CLOSED }
+  const { data: before } = await admin.from('business_posts').select('status, error').eq('id', postId).maybeSingle()
   const { data: claimed } = await admin
     .from('business_posts')
     .update({ status: 'publishing', updated_at: new Date().toISOString() })
@@ -321,7 +326,7 @@ async function publish(admin: SupabaseClient, postId: string) {
     return { ok: true, url: res?.searchUrl ?? null }
   } catch (e) {
     const msg = e instanceof GoogleDisconnected ? 'Google Business Profile is not connected. Connect it in Integrations.' : e instanceof Error ? e.message : String(e)
-    await admin.from('business_posts').update({ status: 'failed', error: msg.slice(0, 500), updated_at: new Date().toISOString() }).eq('id', postId)
+    await admin.from('business_posts').update({ status: 'failed', error: msg.slice(0, 480) + (before?.status === 'failed' ? ` (tried ${triesOf(before.error) + 1} times)` : ''), updated_at: new Date().toISOString() }).eq('id', postId)
     return { ok: false, error: msg }
   }
 }
@@ -344,12 +349,20 @@ Deno.serve(async (req) => {
       await admin.from('business_posts').update({ status: 'scheduled' }).eq('status', 'publishing').lt('updated_at', new Date(Date.now() - 15 * 60_000).toISOString())
       // Automatic posting (post_settings.auto) decides everything below: off = nothing goes out by itself
       const { data: autoBiz } = await admin.from('businesses').select('id, post_settings').eq('post_settings->>auto', 'true')
-      const autoIds = (autoBiz ?? []).map((b) => b.id)
+      // Onboarding not finished: their posts wait, and don't take the places of the others
+      const { data: onb } = await admin.from('onboardings').select('business_id').is('finished_at', null)
+      const closed = new Set((onb ?? []).map((o) => o.business_id as string))
+      const autoIds = (autoBiz ?? []).map((b) => b.id).filter((id) => !closed.has(id))
       const { data: due } = autoIds.length
         ? await admin.from('business_posts').select('id').in('business_id', autoIds).eq('status', 'scheduled').lte('scheduled_for', new Date().toISOString()).order('scheduled_for').limit(10)
         : { data: [] as { id: string }[] }
-      const results = []
-      for (const p of due ?? []) results.push(await publish(admin, p.id))
+      // Google was busy or the sign-in hiccuped: the post is sent again after an hour, up to 3 times
+      const { data: again } = autoIds.length
+        ? await admin.from('business_posts').select('id, error').in('business_id', autoIds).eq('status', 'failed').lte('updated_at', new Date(Date.now() - 3_600_000).toISOString()).gte('scheduled_for', new Date(Date.now() - 3 * 86_400_000).toISOString()).order('scheduled_for').limit(30)
+        : { data: [] as { id: string; error: string }[] }
+      const retry = (again ?? []).filter((p) => PASSING.test(String(p.error ?? '')) && triesOf(p.error) < 3).slice(0, 5)
+      const results: { ok: boolean }[] = []
+      for (const p of [...(due ?? []), ...retry]) results.push(await publish(admin, p.id).catch((e) => (console.error('publish', p.id, String(e)), { ok: false })))
       // Scheduled social posts written in Social Posts
       const social = await publishDueSocial(admin).catch((e) => ({ error: String(e) }))
 
@@ -359,10 +372,11 @@ Deno.serve(async (req) => {
       const ai = await aiOpen(admin, 'text') // limit used up: tried again on the next run after it opens
       for (const b of autoBiz ?? []) {
         if (tried >= 2 || ai.wait) break
-        if (ai.full.has(b.id)) continue
+        if (ai.full.has(b.id) || closed.has(b.id)) continue
         const ps = ((b.post_settings as Any) ?? {}) as Any
         if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 3600_000) continue
-        const L = await loadLogic(admin, b.id)
+        const L = await loadLogic(admin, b.id).catch(() => null)
+        if (!L) continue
         const perWeek = perWeekOf(ps, L)
         const { count } = await admin.from('business_posts').select('id', { count: 'exact', head: true }).eq('business_id', b.id).neq('kind', 'offer').in('status', ['draft', 'scheduled']).gte('scheduled_for', new Date().toISOString())
         // Posts the plan has in the next aheadWeeks weeks (random 1–3 a week, or the same number every week)
@@ -375,12 +389,16 @@ Deno.serve(async (req) => {
         tried++
         // Read again right before writing, so a switch flipped since this run started isn't undone
         const { data: freshB } = await admin.from('businesses').select('post_settings').eq('id', b.id).maybeSingle()
-        await admin.from('businesses').update({ post_settings: { ...((freshB?.post_settings as Any) ?? ps), lastAutoGen: new Date().toISOString() } }).eq('id', b.id)
+        await admin.from('businesses').update({ post_settings: { ...((freshB?.post_settings as Any) ?? ps), lastAutoGen: new Date().toISOString(), autoError: null } }).eq('id', b.id)
         try {
           const r = await generate(admin, b.id, null, Math.min(need, mixedOf(ps, L) ? L.posts.maxPerWeek : perWeek))
           written += Array.isArray((r as Any)?.posts) ? (r as Any).posts.length : 0
         } catch (e) {
           console.error('auto posts', b.id, String(e))
+          // Tried again in an hour (not six), and the reason is shown in Automation health
+          const why = (e instanceof Error ? e.message : String(e)).slice(0, 200)
+          const { data: cur } = await admin.from('businesses').select('post_settings').eq('id', b.id).maybeSingle()
+          if (cur) await admin.from('businesses').update({ post_settings: { ...((cur.post_settings as Any) ?? {}), lastAutoGen: new Date(Date.now() - 5 * 3600_000).toISOString(), autoError: why } }).eq('id', b.id)
         }
       }
       return { published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written, social }

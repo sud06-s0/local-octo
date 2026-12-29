@@ -78,7 +78,7 @@ var styleDefaults = {
 };
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: "" },
   videos: { perMonth: 3, hour: 10, instructions: "" },
   offer: { day: 5, hour: 10 },
   report: { day: 1, hour: 10 },
@@ -89,6 +89,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 15, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -192,22 +193,6 @@ var GROUPS = [
       { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
       { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
-      {
-        key: "optimizeBatch",
-        label: "Automatic optimizing: photos at a time",
-        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
-        type: "number",
-        min: 1,
-        max: 5
-      },
-      {
-        key: "optimizeEverySec",
-        label: "Automatic optimizing: every (seconds)",
-        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
-        type: "number",
-        min: 15,
-        max: 60
-      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -296,6 +281,29 @@ var GROUPS = [
     title: "Competition",
     about: "Competitors are ranked by their average position across all keywords and map points of the latest audit.",
     fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
+  },
+  {
+    id: "onboarding",
+    page: "logic",
+    title: "Onboarding",
+    about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
+    fields: [
+      { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords ticked by the app: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: keywords ticked by the app", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: ticked for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
+      { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
+      { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
+      { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 30 },
+      { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
+      { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
+    ]
   },
   {
     id: "keywords",
@@ -547,7 +555,7 @@ async function businessChecks(admin, only = null) {
     admin.from("messages").select("business_id, status").in("business_id", ids).neq("kind", "test").gte("created_at", new Date(Date.now() - DAY).toISOString()).limit(1e4),
     admin.from("reviews").select("id, business_id, review_created_at, google_review_id").in("business_id", ids).or("reply_text.is.null,reply_source.eq.draft").gte("review_created_at", new Date(Date.now() - 60 * DAY).toISOString()).lte("review_created_at", new Date(Date.now() - DAY).toISOString()).limit(5e3),
     admin.from("business_posts").select("business_id, status, scheduled_for, published_at, updated_at").in("business_id", ids).gte("updated_at", new Date(Date.now() - 14 * DAY).toISOString()).limit(5e3),
-    admin.from("business_photos").select("business_id, created_at").in("business_id", ids).is("optimized_at", null).is("seo_error", null).limit(1e4),
+    admin.from("business_photos").select("business_id, created_at").in("business_id", ids).neq("source", "gbp").is("optimized_at", null).is("seo_error", null).limit(1e4),
     admin.from("business_photos").select("business_id").in("business_id", ids).not("seo_error", "is", null).limit(1e4),
     admin.from("business_photos").select("business_id, gbp_uploaded_at").in("business_id", ids).gte("gbp_uploaded_at", new Date(weekStart).toISOString()).limit(5e3),
     admin.from("business_videos").select("business_id, status, created_at, updated_at").in("business_id", ids).gte("created_at", new Date(Math.min(monthStart, Date.now() - 7 * DAY)).toISOString()).limit(5e3),
@@ -562,6 +570,8 @@ async function businessChecks(admin, only = null) {
     for (const x of r.data ?? []) m.set(x.business_id, [...m.get(x.business_id) ?? [], x]);
     return m;
   };
+  const { data: lastOpt } = await admin.from("business_photos").select("business_id").in("business_id", ids).gte("optimized_at", new Date(Date.now() - 26 * HOUR).toISOString()).limit(1e4);
+  const movedToday = new Set((lastOpt ?? []).map((p) => p.business_id));
   const M = { msgs: by(msgs), unreplied: by(unreplied), posts: by(posts), waiting: by(photosWaiting), errors: by(photoErrors), uploaded: by(photosUploaded), videos: by(videos), faqs: by(faqs), blogs: by(blogs) };
   const google = new Set((conns.data ?? []).filter((c) => c.location_name).map((c) => c.business_id));
   const out = [];
@@ -648,20 +658,20 @@ async function businessChecks(admin, only = null) {
       checks.push({
         key: "posts",
         label: "Posts",
-        status: !google.has(b.id) ? "bad" : stuck || failed ? "bad" : published < dueSoFar ? "warn" : "ok",
-        value: !google.has(b.id) ? "Google not connected" : stuck ? `${stuck} overdue, not sent` : failed ? `${failed} failed this week` : `${published} of ${dueSoFar} due this week`,
+        status: !google.has(b.id) ? "bad" : stuck || failed ? "bad" : published < dueSoFar || ps.autoError ? "warn" : "ok",
+        value: !google.has(b.id) ? "Google not connected" : stuck ? `${stuck} overdue, not sent` : failed ? `${failed} failed this week` : `${published} of ${dueSoFar} due this week${ps.autoError ? ` \xB7 No new posts: ${ps.autoError}` : ""}`,
         rule: `Rules: ${planText} (${days.length} this week)`
       });
     } else checks.push({ key: "posts", label: "Posts", status: "off", value: "Off", rule: "Automatic posting is off" });
     if (iso.auto === true) {
       const waiting = M.waiting.get(b.id) ?? [];
       const oldest = waiting.reduce((t, p) => Math.min(t, new Date(p.created_at).getTime()), Date.now());
-      const stalled = waiting.length > 0 && Date.now() - oldest > 2 * HOUR;
+      const stalled = waiting.length > 0 && Date.now() - oldest > 26 * HOUR && !movedToday.has(b.id);
       const errors = (M.errors.get(b.id) ?? []).length;
       let value = waiting.length ? `${waiting.length} waiting to optimize` : "All optimized";
       let status2 = stalled ? "bad" : errors ? "warn" : "ok";
       if (errors) value += ` \xB7 ${errors} failed`;
-      let rule = "New photos optimized within minutes";
+      let rule = "One uploaded photo a day is optimized";
       if (iso.uploadToGoogle === true) {
         const P = L.photos;
         const days = photoWeekdays(b.id, weekStart, P);
@@ -679,7 +689,7 @@ async function businessChecks(admin, only = null) {
           value = "Google not connected";
         }
       }
-      if (stalled) value = `${waiting.length} waiting over 2 h (not moving)`;
+      if (stalled) value = `${waiting.length} waiting, none optimized since yesterday`;
       checks.push({ key: "photos", label: "Photos", status: status2, value, rule });
     } else checks.push({ key: "photos", label: "Photos", status: "off", value: "Off", rule: "Automatic photo optimizing is off" });
     if (vs.auto === true) {

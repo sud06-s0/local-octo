@@ -415,7 +415,7 @@ var styleDefaults = {
 };
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: "" },
   videos: { perMonth: 3, hour: 10, instructions: "" },
   offer: { day: 5, hour: 10 },
   report: { day: 1, hour: 10 },
@@ -530,22 +530,6 @@ var GROUPS = [
       { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
       { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
-      {
-        key: "optimizeBatch",
-        label: "Automatic optimizing: photos at a time",
-        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
-        type: "number",
-        min: 1,
-        max: 5
-      },
-      {
-        key: "optimizeEverySec",
-        label: "Automatic optimizing: every (seconds)",
-        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
-        type: "number",
-        min: 15,
-        max: 60
-      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -835,6 +819,7 @@ async function context(admin, businessId) {
     rules: extraRules(logic.photos.instructions)
   };
 }
+var istKey = () => new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10);
 function waitFrom(msg) {
   const m = msg.match(/try again in ((?:\d+(?:\.\d+)?[hms]){1,3})/i);
   if (!m) return null;
@@ -965,7 +950,8 @@ async function scan(admin, businessId) {
   }
   return { checked: photos.length, alreadyOptimized: found };
 }
-async function optimizeOne(admin, p, ctx, conn, uploadNow = true) {
+var forAi = (admin, businessId, how) => ({ admin, businessId, work: how === "hand" ? "Photos (by hand)" : "Photo descriptions", free: how === "hand" });
+async function optimizeOne(admin, p, ctx, conn, uploadNow = true, how = "auto") {
   try {
     const res = await fetch(p.url);
     if (!res.ok) throw new Error(`Could not read the photo (${res.status})`);
@@ -973,7 +959,7 @@ async function optimizeOne(admin, p, ctx, conn, uploadNow = true) {
     let bytes = new Uint8Array(await res.arrayBuffer());
     const hash = [...String(p.id)].reduce((a, c) => a + c.charCodeAt(0), 0);
     let focus = ctx.mapRows.length ? "" : ctx.keywords.length ? ctx.keywords[hash % ctx.keywords.length] : "";
-    const v = await vision({ admin, businessId: p.business_id, work: "Photo descriptions" }, p.url, ctx, focus);
+    const v = await vision(forAi(admin, p.business_id, how), p.url, ctx, focus);
     let description = v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ""}`;
     const row = v.service ? ctx.mapRows.find((r) => (r.gbp_service || r.keyword).toLowerCase() === v.service.toLowerCase()) : void 0;
     const area = row ? (row.target_areas ?? [])[hash % Math.max(1, (row.target_areas ?? []).length)] ?? "" : "";
@@ -1027,7 +1013,7 @@ async function optimizeOne(admin, p, ctx, conn, uploadNow = true) {
       gbp_uploaded_media: gbpName,
       ...uploadedAt ? { gbp_uploaded_at: uploadedAt } : {},
       seo_error: note,
-      notes: { ...p.notes ?? {}, caption: p.notes?.caption || v.caption }
+      notes: { ...p.notes ?? {}, caption: p.notes?.caption || v.caption, ...how === "auto" ? { autoDay: istKey() } : {} }
     }).eq("id", p.id);
     return { id: p.id, ok: true };
   } catch (e) {
@@ -1050,7 +1036,7 @@ async function googleFor(admin, businessId) {
     return null;
   }
 }
-async function optimize(admin, businessId, photoIds, limit = BATCH, uploadNow = true) {
+async function optimize(admin, businessId, photoIds, limit = BATCH, uploadNow = true, how = "auto") {
   const ctx = await context(admin, businessId);
   if (!photoIds?.length) await scan(admin, businessId);
   let q = admin.from("business_photos").select(COLS).eq("business_id", businessId);
@@ -1059,7 +1045,7 @@ async function optimize(admin, businessId, photoIds, limit = BATCH, uploadNow = 
   if (!photos?.length) return { optimized: 0, failed: 0, results: [] };
   const conn = ctx.settings.uploadToGoogle ? await googleFor(admin, businessId) : null;
   const results = [];
-  for (let i = 0; i < photos.length; i += 3) results.push(...await Promise.all(photos.slice(i, i + 3).map((p) => optimizeOne(admin, p, ctx, conn, uploadNow))));
+  for (let i = 0; i < photos.length; i += 3) results.push(...await Promise.all(photos.slice(i, i + 3).map((p) => optimizeOne(admin, p, ctx, conn, uploadNow, how))));
   return { optimized: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results };
 }
 async function optimizeClip(admin, c, ctx, conn) {
@@ -1133,7 +1119,9 @@ async function dripUpload(admin, businessId, perWeek) {
     const b = istDate(now);
     if (a.y === b.y && a.m === b.m && a.d === b.d) return false;
   }
-  const { data: p } = await admin.from("business_photos").select("id, seo_url, seo_description").eq("business_id", businessId).neq("source", "gbp").is("gbp_uploaded_media", null).is("seo_error", null).not("seo_url", "is", null).order("optimized_at", { ascending: true }).limit(1).maybeSingle();
+  const { data: resting } = await admin.from("business_photos").select("id").eq("business_id", businessId).gt("notes->>upTry", new Date(Date.now() - 36e5).toISOString()).limit(1);
+  if (resting?.length) return false;
+  const { data: p } = await admin.from("business_photos").select("id, seo_url, seo_description, notes").eq("business_id", businessId).neq("source", "gbp").is("gbp_uploaded_media", null).or('seo_error.is.null,seo_error.like."*Google upload failed*"').or("notes->>upTries.is.null,notes->>upTries.lt.3").not("seo_url", "is", null).order("optimized_at", { ascending: true }).limit(1).maybeSingle();
   if (!p) return false;
   const conn = await googleFor(admin, businessId);
   if (!conn) return false;
@@ -1142,10 +1130,10 @@ async function dripUpload(admin, businessId, perWeek) {
       method: "POST",
       body: JSON.stringify({ mediaFormat: "PHOTO", locationAssociation: { category: "ADDITIONAL" }, sourceUrl: p.seo_url, description: p.seo_description ?? "" })
     });
-    await admin.from("business_photos").update({ gbp_uploaded_media: m?.name ?? null, gbp_uploaded_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", p.id);
+    await admin.from("business_photos").update({ gbp_uploaded_media: m?.name ?? null, gbp_uploaded_at: (/* @__PURE__ */ new Date()).toISOString(), seo_error: null }).eq("id", p.id);
     return true;
   } catch (e) {
-    await admin.from("business_photos").update({ seo_error: `Google upload failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400) }).eq("id", p.id);
+    await admin.from("business_photos").update({ seo_error: `Google upload failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400), notes: { ...p.notes ?? {}, upTries: Number(p.notes?.upTries ?? 0) + 1, upTry: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", p.id);
     return false;
   }
 }
@@ -1193,7 +1181,7 @@ async function fromLink(admin, input) {
   const { count } = await admin.from("business_photos").select("id", { count: "exact", head: true }).eq("business_id", b.id).gte("optimized_at", new Date(Date.now() - 864e5).toISOString());
   const left = LINK_DAILY - (count ?? 0);
   if (left <= 0) return json({ error: `The limit of ${LINK_DAILY} photos a day is reached. Please try again tomorrow.` }, 429);
-  const r = await optimize(admin, b.id, ids.slice(0, left), BATCH, b.image_seo?.auto !== true);
+  const r = await optimize(admin, b.id, ids.slice(0, left), BATCH, b.image_seo?.auto !== true, "link");
   return json({ optimized: r.optimized, failed: r.failed, error: r.results.find((x) => !x.ok)?.error ?? "" });
 }
 Deno.serve(async (req) => {
@@ -1262,7 +1250,7 @@ Deno.serve(async (req) => {
     const businessId = input.businessId ?? "";
     if (!businessId) return json({ error: "businessId is required" }, 400);
     if (!await isMember(admin, user.id, businessId)) return json({ error: "Not allowed" }, 403);
-    if (input.action === "optimize") return json(await optimize(admin, businessId, input.photoIds, input.limit));
+    if (input.action === "optimize") return json(await optimize(admin, businessId, input.photoIds, input.limit, true, "hand"));
     if (input.action === "scan") return json(await scan(admin, businessId));
     return json({ error: "Unknown action" }, 400);
   } catch (e) {
@@ -1276,45 +1264,37 @@ async function cronRun(admin) {
   const list = businesses ?? [];
   const byId = new Map(list.map((b) => [b.id, b.image_seo ?? {}]));
   let uploaded = 0;
-  for (const b of list) if (byId.get(b.id)?.uploadToGoogle && await dripUpload(admin, b.id, byId.get(b.id)?.perWeek)) uploaded++;
-  if ((/* @__PURE__ */ new Date()).getUTCMinutes() % 15 === 0) for (const b of list) await scan(admin, b.id).catch(() => null);
-  const L = (await loadLogic(admin, null)).photos;
-  const size = Math.min(5, Math.max(1, Number(L.optimizeBatch) || 3));
-  const every = Math.min(60, Math.max(15, Number(L.optimizeEverySec) || 30)) * 1e3;
-  let done = 0;
-  const tried = /* @__PURE__ */ new Set();
-  let open = /* @__PURE__ */ new Set();
-  for (let round = 0; round * every < 6e4 && list.length; round++) {
-    const wait = started + round * every - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    const ai = await aiOpen(admin, "photo");
-    open = new Set(ai.wait ? [] : [...byId.keys()].filter((id) => !ai.full.has(id)));
-    if (!open.size) break;
-    const { data: next } = await admin.from("business_photos").select("id, business_id").in("business_id", [...open]).is("optimized_at", null).is("seo_error", null).order("created_at", { ascending: true }).limit(size + tried.size);
-    const batch = (next ?? []).filter((p) => !tried.has(p.id)).slice(0, size);
-    if (batch.length < size) {
-      const { data: again } = await admin.from("business_photos").select("id, business_id, notes").in("business_id", [...open]).is("optimized_at", null).or(`seo_error.like."${RETRY_PREFIX}*",seo_error.like."Vision model: Rate limit*"`).order("created_at", { ascending: true }).limit(50);
-      for (const p of again ?? []) {
-        if (batch.length >= size) break;
-        if (tried.has(p.id) || p.notes?.retryAt && new Date(p.notes.retryAt).getTime() > Date.now()) continue;
-        batch.push(p);
+  for (const b of list)
+    if (byId.get(b.id)?.uploadToGoogle)
+      try {
+        if (await dripUpload(admin, b.id, byId.get(b.id)?.perWeek)) uploaded++;
+      } catch (e) {
+        console.error("photo upload", b.id, String(e));
       }
-    }
-    if (!batch.length) break;
-    batch.forEach((p) => tried.add(p.id));
-    const groups = /* @__PURE__ */ new Map();
-    for (const p of batch) groups.set(p.business_id, [...groups.get(p.business_id) ?? [], p.id]);
-    const rs = await Promise.all(
-      [...groups].map(([bid, ids]) => optimize(admin, bid, ids, ids.length, !byId.get(bid)?.uploadToGoogle).catch(() => ({ optimized: 0, failed: ids.length })))
-    );
-    done += rs.reduce((a, r) => a + r.optimized + r.failed, 0);
+  if ((/* @__PURE__ */ new Date()).getUTCMinutes() % 15 === 0) for (const b of list) await scan(admin, b.id).catch(() => null);
+  const ai = await aiOpen(admin, "photo");
+  const open = new Set(ai.wait ? [] : [...byId.keys()].filter((id) => !ai.full.has(id)));
+  let done = 0;
+  const todo = [];
+  for (const bid of open) {
+    const { data: had } = await admin.from("business_photos").select("id").eq("business_id", bid).or(`notes->>autoDay.eq.${istKey()},notes->>autoTry.gt.${new Date(Date.now() - 3 * 6e4).toISOString()}`).limit(1);
+    if (had?.length) continue;
+    const { data: next } = await admin.from("business_photos").select("id, notes").eq("business_id", bid).neq("source", "gbp").is("optimized_at", null).or(`seo_error.is.null,seo_error.like."${RETRY_PREFIX}*",seo_error.like."Vision model: Rate limit*"`).or(`notes->>retryAt.is.null,notes->>retryAt.lte.${(/* @__PURE__ */ new Date()).toISOString()}`).order("created_at", { ascending: true }).limit(1);
+    const p = (next ?? [])[0];
+    if (!p) continue;
+    await admin.from("business_photos").update({ notes: { ...p.notes ?? {}, autoTry: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", p.id);
+    todo.push({ bid, id: p.id });
+  }
+  for (let i = 0; i < todo.length; i += 3) {
+    const rs = await Promise.all(todo.slice(i, i + 3).map((x) => optimize(admin, x.bid, [x.id], 1, !byId.get(x.bid)?.uploadToGoogle).catch((e) => (console.error("auto photo", x.bid, String(e)), { optimized: 0, failed: 1 }))));
+    done += rs.reduce((n, r) => n + r.optimized + r.failed, 0);
   }
   for (const b of list.filter((x) => open.has(x.id))) {
     const c = await optimizeClips(admin, b.id, void 0, 1).catch(() => ({ optimized: 0, failed: 0 }));
     done += c.optimized + c.failed;
     if (c.optimized + c.failed) break;
   }
-  return { processed: done, uploaded, batch: size, everySec: every / 1e3 };
+  return { processed: done, uploaded };
 }
 export {
   geotag,

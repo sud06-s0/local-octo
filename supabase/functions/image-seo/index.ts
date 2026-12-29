@@ -15,8 +15,8 @@
 //        -> optimizes waiting photos (100 a day) / deletes wrong uploads that aren't on Google yet
 //        Google photos that already have a description on Google, and JPEGs that already carry a geotag + description
 // Cron (cron-job.org, EVERY MINUTE, header x-cron-secret: <CRON_SECRET>): { action: 'cron' } — replies 202 at once, works in the background
-//   -> for businesses with automatic Image SEO on, optimizes new photos: Rules → Photos "photos at a time" (default 3,
-//      across all businesses, oldest first) every "every (seconds)" (default 30 → 2 batches in each run). With "Upload to Google" on too, photos go up
+//   -> for every business with automatic Image SEO on: at most ONE uploaded photo a day is optimized (oldest first; none
+//      waiting: nothing). By hand (signed in) there is no limit. With "Upload to Google" on too, photos go up
 //      on the plan's photo days (Rules → Photos, default 1 a week — see _shared/plan.ts), one per day from noon India
 //      time, oldest optimized first; a missed day is made up later that week. (Optimizing by hand still uploads straight away.)
 // Secrets: GROQ_API_KEY (optional GROQ_VISION_MODEL), CRON_SECRET. Uses the existing Google connection.
@@ -88,6 +88,8 @@ async function context(admin: SupabaseClient, businessId: string) {
   }
 }
 type Ctx = Awaited<ReturnType<typeof context>>
+/** Today in India, 2026-12-29 */
+const istKey = () => new Date(Date.now() + 5.5 * 3_600_000).toISOString().slice(0, 10)
 
 /** "try again in 1h2m3.5s" / "7.5s" / "12m" → milliseconds (null when not said) */
 function waitFrom(msg: string): number | null {
@@ -243,8 +245,12 @@ async function scan(admin: SupabaseClient, businessId: string) {
   return { checked: photos.length, alreadyOptimized: found }
 }
 
+/** auto: the daily run (one a day) · hand: a signed-in person, no limit · link: the upload link page */
+type How = 'auto' | 'hand' | 'link'
+const forAi = (admin: SupabaseClient, businessId: string, how: How): AiFor => ({ admin, businessId, work: how === 'hand' ? 'Photos (by hand)' : 'Photo descriptions', free: how === 'hand' })
+
 /** uploadNow false: optimize only; the scheduled upload (dripUpload) sends it to Google later */
-async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { token: string; base: string } | null, uploadNow = true) {
+async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { token: string; base: string } | null, uploadNow = true, how: How = 'auto') {
   try {
     const res = await fetch(p.url)
     if (!res.ok) throw new Error(`Could not read the photo (${res.status})`)
@@ -253,7 +259,7 @@ async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { toke
     // Same photo → same keyword; different photos spread across the keywords
     const hash = [...String(p.id)].reduce((a, c) => a + c.charCodeAt(0), 0)
     let focus = ctx.mapRows.length ? '' : ctx.keywords.length ? ctx.keywords[hash % ctx.keywords.length] : ''
-    const v = await vision({ admin, businessId: p.business_id, work: 'Photo descriptions' }, p.url, ctx, focus)
+    const v = await vision(forAi(admin, p.business_id, how), p.url, ctx, focus)
     let description = v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ''}`
     // Content Map: the photo shows a row's service → description, file name and alt text say that service + one of
     // its areas (no keyword stuffing). No match / no map → the keyword way.
@@ -313,7 +319,7 @@ async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { toke
         gbp_uploaded_media: gbpName,
         ...(uploadedAt ? { gbp_uploaded_at: uploadedAt } : {}),
         seo_error: note,
-        notes: { ...(p.notes ?? {}), caption: p.notes?.caption || v.caption },
+        notes: { ...(p.notes ?? {}), caption: p.notes?.caption || v.caption, ...(how === 'auto' ? { autoDay: istKey() } : {}) },
       })
       .eq('id', p.id)
     return { id: p.id, ok: true }
@@ -343,7 +349,7 @@ async function googleFor(admin: SupabaseClient, businessId: string) {
   }
 }
 
-async function optimize(admin: SupabaseClient, businessId: string, photoIds?: string[], limit = BATCH, uploadNow = true) {
+async function optimize(admin: SupabaseClient, businessId: string, photoIds?: string[], limit = BATCH, uploadNow = true, how: How = 'auto') {
   const ctx = await context(admin, businessId)
   if (!photoIds?.length) await scan(admin, businessId) // skip photos that are already optimized
   let q = admin.from('business_photos').select(COLS).eq('business_id', businessId)
@@ -352,7 +358,7 @@ async function optimize(admin: SupabaseClient, businessId: string, photoIds?: st
   if (!photos?.length) return { optimized: 0, failed: 0, results: [] }
   const conn = ctx.settings.uploadToGoogle ? await googleFor(admin, businessId) : null
   const results: Any[] = []
-  for (let i = 0; i < photos.length; i += 3) results.push(...(await Promise.all(photos.slice(i, i + 3).map((p: Any) => optimizeOne(admin, p, ctx, conn, uploadNow)))))
+  for (let i = 0; i < photos.length; i += 3) results.push(...(await Promise.all(photos.slice(i, i + 3).map((p: Any) => optimizeOne(admin, p, ctx, conn, uploadNow, how)))))
   return { optimized: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results }
 }
 
@@ -449,13 +455,17 @@ async function dripUpload(admin: SupabaseClient, businessId: string, perWeek?: n
     const b = istDate(now)
     if (a.y === b.y && a.m === b.m && a.d === b.d) return false // already one today
   }
+  // Google said no within the last hour: later (else every waiting photo would be tried, and lost, minute after minute)
+  const { data: resting } = await admin.from('business_photos').select('id').eq('business_id', businessId).gt('notes->>upTry', new Date(Date.now() - 3_600_000).toISOString()).limit(1)
+  if (resting?.length) return false
   const { data: p } = await admin
     .from('business_photos')
-    .select('id, seo_url, seo_description')
+    .select('id, seo_url, seo_description, notes')
     .eq('business_id', businessId)
     .neq('source', 'gbp')
     .is('gbp_uploaded_media', null)
-    .is('seo_error', null)
+    .or('seo_error.is.null,seo_error.like."*Google upload failed*"')
+    .or('notes->>upTries.is.null,notes->>upTries.lt.3') // three tries for each photo
     .not('seo_url', 'is', null)
     .order('optimized_at', { ascending: true })
     .limit(1)
@@ -468,10 +478,10 @@ async function dripUpload(admin: SupabaseClient, businessId: string, perWeek?: n
       method: 'POST',
       body: JSON.stringify({ mediaFormat: 'PHOTO', locationAssociation: { category: 'ADDITIONAL' }, sourceUrl: p.seo_url, description: p.seo_description ?? '' }),
     })
-    await admin.from('business_photos').update({ gbp_uploaded_media: m?.name ?? null, gbp_uploaded_at: new Date().toISOString() }).eq('id', p.id)
+    await admin.from('business_photos').update({ gbp_uploaded_media: m?.name ?? null, gbp_uploaded_at: new Date().toISOString(), seo_error: null }).eq('id', p.id)
     return true
   } catch (e) {
-    await admin.from('business_photos').update({ seo_error: `Google upload failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400) }).eq('id', p.id)
+    await admin.from('business_photos').update({ seo_error: `Google upload failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 400), notes: { ...((p.notes as Any) ?? {}), upTries: Number((p.notes as Any)?.upTries ?? 0) + 1, upTry: new Date().toISOString() } }).eq('id', p.id)
     return false
   }
 }
@@ -524,7 +534,7 @@ async function fromLink(admin: SupabaseClient, input: Any) {
   const left = LINK_DAILY - (count ?? 0)
   if (left <= 0) return json({ error: `The limit of ${LINK_DAILY} photos a day is reached. Please try again tomorrow.` }, 429)
   // Automatic Image SEO on: Google gets them on the photo days; off: straight away
-  const r = await optimize(admin, b.id, ids.slice(0, left), BATCH, b.image_seo?.auto !== true)
+  const r = await optimize(admin, b.id, ids.slice(0, left), BATCH, b.image_seo?.auto !== true, 'link')
   return json({ optimized: r.optimized, failed: r.failed, error: r.results.find((x: Any) => !x.ok)?.error ?? '' })
 }
 
@@ -605,7 +615,7 @@ Deno.serve(async (req) => {
     const businessId = input.businessId ?? ''
     if (!businessId) return json({ error: 'businessId is required' }, 400)
     if (!(await isMember(admin, user.id, businessId))) return json({ error: 'Not allowed' }, 403)
-    if (input.action === 'optimize') return json(await optimize(admin, businessId, input.photoIds, input.limit))
+    if (input.action === 'optimize') return json(await optimize(admin, businessId, input.photoIds, input.limit, true, 'hand'))
     if (input.action === 'scan') return json(await scan(admin, businessId))
     return json({ error: 'Unknown action' }, 400)
   } catch (e) {
@@ -621,57 +631,51 @@ async function cronRun(admin: SupabaseClient) {
   const list = (businesses ?? []) as Any[]
   const byId = new Map(list.map((b) => [b.id as string, (b.image_seo ?? {}) as { uploadToGoogle?: boolean; perWeek?: number }]))
   let uploaded = 0
-  // Scheduled uploads (cheap; at most one a day per business on its photo days)
-  for (const b of list) if (byId.get(b.id)?.uploadToGoogle && (await dripUpload(admin, b.id, byId.get(b.id)?.perWeek))) uploaded++
+  // Scheduled uploads (cheap; at most one a day per business on its photo days). One business's trouble never stops the others
+  for (const b of list)
+    if (byId.get(b.id)?.uploadToGoogle)
+      try {
+        if (await dripUpload(admin, b.id, byId.get(b.id)?.perWeek)) uploaded++
+      } catch (e) {
+        console.error('photo upload', b.id, String(e))
+      }
   // Every 15 minutes: mark photos that are already optimized (Google descriptions / geotagged JPEGs) so the AI skips them
   if (new Date().getUTCMinutes() % 15 === 0) for (const b of list) await scan(admin, b.id).catch(() => null)
-  // Rules → Photos: N photos at a time (all businesses together, oldest first), every S seconds within this minute
-  const L = (await loadLogic(admin, null)).photos as Any
-  const size = Math.min(5, Math.max(1, Number(L.optimizeBatch) || 3))
-  const every = Math.min(60, Math.max(15, Number(L.optimizeEverySec) || 30)) * 1000
+
+  // One uploaded photo a day for each business, each business on its own (a long queue of one never holds up another).
+  // Today's limits (Master dashboard → AI usage) or the AI closed: tried again in the next minutes, once it is open.
+  const ai = await aiOpen(admin, 'photo')
+  const open = new Set(ai.wait ? [] : [...byId.keys()].filter((id) => !ai.full.has(id)))
   let done = 0
-  const tried = new Set<string>()
-  let open = new Set<string>()
-  for (let round = 0; round * every < 60_000 && list.length; round++) {
-    const wait = started + round * every - Date.now()
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait))
-    // Today's limits (Master dashboard → AI usage), or Groq said "later": those photos wait without asking the AI
-    const ai = await aiOpen(admin, 'photo')
-    open = new Set(ai.wait ? [] : [...byId.keys()].filter((id) => !ai.full.has(id)))
-    if (!open.size) break
+  const todo: { bid: string; id: string }[] = []
+  for (const bid of open) {
+    // Had today's photo, or one is being done right now (the last run)
+    const { data: had } = await admin
+      .from('business_photos')
+      .select('id')
+      .eq('business_id', bid)
+      .or(`notes->>autoDay.eq.${istKey()},notes->>autoTry.gt.${new Date(Date.now() - 3 * 60_000).toISOString()}`)
+      .limit(1)
+    if (had?.length) continue
+    // The oldest uploaded photo that waits (photos that came from Google are there already); after a passing error, once its wait is over
     const { data: next } = await admin
       .from('business_photos')
-      .select('id, business_id')
-      .in('business_id', [...open])
+      .select('id, notes')
+      .eq('business_id', bid)
+      .neq('source', 'gbp')
       .is('optimized_at', null)
-      .is('seo_error', null)
+      .or(`seo_error.is.null,seo_error.like."${RETRY_PREFIX}*",seo_error.like."Vision model: Rate limit*"`)
+      .or(`notes->>retryAt.is.null,notes->>retryAt.lte.${new Date().toISOString()}`)
       .order('created_at', { ascending: true })
-      .limit(size + tried.size)
-    const batch = ((next ?? []) as Any[]).filter((p) => !tried.has(p.id)).slice(0, size)
-    if (batch.length < size) {
-      // Room left: photos that failed for a passing reason and whose wait is over
-      const { data: again } = await admin
-        .from('business_photos')
-        .select('id, business_id, notes')
-        .in('business_id', [...open])
-        .is('optimized_at', null)
-        .or(`seo_error.like."${RETRY_PREFIX}*",seo_error.like."Vision model: Rate limit*"`)
-        .order('created_at', { ascending: true })
-        .limit(50)
-      for (const p of (again ?? []) as Any[]) {
-        if (batch.length >= size) break
-        if (tried.has(p.id) || (p.notes?.retryAt && new Date(p.notes.retryAt).getTime() > Date.now())) continue
-        batch.push(p)
-      }
-    }
-    if (!batch.length) break
-    batch.forEach((p) => tried.add(p.id))
-    const groups = new Map<string, string[]>()
-    for (const p of batch) groups.set(p.business_id, [...(groups.get(p.business_id) ?? []), p.id])
-    const rs = await Promise.all(
-      [...groups].map(([bid, ids]) => optimize(admin, bid, ids, ids.length, !byId.get(bid)?.uploadToGoogle).catch(() => ({ optimized: 0, failed: ids.length }))),
-    )
-    done += rs.reduce((a, r) => a + r.optimized + r.failed, 0)
+      .limit(1)
+    const p = (next ?? [])[0] as Any
+    if (!p) continue
+    await admin.from('business_photos').update({ notes: { ...(p.notes ?? {}), autoTry: new Date().toISOString() } }).eq('id', p.id)
+    todo.push({ bid, id: p.id })
+  }
+  for (let i = 0; i < todo.length; i += 3) {
+    const rs = await Promise.all(todo.slice(i, i + 3).map((x) => optimize(admin, x.bid, [x.id], 1, !byId.get(x.bid)?.uploadToGoogle).catch((e) => (console.error('auto photo', x.bid, String(e)), { optimized: 0, failed: 1 }))))
+    done += rs.reduce((n, r) => n + r.optimized + r.failed, 0)
   }
   // Videos: one waiting video per run in all (each is up to 25 MB), optimized and (when on) uploaded straight away
   for (const b of list.filter((x) => open.has(x.id))) {
@@ -679,5 +683,5 @@ async function cronRun(admin: SupabaseClient) {
     done += c.optimized + c.failed
     if (c.optimized + c.failed) break
   }
-  return { processed: done, uploaded, batch: size, everySec: every / 1000 }
+  return { processed: done, uploaded }
 }

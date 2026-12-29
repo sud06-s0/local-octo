@@ -239,7 +239,7 @@ export default function ContentRules() {
         to="/automation/image-seo"
         when={
           <>
-            New photos are optimized 3 at a time every 30 seconds (set below in Photos).
+            One uploaded photo a day is optimized (oldest first); by hand there is no limit.
             <br />
             {L.photos.weekMix === 'random'
               ? `Uploads: random ${L.photos.minPerWeek}–${L.photos.maxPerWeek} a week (a different number each week), one a day from ${at(L.photos.hour)}.`

@@ -173,7 +173,7 @@ async function businessChecks(admin: SupabaseClient, only: string[] | null = nul
       .lte('review_created_at', new Date(Date.now() - DAY).toISOString())
       .limit(5000),
     admin.from('business_posts').select('business_id, status, scheduled_for, published_at, updated_at').in('business_id', ids).gte('updated_at', new Date(Date.now() - 14 * DAY).toISOString()).limit(5000),
-    admin.from('business_photos').select('business_id, created_at').in('business_id', ids).is('optimized_at', null).is('seo_error', null).limit(10000),
+    admin.from('business_photos').select('business_id, created_at').in('business_id', ids).neq('source', 'gbp').is('optimized_at', null).is('seo_error', null).limit(10000),
     admin.from('business_photos').select('business_id').in('business_id', ids).not('seo_error', 'is', null).limit(10000),
     admin.from('business_photos').select('business_id, gbp_uploaded_at').in('business_id', ids).gte('gbp_uploaded_at', new Date(weekStart).toISOString()).limit(5000),
     admin.from('business_videos').select('business_id, status, created_at, updated_at').in('business_id', ids).gte('created_at', new Date(Math.min(monthStart, Date.now() - 7 * DAY)).toISOString()).limit(5000),
@@ -188,6 +188,9 @@ async function businessChecks(admin: SupabaseClient, only: string[] | null = nul
     for (const x of r.data ?? []) m.set(x.business_id, [...(m.get(x.business_id) ?? []), x])
     return m
   }
+  // The last photo optimized for each business: one a day while photos wait
+  const { data: lastOpt } = await admin.from('business_photos').select('business_id').in('business_id', ids).gte('optimized_at', new Date(Date.now() - 26 * HOUR).toISOString()).limit(10000)
+  const movedToday = new Set(((lastOpt ?? []) as Any[]).map((p) => p.business_id as string))
   const M = { msgs: by(msgs as Any), unreplied: by(unreplied as Any), posts: by(posts as Any), waiting: by(photosWaiting as Any), errors: by(photoErrors as Any), uploaded: by(photosUploaded as Any), videos: by(videos as Any), faqs: by(faqs as Any), blogs: by(blogs as Any) }
   const google = new Set(((conns.data ?? []) as Any[]).filter((c) => c.location_name).map((c) => c.business_id))
 
@@ -287,14 +290,14 @@ async function businessChecks(admin: SupabaseClient, only: string[] | null = nul
       checks.push({
         key: 'posts',
         label: 'Posts',
-        status: !google.has(b.id) ? 'bad' : stuck || failed ? 'bad' : published < dueSoFar ? 'warn' : 'ok',
+        status: !google.has(b.id) ? 'bad' : stuck || failed ? 'bad' : published < dueSoFar || ps.autoError ? 'warn' : 'ok',
         value: !google.has(b.id)
           ? 'Google not connected'
           : stuck
             ? `${stuck} overdue, not sent`
             : failed
               ? `${failed} failed this week`
-              : `${published} of ${dueSoFar} due this week`,
+              : `${published} of ${dueSoFar} due this week${ps.autoError ? ` · No new posts: ${ps.autoError}` : ''}`,
         rule: `Rules: ${planText} (${days.length} this week)`,
       })
     } else checks.push({ key: 'posts', label: 'Posts', status: 'off', value: 'Off', rule: 'Automatic posting is off' })
@@ -303,12 +306,12 @@ async function businessChecks(admin: SupabaseClient, only: string[] | null = nul
     if (iso.auto === true) {
       const waiting = M.waiting.get(b.id) ?? []
       const oldest = waiting.reduce((t: number, p: Any) => Math.min(t, new Date(p.created_at).getTime()), Date.now())
-      const stalled = waiting.length > 0 && Date.now() - oldest > 2 * HOUR
+      const stalled = waiting.length > 0 && Date.now() - oldest > 26 * HOUR && !movedToday.has(b.id)
       const errors = (M.errors.get(b.id) ?? []).length
       let value = waiting.length ? `${waiting.length} waiting to optimize` : 'All optimized'
       let status: Status = stalled ? 'bad' : errors ? 'warn' : 'ok'
       if (errors) value += ` · ${errors} failed`
-      let rule = 'New photos optimized within minutes'
+      let rule = 'One uploaded photo a day is optimized'
       if (iso.uploadToGoogle === true) {
         const P = L.photos
         const days = photoWeekdays(b.id, weekStart, P)
@@ -326,7 +329,7 @@ async function businessChecks(admin: SupabaseClient, only: string[] | null = nul
           value = 'Google not connected'
         }
       }
-      if (stalled) value = `${waiting.length} waiting over 2 h (not moving)`
+      if (stalled) value = `${waiting.length} waiting, none optimized since yesterday`
       checks.push({ key: 'photos', label: 'Photos', status, value, rule })
     } else checks.push({ key: 'photos', label: 'Photos', status: 'off', value: 'Off', rule: 'Automatic photo optimizing is off' })
 

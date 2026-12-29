@@ -488,7 +488,7 @@ var styleDefaults = {
 };
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: "" },
   videos: { perMonth: 3, hour: 10, instructions: "" },
   offer: { day: 5, hour: 10 },
   report: { day: 1, hour: 10 },
@@ -603,22 +603,6 @@ var GROUPS = [
       { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
       { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
-      {
-        key: "optimizeBatch",
-        label: "Automatic optimizing: photos at a time",
-        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
-        type: "number",
-        min: 1,
-        max: 5
-      },
-      {
-        key: "optimizeEverySec",
-        label: "Automatic optimizing: every (seconds)",
-        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
-        type: "number",
-        min: 15,
-        max: 60
-      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -1344,9 +1328,12 @@ Reply with JSON only: {"posts": ["...", "..."]}`;
   await recordUses(admin, businessId, "post", items.map((it) => it.brief), (inserted ?? []).map((r) => r.id)).catch((e) => console.error("posts map uses", String(e)));
   return { posts: inserted };
 }
+var PASSING = /internal error|try again|temporar|unavailable|quota|rate limit|too many|HTTP 5\d\d|HTTP 429|deadline/i;
+var triesOf = (error) => Number(String(error ?? "").match(/\(tried (\d+) times\)$/)?.[1] ?? 1);
 async function publish(admin, postId) {
   const { data: owner } = await admin.from("business_posts").select("business_id").eq("id", postId).maybeSingle();
   if (owner && !await contentOpen(admin, owner.business_id)) return { ok: false, error: CONTENT_CLOSED };
+  const { data: before } = await admin.from("business_posts").select("status, error").eq("id", postId).maybeSingle();
   const { data: claimed } = await admin.from("business_posts").update({ status: "publishing", updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", postId).in("status", ["draft", "scheduled", "failed"]).select("*").maybeSingle();
   if (!claimed) return { ok: false, error: "This post is already published or being published" };
   try {
@@ -1380,7 +1367,7 @@ async function publish(admin, postId) {
     return { ok: true, url: res?.searchUrl ?? null };
   } catch (e) {
     const msg = e instanceof GoogleDisconnected ? "Google Business Profile is not connected. Connect it in Integrations." : e instanceof Error ? e.message : String(e);
-    await admin.from("business_posts").update({ status: "failed", error: msg.slice(0, 500), updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", postId);
+    await admin.from("business_posts").update({ status: "failed", error: msg.slice(0, 480) + (before?.status === "failed" ? ` (tried ${triesOf(before.error) + 1} times)` : ""), updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", postId);
     return { ok: false, error: msg };
   }
 }
@@ -1397,20 +1384,25 @@ Deno.serve(async (req) => {
     const work = recordCron(admin, "posts", async () => {
       await admin.from("business_posts").update({ status: "scheduled" }).eq("status", "publishing").lt("updated_at", new Date(Date.now() - 15 * 6e4).toISOString());
       const { data: autoBiz } = await admin.from("businesses").select("id, post_settings").eq("post_settings->>auto", "true");
-      const autoIds = (autoBiz ?? []).map((b) => b.id);
+      const { data: onb } = await admin.from("onboardings").select("business_id").is("finished_at", null);
+      const closed = new Set((onb ?? []).map((o) => o.business_id));
+      const autoIds = (autoBiz ?? []).map((b) => b.id).filter((id) => !closed.has(id));
       const { data: due } = autoIds.length ? await admin.from("business_posts").select("id").in("business_id", autoIds).eq("status", "scheduled").lte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString()).order("scheduled_for").limit(10) : { data: [] };
+      const { data: again } = autoIds.length ? await admin.from("business_posts").select("id, error").in("business_id", autoIds).eq("status", "failed").lte("updated_at", new Date(Date.now() - 36e5).toISOString()).gte("scheduled_for", new Date(Date.now() - 3 * 864e5).toISOString()).order("scheduled_for").limit(30) : { data: [] };
+      const retry = (again ?? []).filter((p) => PASSING.test(String(p.error ?? "")) && triesOf(p.error) < 3).slice(0, 5);
       const results = [];
-      for (const p of due ?? []) results.push(await publish(admin, p.id));
+      for (const p of [...due ?? [], ...retry]) results.push(await publish(admin, p.id).catch((e) => (console.error("publish", p.id, String(e)), { ok: false })));
       const social = await publishDueSocial(admin).catch((e) => ({ error: String(e) }));
       let written = 0;
       let tried = 0;
       const ai = await aiOpen(admin, "text");
       for (const b of autoBiz ?? []) {
         if (tried >= 2 || ai.wait) break;
-        if (ai.full.has(b.id)) continue;
+        if (ai.full.has(b.id) || closed.has(b.id)) continue;
         const ps = b.post_settings ?? {};
         if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 36e5) continue;
-        const L = await loadLogic(admin, b.id);
+        const L = await loadLogic(admin, b.id).catch(() => null);
+        if (!L) continue;
         const perWeek = perWeekOf(ps, L);
         const { count } = await admin.from("business_posts").select("id", { count: "exact", head: true }).eq("business_id", b.id).neq("kind", "offer").in("status", ["draft", "scheduled"]).gte("scheduled_for", (/* @__PURE__ */ new Date()).toISOString());
         const horizon = Date.now() + L.posts.aheadWeeks * 7 * 864e5;
@@ -1421,12 +1413,15 @@ Deno.serve(async (req) => {
         if (!conn?.location_name) continue;
         tried++;
         const { data: freshB } = await admin.from("businesses").select("post_settings").eq("id", b.id).maybeSingle();
-        await admin.from("businesses").update({ post_settings: { ...freshB?.post_settings ?? ps, lastAutoGen: (/* @__PURE__ */ new Date()).toISOString() } }).eq("id", b.id);
+        await admin.from("businesses").update({ post_settings: { ...freshB?.post_settings ?? ps, lastAutoGen: (/* @__PURE__ */ new Date()).toISOString(), autoError: null } }).eq("id", b.id);
         try {
           const r = await generate(admin, b.id, null, Math.min(need, mixedOf(ps, L) ? L.posts.maxPerWeek : perWeek));
           written += Array.isArray(r?.posts) ? r.posts.length : 0;
         } catch (e) {
           console.error("auto posts", b.id, String(e));
+          const why = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+          const { data: cur } = await admin.from("businesses").select("post_settings").eq("id", b.id).maybeSingle();
+          if (cur) await admin.from("businesses").update({ post_settings: { ...cur.post_settings ?? {}, lastAutoGen: new Date(Date.now() - 5 * 36e5).toISOString(), autoError: why } }).eq("id", b.id);
         }
       }
       return { published: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, written, social };
