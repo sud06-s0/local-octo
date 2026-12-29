@@ -702,12 +702,14 @@ export const contentKeyword = (g: MapGroup, items: KwItem[]) => {
 /* ---------------- screen 8: approval ---------------- */
 
 /** Every change to the Google profile, before and after. */
-/** The services that get a description: the Core ones, the same list as the Services card. current = description on Google now. */
+/** The services on Approval: every ticked one (Core first, then Duplicate and Feature). Each gets a description and is on Google
+ *  after the approval. current = description on Google now. */
 export function chosenServices(d: OnbData, p: ProfileCopy): { label: string; current: string; isNew: boolean }[] {
   const now = new Map(p.services.map((s) => [norm(s.label), s]))
   const seen = new Set<string>()
   const out: { label: string; current: string; isNew: boolean }[] = []
-  for (const s of cores(d)) {
+  const on = (d.services?.items ?? []).filter((s) => s.on)
+  for (const s of [...on.filter((x) => x.label === 'core'), ...on.filter((x) => x.label !== 'core')]) {
     const k = norm(s.name)
     const g = now.get(k)
     if (seen.has(k)) continue
@@ -730,8 +732,9 @@ export function buildChanges(d: OnbData, p: ProfileCopy): Change[] {
     if (c.current && c.decision === 'remove') out.push({ id: `cat:remove:${norm(c.name)}`, group: 'categories', label: c.main ? 'Old main category' : 'Extra category', before: c.name, after: 'Remove' })
   }
   const have = new Set(p.services.map((s) => norm(s.label)))
+  const added = new Set<string>()
   for (const s of d.services?.items ?? []) {
-    if (s.on && s.label === 'core' && !have.has(norm(s.name))) out.push({ id: `svc:add:${norm(s.name)}`, group: 'services', label: 'Service', before: 'Not on the profile', after: `Add ${s.name}` })
+    if (s.on && !have.has(norm(s.name)) && !added.has(norm(s.name)) && added.add(norm(s.name))) out.push({ id: `svc:add:${norm(s.name)}`, group: 'services', label: 'Service', before: 'Not on the profile', after: `Add ${s.name}` })
     if (!s.on && s.source === 'profile') out.push({ id: `svc:remove:${norm(s.name)}`, group: 'services', label: 'Service', before: s.name, after: 'Remove' })
   }
   for (const s of chosenServices(d, p)) {

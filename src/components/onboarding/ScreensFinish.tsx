@@ -815,7 +815,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
             {lines('categories')}
           </Part>
           <Part {...partOf('services')} title="Services" text="your services are ready!" edit="Edit Services">
-            <p>{cores(v.data).map((x) => x.name).join(', ')}</p>
+            <p>{chosen.map((x) => x.label).join(', ')}</p>
             {lines('services')}
           </Part>
           {c.busy === 'extras' && !t?.services && (

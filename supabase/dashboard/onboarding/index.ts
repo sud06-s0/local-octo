@@ -1088,7 +1088,8 @@ function chosenServices(d, p) {
   const now = new Map(p.services.map((s) => [norm(s.label), s]));
   const seen = /* @__PURE__ */ new Set();
   const out = [];
-  for (const s of cores(d)) {
+  const on = (d.services?.items ?? []).filter((s) => s.on);
+  for (const s of [...on.filter((x) => x.label === "core"), ...on.filter((x) => x.label !== "core")]) {
     const k = norm(s.name);
     const g = now.get(k);
     if (seen.has(k)) continue;
@@ -1111,8 +1112,9 @@ function buildChanges(d, p) {
     if (c.current && c.decision === "remove") out.push({ id: `cat:remove:${norm(c.name)}`, group: "categories", label: c.main ? "Old main category" : "Extra category", before: c.name, after: "Remove" });
   }
   const have = new Set(p.services.map((s) => norm(s.label)));
+  const added = /* @__PURE__ */ new Set();
   for (const s of d.services?.items ?? []) {
-    if (s.on && s.label === "core" && !have.has(norm(s.name))) out.push({ id: `svc:add:${norm(s.name)}`, group: "services", label: "Service", before: "Not on the profile", after: `Add ${s.name}` });
+    if (s.on && !have.has(norm(s.name)) && !added.has(norm(s.name)) && added.add(norm(s.name))) out.push({ id: `svc:add:${norm(s.name)}`, group: "services", label: "Service", before: "Not on the profile", after: `Add ${s.name}` });
     if (!s.on && s.source === "profile") out.push({ id: `svc:remove:${norm(s.name)}`, group: "services", label: "Service", before: s.name, after: "Remove" });
   }
   for (const s of chosenServices(d, p)) {
