@@ -5,16 +5,19 @@
 //   News    ← posts on the Google profile (offers and events leave when they are over)
 //   Reviews ← Google reviews of 4 and 5 stars with text, plus the rating and the number of reviews
 //   Areas   ← the service areas chosen in onboarding (the page and the home page's list)
-//   FAQs    ← answered questions of the Content Map and the website FAQ list
+//   FAQs    ← answered questions of the Content Map and the website FAQ list, in the list's order. Questions that are only on
+//             the website (written when it was built, or in the editor) go into the FAQ list, so the FAQ widget has them too
 // A client's own website is never touched: there this content only feeds the page codes placed on it (widget-data). business_sites.live keeps what was written; live_synced_at = last run.
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp } from './gbp.ts'
 import { chosenAreas } from './chosenAreas.ts'
-import { LIVE, syncAreas, syncPart, type LivePart, type LiveState, type Source } from '../../../src/lib/site/live.ts'
+import { norm } from './onboardingRules.ts'
+import { LIVE, orderFaqs, syncAreas, syncPart, type LivePart, type LiveState, type Source } from '../../../src/lib/site/live.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const SITES_PER_RUN = 25
+const BUILT_WITH = 12 // websites were built with the first 12 of the FAQ list: the others were never left out on purpose
 const fmtDate = (iso: string) => (iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
 const last = (name: unknown) => String(name ?? '').split('/').pop() ?? ''
 
@@ -85,7 +88,7 @@ async function google(admin: SupabaseClient, businessId: string, name: string): 
   return out
 }
 
-async function ours(admin: SupabaseClient, businessId: string, state: LiveState, reviewsSince: string): Promise<{ reviews: Got; faqs: Got }> {
+async function ours(admin: SupabaseClient, businessId: string, state: LiveState, reviewsSince: string): Promise<{ reviews: Got; faqs: Got; faqOrder: string[]; faqLast: number }> {
   const seenIds = Object.keys(state.seen?.reviews ?? {}).map((k) => k.slice(2))
   const cols = 'id, author, author_photo_url, rating, text, review_created_at'
   const good = () => admin.from('reviews').select(cols).eq('business_id', businessId).gte('rating', 4).neq('text', '')
@@ -93,12 +96,14 @@ async function ours(admin: SupabaseClient, businessId: string, state: LiveState,
     good().gt('review_created_at', reviewsSince || '1970-01-01').order('review_created_at', { ascending: false }).limit(LIVE.reviews.cap),
     seenIds.length ? good().in('id', seenIds) : Promise.resolve({ data: [], error: null }),
     admin.from('content_map_items').select('id, text, answer, created_at').eq('business_id', businessId).eq('kind', 'question').neq('answer', '').limit(500),
-    admin.from('faqs').select('id, question, answer, created_at').eq('business_id', businessId).limit(500),
+    admin.from('faqs').select('id, question, answer, position, created_at').eq('business_id', businessId).order('position').order('created_at').limit(500),
   ])
   for (const x of [fresh, old, map, faqs]) if (x.error) throw new Error(x.error.message)
   const reviews = new Map<string, Any>()
   for (const r of [...((fresh.data ?? []) as Any[]), ...((old.data ?? []) as Any[])]) reviews.set(r.id, r)
   return {
+    faqOrder: ((faqs.data ?? []) as Any[]).map((f) => `f:${f.id}`),
+    faqLast: Math.max(0, ...((faqs.data ?? []) as Any[]).map((f) => Number(f.position) || 0)),
     reviews: {
       all: true,
       source: [...reviews.values()].map((r) => ({
@@ -110,7 +115,7 @@ async function ours(admin: SupabaseClient, businessId: string, state: LiveState,
     faqs: {
       all: true,
       source: [
-        ...((faqs.data ?? []) as Any[]).map((f) => ({ key: `f:${f.id}`, at: new Date(f.created_at).toISOString(), value: { q: String(f.question).trim(), a: String(f.answer).trim() } })),
+        ...((faqs.data ?? []) as Any[]).map((f, n) => ({ key: `f:${f.id}`, at: n >= BUILT_WITH ? '9' : new Date(f.created_at).toISOString(), value: { q: String(f.question).trim(), a: String(f.answer).trim() } })),
         ...((map.data ?? []) as Any[]).filter((i) => String(i.answer).trim()).map((i) => ({ key: `m:${i.id}`, at: '9', value: { q: String(i.text).trim(), a: String(i.answer).trim() } })), // answers count from the day they are given
       ],
     },
@@ -137,7 +142,21 @@ export async function syncSite(admin: SupabaseClient, businessId: string): Promi
     google(admin, businessId, name).catch((e) => (console.error('site live google', businessId, String(e)), {}) as { gallery?: Got; news?: Got }),
     admin.from('businesses').select('google_rating, google_review_count').eq('id', businessId).maybeSingle(),
   ])
-  const got: Partial<Record<LivePart, Got>> = { ...mine, ...g }
+  const { faqOrder, faqLast, ...lists } = mine
+  const got: Partial<Record<LivePart, Got>> = { ...lists, ...g }
+  // Questions only the website has: into the FAQ list (only complete ones; the next run finds them by their text)
+  const only = listOf('faqs').filter((i) => !i.src && String(i.q ?? '').trim() && String(i.a ?? '').trim() && !lists.faqs.source.some((s) => norm(s.value.q) === norm(i.q)))
+  if (only.length) {
+    const { data: put, error: e1 } = await admin
+      .from('faqs')
+      .insert(only.map((i, n) => ({ business_id: businessId, question: String(i.q).trim().slice(0, 300), answer: String(i.a).trim().slice(0, 2000), position: faqLast + 1 + n, created_at: site.built_at })))
+      .select('id, question, answer')
+    if (e1) console.error('site live faq list', businessId, e1.message)
+    for (const f of (put ?? []) as Any[]) {
+      lists.faqs.source.push({ key: `f:${f.id}`, at: builtAt, value: { q: f.question, a: f.answer } })
+      faqOrder.push(`f:${f.id}`)
+    }
+  }
   const next = { ...content } as Any
   const seen = { ...(state.seen ?? {}) } as Record<string, Record<string, Any>>
   const now = new Date().toISOString()
@@ -147,6 +166,7 @@ export async function syncSite(admin: SupabaseClient, businessId: string): Promi
     const before = listOf(p)
     const r = syncPart(p, before, got[p]!.source, seen[p] ?? {}, { since: since[p], all: got[p]!.all, now })
     seen[p] = r.seen
+    if (p === 'faqs') r.items = orderFaqs(r.items, faqOrder, state.faqOrder)
     if (JSON.stringify(before) !== JSON.stringify(r.items)) {
       changed += r.items.filter((x) => !before.includes(x)).length || 1
       next[p] = { ...next[p], [LIVE[p].list]: r.items }
@@ -168,7 +188,7 @@ export async function syncSite(admin: SupabaseClient, businessId: string): Promi
   // Only when nobody saved the website since it was read (built_at / updated_at stay: they are the person's)
   const { data: saved, error: e2 } = await admin
     .from('business_sites')
-    .update({ ...(changed ? { content: next } : {}), live: { ...state, builtAt: site.built_at, since, seen, areas: chosen ?? state.areas ?? [] }, live_synced_at: now })
+    .update({ ...(changed ? { content: next } : {}), live: { ...state, builtAt: site.built_at, since, seen, faqOrder, areas: chosen ?? state.areas ?? [] }, live_synced_at: now })
     .eq('business_id', businessId)
     .eq('updated_at', site.updated_at)
     .select('business_id')

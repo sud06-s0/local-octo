@@ -16,6 +16,7 @@ import { useToast } from '../components/ui/Toast'
 import { askAi } from '../lib/ai'
 import { db, functionsBase, invokeFn } from '../lib/supabase'
 import { AutoSwitch } from '../components/AutoSwitch'
+import { withMapFaqs } from '../lib/site/live'
 import { cn } from '../lib/utils'
 import { SiteBuilder } from '../components/site/SiteBuilder'
 import { OptionCards } from '../components/ui/OptionCards'
@@ -92,6 +93,7 @@ export default function Website() {
   const ready = useWidgetScript()
 
   const [faqs, setFaqs] = useState<Faq[]>([])
+  const [mapFaqs, setMapFaqs] = useState<{ text: string; answer: string }[]>([]) // answered questions of the Content Map
   const [reviews, setReviews] = useState<unknown[]>([])
   const [photos, setPhotos] = useState<{ url: string }[]>([])
   const [all, setAll] = useState<Record<WidgetType, Settings>>({ faq: {}, reviews: {}, gallery: {}, blog: {} })
@@ -119,6 +121,7 @@ export default function Website() {
   // Clients: 1 website check per calendar month; agency unlimited
   const checkUsed = !isAgency && !!lastClientCheck && monthKey(new Date(lastClientCheck)) === monthKey(new Date())
 
+  const fromMap = withMapFaqs(faqs, mapFaqs).slice(faqs.length)
   const defaults = window.LocalOctoWidget?.defaults
   const settings: Settings = { ...(defaults?.[tab] ?? {}), ...all[tab] }
   const set = (k: string, v: string | number | boolean) => setAll((cur) => ({ ...cur, [tab]: { ...cur[tab], [k]: v } }))
@@ -132,10 +135,12 @@ export default function Website() {
       db().from('faqs').select('id, question, answer, position').eq('business_id', activeBusinessId).order('position').order('created_at'),
       db().from('businesses').select('widget_settings, website, site_check, last_client_site_check_at').eq('id', activeBusinessId).maybeSingle(),
       db().from('reviews').select('author, author_photo_url, avatar_color, rating, text, review_created_at').eq('business_id', activeBusinessId).neq('text', '').order('review_created_at', { ascending: false }).limit(60),
-      db().from('business_photos').select('url').eq('business_id', activeBusinessId).order('created_at', { ascending: false }).limit(48),
+      db().from('business_photos').select('url, notes').eq('business_id', activeBusinessId).order('created_at', { ascending: false }).limit(108),
       db().from('blog_posts').select(BLOG_COLS).eq('business_id', activeBusinessId).order('published_at', { ascending: false }).limit(100),
       db().from('business_sites').select('published').eq('business_id', activeBusinessId).maybeSingle(),
-    ]).then(([f, b, r, p, bp, site]) => {
+      db().from('content_map_items').select('text, answer').eq('business_id', activeBusinessId).eq('kind', 'question').neq('answer', '').order('created_at').limit(100),
+    ]).then(([f, b, r, p, bp, site, mq]) => {
+      setMapFaqs((mq.data ?? []) as { text: string; answer: string }[])
       if (off) return
       setSiteBuilt(!!site.data)
       setSitePublished(!!site.data?.published)
@@ -151,7 +156,7 @@ export default function Website() {
       setAll(next)
       setSavedAll(JSON.stringify(next))
       setReviews(r.data ?? [])
-      setPhotos((p.data ?? []) as { url: string }[])
+      setPhotos(((p.data ?? []) as { url: string; notes?: { usable?: boolean } | null }[]).filter((x) => x.notes?.usable !== false).slice(0, 48))
       setSiteUrl((b.data?.website as string | undefined) ?? '')
       setCheck((b.data?.site_check as typeof check) ?? null)
       setLooseSpeed(null)
@@ -178,7 +183,7 @@ export default function Website() {
         business: { name: biz.name, reviewUrl: biz.reviewLink || '#', rating: biz.googleRating ?? null, reviewCount: biz.googleReviewCount ?? null },
         items:
           tab === 'faq'
-            ? faqs
+            ? withMapFaqs(faqs, mapFaqs)
             : tab === 'gallery'
               ? photos
               : tab === 'blog'
@@ -600,7 +605,20 @@ export default function Website() {
                 ) : (
                   <p className="text-sm text-muted">No FAQs yet. Add your own or let AI write a few from the Google profile.</p>
                 )}
-                <p className="mt-3 text-xs text-muted">FAQ changes show on the website within about 5 minutes.</p>
+                {fromMap.length > 0 && (
+                  <div className="mt-5">
+                    <p className="text-[15px] font-medium text-ink">Also shown, from the Content Map</p>
+                    <ul className="mt-2 space-y-2">
+                      {fromMap.map((f) => (
+                        <li key={f.question} className="rounded-lg border border-line bg-canvas p-3">
+                          <p className="font-medium text-ink">{f.question}</p>
+                          <p className="mt-1 line-clamp-3 text-sm text-ink/80">{f.answer}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <p className="mt-3 text-xs text-muted">{hosted ? 'FAQ changes show on the website within about an hour.' : 'FAQ changes show on the website within about 5 minutes.'}</p>
               </div>
             )}
 

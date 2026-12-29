@@ -369,7 +369,7 @@ p{margin:0 0 1em}.muted{color:var(--muted)}
 ${t.dark ? "" : `.eyebrow{color:${t.id === "elegant" ? t.accent : "var(--p)"}}`}
 section{padding:clamp(56px,8vw,96px) 0;position:relative}section.alt{background:var(--alt)}
 .head{max-width:720px;margin-bottom:clamp(28px,4vw,44px)}${t.heroLayout === "centered" || t.id === "elegant" ? ".head{margin-inline:auto;text-align:center}" : ""}
-.btn{display:inline-flex;align-items:center;gap:.55em;background:var(--p);color:var(--onp);text-decoration:none;font-weight:700;padding:.85em 1.5em;border-radius:${t.radius >= 20 ? "999px" : "calc(var(--r) / 1.5)"};border:2px solid var(--p);transition:transform .15s,opacity .15s;font-family:var(--bf);font-size:1rem;cursor:pointer}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.55em;background:var(--p);color:var(--onp);text-decoration:none;font-weight:700;padding:.85em 1.5em;border-radius:${t.radius >= 20 ? "999px" : "calc(var(--r) / 1.5)"};border:2px solid var(--p);transition:transform .15s,opacity .15s;font-family:var(--bf);font-size:1rem;cursor:pointer}
 .btn:hover{transform:translateY(-1px);opacity:.92}.btn.ghost{background:transparent;color:var(--p)}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
 /* header */
@@ -857,7 +857,7 @@ ${others.length ? block(`${head({ title: "Our other services" })}<ul class="chip
   } else if (page.kind === "blog") {
     title = `Blog | ${b.name}`;
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ""}.`;
-    body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: "Blog" })}${page.posts.length ? `<div class="grid3">${page.posts.map(
+    body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: "Blog" }).replace(/h2>/g, "h1>")}${page.posts.length ? `<div class="grid3">${page.posts.map(
       (p) => `<a class="card news post-card" href="/blog/${esc(p.slug)}">${p.image_url ? `<img src="${url(p.image_url)}" alt="${esc(p.title)}" loading="lazy" decoding="async">` : ""}<div class="body"><small>${esc(dayLabel(p.published_at))}</small><h3>${esc(p.title)}</h3><p>${esc(p.excerpt)}</p><span class="more">Read more \u2192</span></div></a>`
     ).join("")}</div>` : '<p class="muted">No articles yet.</p>'}</div></section>`;
   } else if (page.kind === "post") {
@@ -879,7 +879,7 @@ ${others.length ? block(`${head({ title: "Our other services" })}<ul class="chip
     });
   } else {
     title = `Page not found | ${b.name}`;
-    body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: "Page not found", subtitle: "The page you are looking for is not here." })}<a class="btn" href="/">Go to the home page</a></div></section>`;
+    body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: "Page not found", subtitle: "The page you are looking for is not here." }).replace(/h2>/g, "h1>")}<a class="btn" href="/">Go to the home page</a></div></section>`;
   }
   const header = `<header class="hdr" data-section="header">${editBtn("header")}<div class="wrap"><a class="brand" href="${home ? "#hero" : "/"}">${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="${esc(b.name)} logo">` : ""}<b>${esc(b.name)}</b></a><nav class="nav">${nav}</nav>${b.phone ? `<a class="btn call" href="${callHref}">Call Now</a>` : ""}<button class="burger" type="button" aria-label="Menu">\u2630</button></div></header>`;
   const socials = [
@@ -910,7 +910,7 @@ ${mapLinks.length ? `<div><b>Services</b><ul style="margin-top:10px">${mapLinks.
     areaServed: c.areas.places.length ? c.areas.places : void 0,
     sameAs: socials.map(([, u]) => u).filter(Boolean)
   };
-  const faqSchema = home && c.faqs.items.length && visible("faqs") ? { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) } : null;
+  const faqSchema = home && c.faqs.items.length && visible("faqs") ? { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.slice(0, 5).map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) } : null;
   const firstPic = page.kind === "home" ? visible("hero") ? c.hero.image?.url : "" : page.kind === "service" || page.kind === "custom" ? ogImage : page.kind === "post" ? page.post.image_url : "";
   const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(", ")}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : "";
   const ld = (o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, "\\u003c")}</script>`;
@@ -946,6 +946,13 @@ function pageLinks(c, maps, seen) {
     out[`/${path}`] = url2;
     if (forward[`/${path}`]) out[forward[`/${path}`]] = url2;
   }
+  return out;
+}
+
+// src/lib/site/live.ts
+function withMapFaqs(list, map) {
+  const out = [...list];
+  for (const m of map) if (m.text?.trim() && m.answer?.trim() && !out.some((f) => norm(f.question) === norm(m.text))) out.push({ question: m.text.trim(), answer: m.answer.trim() });
   return out;
 }
 
@@ -1022,14 +1029,17 @@ Deno.serve(async (req) => {
     return json({ part }, 200, cache);
   }
   if (w === "faq") {
-    const { data: data2 } = await admin.from("faqs").select("question, answer").eq("business_id", b.id).order("position").order("created_at").limit(50);
-    return json({ business, settings, items: data2 ?? [] }, 200, cache);
+    const [{ data: data2 }, { data: map }] = await Promise.all([
+      admin.from("faqs").select("question, answer").eq("business_id", b.id).order("position").order("created_at").limit(50),
+      admin.from("content_map_items").select("text, answer").eq("business_id", b.id).eq("kind", "question").neq("answer", "").order("created_at").limit(100)
+    ]);
+    return json({ business, settings, items: withMapFaqs(data2 ?? [], map ?? []).slice(0, 50) }, 200, cache);
   }
   if (w === "blog") {
     const slug = (q.get("p") ?? "").toLowerCase();
     if (slug) {
       if (!/^[a-z0-9-]{1,90}$/.test(slug)) return json({ error: "Article not found" }, 404);
-      const { data: data3 } = await admin.from("blog_posts").select("slug, title, meta_description, body, image_url, published_at").eq("business_id", b.id).eq("slug", slug).maybeSingle();
+      const { data: data3 } = await admin.from("blog_posts").select("slug, title, meta_description, body, image_url, published_at").eq("business_id", b.id).eq("slug", slug).lte("published_at", (/* @__PURE__ */ new Date()).toISOString()).maybeSingle();
       if (!data3) return json({ business, settings, error: "Article not found" }, 404);
       return json({ business, settings, post: data3 }, 200, cache);
     }
@@ -1039,8 +1049,9 @@ Deno.serve(async (req) => {
   }
   if (w === "gallery") {
     const count2 = Math.min(48, Math.max(1, Number(settings.count) || 12));
-    const { data: data2 } = await admin.from("business_photos").select("url, width, height").eq("business_id", b.id).order("created_at", { ascending: false }).limit(count2);
-    return json({ business, settings, items: data2 ?? [] }, 200, cache);
+    const { data: data2 } = await admin.from("business_photos").select("url, width, height, seo_description, notes").eq("business_id", b.id).order("created_at", { ascending: false }).limit(count2 + 60);
+    const items = (data2 ?? []).filter((p) => p.notes?.usable !== false).slice(0, count2).map((p) => ({ url: p.url, width: p.width, height: p.height, alt: p.seo_description || p.notes?.caption || "" }));
+    return json({ business, settings, items }, 200, cache);
   }
   const minRating = [3, 4, 5].includes(Number(settings.minRating)) ? Number(settings.minRating) : 4;
   const count = Math.min(24, Math.max(3, Number(settings.count) || 6));

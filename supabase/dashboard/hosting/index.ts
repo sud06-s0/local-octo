@@ -373,9 +373,17 @@ function syncPart(part, items, source, seen, o) {
   for (let k = out.length - 1; k >= home && out.length > cap; k--) if (out[k]?.added) out.splice(k, 1);
   return { items: out, seen: next };
 }
+function orderFaqs(items, order, before) {
+  if (!before) return items;
+  const common = (a, b) => a.filter((k) => b.includes(k)).join();
+  if (common(order, before) === common(before, order)) return items;
+  const from = items.filter((i) => order.includes(i?.src)).sort((a, b) => order.indexOf(a.src) - order.indexOf(b.src));
+  return items.map((i) => order.includes(i?.src) ? from.shift() : i);
+}
 
 // supabase/functions/_shared/siteLive.ts
 var SITES_PER_RUN = 25;
+var BUILT_WITH = 12;
 var fmtDate = (iso) => iso ? new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
 var last = (name) => String(name ?? "").split("/").pop() ?? "";
 async function google(admin, businessId, name) {
@@ -439,12 +447,14 @@ async function ours(admin, businessId, state, reviewsSince) {
     good().gt("review_created_at", reviewsSince || "1970-01-01").order("review_created_at", { ascending: false }).limit(LIVE.reviews.cap),
     seenIds.length ? good().in("id", seenIds) : Promise.resolve({ data: [], error: null }),
     admin.from("content_map_items").select("id, text, answer, created_at").eq("business_id", businessId).eq("kind", "question").neq("answer", "").limit(500),
-    admin.from("faqs").select("id, question, answer, created_at").eq("business_id", businessId).limit(500)
+    admin.from("faqs").select("id, question, answer, position, created_at").eq("business_id", businessId).order("position").order("created_at").limit(500)
   ]);
   for (const x of [fresh, old, map, faqs]) if (x.error) throw new Error(x.error.message);
   const reviews = /* @__PURE__ */ new Map();
   for (const r of [...fresh.data ?? [], ...old.data ?? []]) reviews.set(r.id, r);
   return {
+    faqOrder: (faqs.data ?? []).map((f) => `f:${f.id}`),
+    faqLast: Math.max(0, ...(faqs.data ?? []).map((f) => Number(f.position) || 0)),
     reviews: {
       all: true,
       source: [...reviews.values()].map((r) => ({
@@ -456,7 +466,7 @@ async function ours(admin, businessId, state, reviewsSince) {
     faqs: {
       all: true,
       source: [
-        ...(faqs.data ?? []).map((f) => ({ key: `f:${f.id}`, at: new Date(f.created_at).toISOString(), value: { q: String(f.question).trim(), a: String(f.answer).trim() } })),
+        ...(faqs.data ?? []).map((f, n) => ({ key: `f:${f.id}`, at: n >= BUILT_WITH ? "9" : new Date(f.created_at).toISOString(), value: { q: String(f.question).trim(), a: String(f.answer).trim() } })),
         ...(map.data ?? []).filter((i) => String(i.answer).trim()).map((i) => ({ key: `m:${i.id}`, at: "9", value: { q: String(i.text).trim(), a: String(i.answer).trim() } }))
         // answers count from the day they are given
       ]
@@ -479,7 +489,17 @@ async function syncSite(admin, businessId) {
     google(admin, businessId, name).catch((e) => (console.error("site live google", businessId, String(e)), {})),
     admin.from("businesses").select("google_rating, google_review_count").eq("id", businessId).maybeSingle()
   ]);
-  const got = { ...mine, ...g };
+  const { faqOrder, faqLast, ...lists } = mine;
+  const got = { ...lists, ...g };
+  const only = listOf("faqs").filter((i) => !i.src && String(i.q ?? "").trim() && String(i.a ?? "").trim() && !lists.faqs.source.some((s) => norm(s.value.q) === norm(i.q)));
+  if (only.length) {
+    const { data: put, error: e1 } = await admin.from("faqs").insert(only.map((i, n) => ({ business_id: businessId, question: String(i.q).trim().slice(0, 300), answer: String(i.a).trim().slice(0, 2e3), position: faqLast + 1 + n, created_at: site.built_at }))).select("id, question, answer");
+    if (e1) console.error("site live faq list", businessId, e1.message);
+    for (const f of put ?? []) {
+      lists.faqs.source.push({ key: `f:${f.id}`, at: builtAt, value: { q: f.question, a: f.answer } });
+      faqOrder.push(`f:${f.id}`);
+    }
+  }
   const next = { ...content };
   const seen = { ...state.seen ?? {} };
   const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -489,6 +509,7 @@ async function syncSite(admin, businessId) {
     const before = listOf(p);
     const r = syncPart(p, before, got[p].source, seen[p] ?? {}, { since: since[p], all: got[p].all, now });
     seen[p] = r.seen;
+    if (p === "faqs") r.items = orderFaqs(r.items, faqOrder, state.faqOrder);
     if (JSON.stringify(before) !== JSON.stringify(r.items)) {
       changed += r.items.filter((x) => !before.includes(x)).length || 1;
       next[p] = { ...next[p], [LIVE[p].list]: r.items };
@@ -507,7 +528,7 @@ async function syncSite(admin, businessId) {
     next.reviews = { ...next.reviews, rating: Number(b.google_rating), count: b.google_review_count };
     changed++;
   }
-  const { data: saved, error: e2 } = await admin.from("business_sites").update({ ...changed ? { content: next } : {}, live: { ...state, builtAt: site.built_at, since, seen, areas: chosen ?? state.areas ?? [] }, live_synced_at: now }).eq("business_id", businessId).eq("updated_at", site.updated_at).select("business_id");
+  const { data: saved, error: e2 } = await admin.from("business_sites").update({ ...changed ? { content: next } : {}, live: { ...state, builtAt: site.built_at, since, seen, faqOrder, areas: chosen ?? state.areas ?? [] }, live_synced_at: now }).eq("business_id", businessId).eq("updated_at", site.updated_at).select("business_id");
   if (e2) throw new Error(e2.message);
   return saved?.length ? changed : null;
 }
@@ -739,7 +760,7 @@ p{margin:0 0 1em}.muted{color:var(--muted)}
 ${t.dark ? "" : `.eyebrow{color:${t.id === "elegant" ? t.accent : "var(--p)"}}`}
 section{padding:clamp(56px,8vw,96px) 0;position:relative}section.alt{background:var(--alt)}
 .head{max-width:720px;margin-bottom:clamp(28px,4vw,44px)}${t.heroLayout === "centered" || t.id === "elegant" ? ".head{margin-inline:auto;text-align:center}" : ""}
-.btn{display:inline-flex;align-items:center;gap:.55em;background:var(--p);color:var(--onp);text-decoration:none;font-weight:700;padding:.85em 1.5em;border-radius:${t.radius >= 20 ? "999px" : "calc(var(--r) / 1.5)"};border:2px solid var(--p);transition:transform .15s,opacity .15s;font-family:var(--bf);font-size:1rem;cursor:pointer}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.55em;background:var(--p);color:var(--onp);text-decoration:none;font-weight:700;padding:.85em 1.5em;border-radius:${t.radius >= 20 ? "999px" : "calc(var(--r) / 1.5)"};border:2px solid var(--p);transition:transform .15s,opacity .15s;font-family:var(--bf);font-size:1rem;cursor:pointer}
 .btn:hover{transform:translateY(-1px);opacity:.92}.btn.ghost{background:transparent;color:var(--p)}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
 /* header */
@@ -1223,7 +1244,7 @@ ${others.length ? block(`${head({ title: "Our other services" })}<ul class="chip
   } else if (page.kind === "blog") {
     title = `Blog | ${b.name}`;
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ""}.`;
-    body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: "Blog" })}${page.posts.length ? `<div class="grid3">${page.posts.map(
+    body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: "Blog" }).replace(/h2>/g, "h1>")}${page.posts.length ? `<div class="grid3">${page.posts.map(
       (p) => `<a class="card news post-card" href="/blog/${esc(p.slug)}">${p.image_url ? `<img src="${url(p.image_url)}" alt="${esc(p.title)}" loading="lazy" decoding="async">` : ""}<div class="body"><small>${esc(dayLabel(p.published_at))}</small><h3>${esc(p.title)}</h3><p>${esc(p.excerpt)}</p><span class="more">Read more \u2192</span></div></a>`
     ).join("")}</div>` : '<p class="muted">No articles yet.</p>'}</div></section>`;
   } else if (page.kind === "post") {
@@ -1245,7 +1266,7 @@ ${others.length ? block(`${head({ title: "Our other services" })}<ul class="chip
     });
   } else {
     title = `Page not found | ${b.name}`;
-    body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: "Page not found", subtitle: "The page you are looking for is not here." })}<a class="btn" href="/">Go to the home page</a></div></section>`;
+    body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: "Page not found", subtitle: "The page you are looking for is not here." }).replace(/h2>/g, "h1>")}<a class="btn" href="/">Go to the home page</a></div></section>`;
   }
   const header = `<header class="hdr" data-section="header">${editBtn("header")}<div class="wrap"><a class="brand" href="${home ? "#hero" : "/"}">${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="${esc(b.name)} logo">` : ""}<b>${esc(b.name)}</b></a><nav class="nav">${nav}</nav>${b.phone ? `<a class="btn call" href="${callHref}">Call Now</a>` : ""}<button class="burger" type="button" aria-label="Menu">\u2630</button></div></header>`;
   const socials = [
@@ -1276,7 +1297,7 @@ ${mapLinks.length ? `<div><b>Services</b><ul style="margin-top:10px">${mapLinks.
     areaServed: c.areas.places.length ? c.areas.places : void 0,
     sameAs: socials.map(([, u]) => u).filter(Boolean)
   };
-  const faqSchema = home && c.faqs.items.length && visible("faqs") ? { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) } : null;
+  const faqSchema = home && c.faqs.items.length && visible("faqs") ? { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: c.faqs.items.slice(0, 5).map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) } : null;
   const firstPic = page.kind === "home" ? visible("hero") ? c.hero.image?.url : "" : page.kind === "service" || page.kind === "custom" ? ogImage : page.kind === "post" ? page.post.image_url : "";
   const heroPreload = firstPic && RESIZE && /^https:\/\//i.test(firstPic) ? `<link rel="preload" as="image" imagesrcset="${[450, 900, 1800].map((x) => `${esc(sized(firstPic, x))} ${x}w`).join(", ")}" imagesizes="100vw">` : firstPic ? `<link rel="preload" as="image" href="${url(firstPic)}">` : "";
   const ld = (o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, "\\u003c")}</script>`;
@@ -1624,9 +1645,10 @@ export default {
     if (!d || !d.status) return new Response('This website is temporarily unavailable. Please try again in a minute.', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8', 'retry-after': '60' } })
     if (d.location) return new Response(null, { status: d.status, headers: { location: d.location + (u.search || ''), 'cache-control': 'public, max-age=300' } })
     const res = new Response(request.method === 'HEAD' ? null : d.body, { status: d.status, headers: d.headers || {} })
+    // Only a full page is kept (a HEAD request has no body: visitors would get an empty page for 5 minutes)
     if (d.status === 200) {
       res.headers.set('cache-control', 'public, max-age=300')
-      ctx.waitUntil(cache.put(key, res.clone()))
+      if (request.method === 'GET') ctx.waitUntil(cache.put(key, res.clone()))
     }
     return res
   },
@@ -1776,7 +1798,7 @@ Sitemap: ${origin}/sitemap.xml
   if (path === "/blog" || path === "/blog/") return html(renderSite(content, { ...opts, page: { kind: "blog", posts }, canonical: `${origin}/blog` }), 200, robotsHeader);
   const m = path.match(/^\/blog\/([a-z0-9-]{1,90})\/?$/);
   if (m) {
-    const { data: post } = await admin.from("blog_posts").select("slug, title, meta_description, body, image_url, published_at").eq("business_id", site.business_id).eq("slug", m[1]).maybeSingle();
+    const { data: post } = await admin.from("blog_posts").select("slug, title, meta_description, body, image_url, published_at").eq("business_id", site.business_id).eq("slug", m[1]).lte("published_at", (/* @__PURE__ */ new Date()).toISOString()).maybeSingle();
     if (post) return html(renderSite(content, { ...opts, page: { kind: "post", post }, canonical: `${origin}/blog/${m[1]}` }), 200, robotsHeader);
   }
   return html(renderSite(content, { ...opts, page: { kind: "notfound" } }), 404, { "x-robots-tag": "noindex" });

@@ -62,7 +62,7 @@ p{margin:0 0 1em}.muted{color:var(--muted)}
 ${t.dark ? '' : `.eyebrow{color:${t.id === 'elegant' ? t.accent : 'var(--p)'}}`}
 section{padding:clamp(56px,8vw,96px) 0;position:relative}section.alt{background:var(--alt)}
 .head{max-width:720px;margin-bottom:clamp(28px,4vw,44px)}${t.heroLayout === 'centered' || t.id === 'elegant' ? '.head{margin-inline:auto;text-align:center}' : ''}
-.btn{display:inline-flex;align-items:center;gap:.55em;background:var(--p);color:var(--onp);text-decoration:none;font-weight:700;padding:.85em 1.5em;border-radius:${t.radius >= 20 ? '999px' : 'calc(var(--r) / 1.5)'};border:2px solid var(--p);transition:transform .15s,opacity .15s;font-family:var(--bf);font-size:1rem;cursor:pointer}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.55em;background:var(--p);color:var(--onp);text-decoration:none;font-weight:700;padding:.85em 1.5em;border-radius:${t.radius >= 20 ? '999px' : 'calc(var(--r) / 1.5)'};border:2px solid var(--p);transition:transform .15s,opacity .15s;font-family:var(--bf);font-size:1rem;cursor:pointer}
 .btn:hover{transform:translateY(-1px);opacity:.92}.btn.ghost{background:transparent;color:var(--p)}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
 /* header */
@@ -746,7 +746,7 @@ ${others.length ? block(`${head({ title: 'Our other services' })}<ul class="chip
   } else if (page.kind === 'blog') {
     title = `Blog | ${b.name}`
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ''}.`
-    body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: 'Blog' })}${
+    body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: 'Blog' }).replace(/h2>/g, 'h1>')}${
       page.posts.length
         ? `<div class="grid3">${page.posts
             .map(
@@ -777,7 +777,7 @@ ${others.length ? block(`${head({ title: 'Our other services' })}<ul class="chip
     })
   } else {
     title = `Page not found | ${b.name}`
-    body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: 'Page not found', subtitle: 'The page you are looking for is not here.' })}<a class="btn" href="/">Go to the home page</a></div></section>`
+    body = `<section class="blogpage"><div class="wrap" style="text-align:center">${head({ title: 'Page not found', subtitle: 'The page you are looking for is not here.' }).replace(/h2>/g, 'h1>')}<a class="btn" href="/">Go to the home page</a></div></section>`
   }
 
   const header = `<header class="hdr" data-section="header">${editBtn('header')}<div class="wrap"><a class="brand" href="${home ? '#hero' : '/'}">${b.logoUrl ? `<img src="${url(b.logoUrl)}" alt="${esc(b.name)} logo">` : ''}<b>${esc(b.name)}</b></a><nav class="nav">${nav}</nav>${b.phone ? `<a class="btn call" href="${callHref}">Call Now</a>` : ''}<button class="burger" type="button" aria-label="Menu">☰</button></div></header>`
@@ -812,7 +812,7 @@ ${mapLinks.length ? `<div><b>Services</b><ul style="margin-top:10px">${mapLinks.
     sameAs: socials.map(([, u]) => u).filter(Boolean),
   }
   const faqSchema = home && c.faqs.items.length && visible('faqs')
-    ? { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) }
+    ? { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: c.faqs.items.slice(0, 5).map((f) => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) } // the ones shown there
     : null
   // The first big photo starts downloading straight away (largest paint on phones)
   const firstPic = page.kind === 'home' ? (visible('hero') ? c.hero.image?.url : '') : page.kind === 'service' || page.kind === 'custom' ? ogImage : page.kind === 'post' ? page.post.image_url : ''

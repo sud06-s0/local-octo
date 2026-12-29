@@ -49,7 +49,7 @@ async function gather(admin: SupabaseClient, businessId: string) {
     admin.from('business_audits').select('keywords, report').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
     admin.from('business_photos').select('url, seo_url, seo_description, notes, source').eq('business_id', businessId).order('created_at', { ascending: false }).limit(60),
     admin.from('reviews').select('author, author_photo_url, rating, text, review_created_at').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(12),
-    admin.from('faqs').select('question, answer').eq('business_id', businessId).order('position').limit(12),
+    admin.from('faqs').select('question, answer').eq('business_id', businessId).order('position').order('created_at').limit(40),
     loadProfile(admin, businessId),
   ])
   if (!b) throw new Error('Business not found')
@@ -198,7 +198,7 @@ Search keywords: ${g.keywords.join(', ') || '(none)'}
 ${g.extra ? g.extra.slice(0, 3500) + '\n' : ''}Service areas: ${i.areas.join(', ') || '(none)'}
 What customers say: ${g.reviews.slice(0, 5).map((r) => r.text.slice(0, 200)).join(' | ') || '(none)'}
 Recent Google posts: ${i.posts.map((p: Any) => p.summary.slice(0, 160)).join(' | ') || '(none)'}
-Existing FAQs: ${g.faqs.length ? 'yes, keep them' : 'none'}
+Existing FAQs (kept; never repeat them): ${g.faqs.map((f: Any) => f.q).join(' | ').slice(0, 1500) || 'none'}
 
 Reply with JSON only, this exact shape:
 ${half === 1 ? `{"seo":{"title":"under 60 chars, business type + city","description":"under 155 chars"},
@@ -212,7 +212,7 @@ Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.len
  "news":{"eyebrow":"News · city","title":"heading","subtitle":"1 sentence","titles":["a short headline for each recent Google post, same order"]},
  "contact":{"eyebrow":"Contact","title":"heading","subtitle":"1 sentence","note":"1 short sentence"},
  "footer":{"about":"1-2 sentences"}}
-Write ${g.faqs.length ? '0' : '5'} FAQ items.`}`
+Write ${Math.max(0, 5 - g.faqs.length)} FAQ items.`}`
   return await groqJson(prompt, half === 1 ? 3500 : 3000, { until })
 }
 
@@ -265,7 +265,7 @@ function homeContent(g: Awaited<ReturnType<typeof gather>>, template: TemplateId
     gallery: { eyebrow: s(ai.gallery, 'eyebrow') || 'Gallery', title: s(ai.gallery, 'title'), subtitle: s(ai.gallery, 'subtitle'), images: gallery },
     areas: { eyebrow: s(ai.areas, 'eyebrow'), title: s(ai.areas, 'title'), subtitle: s(ai.areas, 'subtitle'), image: areasImg, places: (i.areas.length ? i.areas : (ai.areas?.places ?? [])).map(String).slice(0, 16) },
     reviews: { eyebrow: s(ai.reviews, 'eyebrow'), title: s(ai.reviews, 'title'), subtitle: s(ai.reviews, 'subtitle'), rating: g.rating, count: g.count, items: g.reviews.slice(0, 10) },
-    faqs: { eyebrow: s(ai.faqs, 'eyebrow') || 'FAQs', title: s(ai.faqs, 'title') || 'Frequently asked questions', items: g.faqs.length ? g.faqs : (ai.faqs?.items ?? []).map((f: Any) => ({ q: String(f.q ?? ''), a: String(f.a ?? '') })).filter((f: Any) => f.q && f.a) },
+    faqs: { eyebrow: s(ai.faqs, 'eyebrow') || 'FAQs', title: s(ai.faqs, 'title') || 'Frequently asked questions', items: [...g.faqs, ...(ai.faqs?.items ?? []).map((f: Any) => ({ q: String(f.q ?? '').trim(), a: String(f.a ?? '').trim() })).filter((f: Any) => f.q && f.a && !g.faqs.some((x: Any) => String(x.q).trim().toLowerCase() === f.q.toLowerCase())).slice(0, Math.max(0, 5 - g.faqs.length))] },
     news: { eyebrow: s(ai.news, 'eyebrow'), title: s(ai.news, 'title'), subtitle: s(ai.news, 'subtitle'), items: news },
     contact: { eyebrow: s(ai.contact, 'eyebrow') || 'Contact', title: s(ai.contact, 'title'), subtitle: s(ai.contact, 'subtitle'), note: s(ai.contact, 'note') },
     footer: { about: s(ai.footer, 'about') },

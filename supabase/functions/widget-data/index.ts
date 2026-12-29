@@ -14,6 +14,7 @@ import { renderPart } from '../../../src/lib/site/render.ts'
 import { pageLinks, pageOfCode } from '../../../src/lib/site/pageCodes.ts'
 import { serviceLinks } from '../../../src/lib/site/services.ts'
 import { serviceSlugs } from '../../../src/lib/site/render.ts'
+import { withMapFaqs } from '../../../src/lib/site/live.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -106,15 +107,19 @@ Deno.serve(async (req) => {
   }
 
   if (w === 'faq') {
-    const { data } = await admin.from('faqs').select('question, answer').eq('business_id', b.id).order('position').order('created_at').limit(50)
-    return json({ business, settings, items: data ?? [] }, 200, cache)
+    // The FAQ list, then the Content Map's answered questions that aren't in it (the same ones a Local Octo website shows)
+    const [{ data }, { data: map }] = await Promise.all([
+      admin.from('faqs').select('question, answer').eq('business_id', b.id).order('position').order('created_at').limit(50),
+      admin.from('content_map_items').select('text, answer').eq('business_id', b.id).eq('kind', 'question').neq('answer', '').order('created_at').limit(100),
+    ])
+    return json({ business, settings, items: withMapFaqs(data ?? [], map ?? []).slice(0, 50) }, 200, cache)
   }
 
   if (w === 'blog') {
     const slug = (q.get('p') ?? '').toLowerCase()
     if (slug) {
       if (!/^[a-z0-9-]{1,90}$/.test(slug)) return json({ error: 'Article not found' }, 404)
-      const { data } = await admin.from('blog_posts').select('slug, title, meta_description, body, image_url, published_at').eq('business_id', b.id).eq('slug', slug).maybeSingle()
+      const { data } = await admin.from('blog_posts').select('slug, title, meta_description, body, image_url, published_at').eq('business_id', b.id).eq('slug', slug).lte('published_at', new Date().toISOString()).maybeSingle()
       if (!data) return json({ business, settings, error: 'Article not found' }, 404)
       return json({ business, settings, post: data }, 200, cache)
     }
@@ -125,8 +130,10 @@ Deno.serve(async (req) => {
 
   if (w === 'gallery') {
     const count = Math.min(48, Math.max(1, Number(settings.count) || 12))
-    const { data } = await admin.from('business_photos').select('url, width, height').eq('business_id', b.id).order('created_at', { ascending: false }).limit(count)
-    return json({ business, settings, items: data ?? [] }, 200, cache)
+    const { data } = await admin.from('business_photos').select('url, width, height, seo_description, notes').eq('business_id', b.id).order('created_at', { ascending: false }).limit(count + 60)
+    // Photos marked as not usable stay off the website
+    const items = ((data ?? []) as Any[]).filter((p) => p.notes?.usable !== false).slice(0, count).map((p) => ({ url: p.url, width: p.width, height: p.height, alt: p.seo_description || p.notes?.caption || '' }))
+    return json({ business, settings, items }, 200, cache)
   }
 
   const minRating = [3, 4, 5].includes(Number(settings.minRating)) ? Number(settings.minRating) : 4

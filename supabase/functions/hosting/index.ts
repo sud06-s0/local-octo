@@ -107,9 +107,10 @@ export default {
     if (!d || !d.status) return new Response('This website is temporarily unavailable. Please try again in a minute.', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8', 'retry-after': '60' } })
     if (d.location) return new Response(null, { status: d.status, headers: { location: d.location + (u.search || ''), 'cache-control': 'public, max-age=300' } })
     const res = new Response(request.method === 'HEAD' ? null : d.body, { status: d.status, headers: d.headers || {} })
+    // Only a full page is kept (a HEAD request has no body: visitors would get an empty page for 5 minutes)
     if (d.status === 200) {
       res.headers.set('cache-control', 'public, max-age=300')
-      ctx.waitUntil(cache.put(key, res.clone()))
+      if (request.method === 'GET') ctx.waitUntil(cache.put(key, res.clone()))
     }
     return res
   },
@@ -283,7 +284,7 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
   if (path === '/blog' || path === '/blog/') return html(renderSite(content, { ...opts, page: { kind: 'blog', posts }, canonical: `${origin}/blog` }), 200, robotsHeader)
   const m = path.match(/^\/blog\/([a-z0-9-]{1,90})\/?$/)
   if (m) {
-    const { data: post } = await admin.from('blog_posts').select('slug, title, meta_description, body, image_url, published_at').eq('business_id', site.business_id).eq('slug', m[1]).maybeSingle()
+    const { data: post } = await admin.from('blog_posts').select('slug, title, meta_description, body, image_url, published_at').eq('business_id', site.business_id).eq('slug', m[1]).lte('published_at', new Date().toISOString()).maybeSingle()
     if (post) return html(renderSite(content, { ...opts, page: { kind: 'post', post: post as BlogArticle }, canonical: `${origin}/blog/${m[1]}` }), 200, robotsHeader)
   }
   return html(renderSite(content, { ...opts, page: { kind: 'notfound' } }), 404, { 'x-robots-tag': 'noindex' })

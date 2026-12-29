@@ -86,6 +86,22 @@ export function syncPart(part: LivePart, items: Any[], source: Source[], seen: R
   return { items: out, seen: next }
 }
 
+/** The FAQ widget: the FAQ list, then the Content Map's answered questions that aren't in it. */
+export function withMapFaqs(list: { question: string; answer: string }[], map: { text: string; answer: string }[]): { question: string; answer: string }[] {
+  const out = [...list]
+  for (const m of map) if (m.text?.trim() && m.answer?.trim() && !out.some((f) => norm(f.question) === norm(m.text))) out.push({ question: m.text.trim(), answer: m.answer.trim() })
+  return out
+}
+/** The FAQ list was put in another order: the website's questions from the list follow it, the others stay in their place.
+ *  order = the list's keys now, before = at the last update (nothing known yet: the website's order stays). */
+export function orderFaqs(items: Any[], order: string[], before: string[] | undefined): Any[] {
+  if (!before) return items
+  const common = (a: string[], b: string[]) => a.filter((k) => b.includes(k)).join()
+  if (common(order, before) === common(before, order)) return items
+  const from = items.filter((i) => order.includes(i?.src)).sort((a, b) => order.indexOf(a.src) - order.indexOf(b.src))
+  return items.map((i) => (order.includes(i?.src) ? from.shift()! : i))
+}
+
 const bare = ({ src: _s, added: _a, ...rest }: Any) => J(rest)
 /** The website was updated by itself while it was open in the editor: put those updates into the editor's version. */
 export function mergeLive(mine: SiteContent, base: SiteContent, server: SiteContent): SiteContent {

@@ -7,12 +7,18 @@
  * (its own link, page title, meta description and BlogPosting schema), with a link back to the list.
  * Page codes: <div data-localocto="page" data-page="about" data-key="…"></div> shows one whole page (About, Services, a
  * service, Service areas, Contact, Privacy policy …) of the business's website content; the contact form works there too.
+ * Speed plugins (WP Rocket, LiteSpeed …) and page builders may run this file without its <script> tag, and React sites add
+ * the <div> later: the address is then taken from any script tag with data-api (else API below), and new places are watched.
  * data-demo: a demo inside the app (not counted as connected, the form sends nothing).
  * The app uses window.LocalOctoWidget.render(el, type, data) for its live preview.
  */
 (function () {
   'use strict'
-  if (window.LocalOctoWidget && window.LocalOctoWidget.version) return
+  // Loaded already (several codes on one page, or a page builder added this one later): only fill the new places
+  if (window.LocalOctoWidget && window.LocalOctoWidget.version) {
+    window.LocalOctoWidget.init()
+    return
+  }
 
   var DEFAULTS = {
     faq: { title: 'Frequently Asked Questions', showTitle: true, textColor: '#1c1530', backgroundColor: '#ffffff', accentColor: '#8235ec', borderRadius: 12, expandFirst: true },
@@ -26,6 +32,10 @@
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
     })
+  }
+  // No markdown marks in questions and answers
+  function plain(s) {
+    return String(s == null ? '' : s).replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,6}\s+/gm, '').trim()
   }
   function merge(type, s) {
     var out = {}
@@ -93,7 +103,7 @@
       '.ar .hero{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:' + Math.max(0, r - 4) + 'px;margin:14px 0 18px}' +
       '.ar h2{margin:26px 0 8px;font-size:22px}' +
       '.ar p,.ar li{font-size:17px;line-height:1.7}' +
-      '.ar p{margin:0 0 14px}.ar ul{margin:0 0 14px;padding-left:22px}' +
+      '.ar p{margin:0 0 14px}.ar ul,.ar ol{margin:0 0 14px;padding-left:22px}' +
       '.back{display:inline-block;font-weight:600;font-size:15px;color:' + s.accentColor + ';text-decoration:none}'
     )
   }
@@ -124,7 +134,7 @@
     var d = new Date(iso)
     return isNaN(d) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })
   }
-  // Article body: paragraphs (blank line), "## " subheadings, "- " bullets. Everything is escaped.
+  // Article body: paragraphs (blank line), "## " subheadings, "- " bullets, "1. " numbered points. Everything is escaped.
   function body(text) {
     var out = ''
     String(text || '').split(/\n{2,}/).forEach(function (block) {
@@ -132,16 +142,24 @@
       if (!lines.length) return
       var para = []
       var list = []
+      var tag = 'ul'
+      var from = 1
       function flush() {
         if (para.length) out += '<p>' + esc(para.join(' ')) + '</p>'
-        if (list.length) out += '<ul>' + list.map(function (l) { return '<li>' + esc(l) + '</li>' }).join('') + '</ul>'
+        if (list.length) out += '<' + tag + (tag === 'ol' && from > 1 ? ' start="' + from + '"' : '') + '>' + list.map(function (l) { return '<li>' + esc(l) + '</li>' }).join('') + '</' + tag + '>'
         para = []
         list = []
       }
       lines.forEach(function (l) {
         var t = l.trim()
         if (/^#{1,6}\s+/.test(t)) { flush(); out += '<h2>' + esc(t.replace(/^#{1,6}\s+/, '')) + '</h2>' }
-        else if (/^[-*•]\s+/.test(t)) { if (para.length) { var p = para; para = []; out += '<p>' + esc(p.join(' ')) + '</p>' } list.push(t.replace(/^[-*•]\s+/, '')) }
+        else if (/^([-*•]|\d{1,3}[.)])\s+/.test(t)) {
+          var kind = /^\d/.test(t) ? 'ol' : 'ul'
+          if (para.length || (list.length && kind !== tag)) flush()
+          if (!list.length) from = parseInt(t, 10) || 1
+          tag = kind
+          list.push(t.replace(/^([-*•]|\d{1,3}[.)])\s+/, ''))
+        }
         else { if (list.length) flush(); para.push(t) }
       })
       flush()
@@ -277,7 +295,9 @@
     }
   }
 
+  // Themes hide empty blocks (Shopify: div:empty { display: none }), and the widget's content is in its Shadow DOM
   function render(el, type, data, opts) {
+    el.style.setProperty('display', 'block', 'important')
     type = TYPES.indexOf(type) >= 0 ? type : 'faq'
     data = data || {}
     if (type === 'page') {
@@ -286,6 +306,7 @@
     }
     var s = merge(type, data.settings)
     var items = data.items || []
+    if (type === 'faq') items = items.map(function (f) { return { question: plain(f.question), answer: plain(f.answer) } })
     var root = el.shadowRoot || el.attachShadow({ mode: 'open' })
     var html = '<style>' + css(s) + '</style><div class="w">'
 
@@ -320,7 +341,7 @@
       if (!items.length) html += '<p class="e">No photos yet.</p>'
       html += '<div class="pg">'
       items.slice(0, Math.min(48, Math.max(1, Number(s.count) || 12))).forEach(function (p) {
-        html += '<a href="' + esc(p.url) + '" target="_blank" rel="noopener"><img src="' + esc(p.url) + '" alt="' + esc((data.business && data.business.name) || '') + '" loading="lazy"></a>'
+        html += '<a href="' + esc(p.url) + '" target="_blank" rel="noopener"><img src="' + esc(p.url) + '" alt="' + esc(p.alt || (data.business && data.business.name) || '') + '" loading="lazy"></a>'
       })
       html += '</div>'
     } else {
@@ -331,7 +352,7 @@
       html += '</div>'
       if (s.showButton && b.reviewUrl) html += '<a class="btn" href="' + esc(b.reviewUrl) + '" target="_blank" rel="noopener">Write a review</a>'
       html += '</div>'
-      if (!items.length) html += '<p class="e">No reviews to show yet.</p>'
+      if (!items.length && !(opts && opts.key)) html += '<p class="e">No reviews to show yet.</p>'
       html += '<div class="g">'
       items.forEach(function (r) {
         var name = r.author || 'Customer'
@@ -355,8 +376,10 @@
     }
   }
 
+  var API = 'https://cdvtkvfpcjgmujbswgei.supabase.co/functions/v1/widget-data'
   var script = document.currentScript
-  var api = (script && script.getAttribute('data-api')) || ''
+  var tag = script && script.getAttribute('data-api') ? script : document.querySelector('script[data-api*="/widget-data"]')
+  var api = (tag && tag.getAttribute('data-api')) || API
 
   function load(el) {
     if (el.getAttribute('data-localocto-done')) return
@@ -382,13 +405,22 @@
       page = ''
     }
     var url = api + '?k=' + encodeURIComponent(key) + '&w=' + encodeURIComponent(type) + (slug ? '&p=' + encodeURIComponent(slug) : '') + (page ? '&u=' + encodeURIComponent(page) : '') + (demo ? '&t=' + Date.now() : '')
-    fetch(url)
+    var get = function (again) {
+      return fetch(url).catch(function (e) {
+        if (!again) throw e
+        return new Promise(function (ok) { setTimeout(ok, 3000) }).then(function () { return get(false) })
+      })
+    }
+    get(true)
       .then(function (r) {
         return r.ok || slug ? r.json() : null
       })
       .then(function (d) {
         if (!d) return
         if (type === 'page') return d.part && render(el, type, d, { key: key, demo: demo })
+        // Nothing to show yet: a client's website stays clean instead of saying so
+        var none = !demo && !(d.items || []).length && !d.post
+        if (none && (type === 'faq' || type === 'gallery' || (type === 'reviews' && !(d.business && d.business.rating)))) return
         // Unknown article: show the list instead
         if (slug && !d.post) {
           el.removeAttribute('data-localocto-done')
@@ -405,11 +437,20 @@
       .catch(function () {})
   }
   function init() {
-    var els = document.querySelectorAll('[data-localocto]')
+    var els = document.querySelectorAll('[data-localocto]:not([data-localocto-done])')
     for (var i = 0; i < els.length; i++) load(els[i])
   }
+  // Places added after the page loaded (React, popups, page builders)
+  function watch() {
+    init()
+    if (!window.MutationObserver || !document.body) return
+    var wait = 0
+    new MutationObserver(function () {
+      if (!wait) wait = setTimeout(function () { wait = 0; init() }, 200)
+    }).observe(document.body, { childList: true, subtree: true })
+  }
 
-  window.LocalOctoWidget = { version: 1, render: render, defaults: DEFAULTS, init: init }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init)
-  else init()
+  window.LocalOctoWidget = { version: 2, render: render, defaults: DEFAULTS, init: init }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch)
+  else watch()
 })()
