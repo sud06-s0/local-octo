@@ -849,6 +849,7 @@ function healthItems(p, h, L, now = Date.now()) {
   if (!p.website) web("red", "There is no website link.", "Add the page for this branch, or build one.");
   else if (!w) web("amber", "Not checked yet.", "Check the link.");
   else if (w.match === "broken") web("red", w.detail || "The link does not open.", "Replace it with a page that works.");
+  else if (w.match === "slow" || w.match === "blocked") web("amber", w.detail, "Open the link yourself. If the page is right, nothing has to change.");
   else if (w.match === "other") web("red", w.detail, "Link to the page for this branch.");
   else if (w.home) web("amber", "It opens the homepage.", "Link to the page for this branch if there is one.");
   else if (w.match === "match") web("green", w.detail, "");
@@ -1774,15 +1775,28 @@ async function readPlace(admin, businessId) {
     website: String(p.websiteUri ?? b.website ?? "")
   };
 }
+async function openPage(u, ms) {
+  try {
+    const res = await fetch(u, { headers: { "User-Agent": "Mozilla/5.0 (compatible; LocalOcto/1.0)", Accept: "text/html,*/*" }, redirect: "follow", signal: AbortSignal.timeout(ms) });
+    if (res.ok) return { ok: true, html: (await res.text()).slice(0, 7e5), url: res.url || u, why: "", status: res.status };
+    const st = res.status;
+    await res.body?.cancel().catch(() => {
+    });
+    const shield = st === 503 && /cloudflare|sucuri|ddos/i.test(`${res.headers.get("server") ?? ""} ${res.headers.get("x-sucuri-id") ? "sucuri" : ""}`);
+    return { ok: false, html: "", url: res.url || u, why: [401, 403, 406, 429].includes(st) || shield ? "blocked" : st === 404 || st === 410 ? "missing" : "error", status: st };
+  } catch (e) {
+    return { ok: false, html: "", url: u, why: e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError") ? "slow" : "unreachable", status: 0 };
+  }
+}
 async function fetchPage(url) {
   const u = publicPageUrl(url);
-  if (!u) return { ok: false, html: "", url };
-  try {
-    const res = await fetch(u, { headers: { "User-Agent": "Mozilla/5.0 (compatible; LocalOcto/1.0)" }, redirect: "follow", signal: AbortSignal.timeout(12e3) });
-    return { ok: res.ok, html: res.ok ? (await res.text()).slice(0, 7e5) : "", url: res.url || u };
-  } catch {
-    return { ok: false, html: "", url: u };
-  }
+  if (!u) return { ok: false, html: "", url, why: "unreachable", status: 0 };
+  const first = await openPage(u, 12e3);
+  if (first.ok || first.why === "blocked" || first.why === "missing") return first;
+  await new Promise((r) => setTimeout(r, 1500));
+  const again = await openPage(u, 3e4);
+  if (!again.ok) console.warn("website check", u, first.why, first.status, again.why, again.status);
+  return again;
 }
 var isHome = (u) => {
   try {
@@ -1791,9 +1805,10 @@ var isHome = (u) => {
     return false;
   }
 };
-async function checkPage(url, p) {
-  const g = await fetchPage(url);
-  if (!g.ok) return { url, match: "broken", detail: "The page does not open", home: false };
+function checkPage(url, g, p) {
+  if (g.why === "slow") return { url, match: "slow", detail: "The website is very slow: it did not open within 30 seconds.", home: false };
+  if (g.why === "blocked") return { url, match: "blocked", detail: "The website does not allow automatic checks, so this could not be checked.", home: false };
+  if (!g.ok) return { url, match: "broken", detail: g.why === "missing" ? "This page does not exist on the website." : g.why === "error" ? `The website shows an error (${g.status}).` : "The website could not be reached.", home: false };
   if (!isHome(url) && isHome(g.url)) return { url, match: "broken", detail: "The link goes to the homepage, so this page does not exist", home: true };
   return { url: g.url, ...pageMatch(g.url, g.html, p), home: isHome(g.url) };
 }
@@ -1826,9 +1841,15 @@ async function health(admin, r) {
       reviewCount: Number(b?.google_review_count ?? 0),
       lastReviewAt: last?.review_created_at ?? null,
       serviceHours: cur.serviceHours?.length ? cur.serviceHours : found,
-      website: p.website ? await checkPage(p.website, p) : null
+      website: p.website && page ? checkPage(p.website, page, p) : null
     }
   });
+}
+async function website(admin, r) {
+  const p = profileOf(r);
+  if (!p) throw new Stop("Connect Google first");
+  const now = p.website ? checkPage(p.website, await fetchPage(p.website), p) : null;
+  await put(admin, r, { health: { ...r.data.health ?? {}, website: now } });
 }
 async function fullCategories(token, region, ids) {
   const out = /* @__PURE__ */ new Map();
@@ -2337,6 +2358,7 @@ async function finish(admin, r, L) {
     if (i.key === "reviews" && i.colour === "red") tasks.push({ key: "reviews", title: `Reach ${L.minReviews} reviews`, detail: `First growth task: ${i.value} now.`, link: "/contacts", days: 30 });
     if (i.key === "name" || i.key === "reviews" || i.key === "website" && d?.decision === "fix" && h.newWebsite) continue;
     if (i.key === "hours" && h.newHours && i.colour !== "red") continue;
+    if (i.key === "website" && i.colour !== "red") continue;
     if (d?.decision === "fix") tasks.push({ key: `fix:${i.key}`, title: `Fix: ${i.label.toLowerCase()}`, detail: `${i.fix}${d.note ? ` Note: ${d.note}` : ""}`, days: 2 });
     if (d?.decision === "confirm") tasks.push({ key: `ask:${i.key}`, title: `Client will confirm: ${i.label.toLowerCase()}`, detail: `${i.note}${d.note ? ` Note: ${d.note}` : ""}`, days: 2 });
   }
@@ -2502,6 +2524,9 @@ Deno.serve(async (req) => {
         break;
       case "health":
         await health(admin, r);
+        break;
+      case "website":
+        await website(admin, r);
         break;
       case "categories":
         await categories(admin, r, L);

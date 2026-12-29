@@ -1,7 +1,7 @@
 // src/components/onboarding/ScreensStart.tsx
 // Onboarding screens 1–4: Connect, Health check, Categories, Services.
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ImagePlus, Link2, Loader2, MapPin, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Check, ExternalLink, ImagePlus, Link2, Loader2, MapPin, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Button, Checkbox, Input } from '../ui/primitives'
 import { openGooglePicker } from '../GoogleConnectFlow'
 import { useStore } from '../../store/AppStore'
@@ -259,6 +259,18 @@ export function Health({ c }: { c: Ctx }) {
                 </>
               )}
 
+              {i.key === 'website' && p.website && (
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <a href={/^https?:\/\//i.test(p.website) ? p.website : `https://${p.website}`} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#c9c9d6] px-4 text-[15px] font-medium text-ink hover:bg-canvas">
+                    <ExternalLink className="size-4" /> Open the link
+                  </a>
+                  {!c.locked && (
+                    <Button variant="outline" icon={c.busy === 'website' ? Loader2 : RefreshCw} disabled={!!c.busy} onClick={() => c.run('website')}>
+                      {c.busy === 'website' ? 'Checking…' : 'Check again'}
+                    </Button>
+                  )}
+                </div>
+              )}
               {i.key === 'name' && (
                 <div className="mt-4 space-y-3 rounded-lg bg-canvas p-4">
                   <p className="text-[15px] font-semibold text-ink">What does the signboard show?</p>
@@ -312,7 +324,7 @@ export function Health({ c }: { c: Ctx }) {
                 </div>
               )}
 
-              {i.key !== 'reviews' && (i.colour === 'red' || (d?.decision && !(i.key === 'hours' && h.newHours))) && (
+              {i.key !== 'reviews' && (i.colour === 'red' || (d?.decision && !(i.key === 'hours' && h.newHours) && !(i.key === 'website' && !h.newWebsite))) && (
                 <div className="mt-4 space-y-2 border-t border-line pt-4">
                   <div className="flex flex-wrap items-center gap-3">
                     <p className="text-[15px] font-semibold text-ink">Decision</p>

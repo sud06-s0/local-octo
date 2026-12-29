@@ -334,7 +334,7 @@ export function serviceHoursIn(text: string, services: string[]): ServiceHour[] 
   return out
 }
 
-export type PageMatch = 'match' | 'other' | 'unsure' | 'broken'
+export type PageMatch = 'match' | 'other' | 'unsure' | 'broken' | 'slow' | 'blocked'
 /** Is this website page about this branch? The address on it must match the Google profile. */
 export function pageMatch(url: string, html: string, p: Pick<ProfileCopy, 'area' | 'pin' | 'phone' | 'locality'>): { match: PageMatch; detail: string } {
   const strip = (s: string) => s.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&[a-z#0-9]+;/gi, ' ')
@@ -408,6 +408,7 @@ export function healthItems(p: ProfileCopy, h: HealthData, L: OnbLogic, now = Da
   if (!p.website) web('red', 'There is no website link.', 'Add the page for this branch, or build one.')
   else if (!w) web('amber', 'Not checked yet.', 'Check the link.')
   else if (w.match === 'broken') web('red', w.detail || 'The link does not open.', 'Replace it with a page that works.')
+  else if (w.match === 'slow' || w.match === 'blocked') web('amber', w.detail, 'Open the link yourself. If the page is right, nothing has to change.')
   else if (w.match === 'other') web('red', w.detail, 'Link to the page for this branch.')
   else if (w.home) web('amber', 'It opens the homepage.', 'Link to the page for this branch if there is one.')
   else if (w.match === 'match') web('green', w.detail, '')

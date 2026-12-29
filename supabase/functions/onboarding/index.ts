@@ -8,7 +8,7 @@
 //   map_add                     old clients: Content Map rows for main services that have none
 //   save { section, value }     saves one screen; decisions get the manager's name and time · screen { screen }
 //   connect                     reads the Google profile and keeps an untouched copy
-//   health                      looks at the website, service hours and reviews
+//   health                      looks at the website, service hours and reviews · website  only the website link, again
 //   categories · category_find { q }
 //   services                    profile + Google's suggestions + website, with labels and merges suggested
 //   keywords                    ideas per Core service + city volume (one request)
@@ -280,15 +280,30 @@ async function readPlace(admin: SupabaseClient, businessId: string): Promise<Pla
   }
 }
 
-async function fetchPage(url: string): Promise<{ ok: boolean; html: string; url: string }> {
-  const u = publicPageUrl(url)
-  if (!u) return { ok: false, html: '', url }
+type Page = { ok: boolean; html: string; url: string; why: '' | 'slow' | 'blocked' | 'missing' | 'error' | 'unreachable'; status: number }
+async function openPage(u: string, ms: number): Promise<Page> {
   try {
-    const res = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LocalOcto/1.0)' }, redirect: 'follow', signal: AbortSignal.timeout(12_000) })
-    return { ok: res.ok, html: res.ok ? (await res.text()).slice(0, 700_000) : '', url: res.url || u }
-  } catch {
-    return { ok: false, html: '', url: u }
+    const res = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LocalOcto/1.0)', Accept: 'text/html,*/*' }, redirect: 'follow', signal: AbortSignal.timeout(ms) })
+    if (res.ok) return { ok: true, html: (await res.text()).slice(0, 700_000), url: res.url || u, why: '', status: res.status }
+    const st = res.status
+    await res.body?.cancel().catch(() => {})
+    // Firewalls answer 401/403/429 (Cloudflare also 503) to a check that isn't a person: that says nothing about the page
+    const shield = st === 503 && /cloudflare|sucuri|ddos/i.test(`${res.headers.get('server') ?? ''} ${res.headers.get('x-sucuri-id') ? 'sucuri' : ''}`)
+    return { ok: false, html: '', url: res.url || u, why: [401, 403, 406, 429].includes(st) || shield ? 'blocked' : st === 404 || st === 410 ? 'missing' : 'error', status: st }
+  } catch (e) {
+    return { ok: false, html: '', url: u, why: e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError') ? 'slow' : 'unreachable', status: 0 }
   }
+}
+/** Opens a page. Slow, down or not reachable: tried once more, with a longer wait, before we say so. */
+async function fetchPage(url: string): Promise<Page> {
+  const u = publicPageUrl(url)
+  if (!u) return { ok: false, html: '', url, why: 'unreachable', status: 0 }
+  const first = await openPage(u, 12_000)
+  if (first.ok || first.why === 'blocked' || first.why === 'missing') return first
+  await new Promise((r) => setTimeout(r, 1500))
+  const again = await openPage(u, 30_000)
+  if (!again.ok) console.warn('website check', u, first.why, first.status, again.why, again.status)
+  return again
 }
 const isHome = (u: string) => {
   try {
@@ -297,9 +312,10 @@ const isHome = (u: string) => {
     return false
   }
 }
-async function checkPage(url: string, p: Pick<ProfileCopy, 'area' | 'pin' | 'phone' | 'locality'>) {
-  const g = await fetchPage(url)
-  if (!g.ok) return { url, match: 'broken' as const, detail: 'The page does not open', home: false }
+function checkPage(url: string, g: Page, p: Pick<ProfileCopy, 'area' | 'pin' | 'phone' | 'locality'>) {
+  if (g.why === 'slow') return { url, match: 'slow' as const, detail: 'The website is very slow: it did not open within 30 seconds.', home: false }
+  if (g.why === 'blocked') return { url, match: 'blocked' as const, detail: 'The website does not allow automatic checks, so this could not be checked.', home: false }
+  if (!g.ok) return { url, match: 'broken' as const, detail: g.why === 'missing' ? 'This page does not exist on the website.' : g.why === 'error' ? `The website shows an error (${g.status}).` : 'The website could not be reached.', home: false }
   // Asked for a page, sent to the homepage: the page isn't there
   if (!isHome(url) && isHome(g.url)) return { url, match: 'broken' as const, detail: 'The link goes to the homepage, so this page does not exist', home: true }
   return { url: g.url, ...pageMatch(g.url, g.html, p), home: isHome(g.url) }
@@ -337,9 +353,16 @@ async function health(admin: SupabaseClient, r: Row) {
       reviewCount: Number(b?.google_review_count ?? 0),
       lastReviewAt: last?.review_created_at ?? null,
       serviceHours: cur.serviceHours?.length ? cur.serviceHours : found,
-      website: p.website ? await checkPage(p.website, p) : null,
+      website: p.website && page ? checkPage(p.website, page, p) : null,
     },
   })
+}
+/** Only the website link, again */
+async function website(admin: SupabaseClient, r: Row) {
+  const p = profileOf(r)
+  if (!p) throw new Stop('Connect Google first')
+  const now = p.website ? checkPage(p.website, await fetchPage(p.website), p) : null
+  await put(admin, r, { health: { ...(r.data.health ?? {}), website: now } })
 }
 
 /* ---------------- screen 3 ---------------- */
@@ -921,6 +944,7 @@ async function finish(admin: SupabaseClient, r: Row, L: OnbLogic) {
     if (i.key === 'reviews' && i.colour === 'red') tasks.push({ key: 'reviews', title: `Reach ${L.minReviews} reviews`, detail: `First growth task: ${i.value} now.`, link: '/contacts', days: 30 })
     if (i.key === 'name' || i.key === 'reviews' || (i.key === 'website' && d?.decision === 'fix' && h.newWebsite)) continue // sent to Google at launch
     if (i.key === 'hours' && h.newHours && i.colour !== 'red') continue
+    if (i.key === 'website' && i.colour !== 'red') continue // it opens by now
     if (d?.decision === 'fix') tasks.push({ key: `fix:${i.key}`, title: `Fix: ${i.label.toLowerCase()}`, detail: `${i.fix}${d.note ? ` Note: ${d.note}` : ''}`, days: 2 })
     if (d?.decision === 'confirm') tasks.push({ key: `ask:${i.key}`, title: `Client will confirm: ${i.label.toLowerCase()}`, detail: `${i.note}${d.note ? ` Note: ${d.note}` : ''}`, days: 2 })
   }
@@ -1109,6 +1133,9 @@ Deno.serve(async (req) => {
         break
       case 'health':
         await health(admin, r)
+        break
+      case 'website':
+        await website(admin, r)
         break
       case 'categories':
         await categories(admin, r, L)
