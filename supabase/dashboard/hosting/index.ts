@@ -332,7 +332,15 @@ function aboutService(service, others, common) {
 }
 
 // supabase/functions/_shared/servicePages.ts
-var mapPages = (pages) => pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? "") }));
+var plain = (c) => {
+  const { draft: _d, fresh: _f, gone: _g, ...rest } = c;
+  return rest;
+};
+var nextPages = (pages) => pages.filter((p) => !p.content?.gone).map((p) => ({ ...p, content: p.content?.draft ? plain(p.content.draft) : plain(p.content ?? {}) }));
+var mapPages = (pages) => (
+  // Always in the same order: of several pages of one service it is always the same one that stays
+  pages.filter((p) => !p.content?.fresh).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? "") }))
+);
 async function library(admin, businessId) {
   const [{ data: photos }, { data: reviews }] = await Promise.all([
     admin.from("business_photos").select("id, url, seo_url, seo_description, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(300),
@@ -1827,7 +1835,7 @@ var plain404 = () => html('<!doctype html><meta charset="utf-8"><meta name="robo
 async function serve(admin, rawHost, rawPath) {
   const host = String(rawHost ?? "").toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
   const path = ("/" + String(rawPath ?? "/").replace(/^\/+/, "")).replace(/\/{2,}/g, "/");
-  const cols = "business_id, content, slug, published, domain, apex, domain_status";
+  const cols = "business_id, content, slug, published, domain, apex, domain_status, live";
   let site = null;
   let preview = false;
   if (!/^[a-z0-9.-]{1,253}$/.test(host)) return plain404();
@@ -1902,6 +1910,13 @@ Sitemap: ${origin}/sitemap.xml
     const { data: post } = await admin.from("blog_posts").select("slug, title, meta_description, body, image_url, published_at").eq("business_id", site.business_id).eq("slug", m[1]).lte("published_at", (/* @__PURE__ */ new Date()).toISOString()).maybeSingle();
     if (post) return html(renderSite(content, { ...opts, page: { kind: "post", post }, canonical: `${origin}/blog/${m[1]}` }), 200, robotsHeader);
   }
+  const gone = (site.live?.gonePages ?? {})[at.slice(1)];
+  if (gone) {
+    const x = serviceLinks(content, [...services, { slug: "-", service: String(gone), title: "" }], serviceSlugs(content));
+    const card = x.links.find((l) => l.href === "/-" && l.index >= 0);
+    const to = card ? `/services/${serviceSlugs(content)[card.index]}` : x.forward["/-"] ?? (content.hidden.includes("services") ? "/" : "/services");
+    return { status: 301, location: `${origin}${to}` };
+  }
   return html(renderSite(content, { ...opts, page: { kind: "notfound" } }), 404, { "x-robots-tag": "noindex" });
 }
 async function better(w, service, facts, now, next) {
@@ -1954,7 +1969,7 @@ function opensAt(content, rows, pages) {
   }
   return out;
 }
-async function writePage(admin, businessId, row, site, taken, until) {
+async function writePage(admin, businessId, row, site, taken, until, direct = false) {
   const { data: items } = await admin.from("content_map_items").select("kind, text, answer, photo_id").eq("row_id", row.id);
   const its = items ?? [];
   const brand = site.content?.brand ?? {};
@@ -1992,9 +2007,12 @@ async function writePage(admin, businessId, row, site, taken, until) {
   })();
   for (const x of site.content?.customPages ?? []) taken.add(x.slug);
   const { data: now } = await admin.from("site_pages").select("slug, content").eq("row_id", row.id).maybeSingle();
-  let slug = now?.slug || slugify2(fromUrl || service).slice(0, 60) || "service";
+  const { data: was } = await admin.from("business_sites").select("live").eq("business_id", businessId).maybeSingle();
+  const old = Object.entries(was?.live?.gonePages ?? {}).find(([k, v]) => v === service && !taken.has(k))?.[0];
+  const wish = fromUrl && !Object.values(PAGE_SLUG).includes(fromUrl) ? fromUrl : service;
+  let slug = now?.slug || old || slugify2(wish).slice(0, 60) || "service";
   if (["blog", "robots-txt", "sitemap-xml", "enquiry", POLICY_SLUG, ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`;
-  for (let n = 2; taken.has(slug); n++) slug = `${slugify2(fromUrl || service).slice(0, 55)}-${n}`;
+  for (let n = 2; taken.has(slug); n++) slug = `${slugify2(wish).slice(0, 55)}-${n}`;
   taken.add(slug);
   const content = {
     service,
@@ -2005,14 +2023,16 @@ async function writePage(admin, businessId, row, site, taken, until) {
     intro: String(j.intro ?? "").slice(0, 600),
     sections: (j.sections ?? []).slice(0, 6).map((x) => ({ heading: String(x.heading ?? "").slice(0, 140), body: String(x.body ?? "").replace(/\*\*(.+?)\*\*/g, "$1").slice(0, 3e3) }))
   };
-  if (now && !await better(w, service, allowed, now.content, content)) return { slug, kept: true };
+  const before = now ? now.content.draft ?? now.content : null;
+  if (now && !now.content.gone && !await better(w, service, allowed, before, content)) return { slug, kept: true };
   const { data: others } = await admin.from("site_pages").select("slug, content").eq("business_id", businessId).neq("row_id", row.id);
-  const own = ownText(site.content, [...others ?? [], { slug, content }], slug);
+  const own = ownText(site.content, [...nextPages(others ?? []), { slug, content }], slug);
   if (own) {
     content.seen = textKey(own);
     if (await better(w, service, allowed, own, content)) content.beats = content.seen;
   }
-  const { error } = await admin.from("site_pages").upsert({ business_id: businessId, row_id: row.id, slug, content, built_at: (/* @__PURE__ */ new Date()).toISOString() }, { onConflict: "row_id" });
+  const saved = direct ? content : now ? { ...now.content, gone: false, draft: content } : { service, nav: content.nav, fresh: true, draft: content };
+  const { error } = await admin.from("site_pages").upsert({ business_id: businessId, row_id: row.id, slug, content: saved, built_at: (/* @__PURE__ */ new Date()).toISOString() }, { onConflict: "row_id" });
   if (error) throw new Error(error.message);
   return { slug, kept: false };
 }
@@ -2021,7 +2041,7 @@ async function linkRows(admin, businessId, domain, only) {
     admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId),
     admin.from("business_sites").select("content").eq("business_id", businessId).maybeSingle()
   ]);
-  const all = data ?? [];
+  const all = (data ?? []).filter((p) => !p.content?.fresh);
   const forward = site?.content ? serviceLinks(site.content, mapPages(all), serviceSlugs(site.content)).forward : {};
   for (const p of all.filter((x) => !only || only.includes(x.row_id))) {
     const url2 = `https://${domain}${forward[`/${p.slug}`] ?? `/${p.slug}`}`;
@@ -2043,7 +2063,7 @@ async function newPages(admin, until) {
   let tries = 0;
   for (const site of sites ?? []) {
     const isOwn = own.has(site.business_id);
-    if (!isOwn && !site.published) continue;
+    if (!isOwn) continue;
     const have = (pages ?? []).filter((p) => p.business_id === site.business_id);
     const fails = { ...site.live?.pageFails ?? {} };
     for (const row of (rows ?? []).filter((r) => r.business_id === site.business_id && !have.some((p) => p.row_id === r.id))) {
@@ -2055,10 +2075,9 @@ async function newPages(admin, until) {
       if (fails[row.id] && Date.now() - new Date(fails[row.id]).getTime() < 864e5) continue;
       tries++;
       try {
-        const { slug } = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until);
+        const { slug } = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until, true);
         have.push({ business_id: site.business_id, row_id: row.id, slug, content: { service } });
         delete fails[row.id];
-        if (!isOwn && site.domain && site.domain_status === "active") await linkRows(admin, site.business_id, site.domain, [row.id]);
         built++;
       } catch (e) {
         if (e instanceof AiLimit && e.scope === "client") break;
@@ -2214,14 +2233,17 @@ Deno.serve(async (req) => {
         admin.from("site_pages").select("row_id, slug, built_at, content").eq("business_id", businessId)
       ]);
       const content = site.content;
-      const all = pages ?? [];
+      const all = nextPages(pages ?? []);
       const opens = opensAt(content, rows ?? [], all);
       return json({
         rows: (rows ?? []).map((r) => {
           const pg = (pages ?? []).find((x) => x.row_id === r.id);
           const own = pg && !opens.has(r.id) ? ownText(content, all, pg.slug) : void 0;
-          const c = pg?.content ?? {};
+          const raw = pg?.content ?? {};
+          const c = raw.draft ?? raw;
           return {
+            // Compared with the website: waits for the sync, or is the same
+            state: !pg ? null : raw.gone ? "removing" : raw.fresh ? "new" : raw.draft ? "changed" : "live",
             // Another page is the page of this service
             opens: opens.get(r.id) ?? null,
             // Which text goes first: the website's own, or this page's; 'check' = not compared yet
@@ -2230,7 +2252,7 @@ Deno.serve(async (req) => {
             keyword: r.keyword,
             service: r.gbp_service || r.keyword,
             slug: pg?.slug ?? null,
-            title: pg ? String(pg.content?.title ?? "") : "",
+            title: String(c.title ?? ""),
             builtAt: pg?.built_at ?? null
           };
         })
@@ -2238,7 +2260,8 @@ Deno.serve(async (req) => {
     }
     if (input.action === "pages-compare") {
       const { data } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
-      const all = data ?? [];
+      const raw = data ?? [];
+      const all = nextPages(raw);
       const content = site.content;
       const { forward } = serviceLinks(content, mapPages(all), serviceSlugs(content));
       const todo = all.filter((p) => !forward[`/${p.slug}`]).map((p) => ({ p, own: ownText(content, all, p.slug) })).filter((x2) => x2.own && x2.p.content?.seen !== textKey(x2.own) && x2.p.content?.beats !== textKey(x2.own));
@@ -2248,15 +2271,68 @@ Deno.serve(async (req) => {
       const facts = (items ?? []).filter((i) => i.kind === "fact" || i.answer).map((i) => `${i.text} ${i.answer ?? ""}`).join(" | ");
       const seen = textKey(x.own);
       const win = await better({ admin, businessId, work: "Website pages" }, String(x.p.content?.service ?? ""), facts, x.own, x.p.content);
-      const { error } = await admin.from("site_pages").update({ content: { ...x.p.content, seen, beats: win ? seen : "" } }).eq("row_id", x.p.row_id);
+      const was = raw.find((p) => p.row_id === x.p.row_id).content;
+      const next = { ...x.p.content, seen, beats: win ? seen : "" };
+      const { error } = await admin.from("site_pages").update({ content: was.draft || win ? { ...was, draft: next } : { ...was, seen, beats: "" } }).eq("row_id", x.p.row_id);
       if (error) throw new Error(error.message);
       return json({ slug: x.p.slug, replaced: win, remaining: todo.length - 1 });
+    }
+    if (input.action === "page-delete") {
+      const { data: p } = await admin.from("site_pages").select("row_id, content").eq("business_id", businessId).eq("row_id", String(input.rowId ?? "")).maybeSingle();
+      if (!p) return json({ error: "This page is not there any more" }, 404);
+      const c = p.content;
+      const { error } = c.fresh ? await admin.from("site_pages").delete().eq("row_id", p.row_id) : await admin.from("site_pages").update({ content: { ...c, gone: !input.undo } }).eq("row_id", p.row_id);
+      if (error) throw new Error(error.message);
+      return json({ ok: true });
+    }
+    if (input.action === "page-preview") {
+      const { data } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
+      const all = nextPages(data ?? []);
+      const content = site.content;
+      const maps = mapPages(all);
+      const { links } = serviceLinks(content, maps, serviceSlugs(content));
+      const p = all.find((x) => x.row_id === input.rowId);
+      const link = p && links.find((l) => l.map?.slug === p.slug);
+      if (!p || !link) return json({ error: "This page is not there any more" }, 404);
+      const page = await servicePage(admin, businessId, content, links.map((l) => l.title), link.title, p);
+      return json({ html: renderSite(content, { services: maps, noindex: true, page: { kind: "service", index: link.index, page } }) });
+    }
+    if (input.action === "pages-sync") {
+      const { data } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
+      const all = data ?? [];
+      const { data: cur } = await admin.from("business_sites").select("live").eq("business_id", businessId).maybeSingle();
+      const goneList = { ...cur?.live?.gonePages ?? {} };
+      const removed = all.filter((p) => p.content?.gone);
+      const online = nextPages(all).filter((p) => all.find((x) => x.row_id === p.row_id).content?.draft);
+      for (const p of removed) goneList[p.slug] = String(p.content.service ?? p.slug);
+      for (const p of online) delete goneList[p.slug];
+      const { error: e1 } = await admin.from("business_sites").update({ live: { ...cur?.live ?? {}, gonePages: goneList } }).eq("business_id", businessId);
+      if (e1) throw new Error(e1.message);
+      for (const p of online) {
+        const { error } = await admin.from("site_pages").update({ content: p.content }).eq("row_id", p.row_id);
+        if (error) throw new Error(error.message);
+      }
+      if (removed.length) {
+        const { error } = await admin.from("site_pages").delete().in("row_id", removed.map((p) => p.row_id));
+        if (error) throw new Error(error.message);
+      }
+      if (site.domain && site.domain_status === "active") {
+        await linkRows(admin, businessId, site.domain);
+        const content = site.content;
+        const to = `https://${site.domain}${content.hidden.includes("services") ? "" : "/services"}`;
+        for (const p of removed) {
+          const old = `https://${site.domain}/${p.slug}`;
+          await admin.from("content_map_rows").update({ page_url: to, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", p.row_id).eq("page_url", old);
+          await admin.from("content_map_rows").update({ cta_url: `${to}#contact` }).eq("id", p.row_id).like("cta_url", `${old}%`);
+        }
+      }
+      return json({ online: online.length, removed: removed.length });
     }
     if (input.action === "pages-build") {
       const { data: rows } = await admin.from("content_map_rows").select("*").eq("business_id", businessId).order("position");
       const { data: pages } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
       const have = new Map((pages ?? []).map((p) => [p.row_id, p.slug]));
-      const opens = opensAt(site.content, rows ?? [], pages ?? []);
+      const opens = opensAt(site.content, rows ?? [], nextPages(pages ?? []));
       const todo = (rows ?? []).filter((r) => input.rowId ? r.id === input.rowId : !opens.has(r.id) && (input.rebuild || !have.has(r.id))).filter((r) => !(input.skip ?? []).includes(r.id)).slice(0, input.phases ? 1 : 4);
       if (!todo.length) return json({ built: [], message: (rows ?? []).length ? "Every service already has a page" : "Add keywords in the Content Map first" });
       const taken = new Set((pages ?? []).filter((p) => !todo.some((t) => t.id === p.row_id)).map((p) => p.slug));
@@ -2274,7 +2350,6 @@ Deno.serve(async (req) => {
           failed.push(e instanceof Error ? e.message : String(e));
         }
       }
-      if (site.domain && site.domain_status === "active") await linkRows(admin, businessId, site.domain);
       const remaining = (rows ?? []).filter((r) => !input.rowId && !input.rebuild && !have.has(r.id) && !opens.has(r.id) && !todo.includes(r) && !(input.skip ?? []).includes(r.id)).length;
       return json({ built, kept, failed, remaining, tried: todo.map((r) => r.id) });
     }

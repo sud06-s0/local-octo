@@ -17,7 +17,7 @@
 //     saved in site_enquiries and emailed to business_sites.enquiry_emails. "company" is a hidden trap field for bots.
 //   POST { action: 'live-sync' } with x-cron-secret (the planner calls it every hour): websites update by themselves —
 //     new Google photos, posts and reviews and Content Map answers go into the saved website (src/lib/site/live.ts),
-//     and confirmed Content Map services without a page get one. Replies at once and works in the background.
+//     and confirmed Content Map services without a page get one on clients' own websites (page codes). Replies at once and works in the background.
 //   The Worker turns the JSON into the response (Supabase functions can't send HTML themselves) and caches it 5 minutes.
 //
 // Signed in (member of the business):
@@ -39,7 +39,7 @@
 import { adminClient, functionsUrl, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { AiBusy, type AiFor, AiLimit, groqJson, waitReply } from '../_shared/groq.ts'
-import { library, mapPages, serviceData, servicePage } from '../_shared/servicePages.ts'
+import { library, mapPages, serviceData, servicePage, nextPages } from '../_shared/servicePages.ts'
 import { siteLiveSync, syncSite } from '../_shared/siteLive.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { PAGE_SLUG, renderSite, sectionForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
@@ -203,7 +203,7 @@ const plain404 = () => html('<!doctype html><meta charset="utf-8"><meta name="ro
 async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
   const host = String(rawHost ?? '').toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '')
   const path = ('/' + String(rawPath ?? '/').replace(/^\/+/, '')).replace(/\/{2,}/g, '/')
-  const cols = 'business_id, content, slug, published, domain, apex, domain_status'
+  const cols = 'business_id, content, slug, published, domain, apex, domain_status, live'
   let site: Any | null = null
   let preview = false
 
@@ -287,6 +287,14 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
     const { data: post } = await admin.from('blog_posts').select('slug, title, meta_description, body, image_url, published_at').eq('business_id', site.business_id).eq('slug', m[1]).lte('published_at', new Date().toISOString()).maybeSingle()
     if (post) return html(renderSite(content, { ...opts, page: { kind: 'post', post: post as BlogArticle }, canonical: `${origin}/blog/${m[1]}` }), 200, robotsHeader)
   }
+  // A page that was deleted: its visitors go to the page of that service, else to the services
+  const gone = ((site.live as Any)?.gonePages ?? {})[at.slice(1)]
+  if (gone) {
+    const x = serviceLinks(content, [...services, { slug: '-', service: String(gone), title: '' }], serviceSlugs(content))
+    const card = x.links.find((l) => l.href === '/-' && l.index >= 0)
+    const to = card ? `/services/${serviceSlugs(content)[card.index]}` : x.forward['/-'] ?? (content.hidden.includes('services') ? '/' : '/services')
+    return { status: 301, location: `${origin}${to}` }
+  }
   return html(renderSite(content, { ...opts, page: { kind: 'notfound' } }), 404, { 'x-robots-tag': 'noindex' })
 }
 
@@ -347,8 +355,9 @@ function opensAt(content: SiteContent, rows: Any[], pages: { row_id: string; slu
 }
 
 /** Writes (or rewrites) the page for one Content Map row. A page that is there is only replaced by a better text; the
- *  website's own text of the service stays first unless this one is better. */
-async function writePage(admin: SupabaseClient, businessId: string, row: Any, site: Any, taken: Set<string>, until?: number): Promise<{ slug: string; kept: boolean }> {
+ *  website's own text of the service stays first unless this one is better. It waits for "Sync with website"; direct:
+ *  straight away (page codes on a client's own website, which has no sync). */
+async function writePage(admin: SupabaseClient, businessId: string, row: Any, site: Any, taken: Set<string>, until?: number, direct = false): Promise<{ slug: string; kept: boolean }> {
   const { data: items } = await admin.from('content_map_items').select('kind, text, answer, photo_id').eq('row_id', row.id)
   const its = (items ?? []) as Any[]
   const brand = (site.content as SiteContent)?.brand ?? ({} as Any)
@@ -391,9 +400,13 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
   for (const x of (site.content as SiteContent)?.customPages ?? []) taken.add(x.slug)
   // An existing page keeps its address when it is written again
   const { data: now } = await admin.from('site_pages').select('slug, content').eq('row_id', row.id).maybeSingle()
-  let slug = now?.slug || slugify(fromUrl || service).slice(0, 60) || 'service'
+  // Deleted before: it gets its old address back. The address of a menu page (/services) is not a service's own
+  const { data: was } = await admin.from('business_sites').select('live').eq('business_id', businessId).maybeSingle()
+  const old = Object.entries(((was?.live as Any)?.gonePages ?? {}) as Record<string, string>).find(([k, v]) => v === service && !taken.has(k))?.[0]
+  const wish = fromUrl && !(Object.values(PAGE_SLUG) as string[]).includes(fromUrl) ? fromUrl : service
+  let slug = now?.slug || old || slugify(wish).slice(0, 60) || 'service'
   if (['blog', 'robots-txt', 'sitemap-xml', 'enquiry', POLICY_SLUG, ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`
-  for (let n = 2; taken.has(slug); n++) slug = `${slugify(fromUrl || service).slice(0, 55)}-${n}`
+  for (let n = 2; taken.has(slug); n++) slug = `${slugify(wish).slice(0, 55)}-${n}`
   taken.add(slug)
   const content: Any = {
     service,
@@ -404,15 +417,17 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
     intro: String(j.intro ?? '').slice(0, 600),
     sections: ((j.sections ?? []) as Any[]).slice(0, 6).map((x) => ({ heading: String(x.heading ?? '').slice(0, 140), body: String(x.body ?? '').replace(/\*\*(.+?)\*\*/g, '$1').slice(0, 3000) })),
   }
-  if (now && !(await better(w, service, allowed, now.content as PageText, content))) return { slug, kept: true }
+  const before = now ? ((now.content as Any).draft ?? now.content) : null
+  if (now && !(now.content as Any).gone && !(await better(w, service, allowed, before as PageText, content))) return { slug, kept: true }
   // The website has a text of its own for this service: the better one goes first
   const { data: others } = await admin.from('site_pages').select('slug, content').eq('business_id', businessId).neq('row_id', row.id)
-  const own = ownText(site.content as SiteContent, [...((others ?? []) as { slug: string; content: Any }[]), { slug, content }], slug)
+  const own = ownText(site.content as SiteContent, [...nextPages((others ?? []) as { slug: string; content: Any }[]), { slug, content }], slug)
   if (own) {
     content.seen = textKey(own)
     if (await better(w, service, allowed, own, content)) content.beats = content.seen
   }
-  const { error } = await admin.from('site_pages').upsert({ business_id: businessId, row_id: row.id, slug, content, built_at: new Date().toISOString() }, { onConflict: 'row_id' })
+  const saved = direct ? content : now ? { ...(now.content as Any), gone: false, draft: content } : { service, nav: content.nav, fresh: true, draft: content }
+  const { error } = await admin.from('site_pages').upsert({ business_id: businessId, row_id: row.id, slug, content: saved, built_at: new Date().toISOString() }, { onConflict: 'row_id' })
   if (error) throw new Error(error.message)
   return { slug, kept: false }
 }
@@ -423,7 +438,7 @@ async function linkRows(admin: SupabaseClient, businessId: string, domain: strin
     admin.from('site_pages').select('row_id, slug, content').eq('business_id', businessId),
     admin.from('business_sites').select('content').eq('business_id', businessId).maybeSingle(),
   ])
-  const all = (data ?? []) as { row_id: string; slug: string; content: Any }[]
+  const all = ((data ?? []) as { row_id: string; slug: string; content: Any }[]).filter((p) => !p.content?.fresh)
   const forward = site?.content ? serviceLinks(site.content as SiteContent, mapPages(all), serviceSlugs(site.content as SiteContent)).forward : {}
   for (const p of all.filter((x) => !only || only.includes(x.row_id))) {
     // A second keyword of the same service points to the page that stays
@@ -435,7 +450,8 @@ async function linkRows(admin: SupabaseClient, businessId: string, domain: strin
 /* ---------------- websites update by themselves (every hour, from the planner) ---------------- */
 
 const PAGES_PER_RUN = 3 // ~20 s each
-/** Confirmed Content Map services without a page get one, on published Local Octo websites and for page codes. */
+/** Confirmed Content Map services without a page get one, for page codes on clients' own websites. On Local Octo websites
+ *  pages are written and put online by hand (Service pages → Write, Sync with website). */
 async function newPages(admin: SupabaseClient, until: number) {
   const { data: rows } = await admin.from('content_map_rows').select('*').not('confirmed_at', 'is', null).order('position').limit(1000)
   const ids = [...new Set(((rows ?? []) as Any[]).map((r) => String(r.business_id)))]
@@ -451,7 +467,7 @@ async function newPages(admin: SupabaseClient, until: number) {
   for (const site of (sites ?? []) as Any[]) {
     // Own website: the pages are for its page codes
     const isOwn = own.has(site.business_id)
-    if (!isOwn && !site.published) continue
+    if (!isOwn) continue
     const have = ((pages ?? []) as Any[]).filter((p) => p.business_id === site.business_id)
     const fails = { ...((site.live as Any)?.pageFails ?? {}) } as Record<string, string>
     for (const row of ((rows ?? []) as Any[]).filter((r) => r.business_id === site.business_id && !have.some((p) => p.row_id === r.id))) {
@@ -466,10 +482,9 @@ async function newPages(admin: SupabaseClient, until: number) {
       if (fails[row.id] && Date.now() - new Date(fails[row.id]).getTime() < 86_400_000) continue
       tries++
       try {
-        const { slug } = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until)
+        const { slug } = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until, true)
         have.push({ business_id: site.business_id, row_id: row.id, slug, content: { service } })
         delete fails[row.id]
-        if (!isOwn && site.domain && site.domain_status === 'active') await linkRows(admin, site.business_id, site.domain, [row.id])
         built++
       } catch (e) {
         if (e instanceof AiLimit && e.scope === 'client') break // only this client is full today
@@ -663,26 +678,30 @@ Deno.serve(async (req) => {
         admin.from('site_pages').select('row_id, slug, built_at, content').eq('business_id', businessId),
       ])
       const content = site.content as SiteContent
-      const all = (pages ?? []) as { row_id: string; slug: string; content: Any }[]
+      const all = nextPages((pages ?? []) as { row_id: string; slug: string; content: Any }[])
       const opens = opensAt(content, rows ?? [], all)
       return json({
         rows: (rows ?? []).map((r) => {
           const pg = (pages ?? []).find((x) => x.row_id === r.id)
           const own = pg && !opens.has(r.id) ? ownText(content, all, pg.slug) : undefined
-          const c = (pg?.content ?? {}) as Any
+          const raw = (pg?.content ?? {}) as Any
+          const c = (raw.draft ?? raw) as Any
           return {
+            // Compared with the website: waits for the sync, or is the same
+            state: !pg ? null : raw.gone ? 'removing' : raw.fresh ? 'new' : raw.draft ? 'changed' : 'live',
             // Another page is the page of this service
             opens: opens.get(r.id) ?? null,
             // Which text goes first: the website's own, or this page's; 'check' = not compared yet
             text: !own ? null : c.beats === textKey(own) ? 'new' : c.seen === textKey(own) ? 'website' : 'check',
-            rowId: r.id, keyword: r.keyword, service: r.gbp_service || r.keyword, slug: pg?.slug ?? null, title: pg ? String((pg.content as Any)?.title ?? '') : '', builtAt: pg?.built_at ?? null }
+            rowId: r.id, keyword: r.keyword, service: r.gbp_service || r.keyword, slug: pg?.slug ?? null, title: String(c.title ?? ''), builtAt: pg?.built_at ?? null }
         }),
       })
     }
     // Compares the pages there are with the website's own text, one per call
     if (input.action === 'pages-compare') {
       const { data } = await admin.from('site_pages').select('row_id, slug, content').eq('business_id', businessId)
-      const all = (data ?? []) as { row_id: string; slug: string; content: Any }[]
+      const raw = (data ?? []) as { row_id: string; slug: string; content: Any }[]
+      const all = nextPages(raw)
       const content = site.content as SiteContent
       const { forward } = serviceLinks(content, mapPages(all), serviceSlugs(content))
       const todo = all.filter((p) => !forward[`/${p.slug}`]).map((p) => ({ p, own: ownText(content, all, p.slug) })).filter((x) => x.own && x.p.content?.seen !== textKey(x.own) && x.p.content?.beats !== textKey(x.own))
@@ -692,16 +711,75 @@ Deno.serve(async (req) => {
       const facts = ((items ?? []) as Any[]).filter((i) => i.kind === 'fact' || i.answer).map((i) => `${i.text} ${i.answer ?? ''}`).join(' | ')
       const seen = textKey(x.own)
       const win = await better({ admin, businessId, work: 'Website pages' }, String(x.p.content?.service ?? ''), facts, x.own!, x.p.content)
-      const { error } = await admin.from('site_pages').update({ content: { ...x.p.content, seen, beats: win ? seen : '' } }).eq('row_id', x.p.row_id)
+      const was = raw.find((p) => p.row_id === x.p.row_id)!.content as Any
+      const next = { ...x.p.content, seen, beats: win ? seen : '' }
+      // Nothing changes on the website when its own text stays first
+      const { error } = await admin.from('site_pages').update({ content: was.draft || win ? { ...was, draft: next } : { ...was, seen, beats: '' } }).eq('row_id', x.p.row_id)
       if (error) throw new Error(error.message)
       return json({ slug: x.p.slug, replaced: win, remaining: todo.length - 1 })
+    }
+    // Off the website with the next sync (one that never was online: straight away); undo: it stays
+    if (input.action === 'page-delete') {
+      const { data: p } = await admin.from('site_pages').select('row_id, content').eq('business_id', businessId).eq('row_id', String(input.rowId ?? '')).maybeSingle()
+      if (!p) return json({ error: 'This page is not there any more' }, 404)
+      const c = p.content as Any
+      const { error } = c.fresh ? await admin.from('site_pages').delete().eq('row_id', p.row_id) : await admin.from('site_pages').update({ content: { ...c, gone: !input.undo } }).eq('row_id', p.row_id)
+      if (error) throw new Error(error.message)
+      return json({ ok: true })
+    }
+    // The page as it will look after the sync
+    if (input.action === 'page-preview') {
+      const { data } = await admin.from('site_pages').select('row_id, slug, content').eq('business_id', businessId)
+      const all = nextPages((data ?? []) as { row_id: string; slug: string; content: Any }[])
+      const content = site.content as SiteContent
+      const maps = mapPages(all)
+      const { links } = serviceLinks(content, maps, serviceSlugs(content))
+      const p = all.find((x) => x.row_id === input.rowId)
+      const link = p && links.find((l) => l.map?.slug === p.slug)
+      if (!p || !link) return json({ error: 'This page is not there any more' }, 404)
+      const page = await servicePage(admin, businessId, content, links.map((l) => l.title), link.title, p)
+      return json({ html: renderSite(content, { services: maps, noindex: true, page: { kind: 'service', index: link.index, page } }) })
+    }
+    // Everything that waits goes onto the website
+    if (input.action === 'pages-sync') {
+      const { data } = await admin.from('site_pages').select('row_id, slug, content').eq('business_id', businessId)
+      const all = (data ?? []) as { row_id: string; slug: string; content: Any }[]
+      const { data: cur } = await admin.from('business_sites').select('live').eq('business_id', businessId).maybeSingle()
+      const goneList = { ...(((cur?.live as Any)?.gonePages ?? {}) as Record<string, string>) }
+      const removed = all.filter((p) => p.content?.gone)
+      const online = nextPages(all).filter((p) => all.find((x) => x.row_id === p.row_id)!.content?.draft)
+      for (const p of removed) goneList[p.slug] = String(p.content.service ?? p.slug)
+      for (const p of online) delete goneList[p.slug]
+      // The old addresses are kept first: nobody lands on "not found" in between
+      const { error: e1 } = await admin.from('business_sites').update({ live: { ...((cur?.live as Any) ?? {}), gonePages: goneList } }).eq('business_id', businessId)
+      if (e1) throw new Error(e1.message)
+      for (const p of online) {
+        const { error } = await admin.from('site_pages').update({ content: p.content }).eq('row_id', p.row_id)
+        if (error) throw new Error(error.message)
+      }
+      if (removed.length) {
+        const { error } = await admin.from('site_pages').delete().in('row_id', removed.map((p) => p.row_id))
+        if (error) throw new Error(error.message)
+      }
+      if (site.domain && site.domain_status === 'active') {
+        await linkRows(admin, businessId, site.domain)
+        // Post buttons of a deleted page go to the services
+        const content = site.content as SiteContent
+        const to = `https://${site.domain}${content.hidden.includes('services') ? '' : '/services'}`
+        for (const p of removed) {
+          const old = `https://${site.domain}/${p.slug}`
+          await admin.from('content_map_rows').update({ page_url: to, updated_at: new Date().toISOString() }).eq('id', p.row_id).eq('page_url', old)
+          await admin.from('content_map_rows').update({ cta_url: `${to}#contact` }).eq('id', p.row_id).like('cta_url', `${old}%`)
+        }
+      }
+      return json({ online: online.length, removed: removed.length })
     }
     if (input.action === 'pages-build') {
       const { data: rows } = await admin.from('content_map_rows').select('*').eq('business_id', businessId).order('position')
       const { data: pages } = await admin.from('site_pages').select('row_id, slug, content').eq('business_id', businessId)
       const have = new Map((pages ?? []).map((p) => [p.row_id, p.slug]))
       // Only services without a page: another keyword of a service that has one doesn't get a second
-      const opens = opensAt(site.content as SiteContent, rows ?? [], (pages ?? []) as { row_id: string; slug: string; content: Any }[])
+      const opens = opensAt(site.content as SiteContent, rows ?? [], nextPages((pages ?? []) as { row_id: string; slug: string; content: Any }[]))
       const todo = (rows ?? []).filter((r) => (input.rowId ? r.id === input.rowId : !opens.has(r.id) && (input.rebuild || !have.has(r.id)))).filter((r) => !((input.skip ?? []) as string[]).includes(r.id)).slice(0, input.phases ? 1 : 4) // ~20 s each; in phases one at a time
       if (!todo.length) return json({ built: [], message: (rows ?? []).length ? 'Every service already has a page' : 'Add keywords in the Content Map first' })
       const taken = new Set((pages ?? []).filter((p) => !todo.some((t) => t.id === p.row_id)).map((p) => p.slug))
@@ -719,7 +797,6 @@ Deno.serve(async (req) => {
           failed.push(e instanceof Error ? e.message : String(e))
         }
       }
-      if (site.domain && site.domain_status === 'active') await linkRows(admin, businessId, site.domain)
       const remaining = (rows ?? []).filter((r) => !input.rowId && !input.rebuild && !have.has(r.id) && !opens.has(r.id) && !todo.includes(r) && !((input.skip ?? []) as string[]).includes(r.id)).length
       return json({ built, kept, failed, remaining, tried: todo.map((r) => r.id) })
     }

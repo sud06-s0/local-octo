@@ -152,7 +152,10 @@ function aboutService(service, others, common) {
 }
 
 // supabase/functions/_shared/servicePages.ts
-var mapPages = (pages) => pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? "") }));
+var mapPages = (pages) => (
+  // Always in the same order: of several pages of one service it is always the same one that stays
+  pages.filter((p) => !p.content?.fresh).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? "") }))
+);
 async function library(admin, businessId) {
   const [{ data: photos }, { data: reviews }] = await Promise.all([
     admin.from("business_photos").select("id, url, seo_url, seo_description, notes").eq("business_id", businessId).order("created_at", { ascending: false }).limit(300),

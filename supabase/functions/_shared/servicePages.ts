@@ -8,9 +8,20 @@ import type { SiteContent } from '../../../src/lib/site/types.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 
-/** site_pages as the menus and the matching with the website's own service cards need them. */
-export const mapPages = (pages: { slug: string; content: Any }[]): MapPage[] =>
-  pages.map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ''), intro: String(p.content?.intro ?? '') }))
+/* What is written, rewritten or deleted waits in the page's row until "Sync with website":
+ *   content.draft = the text that waits · content.fresh = was never on the website · content.gone = is taken off by the sync */
+type PageRow = { slug: string; content: Any }
+const plain = (c: Any): Any => {
+  const { draft: _d, fresh: _f, gone: _g, ...rest } = c
+  return rest
+}
+/** The pages as they will be after the sync. */
+export const nextPages = <T extends PageRow>(pages: T[]): T[] => pages.filter((p) => !p.content?.gone).map((p) => ({ ...p, content: p.content?.draft ? plain(p.content.draft) : plain(p.content ?? {}) }))
+
+/** site_pages as the menus and the matching with the website's own service cards need them: only pages that are online. */
+export const mapPages = (pages: PageRow[]): MapPage[] =>
+  // Always in the same order: of several pages of one service it is always the same one that stays
+  pages.filter((p) => !p.content?.fresh).sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ''), intro: String(p.content?.intro ?? '') }))
 
 /** The business's photos and good reviews, to find the ones about a service. */
 export async function library(admin: SupabaseClient, businessId: string) {

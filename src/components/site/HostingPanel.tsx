@@ -6,9 +6,10 @@
 // (set any time — while building, at publishing or later), plus the latest ones received.
 // Agency: "Set up hosting" uploads the Cloudflare Worker (once, and again after Worker changes).
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Copy, ExternalLink, FileText, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, Wrench, X } from 'lucide-react'
+import { CheckCircle2, Copy, ExternalLink, Eye, FileText, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, UploadCloud, Wrench, X } from 'lucide-react'
 import { Link } from 'react-router'
 import { Button, Input } from '../ui/primitives'
+import { Modal } from '../ui/Modal'
 import { useToast } from '../ui/Toast'
 import { askAi } from '../../lib/ai'
 import { db, invokeFn } from '../../lib/supabase'
@@ -41,6 +42,8 @@ interface PageRow {
   opens?: string | null
   /** Which text goes first on the page; check = not compared yet; null = there is only this one */
   text?: 'new' | 'website' | 'check' | null
+  /** live = as on the website; the others wait for "Sync with website" */
+  state?: 'live' | 'new' | 'changed' | 'removing' | null
   title: string
   builtAt: string | null
 }
@@ -73,7 +76,8 @@ export function HostingPanel({ businessId }: { businessId: string }) {
   const [draft, setDraft] = useState('')
   const [enquiries, setEnquiries] = useState<Enquiry[]>([])
   const [pages, setPages] = useState<PageRow[] | null>(null)
-  const [building, setBuilding] = useState('') // '' | 'all' | rowId
+  const [building, setBuilding] = useState('') // '' | 'all' | 'compare' | 'sync' | rowId | del-<rowId> | see-<rowId>
+  const [shown, setShown] = useState<{ title: string; html: string } | null>(null) // a page before the sync
   const [aiWait, setAiWait] = useState(0) // seconds until the AI's minute limit opens again
 
   const load = async () => {
@@ -107,6 +111,42 @@ export function HostingPanel({ businessId }: { businessId: string }) {
     invokeFn<{ rows: PageRow[] }>('hosting', { action: 'pages', businessId })
       .then((r) => setPages(r.rows))
       .catch(() => setPages([]))
+  const syncPages = async () => {
+    setBuilding('sync')
+    try {
+      const x = await invokeFn<{ online: number; removed: number }>('hosting', { action: 'pages-sync', businessId })
+      await loadPages()
+      toast(`Website updated: ${[x.online && `${x.online} page${x.online === 1 ? '' : 's'} put online`, x.removed && `${x.removed} removed`].filter(Boolean).join(', ') || 'nothing had changed'}. It shows within 5 minutes`)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not sync', 'error')
+      void loadPages()
+    } finally {
+      setBuilding('')
+    }
+  }
+  const deletePage = async (pg: PageRow, undo = false) => {
+    if (!undo && !window.confirm(pg.state === 'new' ? `Delete the page "${pg.service}"? It was never on the website. This can't be undone.` : `Delete /${pg.slug}? It comes off the website when you click Sync with website. Until then you can undo it.`)) return
+    setBuilding(`del-${pg.rowId}`)
+    try {
+      await invokeFn('hosting', { action: 'page-delete', businessId, rowId: pg.rowId, undo })
+      await loadPages()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not delete', 'error')
+    } finally {
+      setBuilding('')
+    }
+  }
+  const previewPage = async (pg: PageRow) => {
+    setBuilding(`see-${pg.rowId}`)
+    try {
+      const x = await invokeFn<{ html: string }>('hosting', { action: 'page-preview', businessId, rowId: pg.rowId })
+      setShown({ title: pg.service, html: x.html })
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not open the preview', 'error')
+    } finally {
+      setBuilding('')
+    }
+  }
   const comparePages = async () => {
     setBuilding('compare')
     try {
@@ -145,7 +185,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
         if (rowId || !r.remaining || (!r.tried?.length && !r.built.length)) break
       }
       await loadPages()
-      if (made) toast(`${made} service page${made === 1 ? '' : 's'} ready`)
+      if (made) toast(`${made} service page${made === 1 ? '' : 's'} ready. Click Sync with website to put ${made === 1 ? 'it' : 'them'} online`)
       if (errors.length) toast(errors[0], 'error')
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not write the pages', 'error')
@@ -223,6 +263,8 @@ export function HostingPanel({ businessId }: { businessId: string }) {
   const preview = row.slug ? `https://${row.slug}.${BASE}` : ''
   const live = row.domain_status === 'active' && row.domain
   const spin = (a: string) => (busy === a ? Loader2 : undefined)
+
+  const waiting = (pages ?? []).filter((pg) => pg.state && pg.state !== 'live').length
 
   return (
     <div className="mt-5 space-y-4 border-t border-line pt-5">
@@ -411,11 +453,18 @@ export function HostingPanel({ businessId }: { businessId: string }) {
 
       {/* 3. Service pages (one per service) */}
       <section className="rounded-xl border border-line p-4">
-        <p className="flex items-center gap-2 text-[17px] font-semibold text-ink">
-          <FileText className="size-5 text-brand-700" /> Service pages
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="flex items-center gap-2 text-[17px] font-semibold text-ink">
+            <FileText className="size-5 text-brand-700" /> Service pages
+          </p>
+          {!!pages?.length && (
+            <Button icon={building === 'sync' ? Loader2 : UploadCloud} disabled={!!building || !waiting} onClick={() => void syncPages()}>
+              {building === 'sync' ? 'Syncing…' : waiting ? `Sync with website (${waiting})` : 'Website is up to date'}
+            </Button>
+          )}
+        </div>
         <p className="mt-1 text-[15px] text-ink/80">
-          One page per service, with its description, basic info, photos, questions, areas and the reviews about it. Services in the <Link to="/business/content-map" className="font-medium text-brand-800 hover:underline">Content Map</Link> get their page by themselves once the map is confirmed and the website is published; you can also write one now.
+          One page per service of the <Link to="/business/content-map" className="font-medium text-brand-800 hover:underline">Content Map</Link>, with its description, basic info, photos, questions, areas and reviews. New, rewritten and deleted pages change on the website only when you click <b>Sync with website</b>.
         </p>
         {pages === null ? (
           <Loader2 className="mt-3 size-5 animate-spin text-brand-700" />
@@ -428,8 +477,12 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                 <li key={pg.rowId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
                   <div className="min-w-0">
                     <p className="text-[15px] font-medium text-ink">{pg.service}</p>
-                    {pg.opens ? (
+                    {pg.opens && pg.state !== 'removing' ? (
                       <span className="text-sm text-ink/70">Same service: uses {pg.opens}</span>
+                    ) : pg.state === 'removing' ? (
+                      <span className="text-sm text-ink/70 line-through">/{pg.slug}</span>
+                    ) : pg.state === 'new' ? (
+                      <span className="text-sm text-ink/70">/{pg.slug}</span>
                     ) : pg.slug && !row.published ? (
                       <span className="text-sm text-ink/70">/{pg.slug} · goes live when the website is published</span>
                     ) : pg.slug ? (
@@ -439,11 +492,32 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                     ) : (
                       <span className="text-sm text-amber-900">No page yet</span>
                     )}
-                    {pg.text && <span className="ml-2 text-sm text-ink/70">{pg.text === 'new' ? 'New text is better: used first' : pg.text === 'website' ? 'Website’s text is better: kept first' : 'Not compared yet'}</span>}
+                    {pg.state && pg.state !== 'live' && (
+                      <span className={`ml-2 inline-block rounded-md px-2 py-0.5 text-sm font-medium ${pg.state === 'removing' ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-950'}`}>{pg.state === 'removing' ? 'Deleted at the next sync' : pg.state === 'new' ? 'Not on the website yet' : 'New text waits for the sync'}</span>
+                    )}
+                    {pg.text && pg.state !== 'removing' && <span className="ml-2 text-sm text-ink/70">{pg.text === 'new' ? 'New text is better: used first' : pg.text === 'website' ? 'Website’s text is better: kept first' : 'Not compared yet'}</span>}
                   </div>
-                  {!pg.opens && <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : RefreshCw} disabled={!!building} onClick={() => buildPages(pg.rowId)}>
-                    {building === pg.rowId && aiWait ? `Goes on in ${aiWait} s` : pg.slug ? 'Rewrite' : 'Write page'}
-                  </Button>}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {pg.state === 'removing' ? (
+                      <Button size="sm" variant="outline" disabled={!!building} onClick={() => void deletePage(pg, true)}>Undo</Button>
+                    ) : (
+                      <>
+                        {(pg.state === 'new' || pg.state === 'changed') && !pg.opens && (
+                          <Button size="sm" variant="outline" icon={building === `see-${pg.rowId}` ? Loader2 : Eye} disabled={!!building} onClick={() => void previewPage(pg)}>Preview</Button>
+                        )}
+                        {!pg.opens && (
+                          <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : RefreshCw} disabled={!!building} onClick={() => buildPages(pg.rowId)}>
+                            {building === pg.rowId && aiWait ? `Goes on in ${aiWait} s` : pg.slug ? 'Rewrite' : 'Write page'}
+                          </Button>
+                        )}
+                        {pg.slug && (
+                          <button onClick={() => void deletePage(pg)} disabled={!!building} aria-label={`Delete the page ${pg.service} /${pg.slug}`} title="Delete page" className="rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-40">
+                            <Trash2 className="size-4" />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>
@@ -459,12 +533,18 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                 </Button>
               )}
               <p className="text-sm text-ink/70">
-                {live ? 'Each keyword’s website page and post buttons point to its page.' : 'Once the client’s domain is live, each keyword’s website page and post buttons switch to its page.'} Facts, answers and reviews added to the map show on the page within about 5 minutes; rewrite to refresh the text.
+                {live ? 'Each keyword’s website page and post buttons point to its page.' : 'Once the client’s domain is live, each keyword’s website page and post buttons switch to its page.'} Facts, answers and reviews added to the map show on the page within about 5 minutes; rewrite to refresh the text. A deleted page’s old address leads to the page of that service, or to Services.
               </p>
             </div>
           </>
         )}
       </section>
+
+      {shown && (
+        <Modal open size="xl" onClose={() => setShown(null)} title={`${shown.title}: before the sync`}>
+          <iframe title={`Preview of ${shown.title}`} srcDoc={shown.html} sandbox="" className="h-[70vh] w-full rounded-lg border border-line bg-white" />
+        </Modal>
+      )}
 
       {/* 4. Enquiries */}
       <section className="rounded-xl border border-line p-4">
