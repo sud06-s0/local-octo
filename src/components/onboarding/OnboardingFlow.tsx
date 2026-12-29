@@ -1,30 +1,48 @@
 // src/components/onboarding/OnboardingFlow.tsx
-// Onboarding of a new business (/setup): 9 screens, one at a time. Each opens when the one before is finished (rules in
+// Onboarding of a new business (/setup): 10 tabs, one at a time (the 9 screens of the rules + Baseline audit before Launch). Each opens when the one before is finished (rules in
 // supabase/functions/_shared/onboardingRules.ts, checked again on the server). Everything is saved as you type and after
 // every screen, so a dropped call loses nothing. Server: the onboarding function.
 // A client from before this onboarding (data.old) has all screens open, filled with what is known; the list on top says
 // what is still missing, and it can be filled in any order, over time.
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, Loader2, Lock } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, Check, Loader2 } from 'lucide-react'
 import { Button } from '../ui/primitives'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { furthest, missing, SCREENS, type OnbData, type Progress } from '../../../supabase/functions/_shared/onboardingRules'
+import { furthest, missing, SCREENS, type OnbData, type OnbLogic, type Progress, type ScreenKey } from '../../../supabase/functions/_shared/onboardingRules'
 import { Categories, Connect, Health, Services } from './ScreensStart'
-import { ApprovalScreen, Areas, ContentMap, Keywords, Launch } from './ScreensFinish'
+import { ApprovalScreen, Areas, auditLeft, BaselineAudit, ContentMap, Keywords, Launch } from './ScreensFinish'
 import type { Any, Ctx, View } from './ui'
-import { usePlainToast } from './ui'
+import { Note, Title, usePlainToast, Working } from './ui'
+import { useAuth } from '../../store/AuthProvider'
+
+const FullAudit = lazy(() => import('../../pages/Audit'))
+/** The tabs: the screens of the rules, with the baseline audit between Approval and Launch. The server knows 9 screens:
+ *  the audit is saved there as the last one (8), like Launch. */
+const AUDIT = 8
+const LAUNCH = 9
+const TABS: { id: ScreenKey | 'audit'; label: string }[] = [...SCREENS.slice(0, 8), { id: 'audit', label: 'Baseline audit' }, SCREENS[8]]
+const auditOpen = (v: View) => !v.data.old && !v.finished_at && !v.sent && auditLeft(v).left.length > 0
 
 const progressOf = (v: View): Progress => ({ data: v.data, profile: v.profile, approval: v.approval, heatmaps: Object.keys(v.heatmaps), sent: v.sent, map: v.map })
+/** '' when a tab is finished, else what is missing */
+function lacks(i: number, v: View, state: Progress, L: OnbLogic): string {
+  const id = TABS[i].id
+  if (id !== 'audit') return missing(id, state, L)
+  if (v.data.old) return '' // these clients have their audits in Audit
+  if (!v.approval) return 'The client has not approved yet'
+  return auditOpen(v) ? 'Run the baseline audit' : ''
+}
 
 export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
   const toast = usePlainToast()
   const [v, setV] = useState(first)
   const old = !!first.data.old
-  const [at, setAt] = useState(() => (first.finished_at ? 8 : old ? Math.max(0, SCREENS.findIndex((s) => missing(s.id, progressOf(first), first.logic))) : first.screen))
+  const [at, setAt] = useState(() => (first.finished_at ? LAUNCH : old ? Math.max(0, TABS.findIndex((_, i) => lacks(i, first, progressOf(first), first.logic))) : first.screen < 8 ? first.screen : auditOpen(first) ? AUDIT : LAUNCH))
   const [busy, setBusy] = useState('')
   const [saving, setSaving] = useState(false)
   const [logo, setLogo] = useState('')
+  const [audited, setAudited] = useState(false) // old clients: is there an audit?
   const dirty = useRef(new Map<keyof OnbData, unknown>())
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const chain = useRef<Promise<unknown>>(Promise.resolve())
@@ -37,6 +55,15 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
       .maybeSingle()
       .then(({ data }) => setLogo(String((data?.post_settings as Any)?.logoUrl || (data?.video_settings as Any)?.logoUrl || '')))
   }, [bid])
+
+  useEffect(() => {
+    if (!old) return
+    db()
+      .from('business_audits')
+      .select('id', { count: 'exact', head: true })
+      .eq('business_id', bid)
+      .then(({ count }) => setAudited(!!count))
+  }, [bid, old])
 
   /** One request at a time; what was typed meanwhile stays on top of the answer. */
   const call = useCallback(
@@ -107,14 +134,23 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
     ask: (action, extra) => invokeFn('onboarding', { action, businessId: bid, ...extra }),
   }
 
+  const { access } = useAuth()
   const state = progressOf(v)
-  const gaps = SCREENS.map((s, i) => ({ i, label: s.label, why: old ? missing(s.id, state, v.logic) : '' })).filter((x) => x.why)
-  const max = v.finished_at ? 8 : furthest(state, v.logic)
+  const gaps = TABS.map((s, i) => ({ i, label: s.label, why: old ? lacks(i, v, state, v.logic) : '' })).filter((x) => x.why)
+  const far = furthest(state, v.logic)
+  const max = v.finished_at ? LAUNCH : far < 8 ? far : auditOpen(v) ? AUDIT : LAUNCH
   const cur = Math.min(at, max)
-  const why = missing(SCREENS[cur].id, state, v.logic)
+  const why = lacks(cur, v, state, v.logic)
+
+  // Narrow screens: keep the open tab in view
+  const bar = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const el = bar.current?.querySelector<HTMLElement>('[aria-current="step"]')
+    if (el && bar.current) bar.current.scrollTo({ left: el.offsetLeft - bar.current.clientWidth / 2 + el.clientWidth / 2, behavior: 'smooth' })
+  }, [cur])
 
   // The approval link: look for the client's answer while this screen is open
-  const waiting = SCREENS[cur].id === 'approval' && !!v.approvalUrl && !v.approval
+  const waiting = TABS[cur].id === 'approval' && !!v.approvalUrl && !v.approval
   useEffect(() => {
     if (!waiting) return
     const t = setInterval(() => document.visibilityState === 'visible' && !dirty.current.size && call('get').catch(() => {}), 15_000)
@@ -126,7 +162,7 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
     window.scrollTo({ top: 0, behavior: 'smooth' })
     try {
       await flush()
-      if (!v.finished_at) await call('screen', { screen: n })
+      if (!v.finished_at) await call('screen', { screen: Math.min(n, 8) })
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not save', 'error')
     }
@@ -146,10 +182,10 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
         </p>
       </header>
 
-      <nav aria-label="Onboarding screens" className="overflow-x-auto rounded-xl border border-line bg-white p-2 shadow-sm">
-        <ol className="flex min-w-[900px] gap-1">
-          {SCREENS.map((s, i) => {
-            const done = old ? !gaps.some((g) => g.i === i) : i < max || (i === 8 && !!v.finished_at)
+      <nav aria-label="Onboarding screens" ref={bar} className="sticky top-[72px] z-20 overflow-x-auto rounded-xl border border-line bg-white p-1.5 shadow-sm lg:top-[90px]">
+        <ol className="flex min-w-max">
+          {TABS.map((s, i) => {
+            const done = old ? (i === AUDIT ? audited : !gaps.some((g) => g.i === i)) : i < max || (i === LAUNCH && !!v.finished_at)
             return (
               <li key={s.id} className="flex-1">
                 <button
@@ -158,11 +194,14 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
                   aria-current={i === cur ? 'step' : undefined}
                   onClick={() => go(i)}
                   className={cn(
-                    'flex w-full items-center justify-center gap-1.5 rounded-lg px-1.5 py-2.5 text-[15px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-brand-500 disabled:cursor-not-allowed',
+                    'flex w-full flex-col items-center justify-center rounded-lg px-1.5 py-1.5 text-[15px] leading-snug 2xl:flex-row 2xl:gap-1 2xl:px-1 2xl:py-2.5 font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-brand-500 disabled:cursor-not-allowed',
                     i === cur ? 'bg-brand-700 text-white' : i > max ? 'text-ink/50' : 'text-ink hover:bg-brand-50',
                   )}
                 >
-                  {i > max ? <Lock className="size-4" /> : done && i !== cur ? <Check className="size-4 text-emerald-700" /> : <span>{i + 1}</span>}
+                  <span className="flex items-center gap-0.5">
+                    {i + 1}
+                    {done && <Check aria-label="done" className={cn('size-3.5 shrink-0', i === cur ? 'text-white' : 'text-emerald-700')} />}
+                  </span>
                   {s.label}
                 </button>
               </li>
@@ -173,7 +212,7 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
 
       {old && (
         <section aria-label="What is still missing" className="rounded-xl border border-line bg-white p-5 shadow-sm">
-          <p className="text-[18px] font-semibold text-ink">{gaps.length ? `${SCREENS.length - gaps.length} of ${SCREENS.length} parts are filled` : 'Everything is filled'}</p>
+          <p className="text-[18px] font-semibold text-ink">{gaps.length ? `${gaps.length} part${gaps.length === 1 ? '' : 's'} left to fill` : 'Everything is filled'}</p>
           {gaps.length > 0 && (
             <ul className="mt-3 divide-y divide-line rounded-lg border border-line">
               {gaps.map((g) => (
@@ -200,16 +239,24 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
       {cur === 5 && <Areas c={c} />}
       {cur === 6 && <ContentMap c={c} />}
       {cur === 7 && <ApprovalScreen c={c} />}
-      {cur === 8 && <Launch c={c} />}
+      {cur === AUDIT &&
+        (!old ? (
+          <BaselineAudit c={c} />
+        ) : access('audit') === 'hide' ? (
+          <><Title n={9}>Baseline audit</Title><Note>Audit is hidden for your login.</Note></>
+        ) : (
+          <><Title n={9}>Baseline audit</Title><Suspense fallback={<Working>Opening the audit…</Working>}><FullAudit /></Suspense></>
+        ))}
+      {cur === LAUNCH && <Launch c={c} />}
 
       <div className="sticky bottom-3 z-20 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white px-4 py-3 shadow-lg">
         <Button variant="outline" size="lg" icon={ArrowLeft} disabled={cur === 0} onClick={() => go(cur - 1)}>
           Back
         </Button>
-        <p className="min-w-0 flex-1 text-right text-[15px] font-medium text-ink">{!old && cur < 8 && (cur === 7 && why && v.profile ? 'Waiting for approval' : why)}</p>
-        {cur < 8 && (
+        <p className="min-w-0 flex-1 text-right text-[15px] font-medium text-ink">{!old && (cur === 7 && why && v.profile ? 'Waiting for approval' : why)}</p>
+        {cur < LAUNCH && (
           <Button size="lg" icon={busy ? Loader2 : ArrowRight} disabled={(!!why && !old) || !!busy} onClick={() => go(cur + 1)}>
-            Next: {SCREENS[cur + 1].label}
+            Next: {TABS[cur + 1].label}
           </Button>
         )}
       </div>

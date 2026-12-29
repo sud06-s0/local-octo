@@ -1,5 +1,5 @@
 // src/components/onboarding/ScreensFinish.tsx
-// Onboarding screens 5–9: Keywords, Areas, Content map, Approval, Launch.
+// Onboarding screens 5–10: Keywords, Areas, Content map, Approval, Baseline audit, Launch.
 import { Fragment, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { Check, CheckCircle2, ChevronDown, Copy, ExternalLink, GripVertical, Loader2, Plus, RefreshCw, Rocket, Send, X } from 'lucide-react'
@@ -927,21 +927,18 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
   )
 }
 
-/* ---------------- 9. Launch ---------------- */
+/* ---------------- 9. Baseline audit ---------------- */
 
-const STATUS = {
-  waiting: ['Waiting', 'bg-[#ececf3] text-ink'],
-  sent: ['Sent, Google is reviewing', 'bg-sky-100 text-sky-950'],
-  live: ['Live', 'bg-emerald-100 text-emerald-900'],
-  rejected: ['Rejected', 'bg-red-100 text-red-900'],
-} as const
-export function Launch({ c }: { c: Ctx }) {
+/** Approved keywords without their first heatmap */
+export function auditLeft(v: Ctx['v']): { all: string[]; left: string[] } {
+  const all = (v.data.keywords?.items ?? []).filter((k) => k.selected && !v.approval?.rejected.includes(`kw:${k.text}`)).map((k) => k.text)
+  return { all, left: all.filter((k) => !v.heatmaps[k]) }
+}
+export function BaselineAudit({ c }: { c: Ctx }) {
   const { v } = c
   const [now, setNow] = useState('')
   const [closed, setClosed] = useState(false)
-  const kws = (v.data.keywords?.items ?? []).filter((k) => k.selected && !v.approval?.rejected.includes(`kw:${k.text}`)).map((k) => k.text)
-  const left = kws.filter((k) => !v.heatmaps[k])
-  const open = v.changes.some((x) => x.status === 'waiting' || x.status === 'sent')
+  const { all: kws, left } = auditLeft(v)
   const heat = async (force: boolean) => {
     setClosed(false)
     for (const k of left) {
@@ -963,29 +960,20 @@ export function Launch({ c }: { c: Ctx }) {
     loading.current.set(key, p)
     return p
   }
-  const step = (n: number, done: boolean, title: string) => (
-    <span className="flex items-center gap-3">
-      <span className={cn('flex size-8 items-center justify-center rounded-full text-[15px] font-bold', done ? 'bg-emerald-700 text-white' : 'bg-brand-700 text-white')}>{done ? <Check className="size-5" /> : n}</span>
-      {title}
-    </span>
-  )
   // The baseline audit (one heatmap per approved keyword) starts by itself after the approval
   const started = useRef(false)
-  const old = !!v.data.old // was launched long ago: only new changes go to Google
-  const start = !old && !!v.approval && !v.finished_at && !v.sent && left.length > 0
+  const start = !!v.approval && !v.finished_at && !v.sent && left.length > 0
   useEffect(() => {
     if (!start || started.current || c.busy) return
     started.current = true
     void heat(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [start, c.busy])
-  if (!v.approval && !(old && v.changes.length)) return <><Title n={9}>Launch</Title>{old ? <Section><p className="text-[16px] text-ink">This client is live already. Changes for Google show here after they are approved.</p></Section> : <Note>Not approved yet.</Note>}</>
+  if (!v.approval) return <><Title n={9}>Baseline audit</Title><Note>It starts after the approval.</Note></>
   return (
     <>
-      <Title n={9}>
-        Launch
-      </Title>
-      {!old && <Section title={step(1, !left.length, 'Baseline audit')} sub={`${kws.length - left.length} of ${kws.length} keywords`}>
+      <Title n={9}>Baseline audit</Title>
+      <Section title={left.length ? 'First ranking of every keyword' : 'Every keyword is checked'} sub={`${kws.length - left.length} of ${kws.length} keywords`}>
         {closed && (
           <div className="mb-4 space-y-3">
             <Note>The business is closed now, and Google shows closed businesses lower.</Note>
@@ -1018,11 +1006,40 @@ export function Launch({ c }: { c: Ctx }) {
               )
             })}
         </div>
-      </Section>}
+      </Section>
+    </>
+  )
+}
+
+/* ---------------- 10. Launch ---------------- */
+
+const STATUS = {
+  waiting: ['Waiting', 'bg-[#ececf3] text-ink'],
+  sent: ['Sent, Google is reviewing', 'bg-sky-100 text-sky-950'],
+  live: ['Live', 'bg-emerald-100 text-emerald-900'],
+  rejected: ['Rejected', 'bg-red-100 text-red-900'],
+} as const
+export function Launch({ c }: { c: Ctx }) {
+  const { v } = c
+  const { left } = auditLeft(v)
+  const open = v.changes.some((x) => x.status === 'waiting' || x.status === 'sent')
+  const step = (n: number, done: boolean, title: string) => (
+    <span className="flex items-center gap-3">
+      <span className={cn('flex size-8 items-center justify-center rounded-full text-[15px] font-bold', done ? 'bg-emerald-700 text-white' : 'bg-brand-700 text-white')}>{done ? <Check className="size-5" /> : n}</span>
+      {title}
+    </span>
+  )
+  const old = !!v.data.old // was launched long ago: only new changes go to Google
+  if (!v.approval && !(old && v.changes.length)) return <><Title n={10}>Launch</Title>{old ? <Section><p className="text-[16px] text-ink">This client is live already. Changes for Google show here after they are approved.</p></Section> : <Note>Not approved yet.</Note>}</>
+  return (
+    <>
+      <Title n={10}>
+        Launch
+      </Title>
       {(old || !left.length || v.sent) && (
         <>
           <Section
-            title={step(old ? 1 : 2, old ? !open && !(v.approval && !v.sent) : v.sent && !open, 'Changes on Google')}
+            title={step(1, old ? !open && !(v.approval && !v.sent) : v.sent && !open, 'Changes on Google')}
             right={
               v.changes.length > 0 && open ? (
                 <Button variant="outline" icon={c.busy === 'status' ? Loader2 : RefreshCw} disabled={!!c.busy} onClick={() => c.run('status')}>
@@ -1057,7 +1074,7 @@ export function Launch({ c }: { c: Ctx }) {
             )}
           </Section>
           {old ? null : v.finished_at ? (
-            <Section title={step(3, true, 'Onboarding is finished')}>
+            <Section title={step(2, true, 'Onboarding is finished')}>
               <p className="text-[16px] text-ink">Content can be made now. Turn on the automations you want for this client.</p>
               {v.tasks.length > 0 && (
                 <>
@@ -1084,7 +1101,7 @@ export function Launch({ c }: { c: Ctx }) {
               </div>
             </Section>
           ) : (
-            <Section title={step(3, false, 'Finish')} sub={`Locks the keywords for ${v.logic.lockDays} days.`}>
+            <Section title={step(2, false, 'Finish')} sub={`Locks the keywords for ${v.logic.lockDays} days.`}>
               <Button size="lg" icon={c.busy === 'finish' ? Loader2 : CheckCircle2} disabled={!!c.busy || left.length > 0 || !v.sent} onClick={() => c.run('finish')}>
                 Finish onboarding
               </Button>

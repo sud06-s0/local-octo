@@ -117,8 +117,7 @@ export default function Calendar({ embedded = false }: { embedded?: boolean }) {
     Promise.all([
       db().from('businesses').select('post_settings, image_seo, video_settings, widget_settings, site_check').eq('id', activeBusinessId).maybeSingle(),
       db().from('businesses').select('account_manager').eq('id', activeBusinessId).maybeSingle(),
-      invokeFn<{ meta?: { connected?: boolean; needsChoice?: boolean }; linkedin?: { connected?: boolean; needsChoice?: boolean } }>('social', { action: 'status', businessId: activeBusinessId }).catch(() => null),
-    ]).then(([s, extra, soc]) => {
+    ]).then(([s, extra]) => {
       if (off) return
       const d = (s.data ?? {}) as Record<string, Record<string, unknown> | null>
       const ps = (d.post_settings ?? {}) as { auto?: boolean; publishTo?: Record<string, boolean> }
@@ -126,11 +125,9 @@ export default function Calendar({ embedded = false }: { embedded?: boolean }) {
       const ws = (d.widget_settings ?? {}) as { autoFaq?: boolean; autoBlog?: boolean }
       const am = ((extra.data as { account_manager?: Record<string, unknown> } | null)?.account_manager ?? {}) as { paused?: boolean; report?: { on?: boolean }; sent?: Record<string, string> }
       const to = ps.publishTo ?? {}
-      const metaOk = !!soc?.meta?.connected && !soc.meta.needsChoice && (to.facebook === true || to.instagram === true)
-      const liOk = !!soc?.linkedin?.connected && !soc.linkedin.needsChoice && to.linkedin === true
       setSetup({
         posting: ps.auto === true,
-        social: ps.auto === true && (metaOk || liOk),
+        social: false, // known a moment later, see below
         images: im.auto === true && im.uploadToGoogle === true,
         videos: (d.video_settings as { auto?: boolean } | null)?.auto === true,
         faq: ws.autoFaq === true,
@@ -140,6 +137,17 @@ export default function Calendar({ embedded = false }: { embedded?: boolean }) {
         reportSent: am.sent?.report ? new Date(am.sent.report) : null,
         siteChecked: (d.site_check as { checkedAt?: string } | null)?.checkedAt ? new Date((d.site_check as { checkedAt: string }).checkedAt) : null,
       })
+      // Are Facebook / LinkedIn connected? This asks a server function, which can be slow to answer: the calendar doesn't
+      // wait for it, the planned social posts are added when it is known
+      if (ps.auto !== true || !(to.facebook === true || to.instagram === true || to.linkedin === true)) return
+      invokeFn<{ meta?: { connected?: boolean; needsChoice?: boolean }; linkedin?: { connected?: boolean; needsChoice?: boolean } }>('social', { action: 'status', businessId: activeBusinessId })
+        .then((soc) => {
+          if (off) return
+          const metaOk = !!soc?.meta?.connected && !soc.meta.needsChoice && (to.facebook === true || to.instagram === true)
+          const liOk = !!soc?.linkedin?.connected && !soc.linkedin.needsChoice && to.linkedin === true
+          if (metaOk || liOk) setSetup((cur) => (cur ? { ...cur, social: true } : cur))
+        })
+        .catch(() => {})
     })
     return () => {
       off = true

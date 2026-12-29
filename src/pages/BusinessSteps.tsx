@@ -91,7 +91,9 @@ function Steps({ id }: { id: string }) {
   const found = steps.findIndex((s) => (s.key ?? s.id) === step)
   // No step in the address: the first one that isn't finished, and it stays that one while the work goes on
   const first = steps.find((s) => !finished(at.get(s.id))) ?? steps[0]
-  const whole = part === 'onboarding' && !!board?.pending
+  // Onboarding is one screen with its own tabs. Its other steps (social links, website decision…) only open from a link
+  const flow = part === 'onboarding'
+  const whole = flow && (!!board?.pending || (steps.length > 0 && (found < 0 || step === 'onb_call')))
   // Optimisation opens on the profile audit (rating + what is failing), the steps come after it
   const audit = part === 'optimisation' && (!step || step === 'audit')
   useEffect(() => {
@@ -147,8 +149,8 @@ function Steps({ id }: { id: string }) {
       ) : !steps.length ? (
         <Card className="p-8 text-[16px] text-ink">{title ? 'There are no steps here.' : 'This part is switched off.'}</Card>
       ) : (
-        <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 lg:grid-cols-[270px_minmax(0,1fr)]">
-          <Card className="min-w-0 overflow-hidden p-0 lg:sticky lg:top-[106px] lg:max-h-[calc(100vh-126px)] lg:overflow-y-auto">
+        <div className={cn('grid grid-cols-[minmax(0,1fr)] items-start gap-5', !flow && 'lg:grid-cols-[270px_minmax(0,1fr)]')}>
+          {!flow && <Card className="min-w-0 overflow-hidden p-0 lg:sticky lg:top-[106px] lg:max-h-[calc(100vh-126px)] lg:overflow-y-auto">
             <p className="flex items-center justify-between border-b border-line px-4 py-3 text-[17px] font-semibold text-ink">
               {title} <span className="text-[15px] font-medium text-muted">{done}/{counted}</span>
             </p>
@@ -184,7 +186,7 @@ function Steps({ id }: { id: string }) {
                 )
               })}
             </ol>
-          </Card>
+          </Card>}
 
           {audit && (
             <div className="min-w-0">
@@ -212,14 +214,14 @@ function Steps({ id }: { id: string }) {
               <Work key={s.id} board={board} step={s} stage={st} saving={saving} onSaveContact={(contact) => act('client-save', { contact }, 'Saved')} onDone={() => load()} canEdit={canEdit} act={act} />
 
               <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-                {found > 0 || part === 'optimisation' ? <Link to={found > 0 ? workPath(steps[found - 1]) : AUDIT} className={cn(linkBtn, 'border-line bg-white text-ink hover:bg-canvas')}><ArrowLeft className="size-4" /> Back</Link> : <span />}
+                {flow ? <Link to="/business/steps/onboarding" className={cn(linkBtn, 'border-line bg-white text-ink hover:bg-canvas')}><ArrowLeft className="size-4" /> Onboarding</Link> : found > 0 || part === 'optimisation' ? <Link to={found > 0 ? workPath(steps[found - 1]) : AUDIT} className={cn(linkBtn, 'border-line bg-white text-ink hover:bg-canvas')}><ArrowLeft className="size-4" /> Back</Link> : <span />}
                 <div className="flex flex-wrap gap-2">
                   {!finished(st) && canEdit && s.key !== 'gro_pending' && (
-                    <Button variant="outline" size="lg" icon={Check} disabled={saving} onClick={async () => (await act('stage', { stepId: s.id, stage: 'done' }, 'Marked done')) && next && navigate(workPath(next))}>
+                    <Button variant="outline" size="lg" icon={Check} disabled={saving} onClick={async () => (await act('stage', { stepId: s.id, stage: 'done' }, 'Marked done')) && !flow && next && navigate(workPath(next))}>
                       Mark done
                     </Button>
                   )}
-                  {next && <Link to={workPath(next)} className={cn(linkBtn, 'border-brand-700 bg-brand-700 text-white hover:bg-brand-800')}>Next: {next.title} <ArrowRight className="size-4" /></Link>}
+                  {!flow && next && <Link to={workPath(next)} className={cn(linkBtn, 'border-brand-700 bg-brand-700 text-white hover:bg-brand-800')}>Next: {next.title} <ArrowRight className="size-4" /></Link>}
                 </div>
               </div>
             </div>
