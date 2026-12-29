@@ -10,6 +10,7 @@
 //                                                     written ahead (every 6 h at most). Off = nothing goes out by itself.
 // Secrets: GROQ_API_KEY (optional GROQ_MODEL), CRON_SECRET. Uses the existing Google connection.
 
+import { AiBusy, aiFetch, type AiFor, aiOpen, busyFrom, textModel } from '../_shared/aiUse.ts'
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { recordCron } from '../_shared/cronLog.ts'
@@ -30,30 +31,25 @@ const CTA_TYPES = ['LEARN_MORE', 'BOOK', 'ORDER', 'SHOP', 'SIGN_UP', 'CALL']
 
 /* ---------------- helpers ---------------- */
 
-async function groq(prompt: string, maxTokens: number): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) return ''
+async function groq(w: AiFor, prompt: string, maxTokens: number): Promise<string> {
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
   try {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
+    const res = await aiFetch(w, {
         model,
         temperature: 0.7,
         max_completion_tokens: maxTokens,
         ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
         messages: [{ role: 'user', content: prompt }],
-      }),
-      signal: AbortSignal.timeout(45_000),
-    })
+      }, 45_000)
     const body = await res.json().catch(() => ({}))
     if (!res.ok) {
+      if (res.status === 429) throw busyFrom(res, body)
       console.error('groq', res.status, JSON.stringify(body).slice(0, 300))
       return ''
     }
     return String(body?.choices?.[0]?.message?.content ?? '').trim()
   } catch (e) {
+    if (e instanceof AiBusy) throw e // the limit is used up: the posts wait
     console.error('groq', String(e))
     return ''
   }
@@ -204,8 +200,11 @@ Rules:
 - Every post must be different.${mapRules}${extraRules(L.posts.instructions)}
 Reply with JSON only: {"posts": ["...", "..."]}`
   const prompt = makePrompt(list, count)
-  const out = parseJson(await groq(prompt, 3500)) ?? {}
+  const w: AiFor = { admin, businessId, work: 'Google posts' }
+  const out = parseJson(await groq(w, prompt, 3500)) ?? {}
   const texts: string[] = Array.isArray(out.posts) ? out.posts.map((t: Any) => String(t).trim()) : []
+  // No text at all: no posts now, rather than posts with a standard text
+  if (!texts.some(Boolean)) throw new Error('The AI could not write the posts right now. Try again in a few minutes.')
 
   // Map posts: too similar to the last 90 days, or a number that isn't in what it was given → write once more;
   // a number still invented → the safe fallback text
@@ -214,7 +213,7 @@ Reply with JSON only: {"posts": ["...", "..."]}`
   if (bad.length) {
     try {
       const notes = bad.map((it) => (checkDraft(texts[it.i], allowedFor(it), recent, it.brief!.overlap) === 'similar' ? 'the last draft was too similar to an earlier post: take a new angle and new wording' : 'the last draft used a number that was not given: use only the numbers above'))
-      const again = parseJson(await groq(makePrompt(bad.map((it, k) => describe(it, notes[k])).join('\n'), bad.length), 2500)) ?? {}
+      const again = parseJson(await groq(w, makePrompt(bad.map((it, k) => describe(it, notes[k])).join('\n'), bad.length), 2500)) ?? {}
       const redo: string[] = Array.isArray(again.posts) ? again.posts.map((t: Any) => String(t).trim()) : []
       bad.forEach((it, k) => {
         const t = redo[k]
@@ -357,8 +356,10 @@ Deno.serve(async (req) => {
       // Keep L.posts.aheadWeeks (default 2) weeks of posts written ahead (at most every 6 hours per business, 2 businesses per run)
       let written = 0
       let tried = 0
+      const ai = await aiOpen(admin, 'text', textModel()) // limit used up: tried again on the next run after it opens
       for (const b of autoBiz ?? []) {
-        if (tried >= 2) break
+        if (tried >= 2 || ai.wait) break
+        if (ai.full.has(b.id)) continue
         const ps = ((b.post_settings as Any) ?? {}) as Any
         if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 3600_000) continue
         const L = await loadLogic(admin, b.id)

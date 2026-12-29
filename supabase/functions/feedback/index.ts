@@ -8,6 +8,7 @@
 //  POST { t | b, action: 'likes' }                      → { likes } — "What did you like the most?" chips (AI once per business, then cached)
 //  POST { t | b, action: 'draft', rating, likes: [] }  → { text } — a short review draft from the chips the customer picked
 
+import { aiFetch, type AiFor } from '../_shared/aiUse.ts'
 import { addSlips } from '../_shared/slips.ts'
 import { adminClient } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
@@ -20,23 +21,16 @@ const MAX_PHOTO = 5 * 1024 * 1024
 // Used until the business has details (Google categories, Business page keywords/notes or reviews)
 const GENERAL_LIKES = ['service', 'staff', 'experience', 'value', 'communication']
 
-async function groq(prompt: string, maxTokens: number): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) return ''
+async function groq(w: AiFor, prompt: string, maxTokens: number): Promise<string> {
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
   try {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
+    const res = await aiFetch(w, {
         model,
         temperature: 0.8,
         max_completion_tokens: maxTokens,
         ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
         messages: [{ role: 'user', content: prompt }],
-      }),
-      signal: AbortSignal.timeout(20_000),
-    })
+      }, 20_000)
     const body = await res.json().catch(() => ({}))
     if (!res.ok) {
       console.error('feedback groq', res.status, JSON.stringify(body).slice(0, 300))
@@ -80,6 +74,7 @@ async function likesFor(admin: ReturnType<typeof adminClient>, businessId: strin
   const ctx = await businessContext(admin, businessId)
   if (!ctx.known) return GENERAL_LIKES // nothing to go on yet; not saved, so it improves once the business has details
   const out = await groq(
+    { admin, businessId, work: 'Review page' },
     [
       `Business: "${ctx.name}"${ctx.address ? `, ${ctx.address}` : ''}.`,
       ...ctx.lines,
@@ -115,6 +110,7 @@ async function draftReview(admin: ReturnType<typeof adminClient>, businessId: st
   const likedWords = new Set(liked.flatMap(words))
   const phrase = ctx.keywords.find((k) => words(k).some((w) => likedWords.has(w))) ?? ''
   const text = await groq(
+    { admin, businessId, work: 'Review page' },
     [
       `Write a short Google review, as the customer, for "${name}"${ctx.category ? ` (a ${ctx.category.toLowerCase()})` : ''}.`,
       `They rated it ${rating === 5 ? 'Excellent' : 'Good'}${liked.length ? ` and what they liked most was: ${liked.join(', ')}` : ''}.`,

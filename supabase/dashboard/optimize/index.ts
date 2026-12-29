@@ -1,5 +1,81 @@
 // supabase/dashboard/optimize/index.ts
 // @ts-nocheck
+// supabase/functions/_shared/aiUse.ts
+var AiBusy = class extends Error {
+  constructor(wait, daily) {
+    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    this.wait = wait;
+    this.daily = daily;
+  }
+  wait;
+  daily;
+};
+var AiLimit = class extends AiBusy {
+  constructor(wait, scope) {
+    super(wait, true);
+    this.scope = scope;
+    this.message = "Today\u2019s AI limit is used up. Ask your account manager for more, or it starts again tomorrow.";
+  }
+  scope;
+};
+function tryAgainIn(msg) {
+  const m = msg.match(/try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)/i);
+  if (!m) return null;
+  let s = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) s += Number(n) * ({ ms: 1e-3, s: 1, m: 60, h: 3600 }[u.toLowerCase()] ?? 0);
+  return s;
+}
+var isDaily = (msg) => /per day|\bTPD\b|\bRPD\b/i.test(msg);
+var LONG = 60;
+async function aiCall(w, kind, model, run, tokens) {
+  const who = { p_business: w.businessId, p_kind: kind, p_work: w.work, p_model: model };
+  const { data, error } = await w.admin.rpc("ai_take", { ...who, p_free: !!w.free });
+  if (error) console.error("ai usage", error.message);
+  else if (data && data.ok === false) throw data.why === "paused" ? new AiBusy(Number(data.wait) || 60, Number(data.wait) > 180) : new AiLimit(Number(data.wait) || 3600, data.why);
+  const done = async (status, io = [0, 0], pause = 0) => {
+    if (error || !data?.day) return;
+    await w.admin.rpc("ai_done", { ...who, p_day: data.day, p_status: status, p_in: Math.round(io[0]) || 0, p_out: Math.round(io[1]) || 0, p_pause: Math.ceil(pause) }).then(() => null, () => null);
+  };
+  let res;
+  try {
+    res = await run();
+  } catch (e) {
+    await done("failed");
+    throw e;
+  }
+  const body = await res.clone().json().catch(() => ({}));
+  if (res.ok) {
+    let io = [0, 0];
+    try {
+      io = tokens(body);
+    } catch {
+    }
+    await done("ok", io);
+  } else if (res.status === 429) {
+    const msg = String(body?.error?.message ?? "");
+    const wait = (tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || (isDaily(msg) ? 600 : 20))) + 1;
+    await done("refused", [0, 0], isDaily(msg) || wait >= LONG ? wait : 0);
+  } else await done("failed");
+  return res;
+}
+function aiFetch(w, payload, timeoutMs) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const photo = JSON.stringify(payload.messages ?? "").includes('"image_url"');
+  return aiCall(
+    w,
+    photo ? "photo" : "text",
+    payload.model,
+    () => fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs)
+    }),
+    (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
+  );
+}
+
 // supabase/functions/_shared/onboardingRules.ts
 var DESCRIPTION_MAX = 750;
 var DESCRIPTION_AIM = 735;
@@ -665,50 +741,43 @@ function prompt(business, author, rating, text, keywords, extra = "", mapLine = 
     extra
   ].filter(Boolean).join("\n");
 }
-async function gemini(p) {
+async function gemini(w, p) {
   const key = Deno.env.get("GEMINI_API_KEY");
   if (!key) throw new Error("GEMINI_API_KEY is not set");
   const model = Deno.env.get("GEMINI_MODEL") || "gemini-2.5-flash";
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+  const res = await aiCall(w, "text", model, () => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": key },
     body: JSON.stringify({ contents: [{ parts: [{ text: p }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 300 } }),
     signal: AbortSignal.timeout(25e3)
-  });
+  }), (b) => [b?.usageMetadata?.promptTokenCount ?? 0, b?.usageMetadata?.candidatesTokenCount ?? 0]);
   const body = await res.json();
   if (!res.ok) throw new Error(body?.error?.message ?? `Gemini HTTP ${res.status}`);
   return (body?.candidates?.[0]?.content?.parts ?? []).map((x) => x.text ?? "").join("").trim();
 }
-async function groq(p) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) throw new Error("GROQ_API_KEY is not set");
+async function groq(w, p) {
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model,
-      temperature: 0.7,
-      max_completion_tokens: 1024,
-      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
-      messages: [{ role: "user", content: p }]
-    }),
-    signal: AbortSignal.timeout(25e3)
-  });
+  const res = await aiFetch(w, {
+    model,
+    temperature: 0.7,
+    max_completion_tokens: 1024,
+    ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+    messages: [{ role: "user", content: p }]
+  }, 25e3);
   const body = await res.json();
   if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
   return String(body?.choices?.[0]?.message?.content ?? "").trim();
 }
-async function openai(p) {
+async function openai(w, p) {
   const key = Deno.env.get("OPENAI_API_KEY");
   if (!key) throw new Error("OPENAI_API_KEY is not set");
   const model = Deno.env.get("OPENAI_MODEL") || "gpt-4o-mini";
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+  const res = await aiCall(w, "text", model, () => fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
     body: JSON.stringify({ model, temperature: 0.7, max_tokens: 300, messages: [{ role: "user", content: p }] }),
     signal: AbortSignal.timeout(25e3)
-  });
+  }), (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]);
   const body = await res.json();
   if (!res.ok) throw new Error(body?.error?.message ?? `OpenAI HTTP ${res.status}`);
   return String(body?.choices?.[0]?.message?.content ?? "").trim();
@@ -738,8 +807,9 @@ async function draftReplyStyled(admin, review, styleId) {
   const rules2 = extraRules(logic.replies.instructions, row ? logic.contentMap.instructions : "");
   const style = pickStyle(logic, [b?.last_reply_style], styleId);
   const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]) + rules2, mapLine, style);
+  const w = { admin, businessId: review.business_id, work: "Review replies" };
   const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
-  const text = provider === "groq" ? await groq(p) : provider === "openai" ? await openai(p) : await gemini(p);
+  const text = provider === "groq" ? await groq(w, p) : provider === "openai" ? await openai(w, p) : await gemini(w, p);
   if (!text) throw new Error("Empty reply from AI");
   await admin.from("businesses").update({ last_reply_style: style.id }).eq("id", review.business_id).then(() => null, () => null);
   if (row)
@@ -949,22 +1019,15 @@ async function placesApi(path, fields, init = {}) {
   if (!res.ok) throw new Error(body?.error?.message ?? `Google Places HTTP ${res.status}`);
   return body;
 }
-async function groq2(prompt2, maxTokens) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+async function groq2(w, prompt2, maxTokens) {
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model,
-      temperature: 0.1,
-      max_completion_tokens: maxTokens,
-      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
-      messages: [{ role: "user", content: prompt2 }]
-    }),
-    signal: AbortSignal.timeout(45e3)
-  });
+  const res = await aiFetch(w, {
+    model,
+    temperature: 0.1,
+    max_completion_tokens: maxTokens,
+    ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+    messages: [{ role: "user", content: prompt2 }]
+  }, 45e3);
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
   return String(body?.choices?.[0]?.message?.content ?? "").trim();
@@ -1108,7 +1171,7 @@ async function competitors(bz) {
     return { categories: [], names: [] };
   }
 }
-async function buildCandidates(bz, notes2) {
+async function buildCandidates(w, bz, notes2) {
   const comp = await competitors(bz);
   const site = await websiteTerms(bz.website);
   const city = bz.city;
@@ -1138,18 +1201,18 @@ async function buildCandidates(bz, notes2) {
   for (const [k] of bz.impressions) add(k, { relevance: "secondary", kind: "search", why: "People already find you with it" });
   const own = nameTokens(bz.name);
   const ownFull = clean(bz.name);
-  const rivalTokens = new Set(comp.names.flatMap(nameTokens).filter((w) => w.length >= 4));
+  const rivalTokens = new Set(comp.names.flatMap(nameTokens).filter((w2) => w2.length >= 4));
   const rivalFull = comp.names.map(clean).filter((n) => n.length >= 4);
   const offered = new Set([...bz.categories, ...bz.services].flatMap((x) => clean(x).split(" ")));
   let brandImpressions = 0;
   const kept = [];
   for (const c of raw.values()) {
     const words2 = c.keyword.split(" ");
-    if (c.keyword.includes(ownFull) || words2.some((w) => own.includes(w) && !offered.has(w))) {
+    if (c.keyword.includes(ownFull) || words2.some((w2) => own.includes(w2) && !offered.has(w2))) {
       brandImpressions += c.impressions ?? 0;
       continue;
     }
-    if (rivalFull.some((n) => c.keyword.includes(n)) || words2.some((w) => rivalTokens.has(w) && !offered.has(w))) continue;
+    if (rivalFull.some((n) => c.keyword.includes(n)) || words2.some((w2) => rivalTokens.has(w2) && !offered.has(w2))) continue;
     if (isJunk(c.keyword) || JOB_OR_RESEARCH.test(c.keyword)) continue;
     kept.push(c);
   }
@@ -1159,6 +1222,7 @@ async function buildCandidates(bz, notes2) {
     try {
       const out = parseJson(
         await groq2(
+          w,
           [
             `Business: "${bz.name}"${city ? ` in ${city}` : ""}.`,
             `Main Google category: ${bz.categories[0] || "unknown"}. Other categories: ${bz.categories.slice(1).join(", ") || "none"}.`,
@@ -1223,13 +1287,16 @@ async function resolveLocation(city, state) {
   }
   return { code: 2356, label: "India" };
 }
+var volumeOk = (k) => !!k.trim() && k.length <= 80 && k.trim().split(/\s+/).length <= 10;
 async function cityVolume(keywords, city, state) {
   const auth = dfsAuth();
   const loc = await resolveLocation(city, state);
+  const ask = keywords.filter(volumeOk);
+  if (!ask.length) return { label: loc.label, values: Object.fromEntries(keywords.map((k) => [k, null])) };
   const res = await fetch("https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: auth },
-    body: JSON.stringify([{ keywords: keywords.map((k) => k.slice(0, 80)), location_code: loc.code, language_code: "en" }]),
+    body: JSON.stringify([{ keywords: ask, location_code: loc.code, language_code: "en" }]),
     signal: AbortSignal.timeout(6e4)
   });
   const body = await res.json().catch(() => ({}));
@@ -1413,7 +1480,7 @@ async function ensureState(admin, businessId, refresh = false) {
   if (saved) return saved;
   const bz = await basics(admin, businessId);
   const profile = await loadProfile(admin, businessId);
-  const { candidates, brand } = await buildCandidates(bz, profile.notes);
+  const { candidates, brand } = await buildCandidates({ admin, businessId, work: "Keywords" }, bz, profile.notes);
   const s = {
     v: 1,
     at: (/* @__PURE__ */ new Date()).toISOString(),
@@ -1515,22 +1582,15 @@ async function keywordRecheck(admin, businessId, city) {
 var INFO3 = "https://mybusinessbusinessinformation.googleapis.com/v1";
 var DAY = 864e5;
 var FLAG_REASONS = ["Off topic", "Spam", "Conflict of interest", "Profanity", "Bullying or harassment", "Discrimination or hate speech", "Personal information"];
-async function groq3(prompt2, maxTokens, temperature = 0.5) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+async function groq3(w, prompt2, maxTokens, temperature = 0.5) {
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model,
-      temperature,
-      max_completion_tokens: maxTokens,
-      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
-      messages: [{ role: "user", content: prompt2 }]
-    }),
-    signal: AbortSignal.timeout(4e4)
-  });
+  const res = await aiFetch(w, {
+    model,
+    temperature,
+    max_completion_tokens: maxTokens,
+    ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+    messages: [{ role: "user", content: prompt2 }]
+  }, 4e4);
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
   return String(body?.choices?.[0]?.message?.content ?? "").trim();
@@ -1799,6 +1859,7 @@ async function description(admin, businessId, refresh) {
     const services2 = (l.serviceItems ?? []).map((s) => s.freeFormServiceItem?.label?.displayName ?? s.structuredServiceItem?.description ?? "").filter(Boolean).slice(0, 30);
     const city = String(l.storefrontAddress?.locality ?? "");
     suggested = await groq3(
+      { admin, businessId, work: "Google profile" },
       [
         `Write the Google Business Profile description for "${l.title}"${city ? ` in ${city}` : ""}.`,
         cats.length ? `Categories: ${cats.join(", ")}` : "",
@@ -1818,6 +1879,7 @@ async function description(admin, businessId, refresh) {
     if (suggested.length > DESCRIPTION_AIM) {
       const again = tidy(
         await groq3(
+          { admin, businessId, work: "Google profile" },
           `This Google Business Profile description has ${suggested.length} characters, too many. Rewrite it in 75 to 90 words, at most 650 characters, 2 short paragraphs, whole sentences. Keep its facts${keywords.length ? `, the words "${keywords.slice(0, 3).join('", "')}" where they are used` : ""} and its wording, drop the least important details, add nothing. Reply with the description only.
 
 ${suggested.slice(0, 3e3)}`,
@@ -1882,6 +1944,7 @@ async function flags(admin, businessId, refresh) {
     const batch = todo.slice(i, i + 15);
     const out = parseJson2(
       await groq3(
+        { admin, businessId, work: "Google profile" },
         `You check Google reviews of "${b?.name ?? "a business"}" against Google's review content policy, to find reviews the owner can report for removal.
 Reasons Google accepts: ${FLAG_REASONS.join("; ")}.
 A review is NOT reportable just because it is negative, unfair or harsh about the service. Only choose a reason when the text clearly fits it: e.g. naming and insulting individual staff = Bullying or harassment; slurs or attacks on a group = Discrimination or hate speech; not about an experience with this business = Off topic; ads, links or repeated text = Spam; swearing = Profanity; phone numbers, addresses or other private details of a person = Personal information; written by a competitor or ex-employee = Conflict of interest.
@@ -1936,6 +1999,7 @@ async function categories(admin, businessId) {
   const { keywords, profile } = await keywordsFor(admin, businessId);
   const out = parseJson2(
     await groq3(
+      { admin, businessId, work: "Google profile" },
       [
         `Business: "${l.title}". Current Google categories: ${cur.map((c) => c.displayName).join(", ") || "none"}.`,
         l.profile?.description ? `About: ${String(l.profile.description).slice(0, 600)}` : "",
@@ -2000,6 +2064,7 @@ async function services(admin, businessId, refresh = false) {
     const area = [a.sublocality, a.locality].filter(Boolean).join(", ");
     const out = parseJson2(
       await groq3(
+        { admin, businessId, work: "Google profile" },
         [
           `Business: "${l.title}"${area ? ` in ${area}` : ""}. Google categories: ${cats.map((c) => c.displayName).join(", ") || "none"}.`,
           l.profile?.description ? `About: ${String(l.profile.description).slice(0, 750)}` : "",
@@ -2079,6 +2144,7 @@ async function serviceDescriptions(admin, businessId, refresh = false) {
     const city = String(l.storefrontAddress?.locality ?? "");
     const out = parseJson2(
       await groq3(
+        { admin, businessId, work: "Google profile" },
         [
           `Business: "${l.title}"${city ? ` in ${city}` : ""}. Google categories: ${cats.map((c) => c.displayName).join(", ")}.`,
           l.profile?.description ? `About: ${String(l.profile.description).slice(0, 600)}` : "",
@@ -2124,6 +2190,7 @@ async function trainingReview(admin, businessId, area, text) {
   if (!note) throw new Error("Write the instruction first");
   const { data: b } = await admin.from("businesses").select("name").eq("id", businessId).single();
   const out = await groq3(
+    { admin, businessId, work: "Google profile" },
     [
       `A business owner ("${b?.name ?? "a local business"}") wrote this instruction for the AI that writes their ${what}:`,
       `<<<${note}>>>`,
@@ -2170,6 +2237,7 @@ async function trainingWebsite(admin, businessId) {
   }
   if (!pages.length && !about) throw new Error(url ? `Could not read ${url}` : "No website on the Google profile \u2014 add one there, or write the summary yourself");
   const summary2 = await groq3(
+    { admin, businessId, work: "Google profile" },
     [
       `Summarise what this local business is, for an AI that will write its Google posts, review replies, FAQs and website. Business: "${b?.name}", ${b?.address ?? ""}.`,
       about ? `Google profile description: ${about.slice(0, 1200)}` : "",

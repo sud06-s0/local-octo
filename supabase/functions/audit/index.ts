@@ -12,6 +12,7 @@
 // Places calls: 3 to 8 keywords, each a 49-point circle heatmap over the chosen area (48 IDs-only + 1 Enterprise per keyword).
 // IDs-only Text Search is free and unlimited in India; Text Search Enterprise has 7,000 free a month.
 
+import { aiFetch, type AiFor } from '../_shared/aiUse.ts'
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
@@ -623,23 +624,16 @@ function buildSuggestions(
 /* ---------- summary (Groq) ---------- */
 
 /** One Groq chat call; '' when Groq is not set up or fails. */
-async function groq(prompt: string, maxTokens = 1200, temperature = 0.6): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) return ''
+async function groq(w: AiFor, prompt: string, maxTokens = 1200, temperature = 0.6): Promise<string> {
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
   try {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
+    const res = await aiFetch(w, {
         model,
         temperature,
         max_completion_tokens: maxTokens,
         ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
         messages: [{ role: 'user', content: prompt }],
-      }),
-      signal: AbortSignal.timeout(25_000),
-    })
+      }, 25_000)
     const body = await res.json()
     if (!res.ok) return ''
     return String(body?.choices?.[0]?.message?.content ?? '').trim()
@@ -648,8 +642,8 @@ async function groq(prompt: string, maxTokens = 1200, temperature = 0.6): Promis
   }
 }
 
-function writeSummary(facts: Any): Promise<string> {
-  return groq(`You are Local Octo, a friendly local marketing agency. Write an audit summary for the owner of a business, based ONLY on these facts (JSON):
+function writeSummary(w: AiFor, facts: Any): Promise<string> {
+  return groq(w, `You are Local Octo, a friendly local marketing agency. Write an audit summary for the owner of a business, based ONLY on these facts (JSON):
 ${JSON.stringify(facts)}
 
 Rules:
@@ -662,8 +656,9 @@ Rules:
 
 /** FAQ ideas for the FAQ widget, from the profile (and the questions already on it). */
 /** keywords: the business's search keywords; each FAQ uses one of them word for word */
-async function writeFaqs(profile: Profile, existing: string[], count: number, keywords: string[] = [], extra = ''): Promise<{ question: string; answer: string }[]> {
+async function writeFaqs(w: AiFor, profile: Profile, existing: string[], count: number, keywords: string[] = [], extra = ''): Promise<{ question: string; answer: string }[]> {
   const raw = await groq(
+    w,
     `Write ${count} new FAQs for the website of this local business. Reply with ONLY a JSON array: [{"question": "...", "answer": "..."}].
 Business: ${profile.name}
 Category: ${[profile.primaryCategory, ...profile.additionalCategories].filter(Boolean).join(', ')}
@@ -725,7 +720,7 @@ async function runSiteCheck(admin: SupabaseClient, businessId: string, agency: b
       hours: profile.hoursList,
       description: profile.description ?? '',
     },
-    (prompt) => groq(prompt, 1500, 0.5),
+    (prompt) => groq({ admin, businessId, work: 'Audits' }, prompt, 1500, 0.5),
     { speed: await earlierSpeed(admin, businessId, url) },
   )
   const saved = { checkedAt: new Date().toISOString(), keywords, report }
@@ -845,7 +840,7 @@ Deno.serve(async (req) => {
       const { data: last } = await admin.from('business_audits').select('keywords').eq('business_id', businessId).order('created_at', { ascending: false }).limit(1).maybeSingle()
       const biz = await loadBizProfile(admin, businessId)
       const kws = pickKeywords(biz, (last?.keywords as string[] | undefined) ?? [], 10)
-      const faqs = await writeFaqs(profile, (input.existing ?? []).map(String).slice(0, 50), count, kws, trainingLines(biz, ['faqs']))
+      const faqs = await writeFaqs({ admin, businessId, work: 'Website FAQs' }, profile, (input.existing ?? []).map(String).slice(0, 50), count, kws, trainingLines(biz, ['faqs']))
       if (!faqs.length) return json({ error: Deno.env.get('GROQ_API_KEY') ? 'Could not write FAQs right now. Try again.' : 'GROQ_API_KEY is not set in Supabase secrets' }, 502)
       return json({ faqs })
     }
@@ -901,7 +896,7 @@ Deno.serve(async (req) => {
           hours: profile.hoursList,
           description: profile.description ?? '',
         },
-        (prompt) => groq(prompt, 1500, 0.5),
+        (prompt) => groq({ admin, businessId, work: 'Audits' }, prompt, 1500, 0.5),
       ).catch((e) => ({ url: profile.websiteUrl, finalUrl: '', reachable: false, error: e instanceof Error ? e.message : 'Website check failed', score: 0, pagesChecked: 0, rows: [], pagespeed: null }))
 
       // Keywords one after another; the grid points of each run in parallel
@@ -943,7 +938,7 @@ Deno.serve(async (req) => {
       const mk = market(profile)
       const serviceCount = profile.services?.length ?? null
 
-      const summary = await writeSummary({
+      const summary = await writeSummary({ admin, businessId, work: 'Audits' }, {
         business: profile.name,
         category: profile.primaryCategory,
         rating: profile.rating,

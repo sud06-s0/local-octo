@@ -1,5 +1,81 @@
 // supabase/dashboard/light-audit/index.ts
 // @ts-nocheck
+// supabase/functions/_shared/aiUse.ts
+var AiBusy = class extends Error {
+  constructor(wait, daily) {
+    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    this.wait = wait;
+    this.daily = daily;
+  }
+  wait;
+  daily;
+};
+var AiLimit = class extends AiBusy {
+  constructor(wait, scope) {
+    super(wait, true);
+    this.scope = scope;
+    this.message = "Today\u2019s AI limit is used up. Ask your account manager for more, or it starts again tomorrow.";
+  }
+  scope;
+};
+function tryAgainIn(msg) {
+  const m = msg.match(/try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)/i);
+  if (!m) return null;
+  let s = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) s += Number(n) * ({ ms: 1e-3, s: 1, m: 60, h: 3600 }[u.toLowerCase()] ?? 0);
+  return s;
+}
+var isDaily = (msg) => /per day|\bTPD\b|\bRPD\b/i.test(msg);
+var LONG = 60;
+async function aiCall(w, kind, model, run, tokens) {
+  const who = { p_business: w.businessId, p_kind: kind, p_work: w.work, p_model: model };
+  const { data, error } = await w.admin.rpc("ai_take", { ...who, p_free: !!w.free });
+  if (error) console.error("ai usage", error.message);
+  else if (data && data.ok === false) throw data.why === "paused" ? new AiBusy(Number(data.wait) || 60, Number(data.wait) > 180) : new AiLimit(Number(data.wait) || 3600, data.why);
+  const done = async (status, io = [0, 0], pause = 0) => {
+    if (error || !data?.day) return;
+    await w.admin.rpc("ai_done", { ...who, p_day: data.day, p_status: status, p_in: Math.round(io[0]) || 0, p_out: Math.round(io[1]) || 0, p_pause: Math.ceil(pause) }).then(() => null, () => null);
+  };
+  let res;
+  try {
+    res = await run();
+  } catch (e) {
+    await done("failed");
+    throw e;
+  }
+  const body = await res.clone().json().catch(() => ({}));
+  if (res.ok) {
+    let io = [0, 0];
+    try {
+      io = tokens(body);
+    } catch {
+    }
+    await done("ok", io);
+  } else if (res.status === 429) {
+    const msg = String(body?.error?.message ?? "");
+    const wait = (tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || (isDaily(msg) ? 600 : 20))) + 1;
+    await done("refused", [0, 0], isDaily(msg) || wait >= LONG ? wait : 0);
+  } else await done("failed");
+  return res;
+}
+function aiFetch(w, payload, timeoutMs) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const photo = JSON.stringify(payload.messages ?? "").includes('"image_url"');
+  return aiCall(
+    w,
+    photo ? "photo" : "text",
+    payload.model,
+    () => fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs)
+    }),
+    (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
+  );
+}
+
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -771,16 +847,10 @@ async function use(admin, ip, what) {
   return true;
 }
 async function groq(prompt, maxTokens = 900) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) return "";
+  const w = { admin: adminClient(), businessId: null, work: "Free audits" };
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
   try {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, temperature: 0.4, max_completion_tokens: maxTokens, ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}, messages: [{ role: "user", content: prompt }] }),
-      signal: AbortSignal.timeout(25e3)
-    });
+    const res = await aiFetch(w, { model, temperature: 0.4, max_completion_tokens: maxTokens, ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}, messages: [{ role: "user", content: prompt }] }, 25e3);
     const body = await res.json();
     return res.ok ? String(body?.choices?.[0]?.message?.content ?? "").trim() : "";
   } catch {

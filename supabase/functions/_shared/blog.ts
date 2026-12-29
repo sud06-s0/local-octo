@@ -187,7 +187,7 @@ export async function writeBlogPost(admin: SupabaseClient, businessId: string, a
     .filter(Boolean)
     .join('\n')
 
-  const ask = async (p: string, until?: number) => (await groqJson(p, 4000, { temperature: 0.7, until })) as Any
+  const ask = async (p: string, until?: number) => (await groqJson({ admin, businessId, work: 'Blog articles' }, p, 4000, { temperature: 0.7, until })) as Any
   let j = await ask(prompt, opts.until)
   // A keyword of the service was left out: one more pass over the same article
   const textOf = (x: Any) => `${x.title ?? ''}\n${x.body ?? ''}`

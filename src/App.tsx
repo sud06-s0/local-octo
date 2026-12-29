@@ -51,6 +51,7 @@ const SocialInvitePage = lazyPage(() => import('./pages/SocialInvitePage'))
 const Master = lazyPage(() => import('./pages/Master'))
 const MasterClient = lazyPage(() => import('./pages/MasterClient'))
 const MasterSettings = lazyPage(() => import('./pages/MasterSettings'))
+const MasterAi = lazyPage(() => import('./pages/MasterAi'))
 const NotFound = lazyPage(() => import('./pages/NotFound'))
 const Login = lazyPage(() => import('./pages/Login'))
 const TwoStep = lazyPage(() => import('./pages/TwoStep'))
@@ -210,6 +211,7 @@ function Gate() {
           <Route path="logic" element={<AgencyOnly><Logic /></AgencyOnly>} />
         </Route>
         <Route path="master" element={<OwnerOnly><Master /></OwnerOnly>} />
+        <Route path="master/ai" element={<OwnerOnly><MasterAi /></OwnerOnly>} />
         <Route path="master/settings" element={<OwnerOnly><MasterSettings /></OwnerOnly>} />
         <Route path="master/:id" element={<OwnerOnly><MasterClient /></OwnerOnly>} />
         <Route path="no-access" element={<div className="p-10 text-center text-muted">You don't have access to any screens yet.</div>} />

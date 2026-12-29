@@ -1,5 +1,81 @@
 // supabase/dashboard/content-map/index.ts
 // @ts-nocheck
+// supabase/functions/_shared/aiUse.ts
+var AiBusy = class extends Error {
+  constructor(wait, daily) {
+    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    this.wait = wait;
+    this.daily = daily;
+  }
+  wait;
+  daily;
+};
+var AiLimit = class extends AiBusy {
+  constructor(wait, scope) {
+    super(wait, true);
+    this.scope = scope;
+    this.message = "Today\u2019s AI limit is used up. Ask your account manager for more, or it starts again tomorrow.";
+  }
+  scope;
+};
+function tryAgainIn(msg) {
+  const m = msg.match(/try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)/i);
+  if (!m) return null;
+  let s = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) s += Number(n) * ({ ms: 1e-3, s: 1, m: 60, h: 3600 }[u.toLowerCase()] ?? 0);
+  return s;
+}
+var isDaily = (msg) => /per day|\bTPD\b|\bRPD\b/i.test(msg);
+var LONG = 60;
+async function aiCall(w, kind, model, run, tokens) {
+  const who = { p_business: w.businessId, p_kind: kind, p_work: w.work, p_model: model };
+  const { data, error } = await w.admin.rpc("ai_take", { ...who, p_free: !!w.free });
+  if (error) console.error("ai usage", error.message);
+  else if (data && data.ok === false) throw data.why === "paused" ? new AiBusy(Number(data.wait) || 60, Number(data.wait) > 180) : new AiLimit(Number(data.wait) || 3600, data.why);
+  const done = async (status, io = [0, 0], pause = 0) => {
+    if (error || !data?.day) return;
+    await w.admin.rpc("ai_done", { ...who, p_day: data.day, p_status: status, p_in: Math.round(io[0]) || 0, p_out: Math.round(io[1]) || 0, p_pause: Math.ceil(pause) }).then(() => null, () => null);
+  };
+  let res;
+  try {
+    res = await run();
+  } catch (e) {
+    await done("failed");
+    throw e;
+  }
+  const body = await res.clone().json().catch(() => ({}));
+  if (res.ok) {
+    let io = [0, 0];
+    try {
+      io = tokens(body);
+    } catch {
+    }
+    await done("ok", io);
+  } else if (res.status === 429) {
+    const msg = String(body?.error?.message ?? "");
+    const wait = (tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || (isDaily(msg) ? 600 : 20))) + 1;
+    await done("refused", [0, 0], isDaily(msg) || wait >= LONG ? wait : 0);
+  } else await done("failed");
+  return res;
+}
+function aiFetch(w, payload, timeoutMs) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const photo = JSON.stringify(payload.messages ?? "").includes('"image_url"');
+  return aiCall(
+    w,
+    photo ? "photo" : "text",
+    payload.model,
+    () => fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs)
+    }),
+    (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
+  );
+}
+
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -26,6 +102,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -128,7 +212,7 @@ async function loadProfile(admin, businessId) {
     website: String(t.website ?? "").trim().slice(0, 4e3),
     personality: Object.fromEntries(Object.entries(t.personality ?? {}).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v)))
   };
-  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
+  return { keywords: list(p.keywords), track: list(p.trackKeywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
 }
 function trainingLines(profile, areas = []) {
   const t = profile.training;
@@ -147,30 +231,24 @@ function trainingLines(profile, areas = []) {
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
   const out = [];
-  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  const only = new Set((profile.track ?? []).map((k) => k.toLowerCase()));
+  for (const k of [...profile.keywords, ...(auditKeywords ?? []).filter((x) => !only.has(x.toLowerCase()))]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
   return out.slice(0, max);
 }
 
 // supabase/functions/content-map/index.ts
 var INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
 var MAX_ROWS = 8;
-async function groq(prompt, maxTokens) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) throw new Error("GROQ_API_KEY is not set");
+async function groq(w, prompt, maxTokens) {
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model,
-      temperature: 0.3,
-      max_completion_tokens: maxTokens,
-      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
-      response_format: { type: "json_object" },
-      messages: [{ role: "user", content: prompt }]
-    }),
-    signal: AbortSignal.timeout(9e4)
-  });
+  const res = await aiFetch(w, {
+    model,
+    temperature: 0.3,
+    max_completion_tokens: maxTokens,
+    ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+    response_format: { type: "json_object" },
+    messages: [{ role: "user", content: prompt }]
+  }, 9e4);
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
   return String(body?.choices?.[0]?.message?.content ?? "").trim();
@@ -260,7 +338,7 @@ async function context(admin, businessId) {
   const website = (facts.website || biz?.website || "").replace(/\/+$/, "");
   return { profile, facts, auditKeywords: audit?.keywords ?? null, existing: existing ?? [], reviews: reviews ?? [], name: String(biz?.name ?? ""), faqs: faqs ?? [], places, website };
 }
-async function generate(ctx, keywords, count, exact) {
+async function generate(w, ctx, keywords, count, exact) {
   const f = ctx.facts;
   const prompt = [
     exact ? `Business: "${ctx.name}". Fill one Content Map row for EACH of these keywords: ${keywords.join(" | ")}` : `Business: "${ctx.name}". Build its Content Map: pick the ${count} most valuable target keywords from the list (different services first, no two rows for the same service) and fill one row for each.
@@ -279,7 +357,7 @@ Keywords (best first): ${keywords.slice(0, 30).join(" | ")}`,
     "- facts: ONLY true details stated above (description, hours, training notes) that relate to this service \u2014 prices, timings, people, equipment, certifications. Copy them, never invent. Empty list if none are stated.",
     'Reply with JSON only: {"rows":[{"keyword":"","category":"","gbp_service":"","page":"","areas":[],"cta_label":"","priority":"normal","questions":[],"facts":[]}]}'
   ].filter(Boolean).join("\n");
-  const raw = await groq(prompt, 5e3);
+  const raw = await groq(w, prompt, 5e3);
   return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)).rows ?? [];
 }
 var pagePath = (r, keyword) => "/" + slug(String(r.page || r.gbp_service || keyword).replace(/^\/+/, ""));
@@ -299,7 +377,7 @@ async function draft(admin, businessId) {
   const mapped = new Set(ctx.existing.map((r) => String(r.keyword).toLowerCase()));
   const keywords = pickKeywords(ctx.profile, ctx.auditKeywords, 50).filter((k) => !mapped.has(k.toLowerCase()));
   if (!keywords.length) return { added: 0, message: "Every chosen keyword is already in the map. Add keywords on the Business page first, or add a row yourself." };
-  const rows = await generate(ctx, keywords, Math.min(room, keywords.length), false);
+  const rows = await generate({ admin, businessId, work: "Content Map" }, ctx, keywords, Math.min(room, keywords.length), false);
   let pos = Math.max(-1, ...ctx.existing.map((r) => Number(r.position) || 0)) + 1;
   let added = 0;
   for (const r of rows.slice(0, room)) {
@@ -333,7 +411,7 @@ async function fill(admin, businessId, rowId) {
   const { data: row } = await admin.from("content_map_rows").select("*").eq("id", rowId).eq("business_id", businessId).maybeSingle();
   if (!row) throw new Error("Row not found");
   const ctx = await context(admin, businessId);
-  const r = (await generate(ctx, [row.keyword], 1, true))[0] ?? {};
+  const r = (await generate({ admin, businessId, work: "Content Map" }, ctx, [row.keyword], 1, true))[0] ?? {};
   const page = pagePath(r, row.keyword);
   const url = ctx.website ? `${ctx.website}${page}` : page;
   const patch = {};

@@ -20,6 +20,7 @@
 //     Never recommended: no search data, "Fix category first", category not in the Maps top 20.
 // Secrets: DATAFORSEO_LOGIN, DATAFORSEO_PASSWORD (volume), GOOGLE_PLACES_API_KEY, GROQ_API_KEY.
 
+import { aiFetch, type AiFor } from './aiUse.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp } from './gbp.ts'
 import { loadProfile } from './profile.ts'
@@ -101,22 +102,15 @@ async function placesApi(path: string, fields: string, init: RequestInit = {}) {
   return body as Any
 }
 
-async function groq(prompt: string, maxTokens: number): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) throw new Error('GROQ_API_KEY is not set in Supabase secrets')
+async function groq(w: AiFor, prompt: string, maxTokens: number): Promise<string> {
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
+  const res = await aiFetch(w, {
       model,
       temperature: 0.1,
       max_completion_tokens: maxTokens,
       ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
       messages: [{ role: 'user', content: prompt }],
-    }),
-    signal: AbortSignal.timeout(45_000),
-  })
+    }, 45_000)
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
   return String(body?.choices?.[0]?.message?.content ?? '').trim()
@@ -309,7 +303,7 @@ async function competitors(bz: Basics) {
   }
 }
 
-async function buildCandidates(bz: Basics, notes: string) {
+async function buildCandidates(w: AiFor, bz: Basics, notes: string) {
   const comp = await competitors(bz)
   const site = await websiteTerms(bz.website)
   const city = bz.city
@@ -366,6 +360,7 @@ async function buildCandidates(bz: Basics, notes: string) {
     try {
       const out = parseJson(
         await groq(
+          w,
           [
             `Business: "${bz.name}"${city ? ` in ${city}` : ''}.`,
             `Main Google category: ${bz.categories[0] || 'unknown'}. Other categories: ${bz.categories.slice(1).join(', ') || 'none'}.`,
@@ -696,7 +691,7 @@ async function ensureState(admin: SupabaseClient, businessId: string, refresh = 
   if (saved) return saved
   const bz = await basics(admin, businessId)
   const profile = await loadProfile(admin, businessId)
-  const { candidates, brand } = await buildCandidates(bz, profile.notes)
+  const { candidates, brand } = await buildCandidates({ admin, businessId, work: 'Keywords' }, bz, profile.notes)
   const s: KwState = {
     v: 1,
     at: new Date().toISOString(),

@@ -20,6 +20,7 @@
 //    keyword_city { city } (volume for another city), keyword_recheck { city? } (agency: new Maps scans) — see _shared/keywordResearch.ts; categories (current + recommended), save_categories { categories }
 // Google calls use the business's Google connection (business.manage). Replies are approved with google-business → reply.
 
+import { aiFetch, type AiFor } from '../_shared/aiUse.ts'
 import { DESCRIPTION_AIM, isChopped, wholeSentences } from '../_shared/onboardingRules.ts'
 import { findCategories } from '../_shared/onboarding.ts'
 import { adminClient, canOnboard, getUser, isMember } from '../_shared/supabase.ts'
@@ -37,22 +38,15 @@ const DAY = 86_400_000
 // The reasons Google lets you report a review for
 const FLAG_REASONS = ['Off topic', 'Spam', 'Conflict of interest', 'Profanity', 'Bullying or harassment', 'Discrimination or hate speech', 'Personal information']
 
-async function groq(prompt: string, maxTokens: number, temperature = 0.5): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) throw new Error('GROQ_API_KEY is not set in Supabase secrets')
+async function groq(w: AiFor, prompt: string, maxTokens: number, temperature = 0.5): Promise<string> {
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
+  const res = await aiFetch(w, {
       model,
       temperature,
       max_completion_tokens: maxTokens,
       ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
       messages: [{ role: 'user', content: prompt }],
-    }),
-    signal: AbortSignal.timeout(40_000),
-  })
+    }, 40_000)
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
   return String(body?.choices?.[0]?.message?.content ?? '').trim()
@@ -363,6 +357,7 @@ async function description(admin: SupabaseClient, businessId: string, refresh: b
       .slice(0, 30)
     const city = String(l.storefrontAddress?.locality ?? '')
     suggested = await groq(
+        { admin, businessId, work: 'Google profile' },
       [
         `Write the Google Business Profile description for "${l.title}"${city ? ` in ${city}` : ''}.`,
         cats.length ? `Categories: ${cats.join(', ')}` : '',
@@ -385,6 +380,7 @@ async function description(admin: SupabaseClient, businessId: string, refresh: b
       // Too long: ask for a shorter one, and if it still is, keep only whole sentences
       const again = tidy(
         await groq(
+        { admin, businessId, work: 'Google profile' },
           `This Google Business Profile description has ${suggested.length} characters, too many. Rewrite it in 75 to 90 words, at most 650 characters, 2 short paragraphs, whole sentences. Keep its facts${keywords.length ? `, the words "${keywords.slice(0, 3).join('", "')}" where they are used` : ''} and its wording, drop the least important details, add nothing. Reply with the description only.\n\n${suggested.slice(0, 3000)}`,
           1200,
           0.3,
@@ -467,6 +463,7 @@ async function flags(admin: SupabaseClient, businessId: string, refresh: boolean
     const batch = todo.slice(i, i + 15)
     const out = parseJson(
       await groq(
+        { admin, businessId, work: 'Google profile' },
         `You check Google reviews of "${b?.name ?? 'a business'}" against Google's review content policy, to find reviews the owner can report for removal.
 Reasons Google accepts: ${FLAG_REASONS.join('; ')}.
 A review is NOT reportable just because it is negative, unfair or harsh about the service. Only choose a reason when the text clearly fits it: e.g. naming and insulting individual staff = Bullying or harassment; slurs or attacks on a group = Discrimination or hate speech; not about an experience with this business = Off topic; ads, links or repeated text = Spam; swearing = Profanity; phone numbers, addresses or other private details of a person = Personal information; written by a competitor or ex-employee = Conflict of interest.
@@ -534,6 +531,7 @@ async function categories(admin: SupabaseClient, businessId: string) {
   const { keywords, profile } = await keywordsFor(admin, businessId)
   const out = parseJson(
     await groq(
+        { admin, businessId, work: 'Google profile' },
       [
         `Business: "${l.title}". Current Google categories: ${cur.map((c) => c.displayName).join(', ') || 'none'}.`,
         l.profile?.description ? `About: ${String(l.profile.description).slice(0, 600)}` : '',
@@ -621,6 +619,7 @@ async function services(admin: SupabaseClient, businessId: string, refresh = fal
     const area = [a.sublocality, a.locality].filter(Boolean).join(', ')
     const out = parseJson(
       await groq(
+        { admin, businessId, work: 'Google profile' },
         [
           `Business: "${l.title}"${area ? ` in ${area}` : ''}. Google categories: ${cats.map((c) => c.displayName).join(', ') || 'none'}.`,
           l.profile?.description ? `About: ${String(l.profile.description).slice(0, 750)}` : '',
@@ -715,6 +714,7 @@ async function serviceDescriptions(admin: SupabaseClient, businessId: string, re
     const city = String(l.storefrontAddress?.locality ?? '')
     const out = parseJson(
       await groq(
+        { admin, businessId, work: 'Google profile' },
         [
           `Business: "${l.title}"${city ? ` in ${city}` : ''}. Google categories: ${cats.map((c) => c.displayName).join(', ')}.`,
           l.profile?.description ? `About: ${String(l.profile.description).slice(0, 600)}` : '',
@@ -770,6 +770,7 @@ async function trainingReview(admin: SupabaseClient, businessId: string, area: s
   if (!note) throw new Error('Write the instruction first')
   const { data: b } = await admin.from('businesses').select('name').eq('id', businessId).single()
   const out = await groq(
+        { admin, businessId, work: 'Google profile' },
     [
       `A business owner ("${b?.name ?? 'a local business'}") wrote this instruction for the AI that writes their ${what}:`,
       `<<<${note}>>>`,
@@ -829,6 +830,7 @@ async function trainingWebsite(admin: SupabaseClient, businessId: string) {
   }
   if (!pages.length && !about) throw new Error(url ? `Could not read ${url}` : 'No website on the Google profile — add one there, or write the summary yourself')
   const summary = await groq(
+        { admin, businessId, work: 'Google profile' },
     [
       `Summarise what this local business is, for an AI that will write its Google posts, review replies, FAQs and website. Business: "${b?.name}", ${b?.address ?? ''}.`,
       about ? `Google profile description: ${about.slice(0, 1200)}` : '',

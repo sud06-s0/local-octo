@@ -10,6 +10,7 @@
 //   { action: 'proof', businessId, rowId } → adds reviews that mention this row's service as proof, and photos whose
 //        description shows the service (skips ones already there)
 // Tables: content_map_rows, content_map_items. Secrets: GROQ_API_KEY.
+import { aiFetch, type AiFor } from '../_shared/aiUse.ts'
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
@@ -20,23 +21,16 @@ type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-expl
 const INFO = 'https://mybusinessbusinessinformation.googleapis.com/v1'
 const MAX_ROWS = 8
 
-async function groq(prompt: string, maxTokens: number): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) throw new Error('GROQ_API_KEY is not set')
+async function groq(w: AiFor, prompt: string, maxTokens: number): Promise<string> {
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
+  const res = await aiFetch(w, {
       model,
       temperature: 0.3,
       max_completion_tokens: maxTokens,
       ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
       response_format: { type: 'json_object' },
       messages: [{ role: 'user', content: prompt }],
-    }),
-    signal: AbortSignal.timeout(90_000),
-  })
+    }, 90_000)
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
   return String(body?.choices?.[0]?.message?.content ?? '').trim()
@@ -153,7 +147,7 @@ async function context(admin: SupabaseClient, businessId: string) {
 type Ctx = Awaited<ReturnType<typeof context>>
 
 /** AI rows for these keywords (pick `count` when choosing; exactly these when `exact`). */
-async function generate(ctx: Ctx, keywords: string[], count: number, exact: boolean): Promise<Any[]> {
+async function generate(w: AiFor, ctx: Ctx, keywords: string[], count: number, exact: boolean): Promise<Any[]> {
   const f = ctx.facts
   const prompt = [
     exact
@@ -175,7 +169,7 @@ async function generate(ctx: Ctx, keywords: string[], count: number, exact: bool
   ]
     .filter(Boolean)
     .join('\n')
-  const raw = await groq(prompt, 5000)
+  const raw = await groq(w, prompt, 5000)
   return ((JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as Any).rows ?? []) as Any[]
 }
 
@@ -200,7 +194,7 @@ async function draft(admin: SupabaseClient, businessId: string) {
   const mapped = new Set(ctx.existing.map((r) => String(r.keyword).toLowerCase()))
   const keywords = pickKeywords(ctx.profile, ctx.auditKeywords, 50).filter((k) => !mapped.has(k.toLowerCase()))
   if (!keywords.length) return { added: 0, message: 'Every chosen keyword is already in the map. Add keywords on the Business page first, or add a row yourself.' }
-  const rows = await generate(ctx, keywords, Math.min(room, keywords.length), false)
+  const rows = await generate({ admin, businessId, work: 'Content Map' }, ctx, keywords, Math.min(room, keywords.length), false)
   let pos = Math.max(-1, ...ctx.existing.map((r) => Number(r.position) || 0)) + 1
   let added = 0
   for (const r of rows.slice(0, room)) {
@@ -240,7 +234,7 @@ async function fill(admin: SupabaseClient, businessId: string, rowId: string) {
   const { data: row } = await admin.from('content_map_rows').select('*').eq('id', rowId).eq('business_id', businessId).maybeSingle()
   if (!row) throw new Error('Row not found')
   const ctx = await context(admin, businessId)
-  const r = (await generate(ctx, [row.keyword], 1, true))[0] ?? {}
+  const r = (await generate({ admin, businessId, work: 'Content Map' }, ctx, [row.keyword], 1, true))[0] ?? {}
   const page = pagePath(r, row.keyword)
   const url = ctx.website ? `${ctx.website}${page}` : page
   const patch: Any = {}

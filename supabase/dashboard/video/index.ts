@@ -1,5 +1,85 @@
 // supabase/dashboard/video/index.ts
 // @ts-nocheck
+// supabase/functions/_shared/aiUse.ts
+var AiBusy = class extends Error {
+  constructor(wait, daily) {
+    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    this.wait = wait;
+    this.daily = daily;
+  }
+  wait;
+  daily;
+};
+var AiLimit = class extends AiBusy {
+  constructor(wait, scope) {
+    super(wait, true);
+    this.scope = scope;
+    this.message = "Today\u2019s AI limit is used up. Ask your account manager for more, or it starts again tomorrow.";
+  }
+  scope;
+};
+function tryAgainIn(msg) {
+  const m = msg.match(/try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)/i);
+  if (!m) return null;
+  let s = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) s += Number(n) * ({ ms: 1e-3, s: 1, m: 60, h: 3600 }[u.toLowerCase()] ?? 0);
+  return s;
+}
+var isDaily = (msg) => /per day|\bTPD\b|\bRPD\b/i.test(msg);
+function busyFrom(res, body) {
+  const msg = String(body?.error?.message ?? "");
+  return new AiBusy(Math.ceil(tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || 60)), isDaily(msg));
+}
+var LONG = 60;
+async function aiCall(w, kind, model, run, tokens) {
+  const who = { p_business: w.businessId, p_kind: kind, p_work: w.work, p_model: model };
+  const { data, error } = await w.admin.rpc("ai_take", { ...who, p_free: !!w.free });
+  if (error) console.error("ai usage", error.message);
+  else if (data && data.ok === false) throw data.why === "paused" ? new AiBusy(Number(data.wait) || 60, Number(data.wait) > 180) : new AiLimit(Number(data.wait) || 3600, data.why);
+  const done = async (status, io = [0, 0], pause = 0) => {
+    if (error || !data?.day) return;
+    await w.admin.rpc("ai_done", { ...who, p_day: data.day, p_status: status, p_in: Math.round(io[0]) || 0, p_out: Math.round(io[1]) || 0, p_pause: Math.ceil(pause) }).then(() => null, () => null);
+  };
+  let res;
+  try {
+    res = await run();
+  } catch (e) {
+    await done("failed");
+    throw e;
+  }
+  const body = await res.clone().json().catch(() => ({}));
+  if (res.ok) {
+    let io = [0, 0];
+    try {
+      io = tokens(body);
+    } catch {
+    }
+    await done("ok", io);
+  } else if (res.status === 429) {
+    const msg = String(body?.error?.message ?? "");
+    const wait = (tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || (isDaily(msg) ? 600 : 20))) + 1;
+    await done("refused", [0, 0], isDaily(msg) || wait >= LONG ? wait : 0);
+  } else await done("failed");
+  return res;
+}
+function aiFetch(w, payload, timeoutMs) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const photo = JSON.stringify(payload.messages ?? "").includes('"image_url"');
+  return aiCall(
+    w,
+    photo ? "photo" : "text",
+    payload.model,
+    () => fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs)
+    }),
+    (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
+  );
+}
+
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -192,7 +272,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
-  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, maxExtraCats: 5, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 15, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -408,18 +488,18 @@ var GROUPS = [
     about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
     fields: [
       { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
-      { key: "maxKeywords", label: "Keywords: at most", type: "number", min: 3, max: 15 },
-      { key: "capOne", label: "1 Core service: most keywords", type: "number", min: 1, max: 15 },
-      { key: "capTwo", label: "2 Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capMany", label: "3 or more Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capManyTop", label: "3 or more: most for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords ticked by the app: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: keywords ticked by the app", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: ticked for the most valuable service", type: "number", min: 1, max: 10 },
       { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
       { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
-      { key: "maxExtraCats", label: "Suggest extra categories: at most", type: "number", min: 0, max: 9 },
+      { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
       { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
-      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 15 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 30 },
       { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
       { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
     ]
@@ -720,29 +800,24 @@ async function recordUses(admin, businessId, kind, briefs, refs = []) {
 // supabase/functions/video/index.ts
 var STUCK_MS = 16 * 6e4;
 var DESCRIBE_PER_CALL = 12;
-async function groqChat(model, content, maxTokens, temperature) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) return "";
+async function groqChat(w, model, content, maxTokens, temperature) {
   try {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model,
-        temperature,
-        max_completion_tokens: maxTokens,
-        ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
-        messages: [{ role: "user", content }]
-      }),
-      signal: AbortSignal.timeout(3e4)
-    });
+    const res = await aiFetch(w, {
+      model,
+      temperature,
+      max_completion_tokens: maxTokens,
+      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+      messages: [{ role: "user", content }]
+    }, 3e4);
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (res.status === 429) throw busyFrom(res, body);
       console.error("groq", model, res.status, JSON.stringify(body).slice(0, 300));
       return "";
     }
     return String(body?.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
   } catch (e) {
+    if (e instanceof AiBusy) throw e;
     console.error("groq", model, String(e));
     return "";
   }
@@ -779,7 +854,7 @@ async function context(admin, businessId) {
     settings: b.video_settings ?? {}
   };
 }
-async function describeOne(p, name, category) {
+async function describeOne(w, p, name, category) {
   const model = Deno.env.get("GROQ_VISION_MODEL") || "qwen/qwen3.8-27b";
   const prompt = `This photo was uploaded by "${name}"${category ? ` (${category})` : ""} for its Google Business Profile video.
 Reply with JSON only, no other text:
@@ -788,7 +863,7 @@ Reply with JSON only, no other text:
  "quality": 1-5 (5 = sharp, well lit, well framed; 1 = blurry or very dark),
  "people": true or false,
  "usable": false if it is blurry, a screenshot, mostly text or a document, a meme, or not suitable for a business video; otherwise true}`;
-  const text = await groqChat(model, [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: p.url } }], 400, 0.2);
+  const text = await groqChat(w, model, [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: p.url } }], 400, 0.2);
   const j = parseJson(text) ?? {};
   return {
     caption: String(j.caption ?? "").slice(0, 200),
@@ -802,10 +877,18 @@ async function describeNew(admin, businessId, name, category) {
   const { data } = await admin.from("business_photos").select("id, url, notes, last_used_at, created_at").eq("business_id", businessId).is("notes", null).order("created_at", { ascending: false }).limit(DESCRIBE_PER_CALL);
   const todo = data ?? [];
   let done = 0;
-  for (let i = 0; i < todo.length; i += 4) {
+  let stopped = false;
+  for (let i = 0; i < todo.length && !stopped; i += 4) {
     await Promise.all(
       todo.slice(i, i + 4).map(async (p) => {
-        const notes2 = await describeOne(p, name, category);
+        const notes2 = await describeOne({ admin, businessId, work: "Photos for videos" }, p, name, category).catch((e) => {
+          if (!(e instanceof AiBusy)) throw e;
+          return null;
+        });
+        if (!notes2) {
+          stopped = true;
+          return;
+        }
         await admin.from("business_photos").update({ notes: notes2 }).eq("id", p.id);
         done++;
       })
@@ -829,7 +912,7 @@ function pickPhotos(photos, count) {
   }
   return { theme, picked };
 }
-async function writeScript(ctx, picked, theme, brief = null) {
+async function writeScript(w, ctx, picked, theme, brief = null) {
   const n = picked.length;
   const scenes = picked.map((p, i) => `${i + 1}. ${p.notes?.caption || "photo of the business"}`).join("\n");
   const focus = brief ? [brief.keyword] : rotate(ctx.keywords, randomStart(), 2);
@@ -860,7 +943,7 @@ ${focus.length ? `- Focus keyword: "${focus[0]}". The title MUST contain it word
 
 ${ctx.rules ? ctx.rules + "\n\n" : ""}Reply with JSON only: {"title": "...", "description": "...", "lines": ["...", "..."]}`;
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
-  const j = parseJson(await groqChat(model, prompt, 1800, 0.6)) ?? {};
+  const j = parseJson(await groqChat(w, model, prompt, 1800, 0.6)) ?? {};
   const lines = Array.isArray(j.lines) ? j.lines.map((l) => String(l).trim()) : [];
   const fallback = (i) => i === 0 ? `Welcome to ${ctx.name}.` : i === n - 1 ? `Visit ${ctx.name} or call us today.` : picked[i].notes?.caption || "";
   return {
@@ -923,7 +1006,7 @@ async function planVideo(admin, businessId, userId) {
     }
   }
   if (picked.length < 2) throw new Error("Upload at least 2 good photos first.");
-  const script = await writeScript(ctx, picked, theme, brief);
+  const script = await writeScript({ admin, businessId, work: "Videos" }, ctx, picked, theme, brief);
   const { data: row, error } = await admin.from("business_videos").insert({
     business_id: businessId,
     status: "draft",

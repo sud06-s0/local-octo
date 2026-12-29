@@ -2,6 +2,7 @@
 // AI reply to a Google review, used by ai-reply (Reviews page) and optimize (Profile optimization page).
 // Provider: AI_PROVIDER=gemini (default) with GEMINI_API_KEY, AI_PROVIDER=groq with GROQ_API_KEY,
 // or AI_PROVIDER=openai with OPENAI_API_KEY. Every AI call gives up after 25 seconds.
+import { aiCall, aiFetch, type AiFor } from './aiUse.ts'
 import { loadMap, matchRow, recordUses } from './contentMap.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, randomStart, rotate, trainingLines } from './profile.ts'
@@ -32,53 +33,46 @@ function prompt(business: string, author: string, rating: number, text: string, 
     .join('\n')
 }
 
-async function gemini(p: string): Promise<string> {
+async function gemini(w: AiFor, p: string): Promise<string> {
   const key = Deno.env.get('GEMINI_API_KEY')
   if (!key) throw new Error('GEMINI_API_KEY is not set')
   const model = Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash'
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+  const res = await aiCall(w, 'text', model, () => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({ contents: [{ parts: [{ text: p }] }], generationConfig: { temperature: 0.7, maxOutputTokens: 300 } }),
     signal: AbortSignal.timeout(25_000),
-  })
+  }), (b) => [b?.usageMetadata?.promptTokenCount ?? 0, b?.usageMetadata?.candidatesTokenCount ?? 0])
   const body = await res.json()
   if (!res.ok) throw new Error(body?.error?.message ?? `Gemini HTTP ${res.status}`)
   return (body?.candidates?.[0]?.content?.parts ?? []).map((x: { text?: string }) => x.text ?? '').join('').trim()
 }
 
 // Groq: OpenAI-compatible. Default model openai/gpt-oss-120b (reasoning kept low so replies come back fast).
-async function groq(p: string): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) throw new Error('GROQ_API_KEY is not set')
+async function groq(w: AiFor, p: string): Promise<string> {
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
+  const res = await aiFetch(w, {
       model,
       temperature: 0.7,
       max_completion_tokens: 1024,
       ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
       messages: [{ role: 'user', content: p }],
-    }),
-    signal: AbortSignal.timeout(25_000),
-  })
+    }, 25_000)
   const body = await res.json()
   if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
   return String(body?.choices?.[0]?.message?.content ?? '').trim()
 }
 
-async function openai(p: string): Promise<string> {
+async function openai(w: AiFor, p: string): Promise<string> {
   const key = Deno.env.get('OPENAI_API_KEY')
   if (!key) throw new Error('OPENAI_API_KEY is not set')
   const model = Deno.env.get('OPENAI_MODEL') || 'gpt-4o-mini'
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
+  const res = await aiCall(w, 'text', model, () => fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
     body: JSON.stringify({ model, temperature: 0.7, max_tokens: 300, messages: [{ role: 'user', content: p }] }),
     signal: AbortSignal.timeout(25_000),
-  })
+  }), (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0])
   const body = await res.json()
   if (!res.ok) throw new Error(body?.error?.message ?? `OpenAI HTTP ${res.status}`)
   return String(body?.choices?.[0]?.message?.content ?? '').trim()
@@ -118,8 +112,9 @@ export async function draftReplyStyled(admin: SupabaseClient, review: { id?: str
   const rules = extraRules(logic.replies.instructions, row ? logic.contentMap.instructions : '')
   const style = pickStyle(logic, [(b as { last_reply_style?: string } | null)?.last_reply_style], styleId)
   const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ['review_replies']) + rules, mapLine, style)
+  const w: AiFor = { admin, businessId: review.business_id, work: 'Review replies' }
   const provider = (Deno.env.get('AI_PROVIDER') ?? 'gemini').toLowerCase()
-  const text = provider === 'groq' ? await groq(p) : provider === 'openai' ? await openai(p) : await gemini(p)
+  const text = provider === 'groq' ? await groq(w, p) : provider === 'openai' ? await openai(w, p) : await gemini(w, p)
   if (!text) throw new Error('Empty reply from AI')
   await admin.from('businesses').update({ last_reply_style: style.id }).eq('id', review.business_id).then(() => null, () => null)
   if (row)

@@ -1,5 +1,81 @@
 // supabase/dashboard/audit/index.ts
 // @ts-nocheck
+// supabase/functions/_shared/aiUse.ts
+var AiBusy = class extends Error {
+  constructor(wait, daily) {
+    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    this.wait = wait;
+    this.daily = daily;
+  }
+  wait;
+  daily;
+};
+var AiLimit = class extends AiBusy {
+  constructor(wait, scope) {
+    super(wait, true);
+    this.scope = scope;
+    this.message = "Today\u2019s AI limit is used up. Ask your account manager for more, or it starts again tomorrow.";
+  }
+  scope;
+};
+function tryAgainIn(msg) {
+  const m = msg.match(/try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)/i);
+  if (!m) return null;
+  let s = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) s += Number(n) * ({ ms: 1e-3, s: 1, m: 60, h: 3600 }[u.toLowerCase()] ?? 0);
+  return s;
+}
+var isDaily = (msg) => /per day|\bTPD\b|\bRPD\b/i.test(msg);
+var LONG = 60;
+async function aiCall(w, kind, model, run, tokens) {
+  const who = { p_business: w.businessId, p_kind: kind, p_work: w.work, p_model: model };
+  const { data, error } = await w.admin.rpc("ai_take", { ...who, p_free: !!w.free });
+  if (error) console.error("ai usage", error.message);
+  else if (data && data.ok === false) throw data.why === "paused" ? new AiBusy(Number(data.wait) || 60, Number(data.wait) > 180) : new AiLimit(Number(data.wait) || 3600, data.why);
+  const done = async (status, io = [0, 0], pause = 0) => {
+    if (error || !data?.day) return;
+    await w.admin.rpc("ai_done", { ...who, p_day: data.day, p_status: status, p_in: Math.round(io[0]) || 0, p_out: Math.round(io[1]) || 0, p_pause: Math.ceil(pause) }).then(() => null, () => null);
+  };
+  let res;
+  try {
+    res = await run();
+  } catch (e) {
+    await done("failed");
+    throw e;
+  }
+  const body = await res.clone().json().catch(() => ({}));
+  if (res.ok) {
+    let io = [0, 0];
+    try {
+      io = tokens(body);
+    } catch {
+    }
+    await done("ok", io);
+  } else if (res.status === 429) {
+    const msg = String(body?.error?.message ?? "");
+    const wait = (tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || (isDaily(msg) ? 600 : 20))) + 1;
+    await done("refused", [0, 0], isDaily(msg) || wait >= LONG ? wait : 0);
+  } else await done("failed");
+  return res;
+}
+function aiFetch(w, payload, timeoutMs) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const photo = JSON.stringify(payload.messages ?? "").includes('"image_url"');
+  return aiCall(
+    w,
+    photo ? "photo" : "text",
+    payload.model,
+    () => fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs)
+    }),
+    (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
+  );
+}
+
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -26,6 +102,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -54,6 +138,12 @@ function json(body, status = 200, extra = {}) {
 }
 function preflight(req) {
   return req.method === "OPTIONS" ? new Response("ok", { headers: corsHeaders }) : null;
+}
+function safeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 // supabase/functions/_shared/gbp.ts
@@ -132,7 +222,7 @@ async function loadProfile(admin, businessId) {
     website: String(t.website ?? "").trim().slice(0, 4e3),
     personality: Object.fromEntries(Object.entries(t.personality ?? {}).map(([k, v]) => [k, Math.max(0, Math.min(10, Number(v)))]).filter(([, v]) => Number.isFinite(v)))
   };
-  return { keywords: list(p.keywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
+  return { keywords: list(p.keywords), track: list(p.trackKeywords), cities: list(p.cities), notes: String(p.notes ?? "").trim().slice(0, 3e3), training };
 }
 function trainingLines(profile, areas = []) {
   const t = profile.training;
@@ -151,7 +241,8 @@ function trainingLines(profile, areas = []) {
 }
 function pickKeywords(profile, auditKeywords, max = 5) {
   const out = [];
-  for (const k of [...profile.keywords, ...auditKeywords ?? []]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+  const only = new Set((profile.track ?? []).map((k) => k.toLowerCase()));
+  for (const k of [...profile.keywords, ...(auditKeywords ?? []).filter((x) => !only.has(x.toLowerCase()))]) if (!out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
   return out.slice(0, max);
 }
 
@@ -578,30 +669,80 @@ Rules: title 50\u201360 characters with the main keyword and city; meta descript
 }
 
 // supabase/functions/_shared/logicSchema.ts
+var STYLES = [
+  { id: "short", name: "Short & simple", text: "1 or 2 short sentences. Plain, everyday words." },
+  { id: "warm", name: "Warm & friendly", text: "Friendly and warm, 2 or 3 sentences, like talking to a friend." },
+  { id: "detailed", name: "Detailed", text: "3 or 4 sentences that go through each thing mentioned, one by one." },
+  { id: "direct", name: "Straight to the point", text: "What was good, in 2 sentences. No fluff, no filler words." },
+  { id: "enthusiastic", name: "Enthusiastic", text: "Upbeat and excited, 2 or 3 sentences, at most one exclamation mark." },
+  { id: "formal", name: "Calm & formal", text: "Calm and polite, slightly formal, 2 or 3 sentences." },
+  { id: "grateful", name: "Grateful", text: "Mostly about thanks and appreciation, 2 or 3 sentences." },
+  { id: "practical", name: "Practical", text: "Matter-of-fact: what worked well and why that mattered, 2 or 3 sentences." },
+  { id: "relaxed", name: "Relaxed everyday", text: "Casual and relaxed, short sentences, simple Indian English." },
+  { id: "leadin", name: "Leads with the best part", text: "Opens with the thing liked most, then one line about the whole experience. 2 or 3 sentences." }
+];
+var styleDefaults = {
+  ...Object.fromEntries(STYLES.flatMap((x) => [[x.id, "on"], [`${x.id}Text`, x.text]])),
+  // Typing slips in review drafts on the review page (see _shared/slips.ts)
+  slipsMin: 1,
+  slipsMax: 3
+};
 var DEFAULT_LOGIC = {
-  posts: { perWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 3, hour: 12, instructions: "" },
-  videos: { day1: 5, day2: 20, hour: 10, minGapDays: 7, instructions: "" },
+  posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  videos: { perMonth: 3, hour: 10, instructions: "" },
+  offer: { day: 5, hour: 10 },
+  report: { day: 1, hour: 10 },
+  website: { day1: 1, day2: 15, hour: 9 },
   faq: { weekday: 4, hour: 10, minGapDays: 6, instructions: "" },
   blog: { day1: 10, day2: 25, hour: 10, minWords: 700, maxWords: 1e3, instructions: "" },
   replies: { lookbackDays: 30, instructions: "" },
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 15, lockDays: 90, grid: 5 },
+  styles: styleDefaults,
   keywords: {
     minPick: 3,
     maxPick: 8,
     recommendHard: 3,
     recommendEasy: 5,
-    easyRank: 10,
-    easyReviewPct: 50,
-    easyMaxNearby: 10,
-    hardReviewMultiple: 3,
-    denseNearby: 10,
-    hardVolume: 1e3,
-    nearbyKm: 3,
     quickWinFrom: 4,
-    quickWinTo: 10
+    quickWinTo: 10,
+    // Local Maps difficulty (see _shared/difficultyScore.ts): a 3×3 Maps scan per keyword, 4 factors added up
+    scanRadiusKm: 5,
+    shortlist: 15,
+    cacheDays: 7,
+    reviewCut1: 1,
+    reviewCut2: 2,
+    reviewCut3: 4,
+    reviewPts0: 0,
+    reviewPts1: 15,
+    reviewPts2: 30,
+    reviewPts3: 40,
+    ratingCut1: 0,
+    ratingCut2: 0.3,
+    ratingPts0: 0,
+    ratingPts1: 10,
+    ratingPts2: 20,
+    bestMultiplier: 2,
+    bestWords: "best, top, top rated, good",
+    compCut1: 5,
+    compCut2: 15,
+    compPts0: 0,
+    compPts1: 10,
+    compPts2: 20,
+    rankCut1: 3,
+    rankCut2: 10,
+    rankCut3: 20,
+    rankPts0: -20,
+    rankPts1: -10,
+    rankPts2: 0,
+    rankPts3: 20,
+    averageFrom: 30,
+    hardFrom: 60,
+    winningPoints: 7,
+    minBusinesses: 3
   }
 };
 var hour = (key, label) => ({ key, label, type: "select", options: Array.from({ length: 16 }, (_, i) => [i + 6, `${(i + 6) % 12 || 12} ${i + 6 < 12 ? "AM" : "PM"}`]) });
@@ -609,12 +750,35 @@ var day = (key, label) => ({ key, label, type: "number", min: 1, max: 28, unit: 
 var notes = (help) => ({ key: "instructions", label: "Extra rules for the AI", help, type: "text" });
 var GROUPS = [
   {
+    id: "styles",
+    page: "rules",
+    title: "Review & reply styles",
+    about: "Review drafts on the review page and replies to reviews take turns through these styles, so they don\u2019t read alike. Tone and length only \u2014 never invented people or experiences.",
+    fields: [
+      { key: "slipsMin", label: "Review drafts: typing slips, at least", help: "Small spelling or punctuation slips so drafts read like a person typed them. Never in the business name or the ticked words. 0 = none.", type: "number", min: 0, max: 5 },
+      { key: "slipsMax", label: "Review drafts: typing slips, at most", type: "number", min: 0, max: 5 },
+      ...STYLES.flatMap((x) => [
+        { key: x.id, label: x.name, type: "select", options: [["on", "On"], ["off", "Off"]] },
+        { key: `${x.id}Text`, label: `${x.name} \u2014 how it sounds`, type: "text" }
+      ])
+    ]
+  },
+  {
     id: "posts",
     page: "rules",
     title: "Google posts",
     about: "How often posts go out and how they are written.",
     fields: [
-      { key: "perWeek", label: "Posts a week", help: "For businesses on the recommended plan (a business can still pick its own number in Automate Posting).", type: "number", min: 1, max: 7 },
+      {
+        key: "weekMix",
+        label: "Posts each week",
+        help: "Random: every week a different number between the two below (e.g. 3, then 1, then 2), on Google and every connected social account, once automatic posting is on. Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: posts a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Posting time"),
       { key: "minWords", label: "Shortest post", type: "number", min: 40, max: 300, unit: "words" },
       { key: "maxWords", label: "Longest post", type: "number", min: 60, max: 300, unit: "words" },
@@ -629,8 +793,33 @@ var GROUPS = [
     title: "Photos (Image SEO & upload)",
     about: "Photo uploads to Google and how photo descriptions are written.",
     fields: [
-      { key: "perWeek", label: "Uploads a week", help: "Default when a business hasn\u2019t picked its own.", type: "number", min: 1, max: 7 },
+      {
+        key: "weekMix",
+        label: "Uploads each week",
+        help: "Random: every week a different number between the two below. Same number: exactly that many every week (a missed day is made up later that week). Applies to every business.",
+        type: "select",
+        options: [["random", "Random each week"], ["fixed", "Same number every week"]]
+      },
+      { key: "minPerWeek", label: "Random: fewest a week", type: "number", min: 1, max: 7 },
+      { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
+      { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
+      {
+        key: "optimizeBatch",
+        label: "Automatic optimizing: photos at a time",
+        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
+        type: "number",
+        min: 1,
+        max: 5
+      },
+      {
+        key: "optimizeEverySec",
+        label: "Automatic optimizing: every (seconds)",
+        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
+        type: "number",
+        min: 15,
+        max: 60
+      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -639,7 +828,32 @@ var GROUPS = [
     page: "rules",
     title: "Videos",
     about: "When automatic videos are made and how the voiceover is written.",
-    fields: [day("day1", "First video day"), day("day2", "Second video day"), hour("hour", "From"), { key: "minGapDays", label: "At least", type: "number", min: 1, max: 30, unit: "days apart" }, notes("Added to the voiceover script instructions.")]
+    fields: [
+      { key: "perMonth", label: "Videos a month", help: "The engine spreads them over the month (a different day pattern for each business). A missed day is made up the next day, so the month always gets this many.", type: "number", min: 1, max: 8 },
+      hour("hour", "From"),
+      notes("Added to the voiceover script instructions.")
+    ]
+  },
+  {
+    id: "offer",
+    page: "rules",
+    title: "Offer",
+    about: 'One offer post a month on Google (and the connected social accounts). The agency writes it \u2014 the app never makes up a discount. Until it is written, My Tasks and the Calendar show "Write this month\u2019s offer" from this day.',
+    fields: [day("day", "Offer due on"), hour("hour", "From")]
+  },
+  {
+    id: "report",
+    page: "rules",
+    title: "Monthly report",
+    about: "One report email a month (Account Manager \u2192 Monthly report), to the people set there.",
+    fields: [day("day", "Sent on"), hour("hour", "From")]
+  },
+  {
+    id: "website",
+    page: "rules",
+    title: "Website report",
+    about: "Twice a month: the Website & AI SEO check runs and the result is emailed to the business (the Monthly report people). When Website & AI SEO is on.",
+    fields: [day("day1", "First check day"), day("day2", "Second check day"), hour("hour", "From")]
   },
   {
     id: "faq",
@@ -696,24 +910,73 @@ var GROUPS = [
     fields: [{ key: "top", label: "Competitors to show", type: "number", min: 3, max: 20 }]
   },
   {
+    id: "onboarding",
+    page: "logic",
+    title: "Onboarding",
+    about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
+    fields: [
+      { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords ticked by the app: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: keywords ticked by the app", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: ticked for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
+      { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
+      { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
+      { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
+      { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 30 },
+      { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
+      { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
+    ]
+  },
+  {
     id: "keywords",
     page: "logic",
     title: "Keyword research",
-    about: "How keywords are rated Easy / Average / Hard and how many can be picked in onboarding.",
+    about: "Local Maps difficulty: a 3\xD73 Google Maps scan per keyword compares the business with the 3 businesses that hold the top 3 most often. Review gap + rating gap + competition + where it ranks now = points; the points decide Easy / Average / Hard.",
     fields: [
       { key: "minPick", label: "Pick at least", type: "number", min: 1, max: 10, unit: "keywords" },
       { key: "maxPick", label: "Pick at most", type: "number", min: 3, max: 20, unit: "keywords" },
       { key: "recommendEasy", label: "Recommend Easy / Average", type: "number", min: 0, max: 10 },
       { key: "recommendHard", label: "Recommend Hard", type: "number", min: 0, max: 10 },
-      { key: "easyRank", label: "Easy if already in the top", type: "number", min: 1, max: 20 },
-      { key: "easyReviewPct", label: "Easy if reviews are at least", help: "of the top 3\u2019s average (and few competitors nearby).", type: "number", min: 10, max: 200, unit: "%" },
-      { key: "easyMaxNearby", label: "\u201CFew competitors\u201D means fewer than", type: "number", min: 1, max: 50 },
-      { key: "nearbyKm", label: "Nearby means within", type: "number", min: 1, max: 20, unit: "km" },
-      { key: "hardReviewMultiple", label: "Hard if the top 3 have more than", type: "number", min: 1, max: 20, unit: "\xD7 the reviews" },
-      { key: "denseNearby", label: "Hard if competitors nearby are", type: "number", min: 1, max: 50, unit: "or more" },
-      { key: "hardVolume", label: "Hard if searches a month are", type: "number", min: 100, max: 1e5, step: 100, unit: "or more" },
       { key: "quickWinFrom", label: "Quick win from rank", type: "number", min: 1, max: 20 },
-      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 }
+      { key: "quickWinTo", label: "Quick win to rank", type: "number", min: 1, max: 20 },
+      { key: "scanRadiusKm", label: "Scan radius", help: "3\xD73 grid of Maps searches over this distance from the business.", type: "number", min: 1, max: 30, unit: "km" },
+      { key: "shortlist", label: "Score at most", help: "Highest search volume first; the rest wait for \u201CShow more\u201D. Each costs 9 Maps searches.", type: "number", min: 1, max: 50, unit: "keywords" },
+      { key: "cacheDays", label: "Reuse a scan for", help: "Same keyword, city and area (any business).", type: "number", min: 0, max: 30, unit: "days" },
+      { key: "reviewCut1", label: "Review gap: no points under", help: "Top 3\u2019s average reviews \xF7 this business\u2019s reviews.", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut2", label: "Review gap: 2nd step up to", type: "number", min: 0, max: 50, step: 0.1, unit: "\xD7" },
+      { key: "reviewCut3", label: "Review gap: 3rd step up to", type: "number", min: 0, max: 100, step: 0.1, unit: "\xD7" },
+      { key: "reviewPts0", label: "Review gap points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "reviewPts1", label: "Review gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts2", label: "Review gap points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "reviewPts3", label: "Review gap points: above the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "ratingCut1", label: "Rating gap: no points at or under", help: "Top 3\u2019s average rating \u2212 this business\u2019s rating.", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingCut2", label: "Rating gap: 2nd step up to", type: "number", min: -5, max: 5, step: 0.1, unit: "\u2605" },
+      { key: "ratingPts0", label: "Rating gap points: at or under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "ratingPts1", label: "Rating gap points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "ratingPts2", label: "Rating gap points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "bestMultiplier", label: "Rating gap points for \u201Cbest\u201D searches", type: "number", min: 1, max: 5, step: 0.5, unit: "\xD7" },
+      { key: "bestWords", label: "\u201CBest\u201D searches contain", help: "Comma-separated words or phrases.", type: "text" },
+      { key: "compCut1", label: "Competition: no points under", help: "Businesses in the top 3\u2019s category found anywhere in the scan.", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compCut2", label: "Competition: 2nd step up to", type: "number", min: 0, max: 200, unit: "businesses" },
+      { key: "compPts0", label: "Competition points: under the 1st cut", type: "number", min: -100, max: 100 },
+      { key: "compPts1", label: "Competition points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "compPts2", label: "Competition points: above the 2nd cut", type: "number", min: -100, max: 100 },
+      { key: "rankCut1", label: "Rank now: best step at or better than", help: "Average rank over the 9 points (not in the top 20 = 21).", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut2", label: "Rank now: 2nd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankCut3", label: "Rank now: 3rd step up to", type: "number", min: 1, max: 21, step: 0.5 },
+      { key: "rankPts0", label: "Rank points: best step", type: "number", min: -100, max: 100 },
+      { key: "rankPts1", label: "Rank points: 2nd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts2", label: "Rank points: 3rd step", type: "number", min: -100, max: 100 },
+      { key: "rankPts3", label: "Rank points: worse than the 3rd cut", type: "number", min: -100, max: 100 },
+      { key: "averageFrom", label: "Average from", help: "Points are kept between 0 and 100. Below this = Easy.", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "hardFrom", label: "Hard from", type: "number", min: 1, max: 100, unit: "points" },
+      { key: "winningPoints", label: "\u201CAlready winning\u201D when top 3 at", type: "number", min: 1, max: 9, unit: "of 9 points" },
+      { key: "minBusinesses", label: "\u201CNothing to beat\u201D when fewer than", type: "number", min: 1, max: 20, unit: "businesses found" }
     ]
   }
 ];
@@ -1219,23 +1482,16 @@ function buildSuggestions(profile, reviews, keywords, terms, rows, recentPosts, 
   if (!profile.phone) out.push({ title: "Add a phone number", detail: "Customers need a way to call you from Google." });
   return out;
 }
-async function groq(prompt, maxTokens = 1200, temperature = 0.6) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) return "";
+async function groq(w, prompt, maxTokens = 1200, temperature = 0.6) {
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
   try {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model,
-        temperature,
-        max_completion_tokens: maxTokens,
-        ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
-        messages: [{ role: "user", content: prompt }]
-      }),
-      signal: AbortSignal.timeout(25e3)
-    });
+    const res = await aiFetch(w, {
+      model,
+      temperature,
+      max_completion_tokens: maxTokens,
+      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+      messages: [{ role: "user", content: prompt }]
+    }, 25e3);
     const body = await res.json();
     if (!res.ok) return "";
     return String(body?.choices?.[0]?.message?.content ?? "").trim();
@@ -1243,8 +1499,8 @@ async function groq(prompt, maxTokens = 1200, temperature = 0.6) {
     return "";
   }
 }
-function writeSummary(facts) {
-  return groq(`You are Local Octo, a friendly local marketing agency. Write an audit summary for the owner of a business, based ONLY on these facts (JSON):
+function writeSummary(w, facts) {
+  return groq(w, `You are Local Octo, a friendly local marketing agency. Write an audit summary for the owner of a business, based ONLY on these facts (JSON):
 ${JSON.stringify(facts)}
 
 Rules:
@@ -1254,8 +1510,9 @@ Rules:
 - Do not invent numbers or facts. Skip checks whose pass is null.
 - End by offering to help manage these improvements.`);
 }
-async function writeFaqs(profile, existing, count, keywords = [], extra = "") {
+async function writeFaqs(w, profile, existing, count, keywords = [], extra = "") {
   const raw = await groq(
+    w,
     `Write ${count} new FAQs for the website of this local business. Reply with ONLY a JSON array: [{"question": "...", "answer": "..."}].
 Business: ${profile.name}
 Category: ${[profile.primaryCategory, ...profile.additionalCategories].filter(Boolean).join(", ")}
@@ -1282,11 +1539,56 @@ async function earlierSpeed(admin, businessId, url) {
   const host = (u) => u.replace(/^https?:\/\//i, "").replace(/^www\./i, "").split(/[/?#]/)[0].toLowerCase();
   return speed && Array.isArray(speed.metrics) && host(speed.url || "") === host(url) ? speed : null;
 }
+async function runSiteCheck(admin, businessId, agency, inUrl, inKeywords) {
+  const { profile } = await loadProfile2(admin, businessId);
+  const url = String(inUrl ?? "").trim().slice(0, 300) || profile.websiteUrl;
+  if (!url) return { error: "Add the website link first." };
+  let keywords = (inKeywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean).slice(0, MAX_KEYWORDS);
+  if (!keywords.length) {
+    const { data: last } = await admin.from("business_audits").select("keywords").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle();
+    keywords = pickKeywords(await loadProfile(admin, businessId), last?.keywords ?? [], MAX_KEYWORDS).map((k) => k.toLowerCase());
+  }
+  if (!keywords.length) keywordsFromCategories(profile).filter((k) => !k.startsWith("best ")).slice(0, MAX_KEYWORDS).forEach((k) => keywords.push(k));
+  const report = await checkSite(
+    {
+      url,
+      name: profile.name,
+      address: profile.address,
+      city: profile.city,
+      phone: profile.phoneNumber,
+      category: profile.primaryCategory,
+      keywords,
+      lat: profile.lat,
+      lng: profile.lng,
+      rating: profile.rating,
+      reviewCount: profile.reviewCount,
+      hours: profile.hoursList,
+      description: profile.description ?? ""
+    },
+    (prompt) => groq({ admin, businessId, work: "Audits" }, prompt, 1500, 0.5),
+    { speed: await earlierSpeed(admin, businessId, url) }
+  );
+  const saved = { checkedAt: (/* @__PURE__ */ new Date()).toISOString(), keywords, report };
+  await admin.from("businesses").update({ site_check: saved, ...agency ? {} : { last_client_site_check_at: saved.checkedAt } }).eq("id", businessId);
+  return saved;
+}
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
   if (req.method !== "POST") return json({ error: "Use POST" }, 405);
   const admin = adminClient();
+  const cronSecret = Deno.env.get("CRON_SECRET") ?? "";
+  const cronGiven = req.headers.get("x-cron-secret") ?? "";
+  if (cronSecret && cronGiven && safeEqual(cronGiven, cronSecret)) {
+    const body = await req.json().catch(() => ({}));
+    if (body.action !== "site-cron" || !body.businessId) return json({ error: "Unknown action" }, 400);
+    try {
+      const saved = await runSiteCheck(admin, body.businessId, true);
+      return "error" in saved ? json(saved, 400) : json(saved);
+    } catch (e) {
+      return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+    }
+  }
   const user = await getUser(req, admin);
   if (!user) return json({ error: "Sign in required" }, 401);
   const input = await req.json().catch(() => ({}));
@@ -1353,36 +1655,8 @@ Deno.serve(async (req) => {
         if (b?.last_client_site_check_at && month(new Date(b.last_client_site_check_at)) === month(/* @__PURE__ */ new Date()))
           return json({ error: "You have used this month\u2019s website check. The next one is available on the 1st of next month." }, 429);
       }
-      const { profile } = await loadProfile2(admin, businessId);
-      const url = String(input.url ?? "").trim().slice(0, 300) || profile.websiteUrl;
-      if (!url) return json({ error: "Add the website link first." }, 400);
-      let keywords = (input.keywords ?? []).map((k) => String(k).trim().toLowerCase()).filter(Boolean).slice(0, MAX_KEYWORDS);
-      if (!keywords.length) {
-        const { data: last } = await admin.from("business_audits").select("keywords").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle();
-        keywords = pickKeywords(await loadProfile(admin, businessId), last?.keywords ?? [], MAX_KEYWORDS).map((k) => k.toLowerCase());
-      }
-      if (!keywords.length) keywordsFromCategories(profile).filter((k) => !k.startsWith("best ")).slice(0, MAX_KEYWORDS).forEach((k) => keywords.push(k));
-      const report = await checkSite(
-        {
-          url,
-          name: profile.name,
-          address: profile.address,
-          city: profile.city,
-          phone: profile.phoneNumber,
-          category: profile.primaryCategory,
-          keywords,
-          lat: profile.lat,
-          lng: profile.lng,
-          rating: profile.rating,
-          reviewCount: profile.reviewCount,
-          hours: profile.hoursList,
-          description: profile.description ?? ""
-        },
-        (prompt) => groq(prompt, 1500, 0.5),
-        { speed: await earlierSpeed(admin, businessId, url) }
-      );
-      const saved = { checkedAt: (/* @__PURE__ */ new Date()).toISOString(), keywords, report };
-      await admin.from("businesses").update({ site_check: saved, ...agency ? {} : { last_client_site_check_at: saved.checkedAt } }).eq("id", businessId);
+      const saved = await runSiteCheck(admin, businessId, agency, input.url, input.keywords);
+      if ("error" in saved) return json({ error: saved.error }, 400);
       return json(saved);
     }
     if (input.action === "faqs") {
@@ -1391,7 +1665,7 @@ Deno.serve(async (req) => {
       const { data: last } = await admin.from("business_audits").select("keywords").eq("business_id", businessId).order("created_at", { ascending: false }).limit(1).maybeSingle();
       const biz = await loadProfile(admin, businessId);
       const kws = pickKeywords(biz, last?.keywords ?? [], 10);
-      const faqs = await writeFaqs(profile, (input.existing ?? []).map(String).slice(0, 50), count, kws, trainingLines(biz, ["faqs"]));
+      const faqs = await writeFaqs({ admin, businessId, work: "Website FAQs" }, profile, (input.existing ?? []).map(String).slice(0, 50), count, kws, trainingLines(biz, ["faqs"]));
       if (!faqs.length) return json({ error: Deno.env.get("GROQ_API_KEY") ? "Could not write FAQs right now. Try again." : "GROQ_API_KEY is not set in Supabase secrets" }, 502);
       return json({ faqs });
     }
@@ -1437,7 +1711,7 @@ Deno.serve(async (req) => {
           hours: profile.hoursList,
           description: profile.description ?? ""
         },
-        (prompt) => groq(prompt, 1500, 0.5)
+        (prompt) => groq({ admin, businessId, work: "Audits" }, prompt, 1500, 0.5)
       ).catch((e) => ({ url: profile.websiteUrl, finalUrl: "", reachable: false, error: e instanceof Error ? e.message : "Website check failed", score: 0, pagesChecked: 0, rows: [], pagespeed: null }));
       const rows = [];
       for (let i = 0; i < keywords.length; i++) rows.push(await rankKeyword(keywords[i], placeId, center.lat, center.lng, stepKm, shape, size));
@@ -1469,7 +1743,7 @@ Deno.serve(async (req) => {
       const searchRank = Math.round(top.reduce((a, r) => a + r.average, 0) / top.length * 10) / 10;
       const mk = market(profile);
       const serviceCount = profile.services?.length ?? null;
-      const summary = await writeSummary({
+      const summary = await writeSummary({ admin, businessId, work: "Audits" }, {
         business: profile.name,
         category: profile.primaryCategory,
         rating: profile.rating,

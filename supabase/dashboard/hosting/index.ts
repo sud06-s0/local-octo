@@ -73,7 +73,7 @@ function safeEqual(a, b) {
   return diff === 0;
 }
 
-// supabase/functions/_shared/groq.ts
+// supabase/functions/_shared/aiUse.ts
 var AiBusy = class extends Error {
   constructor(wait, daily) {
     super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
@@ -83,7 +83,14 @@ var AiBusy = class extends Error {
   wait;
   daily;
 };
-var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var AiLimit = class extends AiBusy {
+  constructor(wait, scope) {
+    super(wait, true);
+    this.scope = scope;
+    this.message = "Today\u2019s AI limit is used up. Ask your account manager for more, or it starts again tomorrow.";
+  }
+  scope;
+};
 function tryAgainIn(msg) {
   const m = msg.match(/try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)/i);
   if (!m) return null;
@@ -91,25 +98,71 @@ function tryAgainIn(msg) {
   for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) s += Number(n) * ({ ms: 1e-3, s: 1, m: 60, h: 3600 }[u.toLowerCase()] ?? 0);
   return s;
 }
-async function groqText(prompt, maxTokens, o = {}) {
+var isDaily = (msg) => /per day|\bTPD\b|\bRPD\b/i.test(msg);
+var LONG = 60;
+async function aiCall(w, kind, model, run, tokens2) {
+  const who = { p_business: w.businessId, p_kind: kind, p_work: w.work, p_model: model };
+  const { data, error } = await w.admin.rpc("ai_take", { ...who, p_free: !!w.free });
+  if (error) console.error("ai usage", error.message);
+  else if (data && data.ok === false) throw data.why === "paused" ? new AiBusy(Number(data.wait) || 60, Number(data.wait) > 180) : new AiLimit(Number(data.wait) || 3600, data.why);
+  const done = async (status, io = [0, 0], pause = 0) => {
+    if (error || !data?.day) return;
+    await w.admin.rpc("ai_done", { ...who, p_day: data.day, p_status: status, p_in: Math.round(io[0]) || 0, p_out: Math.round(io[1]) || 0, p_pause: Math.ceil(pause) }).then(() => null, () => null);
+  };
+  let res;
+  try {
+    res = await run();
+  } catch (e) {
+    await done("failed");
+    throw e;
+  }
+  const body = await res.clone().json().catch(() => ({}));
+  if (res.ok) {
+    let io = [0, 0];
+    try {
+      io = tokens2(body);
+    } catch {
+    }
+    await done("ok", io);
+  } else if (res.status === 429) {
+    const msg = String(body?.error?.message ?? "");
+    const wait = (tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || (isDaily(msg) ? 600 : 20))) + 1;
+    await done("refused", [0, 0], isDaily(msg) || wait >= LONG ? wait : 0);
+  } else await done("failed");
+  return res;
+}
+function aiFetch(w, payload, timeoutMs) {
   const key = Deno.env.get("GROQ_API_KEY");
   if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const photo = JSON.stringify(payload.messages ?? "").includes('"image_url"');
+  return aiCall(
+    w,
+    photo ? "photo" : "text",
+    payload.model,
+    () => fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs)
+    }),
+    (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
+  );
+}
+
+// supabase/functions/_shared/groq.ts
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function groqText(w, prompt, maxTokens, o = {}) {
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
   let max = maxTokens;
   for (let n = 0; ; n++) {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model,
-        temperature: o.temperature ?? 0.6,
-        max_completion_tokens: max,
-        ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
-        ...o.json ? { response_format: { type: "json_object" } } : {},
-        messages: [{ role: "user", content: prompt }]
-      }),
-      signal: AbortSignal.timeout(9e4)
-    });
+    const res = await aiFetch(w, {
+      model,
+      temperature: o.temperature ?? 0.6,
+      max_completion_tokens: max,
+      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+      ...o.json ? { response_format: { type: "json_object" } } : {},
+      messages: [{ role: "user", content: prompt }]
+    }, 9e4);
     const body = await res.json().catch(() => ({}));
     if (res.ok) {
       const c = body?.choices?.[0];
@@ -127,14 +180,14 @@ async function groqText(prompt, maxTokens, o = {}) {
     }
     if (res.status === 400 && /json/i.test(msg) && n < 2) continue;
     if (res.status !== 429) throw new Error(`AI: ${msg}`);
-    const daily = /per day|\bTPD\b|\bRPD\b/i.test(msg);
+    const daily = isDaily(msg);
     const wait = Math.max(1, Math.ceil((tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || 20)) + 1));
     if (!o.until || Date.now() + wait * 1e3 > o.until) throw new AiBusy(wait, daily);
     await sleep(wait * 1e3);
   }
 }
-async function groqJson(prompt, maxTokens, o = {}) {
-  const raw = await groqText(prompt, maxTokens, { json: true, ...o });
+async function groqJson(w, prompt, maxTokens, o = {}) {
+  const raw = await groqText(w, prompt, maxTokens, { json: true, ...o });
   const s = raw.indexOf("{");
   const e = raw.lastIndexOf("}");
   if (s < 0 || e <= s) throw new Error("AI returned no content");
@@ -1825,10 +1878,11 @@ async function writePage(admin, businessId, row, site, taken, until) {
     note,
     'Reply with JSON only: {"title":"max 60 chars: service + main area + business name","meta":"max 155 chars, ends with a call to action","h1":"service + main area","intro":"2 sentences","nav":"short menu label, 1\u20133 words","sections":[{"heading":"","body":""}]}'
   ].filter(Boolean).join("\n");
-  let j = await groqJson(prompt(), 3500, { until });
+  const w = { admin, businessId, work: "Website pages" };
+  let j = await groqJson(w, prompt(), 3500, { until });
   const text2 = (o) => [o.title, o.meta, o.h1, o.intro, ...(o.sections ?? []).map((x) => `${x.heading} ${x.body}`)].join(" ");
   if (checkDraft(text2(j), allowed, []) === "invented") {
-    j = await groqJson(prompt("The last draft used a number that was not given. Use only the numbers in the facts above."), 3500, { until: Math.max(until ?? 0, Date.now() + 65e3) });
+    j = await groqJson(w, prompt("The last draft used a number that was not given. Use only the numbers in the facts above."), 3500, { until: Math.max(until ?? 0, Date.now() + 65e3) });
     if (checkDraft(text2(j), allowed, []) === "invented") throw new Error(`"${service}": the AI kept adding details that aren't in the map. Add facts for it and try again.`);
   }
   const fromUrl = (() => {
@@ -1897,6 +1951,7 @@ async function newPages(admin, until) {
         if (!isOwn && site.domain && site.domain_status === "active") await linkRows(admin, site.business_id, site.domain, [row.id]);
         built++;
       } catch (e) {
+        if (e instanceof AiLimit && e.scope === "client") break;
         if (e instanceof AiBusy) return { built, busy: e.wait };
         console.error("hosting new page", site.business_id, service, String(e));
         fails[row.id] = (/* @__PURE__ */ new Date()).toISOString();

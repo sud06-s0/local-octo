@@ -1,5 +1,91 @@
 // supabase/dashboard/image-seo/index.ts
 // @ts-nocheck
+// supabase/functions/_shared/aiUse.ts
+var AiBusy = class extends Error {
+  constructor(wait, daily) {
+    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    this.wait = wait;
+    this.daily = daily;
+  }
+  wait;
+  daily;
+};
+var AiLimit = class extends AiBusy {
+  constructor(wait, scope) {
+    super(wait, true);
+    this.scope = scope;
+    this.message = "Today\u2019s AI limit is used up. Ask your account manager for more, or it starts again tomorrow.";
+  }
+  scope;
+};
+function tryAgainIn(msg) {
+  const m = msg.match(/try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)/i);
+  if (!m) return null;
+  let s = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) s += Number(n) * ({ ms: 1e-3, s: 1, m: 60, h: 3600 }[u.toLowerCase()] ?? 0);
+  return s;
+}
+var isDaily = (msg) => /per day|\bTPD\b|\bRPD\b/i.test(msg);
+function busyFrom(res, body) {
+  const msg = String(body?.error?.message ?? "");
+  return new AiBusy(Math.ceil(tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || 60)), isDaily(msg));
+}
+var LONG = 60;
+async function aiCall(w, kind, model, run, tokens) {
+  const who = { p_business: w.businessId, p_kind: kind, p_work: w.work, p_model: model };
+  const { data, error } = await w.admin.rpc("ai_take", { ...who, p_free: !!w.free });
+  if (error) console.error("ai usage", error.message);
+  else if (data && data.ok === false) throw data.why === "paused" ? new AiBusy(Number(data.wait) || 60, Number(data.wait) > 180) : new AiLimit(Number(data.wait) || 3600, data.why);
+  const done = async (status, io = [0, 0], pause = 0) => {
+    if (error || !data?.day) return;
+    await w.admin.rpc("ai_done", { ...who, p_day: data.day, p_status: status, p_in: Math.round(io[0]) || 0, p_out: Math.round(io[1]) || 0, p_pause: Math.ceil(pause) }).then(() => null, () => null);
+  };
+  let res;
+  try {
+    res = await run();
+  } catch (e) {
+    await done("failed");
+    throw e;
+  }
+  const body = await res.clone().json().catch(() => ({}));
+  if (res.ok) {
+    let io = [0, 0];
+    try {
+      io = tokens(body);
+    } catch {
+    }
+    await done("ok", io);
+  } else if (res.status === 429) {
+    const msg = String(body?.error?.message ?? "");
+    const wait = (tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || (isDaily(msg) ? 600 : 20))) + 1;
+    await done("refused", [0, 0], isDaily(msg) || wait >= LONG ? wait : 0);
+  } else await done("failed");
+  return res;
+}
+function aiFetch(w, payload, timeoutMs) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const photo = JSON.stringify(payload.messages ?? "").includes('"image_url"');
+  return aiCall(
+    w,
+    photo ? "photo" : "text",
+    payload.model,
+    () => fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs)
+    }),
+    (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
+  );
+}
+async function aiOpen(admin, kind, model) {
+  const { data, error } = await admin.rpc("ai_open", { p_kind: kind, p_model: model });
+  if (error || !data) return { wait: 0, full: /* @__PURE__ */ new Set() };
+  return { wait: Number(data.wait) || 0, full: new Set(data.full ?? []) };
+}
+var photoModel = () => Deno.env.get("GROQ_VISION_MODEL") || "qwen/qwen3.8-27b";
+
 // supabase/functions/image-seo/index.ts
 import piexif from "npm:piexifjs@1.0.6";
 
@@ -296,7 +382,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
-  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, maxExtraCats: 5, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 15, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -512,18 +598,18 @@ var GROUPS = [
     about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
     fields: [
       { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
-      { key: "maxKeywords", label: "Keywords: at most", type: "number", min: 3, max: 15 },
-      { key: "capOne", label: "1 Core service: most keywords", type: "number", min: 1, max: 15 },
-      { key: "capTwo", label: "2 Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capMany", label: "3 or more Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capManyTop", label: "3 or more: most for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords ticked by the app: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: keywords ticked by the app", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: ticked for the most valuable service", type: "number", min: 1, max: 10 },
       { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
       { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
-      { key: "maxExtraCats", label: "Suggest extra categories: at most", type: "number", min: 0, max: 9 },
+      { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
       { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
-      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 15 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 30 },
       { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
       { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
     ]
@@ -715,10 +801,8 @@ function waitFrom(msg) {
 var RETRY_PREFIX = "Will retry: ";
 var MAX_RETRIES = 6;
 var isTemporary = (msg) => /rate limit|429|too many requests|timed? ?out|timeout|overloaded|temporarily|unavailable|50[0234]|fetch failed|network/i.test(msg);
-async function vision(url, ctx, focus) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
-  const model = Deno.env.get("GROQ_VISION_MODEL") || "qwen/qwen3.8-27b";
+async function vision(w, url, ctx, focus) {
+  const model = photoModel();
   const prompt = `This photo belongs to "${ctx.name}"${ctx.category ? ` (${ctx.category})` : ""}${ctx.city ? ` in ${ctx.city}` : ""}. It will be uploaded to its Google Business Profile.
 ${focus ? `Keyword for this photo: "${focus}"` : "No keyword for this photo."}
 ${ctx.mapRows.length ? `Services of this business: ${ctx.mapRows.map((r) => `"${r.gbp_service || r.keyword}"`).join(", ")}. If the photo clearly shows one of them, put it in "service" exactly as written; otherwise "service": "".
@@ -728,12 +812,7 @@ ${ctx.mapRows.length ? `Services of this business: ${ctx.mapRows.map((r) => `"${
  "keywords": "3 to 6 words naming what the photo shows, for the file name, e.g. computer lab students practical"}
 Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? `
 ${ctx.extra}` : ""}${ctx.rules}`;
-  const call = () => fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model, temperature: 0.3, max_completion_tokens: 500, messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url } }] }] }),
-    signal: AbortSignal.timeout(4e4)
-  });
+  const call = () => aiFetch(w, { model, temperature: 0.3, max_completion_tokens: 500, messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url } }] }] }, 4e4);
   let res = await call();
   let body = await res.json().catch(() => ({}));
   if (res.status === 429) {
@@ -744,6 +823,7 @@ ${ctx.extra}` : ""}${ctx.rules}`;
       body = await res.json().catch(() => ({}));
     }
   }
+  if (res.status === 429) throw busyFrom(res, body);
   if (!res.ok) throw new Error(`Vision model: ${body?.error?.message ?? res.status}`);
   const text = String(body?.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "");
   const s = text.indexOf("{");
@@ -849,7 +929,7 @@ async function optimizeOne(admin, p, ctx, conn, uploadNow = true) {
     let bytes = new Uint8Array(await res.arrayBuffer());
     const hash = [...String(p.id)].reduce((a, c) => a + c.charCodeAt(0), 0);
     let focus = ctx.mapRows.length ? "" : ctx.keywords.length ? ctx.keywords[hash % ctx.keywords.length] : "";
-    const v = await vision(p.url, ctx, focus);
+    const v = await vision({ admin, businessId: p.business_id, work: "Photo descriptions" }, p.url, ctx, focus);
     let description = v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ""}`;
     const row = v.service ? ctx.mapRows.find((r) => (r.gbp_service || r.keyword).toLowerCase() === v.service.toLowerCase()) : void 0;
     const area = row ? (row.target_areas ?? [])[hash % Math.max(1, (row.target_areas ?? []).length)] ?? "" : "";
@@ -907,6 +987,7 @@ async function optimizeOne(admin, p, ctx, conn, uploadNow = true) {
     }).eq("id", p.id);
     return { id: p.id, ok: true };
   } catch (e) {
+    if (e instanceof AiBusy) return { id: p.id, ok: false, error: e.message, busy: true };
     const msg = (e instanceof Error ? e.message : String(e)).replace(RETRY_PREFIX, "");
     const tries = Number(p.notes?.retries ?? 0) + 1;
     if (isTemporary(msg) && tries <= MAX_RETRIES) {
@@ -942,7 +1023,7 @@ async function optimizeClip(admin, c, ctx, conn) {
     if (!c.thumb_url) throw new Error("This video has no preview frame to describe");
     const hash = [...String(c.id)].reduce((a, ch) => a + ch.charCodeAt(0), 0);
     const focus = ctx.keywords.length ? ctx.keywords[hash % ctx.keywords.length] : "";
-    const v = await vision(c.thumb_url, ctx, focus);
+    const v = await vision({ admin, businessId: c.business_id, work: "Photo descriptions" }, c.thumb_url, ctx, focus);
     let description = (v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ""}`).replace(/\bphoto\b/gi, "video");
     if (focus && !description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, "")} \xB7 ${focus}`.slice(0, 300);
     const ext = /\.mov$/i.test(c.path) ? "mov" : "mp4";
@@ -970,6 +1051,7 @@ async function optimizeClip(admin, c, ctx, conn) {
     await admin.from("business_clips").update({ seo_description: description, seo_filename: filename, seo_path: path, seo_url: url, optimized_at: (/* @__PURE__ */ new Date()).toISOString(), gbp_media_name: media, ...uploadedAt ? { gbp_uploaded_at: uploadedAt } : {}, seo_error: note }).eq("id", c.id);
     return { id: c.id, ok: !note, error: note ?? void 0 };
   } catch (e) {
+    if (e instanceof AiBusy) return { id: c.id, ok: false, error: e.message, busy: true };
     const msg = e instanceof Error ? e.message : String(e);
     await admin.from("business_clips").update({ seo_error: msg.slice(0, 400) }).eq("id", c.id);
     return { id: c.id, ok: false, error: msg };
@@ -1157,13 +1239,17 @@ async function cronRun(admin) {
   const every = Math.min(60, Math.max(15, Number(L.optimizeEverySec) || 30)) * 1e3;
   let done = 0;
   const tried = /* @__PURE__ */ new Set();
+  let open = /* @__PURE__ */ new Set();
   for (let round = 0; round * every < 6e4 && list.length; round++) {
     const wait = started + round * every - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    const { data: next } = await admin.from("business_photos").select("id, business_id").in("business_id", [...byId.keys()]).is("optimized_at", null).is("seo_error", null).order("created_at", { ascending: true }).limit(size + tried.size);
+    const ai = await aiOpen(admin, "photo", photoModel());
+    open = new Set(ai.wait ? [] : [...byId.keys()].filter((id) => !ai.full.has(id)));
+    if (!open.size) break;
+    const { data: next } = await admin.from("business_photos").select("id, business_id").in("business_id", [...open]).is("optimized_at", null).is("seo_error", null).order("created_at", { ascending: true }).limit(size + tried.size);
     const batch = (next ?? []).filter((p) => !tried.has(p.id)).slice(0, size);
     if (batch.length < size) {
-      const { data: again } = await admin.from("business_photos").select("id, business_id, notes").in("business_id", [...byId.keys()]).is("optimized_at", null).or(`seo_error.like."${RETRY_PREFIX}*",seo_error.like."Vision model: Rate limit*"`).order("created_at", { ascending: true }).limit(50);
+      const { data: again } = await admin.from("business_photos").select("id, business_id, notes").in("business_id", [...open]).is("optimized_at", null).or(`seo_error.like."${RETRY_PREFIX}*",seo_error.like."Vision model: Rate limit*"`).order("created_at", { ascending: true }).limit(50);
       for (const p of again ?? []) {
         if (batch.length >= size) break;
         if (tried.has(p.id) || p.notes?.retryAt && new Date(p.notes.retryAt).getTime() > Date.now()) continue;
@@ -1179,7 +1265,7 @@ async function cronRun(admin) {
     );
     done += rs.reduce((a, r) => a + r.optimized + r.failed, 0);
   }
-  for (const b of list) {
+  for (const b of list.filter((x) => open.has(x.id))) {
     const c = await optimizeClips(admin, b.id, void 0, 1).catch(() => ({ optimized: 0, failed: 0 }));
     done += c.optimized + c.failed;
     if (c.optimized + c.failed) break;

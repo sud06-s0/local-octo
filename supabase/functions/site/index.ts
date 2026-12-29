@@ -25,7 +25,7 @@ import { DEFAULT_ORDER, mergePages, needsPages, type Img, type PagesText, type S
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
 import { chosenAreas } from '../_shared/chosenAreas.ts'
-import { AiBusy, groqJson, waitReply } from '../_shared/groq.ts'
+import { AiBusy, type AiFor, AiLimit, groqJson, waitReply } from '../_shared/groq.ts'
 import { safeEqual } from '../_shared/http.ts'
 import { writeBlogPost } from '../_shared/blog.ts'
 
@@ -184,7 +184,7 @@ async function gather(admin: SupabaseClient, businessId: string) {
 //   services at a time. The app asks for each phase; without phases (or from the hourly run) they follow each other here.
 
 /** half 1 or 2; the answers of both make the home page (homeContent). */
-async function writeHome(g: Awaited<ReturnType<typeof gather>>, half: 1 | 2, until?: number): Promise<Any> {
+async function writeHome(w: AiFor, g: Awaited<ReturnType<typeof gather>>, half: 1 | 2, until?: number): Promise<Any> {
   const i = g.info
   const svcSource = i.services.length ? i.services : [i.category, ...i.categories].filter(Boolean).map((n: string) => ({ name: n, description: '' }))
   const prompt = `You are writing the copy for a local business website (one home page). Use ONLY the facts below; do not invent prices, awards, years or numbers that are not given. Simple, warm Indian English. Local SEO: use the city and the search keywords naturally, never stuffed — the SEO title and the hero title must each contain the first keyword word for word, and every service, FAQ answer and About paragraph must contain at least one of the keywords word for word.
@@ -213,7 +213,7 @@ Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.len
  "contact":{"eyebrow":"Contact","title":"heading","subtitle":"1 sentence","note":"1 short sentence"},
  "footer":{"about":"1-2 sentences"}}
 Write ${Math.max(0, 5 - g.faqs.length)} FAQ items.`}`
-  return await groqJson(prompt, half === 1 ? 3500 : 3000, { until })
+  return await groqJson(w, prompt, half === 1 ? 3500 : 3000, { until })
 }
 
 /** The home page from the facts and the AI's texts. */
@@ -277,7 +277,7 @@ function homeContent(g: Awaited<ReturnType<typeof gather>>, template: TemplateId
 const PER_PHASE = 2 // services
 /** One phase of the extra text: the next services without text (skip: titles already tried), or, when there are none left, the
  *  page intros and the longer About text. more = there is another phase. */
-async function writePages(g: Awaited<ReturnType<typeof gather>>, c: SiteContent, skip: string[], until?: number): Promise<PagesText & { tried: string[]; more: boolean }> {
+async function writePages(w: AiFor, g: Awaited<ReturnType<typeof gather>>, c: SiteContent, skip: string[], until?: number): Promise<PagesText & { tried: string[]; more: boolean }> {
   const i = g.info
   const open = c.services.items.filter((x) => !x.details?.intro && !skip.includes(x.title))
   const todo = open.slice(0, PER_PHASE)
@@ -303,7 +303,7 @@ Write one services entry for EACH of these titles, word for word: ${todo.map((x)
     : `{"intro":{${pageIds.map((id) => `"${id}":"1-2 sentences introducing the ${id === 'areas' ? 'service areas' : id} page"`).join(',')}},
  "aboutMore":["2 more About paragraphs, 60-90 words each, new points (approach, what a visit or a day looks like, why families/customers choose them) from the facts"]}`
 }`
-  const ai = await groqJson(prompt, todo.length ? 3800 : 2000, { until })
+  const ai = await groqJson(w, prompt, todo.length ? 3800 : 2000, { until })
   const str = (v: Any) => String(v ?? '').trim()
   return {
     services: (Array.isArray(ai.services) ? ai.services : [])
@@ -363,10 +363,11 @@ const LISTS: Partial<Record<string, { key: string; show: (x: Any) => Any; may: s
 const sameKind = (a: unknown, b: unknown) => a == null || b == null || (Array.isArray(a) === Array.isArray(b) && typeof a === typeof b)
 
 /** Which parts of the site a request for the whole site touches, and the style when it asks for one. */
-async function planEdit(content: SiteContent, instruction: string, until?: number): Promise<{ content: SiteContent; targets: string[] }> {
+async function planEdit(w: AiFor, content: SiteContent, instruction: string, until?: number): Promise<{ content: SiteContent; targets: string[] }> {
   // The services' own pages before the services list: a change there can move their numbers
   const parts = ['header', ...content.services.items.map((_, k) => `service:${k}`), ...SECTIONS, 'footer']
   const out = await groqJson(
+    w,
     `A local business website ("${content.brand.name}", ${content.brand.category}, ${content.brand.city}) gets this change request for the WHOLE site: "${instruction}"
 Its parts:
 - header: business name, phone, logo, search result title and description
@@ -385,7 +386,7 @@ Reply with JSON only: {"parts":["..."],"template":one of ${JSON.stringify(TEMPLA
 }
 
 /** Changes one part: a section, 'header', 'footer' or 'service:<n>' (the text of that service's page). */
-async function edit(content: SiteContent, target: string, instruction: string, until?: number): Promise<SiteContent> {
+async function edit(w: AiFor, content: SiteContent, target: string, instruction: string, until?: number): Promise<SiteContent> {
   const next: SiteContent = structuredClone(content)
   const allowed = collectUrls(content)
   const svc = target.startsWith('service:') ? next.services.items[Number(target.slice(8))] : undefined
@@ -407,6 +408,7 @@ async function edit(content: SiteContent, target: string, instruction: string, u
   const items: Any[] = list ? (whole[list.key] ?? []) : []
   const part = list ? Object.fromEntries(Object.entries(whole).filter(([k]) => k !== list.key)) : whole
   const out = await groqJson(
+    w,
     `You edit one part (${svc ? `the page of the service "${svc.title}"` : `"${target}"`}) of a local business website. Change request: "${instruction}"
 Business: ${content.brand.name} (${content.brand.category}), ${content.brand.city}.
 Current text (JSON):
@@ -467,7 +469,7 @@ async function finishPages(admin: SupabaseClient) {
     try {
       const g = await gather(admin, x.business_id)
       for (let skip: string[] = [], more = true; more && Date.now() < until; ) {
-        const r = await writePages(g, c, skip, until)
+        const r = await writePages({ admin, businessId: x.business_id, work: 'Website pages' }, g, c, skip, until)
         c = mergePages(c, r)
         skip = [...skip, ...r.tried]
         more = r.more
@@ -477,6 +479,7 @@ async function finishPages(admin: SupabaseClient) {
         if (!saved?.length) break
       }
     } catch (e) {
+      if (e instanceof AiLimit && e.scope === 'client') continue // only this client is full today
       if (e instanceof AiBusy) return { phases, busy: e.wait }
       console.error('site finish pages', x.business_id, String(e))
     }
@@ -513,15 +516,16 @@ Deno.serve(async (req) => {
   if (!businessId) return json({ error: 'businessId is required' }, 400)
   if (!(await isMember(admin, user.id, businessId))) return json({ error: 'Not allowed' }, 403)
 
+  const w: AiFor = { admin, businessId, work: 'Website pages' }
   // In phases the app does the waiting; else it waits here as long as the request may last
   const until = input.phases ? undefined : Date.now() + 60_000
   try {
     if (input.action === 'build') {
       const template = TEMPLATES.includes(input.template as TemplateId) ? (input.template as TemplateId) : 'warm'
       const g = await gather(admin, businessId)
-      const home = input.home && typeof input.home === 'object' ? input.home : await writeHome(g, 1, until)
+      const home = input.home && typeof input.home === 'object' ? input.home : await writeHome(w, g, 1, until)
       if (input.phases && !input.home) return json({ home })
-      const content = homeContent(g, template, { ...(await writeHome(g, 2, until)), ...home })
+      const content = homeContent(g, template, { ...(await writeHome(w, g, 2, until)), ...home })
       const now = new Date().toISOString()
       const { error } = await admin.from('business_sites').upsert({ business_id: businessId, template, content, built_at: now, updated_at: now })
       if (error) throw new Error(error.message)
@@ -532,17 +536,17 @@ Deno.serve(async (req) => {
       if (!instruction) return json({ error: 'Describe the change' }, 400)
       if (!input.content?.brand) return json({ error: 'content is required' }, 400)
       const target = String(input.target ?? 'all')
-      if (target !== 'all') return json({ content: await edit(input.content, target, instruction, until) })
-      const plan = await planEdit(input.content, instruction, until)
+      if (target !== 'all') return json({ content: await edit(w, input.content, target, instruction, until) })
+      const plan = await planEdit(w, input.content, instruction, until)
       if (input.phases) return json(plan)
       let content = plan.content
-      for (const t of plan.targets) content = await edit(content, t, instruction, until)
+      for (const t of plan.targets) content = await edit(w, content, t, instruction, until)
       return json({ content })
     }
     if (input.action === 'pages') {
       if (!input.content?.brand) return json({ error: 'content is required' }, 400)
       const g = await gather(admin, businessId)
-      return json({ pages: await writePages(g, input.content, (input.skip ?? []).map(String), until) })
+      return json({ pages: await writePages(w, g, input.content, (input.skip ?? []).map(String), until) })
     }
     // Up to 4 service articles (one per website service, first 4), written once each
     if (input.action === 'service-blog') {

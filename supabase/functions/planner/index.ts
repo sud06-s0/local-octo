@@ -31,7 +31,7 @@ import { draftReply } from '../_shared/replyAi.ts'
 import { loadProfile, pickKeywords, trainingLines } from '../_shared/profile.ts'
 import { istAt, istDate } from '../_shared/plan.ts'
 import { extraRules, loadLogic } from '../_shared/logic.ts'
-import { groqText, waitReply } from '../_shared/groq.ts'
+import { AiBusy, type AiFor, groqText, waitReply } from '../_shared/groq.ts'
 import { writeBlogPost } from '../_shared/blog.ts'
 import { publishDueSocial } from '../_shared/social.ts'
 import { briefLines, checkDraft, loadMap, pickBriefs, recordUses, type Brief } from '../_shared/contentMap.ts'
@@ -42,7 +42,7 @@ const DAY = 86_400_000
 const MAX_REPLIES_PER_RUN = 10
 
 /** Waits up to a minute for the AI's limit per minute. */
-const groq = (prompt: string, maxTokens: number) => groqText(prompt, maxTokens, { temperature: 0.7, until: Date.now() + 65_000 })
+const groq = (w: AiFor, prompt: string, maxTokens: number) => groqText(w, prompt, maxTokens, { temperature: 0.7, until: Date.now() + 65_000 })
 
 /* ---------------- automatic review replies ---------------- */
 
@@ -70,11 +70,17 @@ async function autoReplies(admin: SupabaseClient) {
     for (const r of rows ?? []) {
       if (ignored.has(r.id) || !r.google_review_id || String(r.google_review_id).startsWith('places/')) continue
       try {
-        const text = r.reply_source === 'draft' && r.reply_text ? String(r.reply_text) : await draftReply(admin, r)
+        let text = r.reply_source === 'draft' ? String(r.reply_text ?? '') : ''
+        if (!text) {
+          text = await draftReply(admin, r)
+          // Kept before it is posted: when Google says no, the next run posts this one instead of asking the AI again
+          await admin.from('reviews').update({ reply_text: text, reply_source: 'draft' }).eq('id', r.id)
+        }
         await postReply(admin, b.id, r.id, text)
         posted++
       } catch (e) {
         console.error('planner reply', r.id, String(e))
+        if (e instanceof AiBusy && e.daily) break // no AI left today for this client
       }
     }
   }
@@ -118,6 +124,7 @@ async function weeklyFaqs(admin: SupabaseClient) {
         if (q) {
           question = q.text.trim()
           const raw = await groq(
+            { admin, businessId: b.id, work: 'Website FAQs' },
             [
               `Tidy up this answer for the FAQ on the website of "${b.name}" into 2–4 clear sentences. Keep every detail; add nothing that is not here.`,
               `Question: ${q.text}`,
@@ -141,6 +148,7 @@ async function weeklyFaqs(admin: SupabaseClient) {
           answer = tidy && checkDraft(tidy, `${q.answer} ${facts.join(' ')}`, []) === 'ok' ? tidy : q.answer.trim()
         } else {
           const raw = await groq(
+            { admin, businessId: b.id, work: 'Website FAQs' },
             [
               `Write ONE new FAQ for the website of "${b.name}"${category ? ` (${category})` : ''}, ${b.address ?? ''}.`,
               trainingLines(profile, ['faqs']),
@@ -172,6 +180,7 @@ async function weeklyFaqs(admin: SupabaseClient) {
       // A different keyword each week
       const focus = keywords.length ? keywords[list.length % keywords.length] : ''
       const raw = await groq(
+            { admin, businessId: b.id, work: 'Website FAQs' },
         [
           `Write ONE new FAQ for the website of "${b.name}"${category ? ` (${category})` : ''}, ${b.address ?? ''}.`,
           trainingLines(profile, ['faqs']),

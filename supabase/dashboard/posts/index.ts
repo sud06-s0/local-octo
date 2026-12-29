@@ -1,5 +1,91 @@
 // supabase/dashboard/posts/index.ts
 // @ts-nocheck
+// supabase/functions/_shared/aiUse.ts
+var AiBusy = class extends Error {
+  constructor(wait, daily) {
+    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    this.wait = wait;
+    this.daily = daily;
+  }
+  wait;
+  daily;
+};
+var AiLimit = class extends AiBusy {
+  constructor(wait, scope) {
+    super(wait, true);
+    this.scope = scope;
+    this.message = "Today\u2019s AI limit is used up. Ask your account manager for more, or it starts again tomorrow.";
+  }
+  scope;
+};
+function tryAgainIn(msg) {
+  const m = msg.match(/try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)/i);
+  if (!m) return null;
+  let s = 0;
+  for (const [, n, u] of m[1].matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/gi)) s += Number(n) * ({ ms: 1e-3, s: 1, m: 60, h: 3600 }[u.toLowerCase()] ?? 0);
+  return s;
+}
+var isDaily = (msg) => /per day|\bTPD\b|\bRPD\b/i.test(msg);
+function busyFrom(res, body) {
+  const msg = String(body?.error?.message ?? "");
+  return new AiBusy(Math.ceil(tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || 60)), isDaily(msg));
+}
+var LONG = 60;
+async function aiCall(w, kind, model, run, tokens) {
+  const who = { p_business: w.businessId, p_kind: kind, p_work: w.work, p_model: model };
+  const { data, error } = await w.admin.rpc("ai_take", { ...who, p_free: !!w.free });
+  if (error) console.error("ai usage", error.message);
+  else if (data && data.ok === false) throw data.why === "paused" ? new AiBusy(Number(data.wait) || 60, Number(data.wait) > 180) : new AiLimit(Number(data.wait) || 3600, data.why);
+  const done = async (status, io = [0, 0], pause = 0) => {
+    if (error || !data?.day) return;
+    await w.admin.rpc("ai_done", { ...who, p_day: data.day, p_status: status, p_in: Math.round(io[0]) || 0, p_out: Math.round(io[1]) || 0, p_pause: Math.ceil(pause) }).then(() => null, () => null);
+  };
+  let res;
+  try {
+    res = await run();
+  } catch (e) {
+    await done("failed");
+    throw e;
+  }
+  const body = await res.clone().json().catch(() => ({}));
+  if (res.ok) {
+    let io = [0, 0];
+    try {
+      io = tokens(body);
+    } catch {
+    }
+    await done("ok", io);
+  } else if (res.status === 429) {
+    const msg = String(body?.error?.message ?? "");
+    const wait = (tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || (isDaily(msg) ? 600 : 20))) + 1;
+    await done("refused", [0, 0], isDaily(msg) || wait >= LONG ? wait : 0);
+  } else await done("failed");
+  return res;
+}
+function aiFetch(w, payload, timeoutMs) {
+  const key = Deno.env.get("GROQ_API_KEY");
+  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
+  const photo = JSON.stringify(payload.messages ?? "").includes('"image_url"');
+  return aiCall(
+    w,
+    photo ? "photo" : "text",
+    payload.model,
+    () => fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs)
+    }),
+    (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
+  );
+}
+async function aiOpen(admin, kind, model) {
+  const { data, error } = await admin.rpc("ai_open", { p_kind: kind, p_model: model });
+  if (error || !data) return { wait: 0, full: /* @__PURE__ */ new Set() };
+  return { wait: Number(data.wait) || 0, full: new Set(data.full ?? []) };
+}
+var textModel = () => Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+
 // supabase/functions/_shared/supabase.ts
 import { createClient } from "npm:@supabase/supabase-js@2";
 function secretKey() {
@@ -370,7 +456,7 @@ var DEFAULT_LOGIC = {
   contentMap: { windowDays: 30, highWeight: 2, angleMemory: 5, overlapPct: 60, instructions: "" },
   audit: { circleGrid: 9, squareGrid: 7, shape: "circle", areaKm: 6, maxKeywords: 8 },
   competition: { top: 10 },
-  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, maxExtraCats: 5, minAreas: 3, maxAreas: 5, lockDays: 90, grid: 5 },
+  onboarding: { minKeywords: 5, maxKeywords: 8, capMany: 2, capManyTop: 3, capTwo: 4, capOne: 5, winRank: 10, midRank: 20, minReviews: 10, reviewDays: 14, suggestCats: 12, minAreas: 3, maxAreas: 15, lockDays: 90, grid: 5 },
   styles: styleDefaults,
   keywords: {
     minPick: 3,
@@ -586,18 +672,18 @@ var GROUPS = [
     about: "Limits and scores of the 9-screen onboarding. Keyword score = business value \xD7 demand \xD7 chance of winning (1\u20133 each, highest 27).",
     fields: [
       { key: "minKeywords", label: "Keywords: at least", type: "number", min: 1, max: 10 },
-      { key: "maxKeywords", label: "Keywords: at most", type: "number", min: 3, max: 15 },
-      { key: "capOne", label: "1 Core service: most keywords", type: "number", min: 1, max: 15 },
-      { key: "capTwo", label: "2 Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capMany", label: "3 or more Core services: most keywords each", type: "number", min: 1, max: 10 },
-      { key: "capManyTop", label: "3 or more: most for the most valuable service", type: "number", min: 1, max: 10 },
+      { key: "maxKeywords", label: "Keywords ticked by the app: at most", type: "number", min: 3, max: 15 },
+      { key: "capOne", label: "1 Core service: keywords ticked by the app", type: "number", min: 1, max: 15 },
+      { key: "capTwo", label: "2 Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capMany", label: "3 or more Core services: ticked by the app for each", type: "number", min: 1, max: 10 },
+      { key: "capManyTop", label: "3 or more: ticked for the most valuable service", type: "number", min: 1, max: 10 },
       { key: "winRank", label: "Chance of winning 3 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "midRank", label: "Chance of winning 2 points: rank up to", type: "number", min: 1, max: 20 },
       { key: "minReviews", label: "Health check: red under", type: "number", min: 0, max: 100, unit: "reviews" },
       { key: "reviewDays", label: "Health check: a new review within", type: "number", min: 1, max: 90, unit: "days" },
-      { key: "maxExtraCats", label: "Suggest extra categories: at most", type: "number", min: 0, max: 9 },
+      { key: "suggestCats", label: "Suggest categories: at most", type: "number", min: 0, max: 20 },
       { key: "minAreas", label: "Target areas: at least", type: "number", min: 1, max: 10 },
-      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 15 },
+      { key: "maxAreas", label: "Target areas: at most", type: "number", min: 1, max: 30 },
       { key: "lockDays", label: "Lock the approved keywords for", type: "number", min: 0, max: 365, unit: "days" },
       { key: "grid", label: "First heatmap", type: "select", options: [[5, "5 \xD7 5 (25 points)"], [7, "7 \xD7 7 (49 points)"], [9, "9 \xD7 9 (81 points)"]] }
     ]
@@ -1031,30 +1117,25 @@ var CONTENT_CLOSED = "Finish onboarding first: content can be made after the cli
 
 // supabase/functions/posts/index.ts
 var CTA_TYPES = ["LEARN_MORE", "BOOK", "ORDER", "SHOP", "SIGN_UP", "CALL"];
-async function groq(prompt, maxTokens) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) return "";
+async function groq(w, prompt, maxTokens) {
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
   try {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model,
-        temperature: 0.7,
-        max_completion_tokens: maxTokens,
-        ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
-        messages: [{ role: "user", content: prompt }]
-      }),
-      signal: AbortSignal.timeout(45e3)
-    });
+    const res = await aiFetch(w, {
+      model,
+      temperature: 0.7,
+      max_completion_tokens: maxTokens,
+      ...model.includes("gpt-oss") ? { reasoning_effort: "low" } : {},
+      messages: [{ role: "user", content: prompt }]
+    }, 45e3);
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (res.status === 429) throw busyFrom(res, body);
       console.error("groq", res.status, JSON.stringify(body).slice(0, 300));
       return "";
     }
     return String(body?.choices?.[0]?.message?.content ?? "").trim();
   } catch (e) {
+    if (e instanceof AiBusy) throw e;
     console.error("groq", String(e));
     return "";
   }
@@ -1131,8 +1212,8 @@ async function generate(admin, businessId, userId, countIn) {
     const own = brief ? usable.find((u) => !taken.has(u.id) && brief.photoIds.includes(u.id)) : void 0;
     if (own) photo = own;
     else if (brief) {
-      const ws = `${brief.service} ${brief.keyword}`.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4);
-      const match = usable.find((u) => !taken.has(u.id) && ws.some((w) => `${u.notes?.caption ?? ""} ${(u.notes?.tags ?? []).join(" ")}`.toLowerCase().includes(w.replace(/(ing|ers|er|s)$/, ""))));
+      const ws = `${brief.service} ${brief.keyword}`.toLowerCase().split(/[^a-z]+/).filter((w2) => w2.length >= 4);
+      const match = usable.find((u) => !taken.has(u.id) && ws.some((w2) => `${u.notes?.caption ?? ""} ${(u.notes?.tags ?? []).join(" ")}`.toLowerCase().includes(w2.replace(/(ing|ers|er|s)$/, ""))));
       if (match) photo = match;
     }
     taken.add(photo.id);
@@ -1166,14 +1247,16 @@ Rules:
 - Every post must be different.${mapRules}${extraRules(L.posts.instructions)}
 Reply with JSON only: {"posts": ["...", "..."]}`;
   const prompt = makePrompt(list, count);
-  const out = parseJson(await groq(prompt, 3500)) ?? {};
+  const w = { admin, businessId, work: "Google posts" };
+  const out = parseJson(await groq(w, prompt, 3500)) ?? {};
   const texts = Array.isArray(out.posts) ? out.posts.map((t) => String(t).trim()) : [];
+  if (!texts.some(Boolean)) throw new Error("The AI could not write the posts right now. Try again in a few minutes.");
   const allowedFor = (it) => [it.brief ? briefLines(it.brief) : "", ctx.extra, it.photo.notes?.caption ?? "", ctx.address].join(" ");
   const bad = items.filter((it) => it.brief && texts[it.i] && checkDraft(texts[it.i], allowedFor(it), recent, it.brief.overlap) !== "ok");
   if (bad.length) {
     try {
       const notes2 = bad.map((it) => checkDraft(texts[it.i], allowedFor(it), recent, it.brief.overlap) === "similar" ? "the last draft was too similar to an earlier post: take a new angle and new wording" : "the last draft used a number that was not given: use only the numbers above");
-      const again = parseJson(await groq(makePrompt(bad.map((it, k) => describe(it, notes2[k])).join("\n"), bad.length), 2500)) ?? {};
+      const again = parseJson(await groq(w, makePrompt(bad.map((it, k) => describe(it, notes2[k])).join("\n"), bad.length), 2500)) ?? {};
       const redo = Array.isArray(again.posts) ? again.posts.map((t) => String(t).trim()) : [];
       bad.forEach((it, k) => {
         const t = redo[k];
@@ -1278,8 +1361,10 @@ Deno.serve(async (req) => {
       const social = await publishDueSocial(admin).catch((e) => ({ error: String(e) }));
       let written = 0;
       let tried = 0;
+      const ai = await aiOpen(admin, "text", textModel());
       for (const b of autoBiz ?? []) {
-        if (tried >= 2) break;
+        if (tried >= 2 || ai.wait) break;
+        if (ai.full.has(b.id)) continue;
         const ps = b.post_settings ?? {};
         if (ps.lastAutoGen && Date.now() - new Date(ps.lastAutoGen).getTime() < 6 * 36e5) continue;
         const L = await loadLogic(admin, b.id);

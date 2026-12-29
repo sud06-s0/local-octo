@@ -17,6 +17,7 @@
 //      applies after rendering. See _shared/plan.ts.
 // Secrets: GROQ_API_KEY, VIDEO_RENDER_URL, VIDEO_RENDER_SECRET, CRON_SECRET (optional: GROQ_MODEL, GROQ_VISION_MODEL)
 
+import { AiBusy, aiFetch, type AiFor, busyFrom } from '../_shared/aiUse.ts'
 import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { istDate, istMonthStart, videoDays } from '../_shared/plan.ts'
@@ -52,24 +53,18 @@ const DESCRIBE_PER_CALL = 12
 
 /* ---------------- Groq ---------------- */
 
-async function groqChat(model: string, content: Any, maxTokens: number, temperature: number): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) return ''
+async function groqChat(w: AiFor, model: string, content: Any, maxTokens: number, temperature: number): Promise<string> {
   try {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({
+    const res = await aiFetch(w, {
         model,
         temperature,
         max_completion_tokens: maxTokens,
         ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
         messages: [{ role: 'user', content }],
-      }),
-      signal: AbortSignal.timeout(30_000),
-    })
+      }, 30_000)
     const body = await res.json().catch(() => ({}))
     if (!res.ok) {
+      if (res.status === 429) throw busyFrom(res, body)
       console.error('groq', model, res.status, JSON.stringify(body).slice(0, 300))
       return ''
     }
@@ -77,6 +72,7 @@ async function groqChat(model: string, content: Any, maxTokens: number, temperat
       .replace(/<think>[\s\S]*?<\/think>/g, '')
       .trim()
   } catch (e) {
+    if (e instanceof AiBusy) throw e // the limit is used up: waits instead of going on without a text
     console.error('groq', model, String(e))
     return ''
   }
@@ -120,7 +116,7 @@ async function context(admin: SupabaseClient, businessId: string) {
 
 /* ---------------- describe photos ---------------- */
 
-async function describeOne(p: Photo, name: string, category: string): Promise<Notes> {
+async function describeOne(w: AiFor, p: Photo, name: string, category: string): Promise<Notes> {
   const model = Deno.env.get('GROQ_VISION_MODEL') || 'qwen/qwen3.8-27b'
   const prompt = `This photo was uploaded by "${name}"${category ? ` (${category})` : ''} for its Google Business Profile video.
 Reply with JSON only, no other text:
@@ -129,7 +125,7 @@ Reply with JSON only, no other text:
  "quality": 1-5 (5 = sharp, well lit, well framed; 1 = blurry or very dark),
  "people": true or false,
  "usable": false if it is blurry, a screenshot, mostly text or a document, a meme, or not suitable for a business video; otherwise true}`
-  const text = await groqChat(model, [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: p.url } }], 400, 0.2)
+  const text = await groqChat(w, model, [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: p.url } }], 400, 0.2)
   const j = parseJson(text) ?? {}
   return {
     caption: String(j.caption ?? '').slice(0, 200),
@@ -150,10 +146,19 @@ async function describeNew(admin: SupabaseClient, businessId: string, name: stri
     .limit(DESCRIBE_PER_CALL)
   const todo = (data ?? []) as Photo[]
   let done = 0
-  for (let i = 0; i < todo.length; i += 4) {
+  let stopped = false
+  for (let i = 0; i < todo.length && !stopped; i += 4) {
     await Promise.all(
       todo.slice(i, i + 4).map(async (p) => {
-        const notes = await describeOne(p, name, category)
+        const notes = await describeOne({ admin, businessId, work: 'Photos for videos' }, p, name, category).catch((e) => {
+          if (!(e instanceof AiBusy)) throw e
+          return null
+        })
+        // The AI limit is used up: these photos stay waiting for another day
+        if (!notes) {
+          stopped = true
+          return
+        }
         // A failed vision call leaves an empty caption: still mark it so it isn't retried forever
         await admin.from('business_photos').update({ notes }).eq('id', p.id)
         done++
@@ -190,7 +195,7 @@ export function pickPhotos(photos: Photo[], count: number): { theme: string; pic
 
 /* ---------------- script ---------------- */
 
-async function writeScript(ctx: Awaited<ReturnType<typeof context>>, picked: Photo[], theme: string, brief: Brief | null = null) {
+async function writeScript(w: AiFor, ctx: Awaited<ReturnType<typeof context>>, picked: Photo[], theme: string, brief: Brief | null = null) {
   const n = picked.length
   const scenes = picked.map((p, i) => `${i + 1}. ${p.notes?.caption || 'photo of the business'}`).join('\n')
   // This video's focus keyword(s): the Content Map row's keyword when there is a map, else the business's keywords in turn
@@ -217,7 +222,7 @@ ${focus.length ? `- Focus keyword: "${focus[0]}". The title MUST contain it word
 
 ${ctx.rules ? ctx.rules + '\n\n' : ''}Reply with JSON only: {"title": "...", "description": "...", "lines": ["...", "..."]}`
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
-  const j = parseJson(await groqChat(model, prompt, 1800, 0.6)) ?? {}
+  const j = parseJson(await groqChat(w, model, prompt, 1800, 0.6)) ?? {}
   const lines: string[] = Array.isArray(j.lines) ? j.lines.map((l: Any) => String(l).trim()) : []
   const fallback = (i: number) =>
     i === 0
@@ -299,7 +304,7 @@ async function planVideo(admin: SupabaseClient, businessId: string, userId: stri
     }
   }
   if (picked.length < 2) throw new Error('Upload at least 2 good photos first.')
-  const script = await writeScript(ctx, picked, theme, brief)
+  const script = await writeScript({ admin, businessId, work: 'Videos' }, ctx, picked, theme, brief)
   const { data: row, error } = await admin
     .from('business_videos')
     .insert({

@@ -16,6 +16,7 @@
 // Limits per visitor (hashed IP) per day: 150 searches, 6 audits; 300 audits a day in total.
 // Secrets: GOOGLE_PLACES_API_KEY, GROQ_API_KEY (keyword ideas), DATAFORSEO_LOGIN / DATAFORSEO_PASSWORD (search volume;
 // without it the ideas show without volume). Verify JWT: off.
+import { aiFetch, type AiFor } from '../_shared/aiUse.ts'
 import { adminClient } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { NOT_FOUND, places, rankKeywordSquare, type Nearby } from '../_shared/rankGrid.ts'
@@ -47,16 +48,10 @@ async function use(admin: ReturnType<typeof adminClient>, ip: string, what: 'sea
 }
 
 async function groq(prompt: string, maxTokens = 900): Promise<string> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) return ''
+  const w: AiFor = { admin: adminClient(), businessId: null, work: 'Free audits' }
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
   try {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, temperature: 0.4, max_completion_tokens: maxTokens, ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}), messages: [{ role: 'user', content: prompt }] }),
-      signal: AbortSignal.timeout(25_000),
-    })
+    const res = await aiFetch(w, { model, temperature: 0.4, max_completion_tokens: maxTokens, ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}), messages: [{ role: 'user', content: prompt }] }, 25_000)
     const body = await res.json()
     return res.ok ? String(body?.choices?.[0]?.message?.content ?? '').trim() : ''
   } catch {

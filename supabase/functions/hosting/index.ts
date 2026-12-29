@@ -38,7 +38,7 @@
 // Secrets: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ZONE_ID, CLOUDFLARE_ACCOUNT_ID; GMAIL_USER, GMAIL_APP_PASSWORD (enquiry emails).
 import { adminClient, functionsUrl, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
-import { AiBusy, groqJson, waitReply } from '../_shared/groq.ts'
+import { AiBusy, AiLimit, groqJson, waitReply } from '../_shared/groq.ts'
 import { library, mapPages, serviceData, servicePage } from '../_shared/servicePages.ts'
 import { siteLiveSync, syncSite } from '../_shared/siteLive.ts'
 import { sendGmail } from '../_shared/email.ts'
@@ -318,11 +318,12 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
     ]
       .filter(Boolean)
       .join('\n')
-  let j = (await groqJson(prompt(), 3500, { until })) as Any
+  const w = { admin, businessId, work: 'Website pages' }
+  let j = (await groqJson(w, prompt(), 3500, { until })) as Any
   const text = (o: Any) => [o.title, o.meta, o.h1, o.intro, ...((o.sections ?? []) as Any[]).map((x) => `${x.heading} ${x.body}`)].join(' ')
   if (checkDraft(text(j), allowed, []) === 'invented') {
     // The first draft is written already: this one waits for the minute limit itself
-    j = (await groqJson(prompt('The last draft used a number that was not given. Use only the numbers in the facts above.'), 3500, { until: Math.max(until ?? 0, Date.now() + 65_000) })) as Any
+    j = (await groqJson(w, prompt('The last draft used a number that was not given. Use only the numbers in the facts above.'), 3500, { until: Math.max(until ?? 0, Date.now() + 65_000) })) as Any
     if (checkDraft(text(j), allowed, []) === 'invented') throw new Error(`"${service}": the AI kept adding details that aren't in the map. Add facts for it and try again.`)
   }
   const fromUrl = (() => {
@@ -402,6 +403,7 @@ async function newPages(admin: SupabaseClient, until: number) {
         if (!isOwn && site.domain && site.domain_status === 'active') await linkRows(admin, site.business_id, site.domain, [row.id])
         built++
       } catch (e) {
+        if (e instanceof AiLimit && e.scope === 'client') break // only this client is full today
         if (e instanceof AiBusy) return { built, busy: e.wait } // the next hour goes on
         console.error('hosting new page', site.business_id, service, String(e))
         fails[row.id] = new Date().toISOString()

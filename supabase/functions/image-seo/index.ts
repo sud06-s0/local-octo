@@ -21,6 +21,7 @@
 //      time, oldest optimized first; a missed day is made up later that week. (Optimizing by hand still uploads straight away.)
 // Secrets: GROQ_API_KEY (optional GROQ_VISION_MODEL), CRON_SECRET. Uses the existing Google connection.
 
+import { AiBusy, aiFetch, type AiFor, aiOpen, busyFrom, photoModel } from '../_shared/aiUse.ts'
 import piexif from 'npm:piexifjs@1.0.6'
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
@@ -102,10 +103,8 @@ const MAX_RETRIES = 6
 const isTemporary = (msg: string) => /rate limit|429|too many requests|timed? ?out|timeout|overloaded|temporarily|unavailable|50[0234]|fetch failed|network/i.test(msg)
 
 /** focus: this photo's keyword (each photo gets one of the business's keywords in turn) */
-async function vision(url: string, ctx: Ctx, focus: string): Promise<{ description: string; keywords: string; caption: string; service: string }> {
-  const key = Deno.env.get('GROQ_API_KEY')
-  if (!key) throw new Error('GROQ_API_KEY is not set in Supabase secrets')
-  const model = Deno.env.get('GROQ_VISION_MODEL') || 'qwen/qwen3.8-27b'
+async function vision(w: AiFor, url: string, ctx: Ctx, focus: string): Promise<{ description: string; keywords: string; caption: string; service: string }> {
+  const model = photoModel()
   const prompt = `This photo belongs to "${ctx.name}"${ctx.category ? ` (${ctx.category})` : ''}${ctx.city ? ` in ${ctx.city}` : ''}. It will be uploaded to its Google Business Profile.
 ${focus ? `Keyword for this photo: "${focus}"` : 'No keyword for this photo.'}
 ${ctx.mapRows.length ? `Services of this business: ${ctx.mapRows.map((r) => `"${r.gbp_service || r.keyword}"`).join(', ')}. If the photo clearly shows one of them, put it in "service" exactly as written; otherwise "service": "".\n` : ''}Reply with JSON only:
@@ -114,12 +113,7 @@ ${ctx.mapRows.length ? `Services of this business: ${ctx.mapRows.map((r) => `"${
  "keywords": "3 to 6 words naming what the photo shows, for the file name, e.g. computer lab students practical"}
 Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? `\n${ctx.extra}` : ''}${ctx.rules}`
   const call = () =>
-    fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, temperature: 0.3, max_completion_tokens: 500, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url } }] }] }),
-      signal: AbortSignal.timeout(40_000),
-    })
+    aiFetch(w, { model, temperature: 0.3, max_completion_tokens: 500, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url } }] }] }, 40_000)
   let res = await call()
   let body = await res.json().catch(() => ({}))
   // Rate limit for a few seconds ("Please try again in 7.5s"): wait and try once more
@@ -131,6 +125,8 @@ Describe only what is really in the photo. No hashtags, no emojis.${ctx.extra ? 
       body = await res.json().catch(() => ({}))
     }
   }
+  // The AI's own limit: not the photo's fault. It keeps its place and is not counted as a failed try
+  if (res.status === 429) throw busyFrom(res, body)
   if (!res.ok) throw new Error(`Vision model: ${body?.error?.message ?? res.status}`)
   const text = String(body?.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '')
   const s = text.indexOf('{')
@@ -257,7 +253,7 @@ async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { toke
     // Same photo → same keyword; different photos spread across the keywords
     const hash = [...String(p.id)].reduce((a, c) => a + c.charCodeAt(0), 0)
     let focus = ctx.mapRows.length ? '' : ctx.keywords.length ? ctx.keywords[hash % ctx.keywords.length] : ''
-    const v = await vision(p.url, ctx, focus)
+    const v = await vision({ admin, businessId: p.business_id, work: 'Photo descriptions' }, p.url, ctx, focus)
     let description = v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ''}`
     // Content Map: the photo shows a row's service → description, file name and alt text say that service + one of
     // its areas (no keyword stuffing). No match / no map → the keyword way.
@@ -322,6 +318,7 @@ async function optimizeOne(admin: SupabaseClient, p: Any, ctx: Ctx, conn: { toke
       .eq('id', p.id)
     return { id: p.id, ok: true }
   } catch (e) {
+    if (e instanceof AiBusy) return { id: p.id, ok: false, error: e.message, busy: true } // the photo stays as it is and waits
     const msg = (e instanceof Error ? e.message : String(e)).replace(RETRY_PREFIX, '')
     const tries = Number(p.notes?.retries ?? 0) + 1
     if (isTemporary(msg) && tries <= MAX_RETRIES) {
@@ -365,7 +362,7 @@ async function optimizeClip(admin: SupabaseClient, c: Any, ctx: Ctx, conn: { tok
     if (!c.thumb_url) throw new Error('This video has no preview frame to describe')
     const hash = [...String(c.id)].reduce((a, ch) => a + ch.charCodeAt(0), 0)
     const focus = ctx.keywords.length ? ctx.keywords[hash % ctx.keywords.length] : ''
-    const v = await vision(c.thumb_url, ctx, focus)
+    const v = await vision({ admin, businessId: c.business_id, work: 'Photo descriptions' }, c.thumb_url, ctx, focus)
     let description = (v.description || v.caption || `${ctx.name}${ctx.city ? `, ${ctx.city}` : ''}`).replace(/\bphoto\b/gi, 'video')
     if (focus && !description.toLowerCase().includes(focus.toLowerCase())) description = `${description.replace(/\.?\s*$/, '')} · ${focus}`.slice(0, 300)
     const ext = /\.mov$/i.test(c.path) ? 'mov' : 'mp4'
@@ -396,6 +393,7 @@ async function optimizeClip(admin: SupabaseClient, c: Any, ctx: Ctx, conn: { tok
       .eq('id', c.id)
     return { id: c.id, ok: !note, error: note ?? undefined }
   } catch (e) {
+    if (e instanceof AiBusy) return { id: c.id, ok: false, error: e.message, busy: true }
     const msg = e instanceof Error ? e.message : String(e)
     await admin.from('business_clips').update({ seo_error: msg.slice(0, 400) }).eq('id', c.id)
     return { id: c.id, ok: false, error: msg }
@@ -633,13 +631,18 @@ async function cronRun(admin: SupabaseClient) {
   const every = Math.min(60, Math.max(15, Number(L.optimizeEverySec) || 30)) * 1000
   let done = 0
   const tried = new Set<string>()
+  let open = new Set<string>()
   for (let round = 0; round * every < 60_000 && list.length; round++) {
     const wait = started + round * every - Date.now()
     if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+    // Today's limits (Master dashboard → AI usage), or Groq said "later": those photos wait without asking the AI
+    const ai = await aiOpen(admin, 'photo', photoModel())
+    open = new Set(ai.wait ? [] : [...byId.keys()].filter((id) => !ai.full.has(id)))
+    if (!open.size) break
     const { data: next } = await admin
       .from('business_photos')
       .select('id, business_id')
-      .in('business_id', [...byId.keys()])
+      .in('business_id', [...open])
       .is('optimized_at', null)
       .is('seo_error', null)
       .order('created_at', { ascending: true })
@@ -650,7 +653,7 @@ async function cronRun(admin: SupabaseClient) {
       const { data: again } = await admin
         .from('business_photos')
         .select('id, business_id, notes')
-        .in('business_id', [...byId.keys()])
+        .in('business_id', [...open])
         .is('optimized_at', null)
         .or(`seo_error.like."${RETRY_PREFIX}*",seo_error.like."Vision model: Rate limit*"`)
         .order('created_at', { ascending: true })
@@ -671,7 +674,7 @@ async function cronRun(admin: SupabaseClient) {
     done += rs.reduce((a, r) => a + r.optimized + r.failed, 0)
   }
   // Videos: one waiting video per run in all (each is up to 25 MB), optimized and (when on) uploaded straight away
-  for (const b of list) {
+  for (const b of list.filter((x) => open.has(x.id))) {
     const c = await optimizeClips(admin, b.id, undefined, 1).catch(() => ({ optimized: 0, failed: 0 }))
     done += c.optimized + c.failed
     if (c.optimized + c.failed) break

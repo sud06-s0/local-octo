@@ -22,6 +22,7 @@
 // Public (the approval link's token is the key):
 //   approval_view { token } · approval_submit { token, name, rejected, hash }
 // Secrets: GOOGLE_PLACES_API_KEY, DATAFORSEO_LOGIN, DATAFORSEO_PASSWORD, GROQ_API_KEY, Google OAuth.
+import { aiFetch, type AiFor } from '../_shared/aiUse.ts'
 import { adminClient, canOnboard, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, sha256Hex } from '../_shared/http.ts'
 import { gbp, GoogleDisconnected } from '../_shared/gbp.ts'
@@ -106,17 +107,11 @@ class Stop extends Error {} // a message for the person, not a fault
 const APP = () => (Deno.env.get('APP_URL') || 'https://review.localocto.com').replace(/\/+$/, '')
 const cut = (v: unknown, n: number) => String(v ?? '').trim().slice(0, n)
 
-async function groqJson(prompt: string, maxTokens: number, failed?: (why: string) => void): Promise<Any | null> {
+async function groqJson(who: [SupabaseClient, Row], prompt: string, maxTokens: number, failed?: (why: string) => void): Promise<Any | null> {
   try {
-    const key = Deno.env.get('GROQ_API_KEY')
-    if (!key) throw new Error('GROQ_API_KEY is not set')
+    const w: AiFor = { admin: who[0], businessId: who[1].business_id, work: 'Onboarding', free: true } // counted, never stopped: the client is watching
     const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, temperature: 0.2, max_completion_tokens: maxTokens, ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}), response_format: { type: 'json_object' }, messages: [{ role: 'user', content: prompt }] }),
-      signal: AbortSignal.timeout(45_000),
-    })
+    const res = await aiFetch(w, { model, temperature: 0.2, max_completion_tokens: maxTokens, ...(model.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}), response_format: { type: 'json_object' }, messages: [{ role: 'user', content: prompt }] }, 45_000)
     const body = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
     return JSON.parse(String(body?.choices?.[0]?.message?.content ?? '{}'))
@@ -424,6 +419,7 @@ async function categories(admin: SupabaseClient, r: Row, L: OnbLogic) {
   let looked: string[] = []
   if (loc) {
     const plan = await groqJson(
+      [admin, r],
       [...facts, 'Write up to 16 searches for the list of Google Business Profile categories. The list only matches the START of a category name, so write real category names or their first word, for the kinds of business this is and for what it sells, taken ONLY from the facts above. Example for a preschool with day care: "preschool", "day care", "kindergarten", "nursery school", "child care agency". Example for a shop that sells and repairs phones: "phone", "cell phone store", "mobile phone repair shop", "electronics store".', 'Reply with JSON: {"search":["…"]}'].join('\n'),
       900,
       aiFailed,
@@ -440,6 +436,7 @@ async function categories(admin: SupabaseClient, r: Row, L: OnbLogic) {
   //    category names is caught, and then it is asked once more with the list alone
   const numbered = [...listed.values()].filter((c) => !current.some((x) => norm(x.name) === norm(c.name)))
   const ai = await groqJson(
+      [admin, r],
     [
       ...facts,
       `Categories used by nearby competitors: ${names.join(', ') || 'unknown'}.`,
@@ -460,6 +457,7 @@ async function categories(admin: SupabaseClient, r: Row, L: OnbLogic) {
   const said = ((ai?.categories ?? []) as Any[]).map((c) => ({ name: named(c), fits: c.fits === true, reason: cut(c.reason, 90) })).filter((c) => c.name)
   if (ai && numbered.length && !said.some((c) => c.fits && numbered.some((x) => norm(x.name) === norm(c.name)))) {
     const again = await groqJson(
+      [admin, r],
       [...facts, `Google categories: ${numbered.map((c, i) => `${i + 1}. ${c.name}`).join('; ')}.`, `Which of these numbered categories name this kind of business, or something the facts say it sells or does? At most ${L.suggestCats}, closest first. None if none belongs. reason: at most 8 words naming the fact. Reply with JSON: {"pick":[{"n":12,"reason":"…"}]}`].join('\n'),
       1200,
       aiFailed,
@@ -522,6 +520,7 @@ async function services(admin: SupabaseClient, r: Row) {
   }
   const terms = await websiteTerms(w.website)
   const ai = await groqJson(
+      [admin, r],
     [
       `Business: "${w.name}". It is: ${cats.map((c) => c.name).join(', ')}.${r.data.categories?.sentence ? ` In the owner's words: ${r.data.categories.sentence}.` : ''}`,
       p?.description ? `About: ${p.description.slice(0, 600)}` : '',
@@ -601,6 +600,7 @@ async function keywords(admin: SupabaseClient, r: Row, L: OnbLogic, typed?: stri
   const w = where(r)
   const [ai, real] = await Promise.all([
     groqJson(
+      [admin, r],
       [
         `Business: "${w.name}" in ${[w.area, w.city].filter(Boolean).join(', ') || 'India'}. It is: ${approvedCats(r.data).map((c) => c.name).join(', ')}.`,
         `For each service, give up to 3 other words customers in this city type into Google for exactly the same thing (e.g. Preschool → "play school", "nursery"). 1–3 words each, no place names, no "near me", no "best", nothing the business doesn't offer.`,
@@ -731,6 +731,7 @@ async function text(admin: SupabaseClient, r: Row) {
   const w = where(r)
   const kws = (r.data.keywords?.items ?? []).filter((k) => k.selected && !isNearMe(k.text)).map((k) => k.text)
   const ai = await groqJson(
+      [admin, r],
     [
       `Write the Google Business Profile description for "${r.data.health?.realName || p.title}"${w.city ? ` in ${[w.area, w.city].filter(Boolean).join(', ')}` : ''}.`,
       `It is: ${approvedCats(r.data).map((c) => c.name).join(', ')}. Services: ${(r.data.services?.items ?? []).filter((s) => s.on && s.label !== 'duplicate').map((s) => s.name).slice(0, 25).join(', ')}.`,
@@ -757,7 +758,7 @@ async function text(admin: SupabaseClient, r: Row) {
   let value = String(ai?.description ?? '').trim()
   if (value.length > DESCRIPTION_AIM) {
     // Too long: ask for a shorter one, and if it still is, keep only whole sentences
-    const again = await groqJson(`This Google Business Profile description has ${value.length} characters, too many. Rewrite it in 75 to 90 words, at most 650 characters, 2 short paragraphs, whole sentences. Keep its facts and wording, drop the least important details, add nothing.\n\n${value.slice(0, 3000)}\n\nJSON: {"description":"…"}`, 1300)
+    const again = await groqJson([admin, r], `This Google Business Profile description has ${value.length} characters, too many. Rewrite it in 75 to 90 words, at most 650 characters, 2 short paragraphs, whole sentences. Keep its facts and wording, drop the least important details, add nothing.\n\n${value.slice(0, 3000)}\n\nJSON: {"description":"…"}`, 1300)
     const short = String(again?.description ?? '').trim()
     value = wholeSentences(short.length >= 200 && short.length < value.length ? short : value, DESCRIPTION_AIM)
   }
@@ -782,6 +783,7 @@ async function extras(admin: SupabaseClient, r: Row, again: boolean) {
     Promise.all(
       parts.map((names) =>
         groqJson(
+      [admin, r],
           [
             `Business: "${r.data.health?.realName || p.title}"${place ? ` in ${place}` : ''}. It is: ${approvedCats(r.data).map((c) => c.name).join(', ')}.`,
             `About: ${(old?.description?.use ? old.description.value : p.description).slice(0, 750) || 'nothing known'}`,
