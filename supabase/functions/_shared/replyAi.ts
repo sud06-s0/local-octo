@@ -1,7 +1,7 @@
 // supabase/functions/_shared/replyAi.ts
 // AI reply to a Google review, used by ai-reply (Reviews page) and optimize (Profile optimization page).
-// Provider: AI_PROVIDER=gemini (default) with GEMINI_API_KEY, AI_PROVIDER=groq with GROQ_API_KEY,
-// or AI_PROVIDER=openai with OPENAI_API_KEY. Every AI call gives up after 25 seconds.
+// Provider: OpenAI first, Groq as the backup (_shared/aiUse.ts). Without OPENAI_API_KEY: AI_PROVIDER=gemini (default,
+// GEMINI_API_KEY) or groq (GROQ_API_KEY). Every AI call gives up after 25 seconds.
 import { aiCall, aiFetch, type AiFor } from './aiUse.ts'
 import { loadMap, matchRow, recordUses } from './contentMap.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
@@ -48,8 +48,8 @@ async function gemini(w: AiFor, p: string): Promise<string> {
   return (body?.candidates?.[0]?.content?.parts ?? []).map((x: { text?: string }) => x.text ?? '').join('').trim()
 }
 
-// Groq: OpenAI-compatible. Default model openai/gpt-oss-120b (reasoning kept low so replies come back fast).
-async function groq(w: AiFor, p: string): Promise<string> {
+// OpenAI, or Groq when OpenAI can't (_shared/aiUse.ts).
+async function chat(w: AiFor, p: string): Promise<string> {
   const model = Deno.env.get('GROQ_MODEL') || 'openai/gpt-oss-120b'
   const res = await aiFetch(w, {
       model,
@@ -59,25 +59,9 @@ async function groq(w: AiFor, p: string): Promise<string> {
       messages: [{ role: 'user', content: p }],
     }, 25_000)
   const body = await res.json()
-  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`)
+  if (!res.ok) throw new Error(body?.error?.message ?? `AI HTTP ${res.status}`)
   return String(body?.choices?.[0]?.message?.content ?? '').trim()
 }
-
-async function openai(w: AiFor, p: string): Promise<string> {
-  const key = Deno.env.get('OPENAI_API_KEY')
-  if (!key) throw new Error('OPENAI_API_KEY is not set')
-  const model = Deno.env.get('OPENAI_MODEL') || 'gpt-4o-mini'
-  const res = await aiCall(w, 'text', model, () => fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model, temperature: 0.7, max_tokens: 300, messages: [{ role: 'user', content: p }] }),
-    signal: AbortSignal.timeout(25_000),
-  }), (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0])
-  const body = await res.json()
-  if (!res.ok) throw new Error(body?.error?.message ?? `OpenAI HTTP ${res.status}`)
-  return String(body?.choices?.[0]?.message?.content ?? '').trim()
-}
-
 
 /** Reply text for one review row (id, business_id, author, rating, text). Uses 1–2 of the business's keywords. */
 export async function draftReply(admin: SupabaseClient, review: { id?: string; business_id: string; author: string; rating: number; text: string }): Promise<string> {
@@ -114,7 +98,8 @@ export async function draftReplyStyled(admin: SupabaseClient, review: { id?: str
   const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ['review_replies']) + rules, mapLine, style)
   const w: AiFor = { admin, businessId: review.business_id, work: 'Review replies' }
   const provider = (Deno.env.get('AI_PROVIDER') ?? 'gemini').toLowerCase()
-  const text = provider === 'groq' ? await groq(w, p) : provider === 'openai' ? await openai(w, p) : await gemini(w, p)
+  // OpenAI first and Groq as the backup, like all other AI work; Gemini only when there is no OpenAI key
+  const text = Deno.env.get('OPENAI_API_KEY') || provider !== 'gemini' ? await chat(w, p) : await gemini(w, p)
   if (!text) throw new Error('Empty reply from AI')
   await admin.from('businesses').update({ last_reply_style: style.id }).eq('id', review.business_id).then(() => null, () => null)
   if (row)

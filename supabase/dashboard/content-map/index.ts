@@ -3,7 +3,7 @@
 // supabase/functions/_shared/aiUse.ts
 var AiBusy = class extends Error {
   constructor(wait, daily) {
-    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    super(daily ? `The AI's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
     this.wait = wait;
     this.daily = daily;
   }
@@ -26,6 +26,11 @@ function tryAgainIn(msg) {
   return s;
 }
 var isDaily = (msg) => /per day|\bTPD\b|\bRPD\b/i.test(msg);
+function busyFrom(res, body) {
+  const msg = String(body?.error?.message ?? "");
+  if (String(body?.error?.code ?? body?.error?.type ?? "").includes("insufficient_quota")) return new AiBusy(1800, true);
+  return new AiBusy(Math.ceil(tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || 60)), isDaily(msg));
+}
 var LONG = 60;
 async function aiCall(w, kind, model, run, tokens) {
   const who = { p_business: w.businessId, p_kind: kind, p_work: w.work, p_model: model };
@@ -53,27 +58,64 @@ async function aiCall(w, kind, model, run, tokens) {
     await done("ok", io);
   } else if (res.status === 429) {
     const msg = String(body?.error?.message ?? "");
+    if (String(body?.error?.code ?? body?.error?.type ?? "").includes("insufficient_quota")) {
+      await done("refused", [0, 0], 1800);
+      return res;
+    }
     const wait = (tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || (isDaily(msg) ? 600 : 20))) + 1;
     await done("refused", [0, 0], isDaily(msg) || wait >= LONG ? wait : 0);
-  } else await done("failed");
+  } else if (res.status === 401 || res.status === 403) await done("refused", [0, 0], 600);
+  else await done("failed");
   return res;
 }
-function aiFetch(w, payload, timeoutMs) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
-  const photo = JSON.stringify(payload.messages ?? "").includes('"image_url"');
-  return aiCall(
-    w,
-    photo ? "photo" : "text",
-    payload.model,
-    () => fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs)
-    }),
-    (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
-  );
+function providers() {
+  const openai = { name: "openai", url: "https://api.openai.com/v1/chat/completions", key: Deno.env.get("OPENAI_API_KEY") ?? "", model: () => Deno.env.get("OPENAI_MODEL") || "gpt-6-luna" };
+  const groq2 = { name: "groq", url: "https://api.groq.com/openai/v1/chat/completions", key: Deno.env.get("GROQ_API_KEY") ?? "", model: (k, asked) => asked ?? (k === "photo" ? Deno.env.get("GROQ_VISION_MODEL") || "qwen/qwen3.8-27b" : Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b") };
+  const list = (Deno.env.get("AI_FIRST") ?? "").toLowerCase() === "groq" ? [groq2, openai] : [openai, groq2];
+  return list.filter((p) => p.key);
+}
+function forOpenAi(p, model) {
+  return { ...p, model, reasoning_effort: Deno.env.get("OPENAI_REASONING") || "none", store: false, ...(Deno.env.get("OPENAI_REASONING") || "none") !== "none" ? { temperature: void 0 } : {} };
+}
+async function aiFetch(w, payload, timeoutMs) {
+  const list = providers();
+  if (!list.length) throw new Error("OPENAI_API_KEY or GROQ_API_KEY is not set in Supabase secrets");
+  const kind = JSON.stringify(payload.messages ?? "").includes('"image_url"') ? "photo" : "text";
+  let first = null;
+  for (let n = 0; n < list.length; n++) {
+    const p = list[n];
+    const last = n === list.length - 1;
+    const body = p.name === "openai" ? forOpenAi(payload, p.model(kind)) : { ...payload, model: p.model(kind, payload.model) };
+    try {
+      const res = await aiCall(
+        w,
+        kind,
+        body.model,
+        () => fetch(p.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.key}` },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(n ? Math.min(timeoutMs, 45e3) : timeoutMs)
+        }),
+        (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
+      );
+      if (res.ok || last) return res;
+      const said = await res.clone().json().catch(() => ({}));
+      const setting = /unsupported_(parameter|value)|model_not_found/.test(String(said?.error?.code ?? ""));
+      if ([400, 413, 422].includes(res.status) && !setting) return res;
+      if (res.status === 429) first = busyFrom(res, said);
+      console.error("ai", p.name, res.status, "using", list[n + 1].name);
+    } catch (e) {
+      if (e instanceof AiLimit) throw e;
+      if (last) {
+        if (e instanceof AiBusy && first && first.wait < e.wait) throw first;
+        throw e;
+      }
+      if (e instanceof AiBusy) first = e;
+      else console.error("ai", p.name, String(e), "using", list[n + 1].name);
+    }
+  }
+  throw new Error("The AI did not answer");
 }
 
 // supabase/functions/_shared/supabase.ts

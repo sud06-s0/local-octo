@@ -580,7 +580,7 @@ async function followUp(admin) {
 // supabase/functions/_shared/aiUse.ts
 var AiBusy = class extends Error {
   constructor(wait, daily) {
-    super(daily ? `Groq's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
+    super(daily ? `The AI's limit for today is used up. It opens again in about ${wait >= 5400 ? `${Math.round(wait / 3600)} hours` : `${Math.ceil(wait / 60)} minutes`}.` : `The AI's limit per minute is reached. Try again in ${wait} seconds.`);
     this.wait = wait;
     this.daily = daily;
   }
@@ -603,6 +603,11 @@ function tryAgainIn(msg) {
   return s;
 }
 var isDaily = (msg) => /per day|\bTPD\b|\bRPD\b/i.test(msg);
+function busyFrom(res, body) {
+  const msg = String(body?.error?.message ?? "");
+  if (String(body?.error?.code ?? body?.error?.type ?? "").includes("insufficient_quota")) return new AiBusy(1800, true);
+  return new AiBusy(Math.ceil(tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || 60)), isDaily(msg));
+}
 var LONG = 60;
 async function aiCall(w, kind, model, run, tokens) {
   const who = { p_business: w.businessId, p_kind: kind, p_work: w.work, p_model: model };
@@ -630,27 +635,64 @@ async function aiCall(w, kind, model, run, tokens) {
     await done("ok", io);
   } else if (res.status === 429) {
     const msg = String(body?.error?.message ?? "");
+    if (String(body?.error?.code ?? body?.error?.type ?? "").includes("insufficient_quota")) {
+      await done("refused", [0, 0], 1800);
+      return res;
+    }
     const wait = (tryAgainIn(msg) ?? (Number(res.headers.get("retry-after")) || (isDaily(msg) ? 600 : 20))) + 1;
     await done("refused", [0, 0], isDaily(msg) || wait >= LONG ? wait : 0);
-  } else await done("failed");
+  } else if (res.status === 401 || res.status === 403) await done("refused", [0, 0], 600);
+  else await done("failed");
   return res;
 }
-function aiFetch(w, payload, timeoutMs) {
-  const key = Deno.env.get("GROQ_API_KEY");
-  if (!key) throw new Error("GROQ_API_KEY is not set in Supabase secrets");
-  const photo = JSON.stringify(payload.messages ?? "").includes('"image_url"');
-  return aiCall(
-    w,
-    photo ? "photo" : "text",
-    payload.model,
-    () => fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs)
-    }),
-    (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
-  );
+function providers() {
+  const openai = { name: "openai", url: "https://api.openai.com/v1/chat/completions", key: Deno.env.get("OPENAI_API_KEY") ?? "", model: () => Deno.env.get("OPENAI_MODEL") || "gpt-6-luna" };
+  const groq2 = { name: "groq", url: "https://api.groq.com/openai/v1/chat/completions", key: Deno.env.get("GROQ_API_KEY") ?? "", model: (k, asked) => asked ?? (k === "photo" ? Deno.env.get("GROQ_VISION_MODEL") || "qwen/qwen3.8-27b" : Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b") };
+  const list = (Deno.env.get("AI_FIRST") ?? "").toLowerCase() === "groq" ? [groq2, openai] : [openai, groq2];
+  return list.filter((p) => p.key);
+}
+function forOpenAi(p, model) {
+  return { ...p, model, reasoning_effort: Deno.env.get("OPENAI_REASONING") || "none", store: false, ...(Deno.env.get("OPENAI_REASONING") || "none") !== "none" ? { temperature: void 0 } : {} };
+}
+async function aiFetch(w, payload, timeoutMs) {
+  const list = providers();
+  if (!list.length) throw new Error("OPENAI_API_KEY or GROQ_API_KEY is not set in Supabase secrets");
+  const kind = JSON.stringify(payload.messages ?? "").includes('"image_url"') ? "photo" : "text";
+  let first = null;
+  for (let n = 0; n < list.length; n++) {
+    const p = list[n];
+    const last = n === list.length - 1;
+    const body = p.name === "openai" ? forOpenAi(payload, p.model(kind)) : { ...payload, model: p.model(kind, payload.model) };
+    try {
+      const res = await aiCall(
+        w,
+        kind,
+        body.model,
+        () => fetch(p.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.key}` },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(n ? Math.min(timeoutMs, 45e3) : timeoutMs)
+        }),
+        (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]
+      );
+      if (res.ok || last) return res;
+      const said = await res.clone().json().catch(() => ({}));
+      const setting = /unsupported_(parameter|value)|model_not_found/.test(String(said?.error?.code ?? ""));
+      if ([400, 413, 422].includes(res.status) && !setting) return res;
+      if (res.status === 429) first = busyFrom(res, said);
+      console.error("ai", p.name, res.status, "using", list[n + 1].name);
+    } catch (e) {
+      if (e instanceof AiLimit) throw e;
+      if (last) {
+        if (e instanceof AiBusy && first && first.wait < e.wait) throw first;
+        throw e;
+      }
+      if (e instanceof AiBusy) first = e;
+      else console.error("ai", p.name, String(e), "using", list[n + 1].name);
+    }
+  }
+  throw new Error("The AI did not answer");
 }
 
 // supabase/functions/_shared/logicSchema.ts
@@ -1242,7 +1284,7 @@ async function gemini(w, p) {
   if (!res.ok) throw new Error(body?.error?.message ?? `Gemini HTTP ${res.status}`);
   return (body?.candidates?.[0]?.content?.parts ?? []).map((x) => x.text ?? "").join("").trim();
 }
-async function groq(w, p) {
+async function chat(w, p) {
   const model = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
   const res = await aiFetch(w, {
     model,
@@ -1252,21 +1294,7 @@ async function groq(w, p) {
     messages: [{ role: "user", content: p }]
   }, 25e3);
   const body = await res.json();
-  if (!res.ok) throw new Error(body?.error?.message ?? `Groq HTTP ${res.status}`);
-  return String(body?.choices?.[0]?.message?.content ?? "").trim();
-}
-async function openai(w, p) {
-  const key = Deno.env.get("OPENAI_API_KEY");
-  if (!key) throw new Error("OPENAI_API_KEY is not set");
-  const model = Deno.env.get("OPENAI_MODEL") || "gpt-4o-mini";
-  const res = await aiCall(w, "text", model, () => fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model, temperature: 0.7, max_tokens: 300, messages: [{ role: "user", content: p }] }),
-    signal: AbortSignal.timeout(25e3)
-  }), (b) => [b?.usage?.prompt_tokens ?? 0, b?.usage?.completion_tokens ?? 0]);
-  const body = await res.json();
-  if (!res.ok) throw new Error(body?.error?.message ?? `OpenAI HTTP ${res.status}`);
+  if (!res.ok) throw new Error(body?.error?.message ?? `AI HTTP ${res.status}`);
   return String(body?.choices?.[0]?.message?.content ?? "").trim();
 }
 async function draftReply(admin, review) {
@@ -1296,7 +1324,7 @@ async function draftReplyStyled(admin, review, styleId) {
   const p = prompt(businessName, review.author, review.rating, review.text, keywords, trainingLines(profile, ["review_replies"]) + rules, mapLine, style);
   const w = { admin, businessId: review.business_id, work: "Review replies" };
   const provider = (Deno.env.get("AI_PROVIDER") ?? "gemini").toLowerCase();
-  const text = provider === "groq" ? await groq(w, p) : provider === "openai" ? await openai(w, p) : await gemini(w, p);
+  const text = Deno.env.get("OPENAI_API_KEY") || provider !== "gemini" ? await chat(w, p) : await gemini(w, p);
   if (!text) throw new Error("Empty reply from AI");
   await admin.from("businesses").update({ last_reply_style: style.id }).eq("id", review.business_id).then(() => null, () => null);
   if (row)
@@ -1699,7 +1727,7 @@ async function publishDueSocial(admin) {
 // supabase/functions/planner/index.ts
 var DAY2 = 864e5;
 var MAX_REPLIES_PER_RUN = 10;
-var groq2 = (w, prompt2, maxTokens) => groqText(w, prompt2, maxTokens, { temperature: 0.7, until: Date.now() + 65e3 });
+var groq = (w, prompt2, maxTokens) => groqText(w, prompt2, maxTokens, { temperature: 0.7, until: Date.now() + 65e3 });
 async function autoReplies(admin) {
   const { data: biz } = await admin.from("businesses").select("id, optimize").eq("ai->>autoPostPositive", "true").limit(300);
   let posted = 0;
@@ -1762,7 +1790,7 @@ async function weeklyFaqs(admin) {
         let answer2 = "";
         if (q) {
           question2 = q.text.trim();
-          const raw2 = await groq2(
+          const raw2 = await groq(
             { admin, businessId: b.id, work: "Website FAQs" },
             [
               `Tidy up this answer for the FAQ on the website of "${b.name}" into 2\u20134 clear sentences. Keep every detail; add nothing that is not here.`,
@@ -1784,7 +1812,7 @@ async function weeklyFaqs(admin) {
           })();
           answer2 = tidy && checkDraft(tidy, `${q.answer} ${facts.join(" ")}`, []) === "ok" ? tidy : q.answer.trim();
         } else {
-          const raw2 = await groq2(
+          const raw2 = await groq(
             { admin, businessId: b.id, work: "Website FAQs" },
             [
               `Write ONE new FAQ for the website of "${b.name}"${category ? ` (${category})` : ""}, ${b.address ?? ""}.`,
@@ -1813,7 +1841,7 @@ async function weeklyFaqs(admin) {
         }
       }
       const focus = keywords.length ? keywords[list.length % keywords.length] : "";
-      const raw = await groq2(
+      const raw = await groq(
         { admin, businessId: b.id, work: "Website FAQs" },
         [
           `Write ONE new FAQ for the website of "${b.name}"${category ? ` (${category})` : ""}, ${b.address ?? ""}.`,

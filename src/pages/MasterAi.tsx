@@ -9,7 +9,7 @@ import { Modal } from '../components/ui/Modal'
 import { useToast } from '../components/ui/Toast'
 import { cn } from '../lib/utils'
 import { errText } from '../lib/ops'
-import { type AiClient, type AiOverview, clientLevel, cost, grantMore, type Kind, level, loadAi, setLimits, usedOf, type UseRow } from '../lib/aiUsage'
+import { type AiClient, type AiOverview, clientLevel, company, cost, grantMore, type Kind, level, loadAi, setLimits, usedOf, type UseRow } from '../lib/aiUsage'
 
 const BAR = { ok: 'bg-brand-700', near: 'bg-amber-500', full: 'bg-red-600' }
 const num = (n: number) => n.toLocaleString('en-IN')
@@ -81,6 +81,7 @@ export default function MasterAi() {
   const share = (c: AiClient) => Math.max(...(['photo', 'text'] as Kind[]).map((k) => { const u = usedOf(c, s, k); return u.max ? u.used / u.max : 1 }))
   const month = (id: string) => data.rows.filter((r) => r.business === id)
   const clients = data.clients.filter((c) => !q || c.name.toLowerCase().includes(q)).sort((a, b) => share(b) - share(a) || count(month(b.id)) - count(month(a.id)) || a.name.localeCompare(b.name))
+  const by = ['OpenAI', 'Groq', 'Gemini'].map((n) => [n, count(today.filter((r) => company(r.model) === n))] as const).filter(([, n]) => n).map(([n, c]) => `${n} ${num(c)}`).join(' · ')
   const most = Math.max(1, ...work.map((w) => w.calls))
 
   return (
@@ -105,7 +106,7 @@ export default function MasterAi() {
       )}
       {data.paused.map((p) => (
         <div key={p.model} className="mb-4 rounded-xl bg-amber-50 px-5 py-4 text-[16px] text-amber-950 ring-1 ring-amber-200">
-          <b>Groq’s own limit is reached</b> for {/gpt/i.test(p.model) ? 'writing' : 'photos'}. It goes on at {new Date(p.until).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}. Adding more here doesn’t change this one.
+          <b>{company(p.model)} isn’t taking {/qwen/i.test(p.model) ? 'photos' : 'requests'} right now</b> (its limit is reached, or its credit or key needs a look). It is asked again at {new Date(p.until).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}.{company(p.model) === 'OpenAI' ? ' Groq does the work until then.' : ''}
         </div>
       ))}
 
@@ -121,7 +122,7 @@ export default function MasterAi() {
         <Card className="px-5 py-4">
           <p className="text-[15px] text-ink">Cost today, about</p>
           <p className="mt-1 text-[28px] font-semibold leading-tight text-ink">{usd(spent(today))}</p>
-          <p className="mt-1 text-[15px] text-muted">On a paid Groq plan</p>
+          <p className="mt-1 text-[15px] text-muted">{by || 'No calls yet'}</p>
         </Card>
         <Card className="px-5 py-4">
           <p className="text-[15px] text-ink">Cost this month, about</p>
@@ -177,7 +178,7 @@ export default function MasterAi() {
               <p className="text-[16px] font-medium text-ink">{w.name}</p>
               <div>
                 <div className="h-2.5 rounded-full bg-canvas"><div className="h-full rounded-full bg-brand-700" style={{ width: `${(w.calls / most) * 100}%` }} /></div>
-                {!!(w.refused || w.failed) && <p className="mt-1 text-sm text-muted">{[w.refused && `${num(w.refused)} refused by Groq`, w.failed && `${num(w.failed)} failed`].filter(Boolean).join(' · ')}</p>}
+                {!!(w.refused || w.failed) && <p className="mt-1 text-sm text-muted">{[w.refused && `${num(w.refused)} turned away`, w.failed && `${num(w.failed)} failed`].filter(Boolean).join(' · ')}</p>}
               </div>
               <p className="text-[16px] text-ink sm:text-right">{num(w.calls)} calls · {usd(w.cost)}</p>
             </div>

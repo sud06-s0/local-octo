@@ -49,9 +49,13 @@ export const grantMore = (business: string | null, photos: number, texts: number
 
 /** Dollars per million tokens [read, written] (December 2026) */
 const PRICE: [RegExp, number, number][] = [
+  [/gpt-6-luna/i, 0.1, 0.5],
+  [/gpt-5\.4-mini/i, 0.75, 4.5],
   [/gpt-oss-120b/i, 0.33, 0.71],
   [/qwen3\.8-27b/i, 0.8, 4],
 ]
+/** Which company answered */
+export const company = (model: string) => (/gpt-oss|qwen/i.test(model) ? 'Groq' : /^gemini/i.test(model) ? 'Gemini' : 'OpenAI')
 /** Approximate dollars; null when a model's price isn't known here */
 export const cost = (r: Pick<UseRow, 'model' | 'tin' | 'tout'>): number | null => {
   const p = PRICE.find(([m]) => m.test(r.model))

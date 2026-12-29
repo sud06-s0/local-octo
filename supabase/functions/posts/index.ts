@@ -10,7 +10,7 @@
 //                                                     written ahead (every 6 h at most). Off = nothing goes out by itself.
 // Secrets: GROQ_API_KEY (optional GROQ_MODEL), CRON_SECRET. Uses the existing Google connection.
 
-import { AiBusy, aiFetch, type AiFor, aiOpen, busyFrom, textModel } from '../_shared/aiUse.ts'
+import { AiBusy, aiFetch, type AiFor, aiOpen, busyFrom } from '../_shared/aiUse.ts'
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { recordCron } from '../_shared/cronLog.ts'
@@ -356,7 +356,7 @@ Deno.serve(async (req) => {
       // Keep L.posts.aheadWeeks (default 2) weeks of posts written ahead (at most every 6 hours per business, 2 businesses per run)
       let written = 0
       let tried = 0
-      const ai = await aiOpen(admin, 'text', textModel()) // limit used up: tried again on the next run after it opens
+      const ai = await aiOpen(admin, 'text') // limit used up: tried again on the next run after it opens
       for (const b of autoBiz ?? []) {
         if (tried >= 2 || ai.wait) break
         if (ai.full.has(b.id)) continue

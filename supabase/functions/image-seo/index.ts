@@ -636,7 +636,7 @@ async function cronRun(admin: SupabaseClient) {
     const wait = started + round * every - Date.now()
     if (wait > 0) await new Promise((r) => setTimeout(r, wait))
     // Today's limits (Master dashboard → AI usage), or Groq said "later": those photos wait without asking the AI
-    const ai = await aiOpen(admin, 'photo', photoModel())
+    const ai = await aiOpen(admin, 'photo')
     open = new Set(ai.wait ? [] : [...byId.keys()].filter((id) => !ai.full.has(id)))
     if (!open.size) break
     const { data: next } = await admin
