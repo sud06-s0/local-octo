@@ -5,7 +5,7 @@
 // A client from before this onboarding (data.old) has all screens open, filled with what is known; the list on top says
 // what is still missing, and it can be filled in any order, over time.
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, Loader2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Loader2 } from 'lucide-react'
 import { Button } from '../ui/primitives'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
@@ -145,7 +145,7 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
   // Narrow screens: keep the open tab in view
   const bar = useRef<HTMLElement>(null)
   useEffect(() => {
-    const el = bar.current?.querySelector<HTMLElement>('[aria-current="step"]')
+    const el = bar.current?.querySelector<HTMLElement>('[aria-current="step"]')?.closest('li')
     if (el && bar.current) bar.current.scrollTo({ left: el.offsetLeft - bar.current.clientWidth / 2 + el.clientWidth / 2, behavior: 'smooth' })
   }, [cur])
 
@@ -182,27 +182,33 @@ export function OnboardingFlow({ bid, first }: { bid: string; first: View }) {
         </p>
       </header>
 
-      <nav aria-label="Onboarding screens" ref={bar} className="sticky top-[72px] z-20 overflow-x-auto rounded-xl border border-line bg-white p-1.5 shadow-sm lg:top-[90px]">
-        <ol className="flex min-w-max">
+      <nav aria-label="Onboarding screens" ref={bar} className="sticky top-[72px] z-20 overflow-x-auto rounded-xl border border-line bg-white px-2 py-3 shadow-sm lg:top-[90px]">
+        <ol className="grid min-w-[880px] grid-cols-10">
           {TABS.map((s, i) => {
             const done = old ? (i === AUDIT ? audited : !gaps.some((g) => g.i === i)) : i < max || (i === LAUNCH && !!v.finished_at)
+            const here = i === cur
             return (
-              <li key={s.id} className="flex-1">
+              <li key={s.id} className="relative">
+                {i > 0 && <span aria-hidden className="absolute top-4 right-1/2 left-[-50%] mx-[22px] h-px bg-gray-300" />}
                 <button
                   type="button"
                   disabled={i > max}
-                  aria-current={i === cur ? 'step' : undefined}
+                  aria-current={here ? 'step' : undefined}
                   onClick={() => go(i)}
-                  className={cn(
-                    'flex w-full flex-col items-center justify-center rounded-lg px-1.5 py-1.5 text-[15px] leading-snug 2xl:flex-row 2xl:gap-1 2xl:px-1 2xl:py-2.5 font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-brand-500 disabled:cursor-not-allowed',
-                    i === cur ? 'bg-brand-700 text-white' : i > max ? 'text-ink/50' : 'text-ink hover:bg-brand-50',
-                  )}
+                  className="group relative flex w-full flex-col items-center gap-1.5 rounded-lg focus-visible:outline-2 focus-visible:outline-brand-500 disabled:cursor-not-allowed"
                 >
-                  <span className="flex items-center gap-0.5">
+                  <span
+                    className={cn(
+                      'flex size-8 items-center justify-center rounded-full border text-[15px] font-semibold transition-colors',
+                      here ? 'border-brand-700 bg-brand-700 text-white' : done ? 'border-emerald-700 bg-emerald-700 text-white' : i > max ? 'border-gray-300 bg-white text-ink/50' : 'border-gray-400 bg-white text-ink group-hover:border-brand-700',
+                    )}
+                  >
                     {i + 1}
-                    {done && <Check aria-label="done" className={cn('size-3.5 shrink-0', i === cur ? 'text-white' : 'text-emerald-700')} />}
                   </span>
-                  {s.label}
+                  <span className={cn('text-[14px] leading-tight whitespace-nowrap', here ? 'font-semibold text-brand-800' : i > max ? 'font-medium text-ink/50' : 'font-medium text-ink group-hover:text-brand-800')}>
+                    {s.label}
+                    {done && <span className="sr-only"> (done)</span>}
+                  </span>
                 </button>
               </li>
             )
