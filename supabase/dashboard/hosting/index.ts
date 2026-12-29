@@ -249,6 +249,7 @@ var SAME = [
   ["dentist", "dental"],
   ["haircut", "hairstyling"]
 ];
+var SERVICE_KINDS = new Set(SAME.map((g) => g[0]));
 var glue = (s) => ` ${norm(s)} `.replace(/ play groups? /g, " playgroup ").replace(/ play schools? /g, " playschool ").replace(/ pre (school|kindergarten) /g, " pre$1 ").replace(/ day ?cares? /g, " daycare ").replace(/ toddlers /g, " toddler ").trim();
 function serviceWords(name) {
   return [...new Set(glue(name).split(" ").filter((w) => w.length >= 3 && !FILLER.has(w)))].map((w) => SAME.find((g) => g.includes(w))?.[0] ?? w.replace(/(?<=\w{4})s$/, ""));
@@ -260,6 +261,17 @@ var same = (a, b) => {
   const A = words(a);
   return A.length ? A.join(" ") === words(b).join(" ") : norm(a) === norm(b);
 };
+var sameKind = (a, b, brand) => {
+  const strip = (s) => words(s).filter((w) => SERVICE_KINDS.has(w) || !brand.has(w));
+  const A = strip(a);
+  return A.some((w) => SERVICE_KINDS.has(w)) && A.join(" ") === strip(b).join(" ");
+};
+function textKey(d) {
+  const t = d?.sections?.length ? JSON.stringify([d.intro, d.sections]) : "";
+  let h = 5381;
+  for (let i = 0; i < t.length; i++) h = (h * 33 ^ t.charCodeAt(i)) >>> 0;
+  return t ? h.toString(36) : "";
+}
 var alike = (a, b) => {
   const A = words(a);
   const B = words(b);
@@ -271,11 +283,19 @@ var alike = (a, b) => {
 function serviceLinks(c, maps, itemSlugs) {
   const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
   const taken = /* @__PURE__ */ new Set();
+  const brand = new Set(serviceWords(c.brand?.name ?? ""));
   const forward = {};
   const found = items.map((i) => {
     const m = maps.find((p) => !taken.has(p.slug) && same(p.service, i.title));
     if (m) taken.add(m.slug);
     return m ?? null;
+  });
+  items.forEach((i, k) => {
+    const m = found[k] ? void 0 : maps.find((p) => !taken.has(p.slug) && sameKind(p.service, i.title, brand));
+    if (m) {
+      found[k] = m;
+      taken.add(m.slug);
+    }
   });
   const pairs = items.flatMap((i, k) => found[k] ? [] : maps.filter((p) => !taken.has(p.slug)).map((p) => ({ k, p, s: alike(p.service, i.title) }))).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
   for (const x of pairs)
@@ -289,7 +309,7 @@ function serviceLinks(c, maps, itemSlugs) {
   });
   for (const p of maps) {
     if (taken.has(p.slug)) continue;
-    const first = links.find((l) => l.map && same(l.map.service, p.service));
+    const first = links.find((l) => l.map && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || l.index >= 0 && sameKind(l.title, p.service, brand)));
     if (first) forward[`/${p.slug}`] = first.href;
     else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
   }
@@ -352,6 +372,7 @@ async function servicePage(admin, businessId, content, all, service, p, lib) {
     h1: String(c.h1 ?? ""),
     intro: String(c.intro ?? ""),
     sections: (c.sections ?? []).map((x) => ({ heading: String(x.heading ?? ""), body: String(x.body ?? "") })).filter((x) => x.heading && x.body),
+    beats: String(c.beats ?? ""),
     facts: its.filter((i) => i.kind === "fact").map((i) => String(i.text)),
     faqs: its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
     ...d,
@@ -1253,13 +1274,14 @@ ${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc
     const name = it?.title || m?.service || "Service";
     const written = !!m?.sections.length;
     const h1 = written && m?.h1 || name;
-    const intro = d?.intro || m?.intro || it?.text || "";
+    const newer = !!m?.sections.length && !!m.beats && m.beats === textKey(d);
+    const intro = newer && m?.intro || d?.intro || m?.intro || it?.text || "";
     const link = svcLinks.find((l) => it ? l.index === page.index : l.map?.slug === m?.slug);
     title = written && m?.title || `${name}${b.city ? ` in ${b.city}` : ""} | ${b.name}`;
     description = written && m?.meta || intro.slice(0, 155);
-    const own = d?.sections ?? [];
+    const own = (newer ? m?.sections : d?.sections) ?? [];
     const topics = new Set(own.map((x) => topicOf(x.heading)).filter(Boolean));
-    const sections = [...own, ...(m?.sections ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))];
+    const sections = [...own, ...((newer ? d?.sections : m?.sections) ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))];
     const key = (q) => q.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
     const faqs = [...d?.faqs ?? [], ...m?.faqs ?? []].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k);
     let photos;
@@ -1485,22 +1507,6 @@ var GROUPS = [
       { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
       { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
-      {
-        key: "optimizeBatch",
-        label: "Automatic optimizing: photos at a time",
-        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
-        type: "number",
-        min: 1,
-        max: 5
-      },
-      {
-        key: "optimizeEverySec",
-        label: "Automatic optimizing: every (seconds)",
-        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
-        type: "number",
-        min: 15,
-        max: 60
-      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -1898,6 +1904,56 @@ Sitemap: ${origin}/sitemap.xml
   }
   return html(renderSite(content, { ...opts, page: { kind: "notfound" } }), 404, { "x-robots-tag": "noindex" });
 }
+async function better(w, service, facts, now, next) {
+  if (!next.sections?.length) return false;
+  if (!now.sections?.length) return true;
+  const show = (t) => `${t.intro ?? ""}
+${(t.sections ?? []).map((x) => `## ${x.heading}
+${x.body}`).join("\n")}`.slice(0, 6e3);
+  try {
+    const j = await groqJson(
+      w,
+      `Two texts for the page of the service "${service}" on a local business website. NOW is online, NEW could take its place.
+True facts: ${facts.slice(0, 2500) || "(none given)"}
+
+NOW:
+${show(now)}
+
+NEW:
+${show(next)}
+
+Which one helps a customer more to choose? Count: concrete, useful details (ages, what is included, how a day or visit goes, food, timings); clear and natural sentences; really about this service. Against a text: claims that contradict the true facts, empty praise, repeating itself, search phrases stuffed in, and sentences that only say details are missing or to contact the business for them. Longer is not better.
+Answer NEW only when it is clearly better. Reply with JSON only: {"better":"NOW" or "NEW"}`,
+      300,
+      { temperature: 0, until: Date.now() + 65e3 }
+    );
+    return String(j?.better ?? "").trim().toUpperCase() === "NEW";
+  } catch (e) {
+    console.error("hosting compare", service, String(e));
+    return false;
+  }
+}
+function ownText(content, pages, slug) {
+  const l = serviceLinks(content, mapPages(pages), serviceSlugs(content)).links.find((x) => x.map?.slug === slug);
+  const d = l && l.index >= 0 ? content.services.items[l.index]?.details : void 0;
+  return d?.sections?.length ? d : void 0;
+}
+function opensAt(content, rows, pages) {
+  const out = /* @__PURE__ */ new Map();
+  const { forward } = serviceLinks(content, mapPages(pages), serviceSlugs(content));
+  for (const r of rows) {
+    const p = pages.find((x) => x.row_id === r.id);
+    const service = String(r.gbp_service || r.keyword);
+    let to = p ? forward[`/${p.slug}`] : void 0;
+    if (!p) {
+      const f = serviceLinks(content, [...mapPages(pages), { slug: "-", service, title: service }], serviceSlugs(content)).forward;
+      const twin = f["/-"] ?? pages.map((x) => `/${x.slug}`).find((x) => f[x] === "/-");
+      to = twin && (forward[twin] ?? twin);
+    }
+    if (to) out.set(r.id, to);
+  }
+  return out;
+}
 async function writePage(admin, businessId, row, site, taken, until) {
   const { data: items } = await admin.from("content_map_items").select("kind, text, answer, photo_id").eq("row_id", row.id);
   const its = items ?? [];
@@ -1935,7 +1991,7 @@ async function writePage(admin, businessId, row, site, taken, until) {
     }
   })();
   for (const x of site.content?.customPages ?? []) taken.add(x.slug);
-  const { data: now } = await admin.from("site_pages").select("slug").eq("row_id", row.id).maybeSingle();
+  const { data: now } = await admin.from("site_pages").select("slug, content").eq("row_id", row.id).maybeSingle();
   let slug = now?.slug || slugify2(fromUrl || service).slice(0, 60) || "service";
   if (["blog", "robots-txt", "sitemap-xml", "enquiry", POLICY_SLUG, ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`;
   for (let n = 2; taken.has(slug); n++) slug = `${slugify2(fromUrl || service).slice(0, 55)}-${n}`;
@@ -1949,14 +2005,26 @@ async function writePage(admin, businessId, row, site, taken, until) {
     intro: String(j.intro ?? "").slice(0, 600),
     sections: (j.sections ?? []).slice(0, 6).map((x) => ({ heading: String(x.heading ?? "").slice(0, 140), body: String(x.body ?? "").replace(/\*\*(.+?)\*\*/g, "$1").slice(0, 3e3) }))
   };
+  if (now && !await better(w, service, allowed, now.content, content)) return { slug, kept: true };
+  const { data: others } = await admin.from("site_pages").select("slug, content").eq("business_id", businessId).neq("row_id", row.id);
+  const own = ownText(site.content, [...others ?? [], { slug, content }], slug);
+  if (own) {
+    content.seen = textKey(own);
+    if (await better(w, service, allowed, own, content)) content.beats = content.seen;
+  }
   const { error } = await admin.from("site_pages").upsert({ business_id: businessId, row_id: row.id, slug, content, built_at: (/* @__PURE__ */ new Date()).toISOString() }, { onConflict: "row_id" });
   if (error) throw new Error(error.message);
-  return slug;
+  return { slug, kept: false };
 }
 async function linkRows(admin, businessId, domain, only) {
-  const { data } = await admin.from("site_pages").select("row_id, slug").eq("business_id", businessId);
-  for (const p of (data ?? []).filter((x) => !only || only.includes(x.row_id))) {
-    const url2 = `https://${domain}/${p.slug}`;
+  const [{ data }, { data: site }] = await Promise.all([
+    admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId),
+    admin.from("business_sites").select("content").eq("business_id", businessId).maybeSingle()
+  ]);
+  const all = data ?? [];
+  const forward = site?.content ? serviceLinks(site.content, mapPages(all), serviceSlugs(site.content)).forward : {};
+  for (const p of all.filter((x) => !only || only.includes(x.row_id))) {
+    const url2 = `https://${domain}${forward[`/${p.slug}`] ?? `/${p.slug}`}`;
     await admin.from("content_map_rows").update({ page_url: url2, cta_url: `${url2}#contact`, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", p.row_id);
   }
 }
@@ -1987,7 +2055,7 @@ async function newPages(admin, until) {
       if (fails[row.id] && Date.now() - new Date(fails[row.id]).getTime() < 864e5) continue;
       tries++;
       try {
-        const slug = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until);
+        const { slug } = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until);
         have.push({ business_id: site.business_id, row_id: row.id, slug, content: { service } });
         delete fails[row.id];
         if (!isOwn && site.domain && site.domain_status === "active") await linkRows(admin, site.business_id, site.domain, [row.id]);
@@ -2145,26 +2213,61 @@ Deno.serve(async (req) => {
         admin.from("content_map_rows").select("id, keyword, gbp_service").eq("business_id", businessId).order("position"),
         admin.from("site_pages").select("row_id, slug, built_at, content").eq("business_id", businessId)
       ]);
+      const content = site.content;
+      const all = pages ?? [];
+      const opens = opensAt(content, rows ?? [], all);
       return json({
         rows: (rows ?? []).map((r) => {
           const pg = (pages ?? []).find((x) => x.row_id === r.id);
-          return { rowId: r.id, keyword: r.keyword, service: r.gbp_service || r.keyword, slug: pg?.slug ?? null, title: pg ? String(pg.content?.title ?? "") : "", builtAt: pg?.built_at ?? null };
+          const own = pg && !opens.has(r.id) ? ownText(content, all, pg.slug) : void 0;
+          const c = pg?.content ?? {};
+          return {
+            // Another page is the page of this service
+            opens: opens.get(r.id) ?? null,
+            // Which text goes first: the website's own, or this page's; 'check' = not compared yet
+            text: !own ? null : c.beats === textKey(own) ? "new" : c.seen === textKey(own) ? "website" : "check",
+            rowId: r.id,
+            keyword: r.keyword,
+            service: r.gbp_service || r.keyword,
+            slug: pg?.slug ?? null,
+            title: pg ? String(pg.content?.title ?? "") : "",
+            builtAt: pg?.built_at ?? null
+          };
         })
       });
     }
+    if (input.action === "pages-compare") {
+      const { data } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
+      const all = data ?? [];
+      const content = site.content;
+      const { forward } = serviceLinks(content, mapPages(all), serviceSlugs(content));
+      const todo = all.filter((p) => !forward[`/${p.slug}`]).map((p) => ({ p, own: ownText(content, all, p.slug) })).filter((x2) => x2.own && x2.p.content?.seen !== textKey(x2.own) && x2.p.content?.beats !== textKey(x2.own));
+      const x = todo[0];
+      if (!x) return json({ remaining: 0 });
+      const { data: items } = await admin.from("content_map_items").select("kind, text, answer").eq("row_id", x.p.row_id);
+      const facts = (items ?? []).filter((i) => i.kind === "fact" || i.answer).map((i) => `${i.text} ${i.answer ?? ""}`).join(" | ");
+      const seen = textKey(x.own);
+      const win = await better({ admin, businessId, work: "Website pages" }, String(x.p.content?.service ?? ""), facts, x.own, x.p.content);
+      const { error } = await admin.from("site_pages").update({ content: { ...x.p.content, seen, beats: win ? seen : "" } }).eq("row_id", x.p.row_id);
+      if (error) throw new Error(error.message);
+      return json({ slug: x.p.slug, replaced: win, remaining: todo.length - 1 });
+    }
     if (input.action === "pages-build") {
       const { data: rows } = await admin.from("content_map_rows").select("*").eq("business_id", businessId).order("position");
-      const { data: pages } = await admin.from("site_pages").select("row_id, slug").eq("business_id", businessId);
+      const { data: pages } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
       const have = new Map((pages ?? []).map((p) => [p.row_id, p.slug]));
-      const todo = (rows ?? []).filter((r) => input.rowId ? r.id === input.rowId : input.rebuild || !have.has(r.id)).filter((r) => !(input.skip ?? []).includes(r.id)).slice(0, input.phases ? 1 : 4);
-      if (!todo.length) return json({ built: [], message: (rows ?? []).length ? "Every keyword already has a page" : "Add keywords in the Content Map first" });
+      const opens = opensAt(site.content, rows ?? [], pages ?? []);
+      const todo = (rows ?? []).filter((r) => input.rowId ? r.id === input.rowId : !opens.has(r.id) && (input.rebuild || !have.has(r.id))).filter((r) => !(input.skip ?? []).includes(r.id)).slice(0, input.phases ? 1 : 4);
+      if (!todo.length) return json({ built: [], message: (rows ?? []).length ? "Every service already has a page" : "Add keywords in the Content Map first" });
       const taken = new Set((pages ?? []).filter((p) => !todo.some((t) => t.id === p.row_id)).map((p) => p.slug));
       const built = [];
       const failed = [];
+      const kept = [];
       const until = input.phases ? void 0 : Date.now() + 6e4;
       for (const r of todo) {
         try {
-          built.push(await writePage(admin, businessId, r, site, taken, until));
+          const done = await writePage(admin, businessId, r, site, taken, until);
+          (done.kept ? kept : built).push(done.slug);
         } catch (e) {
           const wait = waitReply(e, input.phases);
           if (wait) return json(wait);
@@ -2172,8 +2275,8 @@ Deno.serve(async (req) => {
         }
       }
       if (site.domain && site.domain_status === "active") await linkRows(admin, businessId, site.domain);
-      const remaining = (rows ?? []).filter((r) => !input.rowId && !input.rebuild && !have.has(r.id) && !todo.includes(r) && !(input.skip ?? []).includes(r.id)).length;
-      return json({ built, failed, remaining, tried: todo.map((r) => r.id) });
+      const remaining = (rows ?? []).filter((r) => !input.rowId && !input.rebuild && !have.has(r.id) && !opens.has(r.id) && !todo.includes(r) && !(input.skip ?? []).includes(r.id)).length;
+      return json({ built, kept, failed, remaining, tried: todo.map((r) => r.id) });
     }
     if (input.action === "unpublish") {
       await admin.from("business_sites").update({ published: false }).eq("business_id", businessId);

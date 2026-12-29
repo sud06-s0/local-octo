@@ -69,6 +69,7 @@ var SAME = [
   ["dentist", "dental"],
   ["haircut", "hairstyling"]
 ];
+var SERVICE_KINDS = new Set(SAME.map((g) => g[0]));
 var glue = (s) => ` ${norm(s)} `.replace(/ play groups? /g, " playgroup ").replace(/ play schools? /g, " playschool ").replace(/ pre (school|kindergarten) /g, " pre$1 ").replace(/ day ?cares? /g, " daycare ").replace(/ toddlers /g, " toddler ").trim();
 function serviceWords(name) {
   return [...new Set(glue(name).split(" ").filter((w) => w.length >= 3 && !FILLER.has(w)))].map((w) => SAME.find((g) => g.includes(w))?.[0] ?? w.replace(/(?<=\w{4})s$/, ""));
@@ -80,6 +81,17 @@ var same = (a, b) => {
   const A = words(a);
   return A.length ? A.join(" ") === words(b).join(" ") : norm(a) === norm(b);
 };
+var sameKind = (a, b, brand) => {
+  const strip = (s) => words(s).filter((w) => SERVICE_KINDS.has(w) || !brand.has(w));
+  const A = strip(a);
+  return A.some((w) => SERVICE_KINDS.has(w)) && A.join(" ") === strip(b).join(" ");
+};
+function textKey(d) {
+  const t = d?.sections?.length ? JSON.stringify([d.intro, d.sections]) : "";
+  let h = 5381;
+  for (let i = 0; i < t.length; i++) h = (h * 33 ^ t.charCodeAt(i)) >>> 0;
+  return t ? h.toString(36) : "";
+}
 var alike = (a, b) => {
   const A = words(a);
   const B = words(b);
@@ -91,11 +103,19 @@ var alike = (a, b) => {
 function serviceLinks(c, maps, itemSlugs) {
   const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
   const taken = /* @__PURE__ */ new Set();
+  const brand = new Set(serviceWords(c.brand?.name ?? ""));
   const forward = {};
   const found = items.map((i) => {
     const m = maps.find((p) => !taken.has(p.slug) && same(p.service, i.title));
     if (m) taken.add(m.slug);
     return m ?? null;
+  });
+  items.forEach((i, k) => {
+    const m = found[k] ? void 0 : maps.find((p) => !taken.has(p.slug) && sameKind(p.service, i.title, brand));
+    if (m) {
+      found[k] = m;
+      taken.add(m.slug);
+    }
   });
   const pairs = items.flatMap((i, k) => found[k] ? [] : maps.filter((p) => !taken.has(p.slug)).map((p) => ({ k, p, s: alike(p.service, i.title) }))).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
   for (const x of pairs)
@@ -109,7 +129,7 @@ function serviceLinks(c, maps, itemSlugs) {
   });
   for (const p of maps) {
     if (taken.has(p.slug)) continue;
-    const first = links.find((l) => l.map && same(l.map.service, p.service));
+    const first = links.find((l) => l.map && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || l.index >= 0 && sameKind(l.title, p.service, brand)));
     if (first) forward[`/${p.slug}`] = first.href;
     else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
   }
@@ -172,6 +192,7 @@ async function servicePage(admin, businessId, content, all, service, p, lib) {
     h1: String(c.h1 ?? ""),
     intro: String(c.intro ?? ""),
     sections: (c.sections ?? []).map((x) => ({ heading: String(x.heading ?? ""), body: String(x.body ?? "") })).filter((x) => x.heading && x.body),
+    beats: String(c.beats ?? ""),
     facts: its.filter((i) => i.kind === "fact").map((i) => String(i.text)),
     faqs: its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
     ...d,
@@ -771,13 +792,14 @@ ${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc
     const name = it?.title || m?.service || "Service";
     const written = !!m?.sections.length;
     const h1 = written && m?.h1 || name;
-    const intro = d?.intro || m?.intro || it?.text || "";
+    const newer = !!m?.sections.length && !!m.beats && m.beats === textKey(d);
+    const intro = newer && m?.intro || d?.intro || m?.intro || it?.text || "";
     const link = svcLinks.find((l) => it ? l.index === page.index : l.map?.slug === m?.slug);
     title = written && m?.title || `${name}${b.city ? ` in ${b.city}` : ""} | ${b.name}`;
     description = written && m?.meta || intro.slice(0, 155);
-    const own = d?.sections ?? [];
+    const own = (newer ? m?.sections : d?.sections) ?? [];
     const topics = new Set(own.map((x) => topicOf(x.heading)).filter(Boolean));
-    const sections = [...own, ...(m?.sections ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))];
+    const sections = [...own, ...((newer ? d?.sections : m?.sections) ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))];
     const key = (q) => q.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
     const faqs = [...d?.faqs ?? [], ...m?.faqs ?? []].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k);
     let photos;

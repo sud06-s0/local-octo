@@ -503,6 +503,8 @@ const SAME: string[][] = [
   ['dentist', 'dental'],
   ['haircut', 'hairstyling'],
 ]
+/** The kinds of service with their own word, whatever customers call them */
+export const SERVICE_KINDS = new Set(SAME.map((g) => g[0]))
 const glue = (s: string) =>
   ` ${norm(s)} `
     .replace(/ play groups? /g, ' playgroup ')

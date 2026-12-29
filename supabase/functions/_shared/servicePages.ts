@@ -59,6 +59,7 @@ export async function servicePage(admin: SupabaseClient, businessId: string, con
     h1: String(c.h1 ?? ''),
     intro: String(c.intro ?? ''),
     sections: ((c.sections ?? []) as Any[]).map((x) => ({ heading: String(x.heading ?? ''), body: String(x.body ?? '') })).filter((x) => x.heading && x.body),
+    beats: String(c.beats ?? ''),
     facts: its.filter((i) => i.kind === 'fact').map((i) => String(i.text)),
     faqs: its.filter((i) => i.kind === 'question' && String(i.answer ?? '').trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
     ...d,

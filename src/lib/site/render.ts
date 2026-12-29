@@ -8,7 +8,7 @@ import type { Img, SectionId, SiteContent } from './types'
 import { SECTION_LABELS } from './types'
 import { THEMES, type Theme } from './themes'
 import { hasPolicies, policiesOf, POLICY_LABEL, POLICY_SLUG } from './policy'
-import { serviceLinks, type MapPage } from './services'
+import { serviceLinks, textKey, type MapPage } from './services'
 
 const esc = (s: unknown) =>
   String(s ?? '')
@@ -213,6 +213,8 @@ export interface ServicePage {
   h1: string
   intro: string
   sections: { heading: string; body: string }[]
+  /** The website text this one was compared with and is better than (textKey): then it goes first. Changed since: no more. */
+  beats?: string
   facts: string[]
   faqs: { q: string; a: string }[]
   reviews: { author: string; photo?: string; date?: string; rating: number; text: string }[]
@@ -641,21 +643,23 @@ ${
       })
     } else body = `<section class="blogpage"><div class="wrap"><p class="muted">This page was deleted.</p></div></section>`
   } else if (page.kind === 'service') {
-    // One service's page: the website's own text first (as edited), then what the Content Map, photos and reviews add
+    // One service's page: the better text first (the website's own, unless the Content Map page's was found better), then
+    // what the other one, the photos and the reviews add
     const it = page.index >= 0 ? c.services.items[page.index] : undefined
     const m = page.page
     const d = it?.details
     const name = it?.title || m?.service || 'Service'
     const written = !!m?.sections.length
     const h1 = (written && m?.h1) || name
-    const intro = d?.intro || m?.intro || it?.text || ''
+    const newer = !!m?.sections.length && !!m.beats && m.beats === textKey(d)
+    const intro = (newer && m?.intro) || d?.intro || m?.intro || it?.text || ''
     const link = svcLinks.find((l) => (it ? l.index === page.index : l.map?.slug === m?.slug))
     title = (written && m?.title) || `${name}${b.city ? ` in ${b.city}` : ''} | ${b.name}`
     description = (written && m?.meta) || intro.slice(0, 155)
     // Two texts about one service: a section on a subject the website's own text already covers is left out
-    const own = d?.sections ?? []
+    const own = (newer ? m?.sections : d?.sections) ?? []
     const topics = new Set(own.map((x) => topicOf(x.heading)).filter(Boolean))
-    const sections = [...own, ...(m?.sections ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))]
+    const sections = [...own, ...((newer ? d?.sections : m?.sections) ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))]
     const key = (q: string) => q.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
     const faqs = [...(d?.faqs ?? []), ...(m?.faqs ?? [])].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k)
     // Photos of this service first; without any, the site's other photos

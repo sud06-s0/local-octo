@@ -37,6 +37,10 @@ interface PageRow {
   keyword: string
   service: string
   slug: string | null
+  /** The service has its page at this address already (another keyword of it) */
+  opens?: string | null
+  /** Which text goes first on the page; check = not compared yet; null = there is only this one */
+  text?: 'new' | 'website' | 'check' | null
   title: string
   builtAt: string | null
 }
@@ -103,6 +107,26 @@ export function HostingPanel({ businessId }: { businessId: string }) {
     invokeFn<{ rows: PageRow[] }>('hosting', { action: 'pages', businessId })
       .then((r) => setPages(r.rows))
       .catch(() => setPages([]))
+  const comparePages = async () => {
+    setBuilding('compare')
+    try {
+      let replaced = 0
+      let done = 0
+      for (let n = 0; n < 40; n++) {
+        const r = await askAi<{ slug?: string; replaced?: boolean; remaining: number }>('hosting', { action: 'pages-compare', businessId }, setAiWait)
+        if (r.slug) done++
+        if (r.replaced) replaced++
+        if (!r.remaining) break
+      }
+      await loadPages()
+      toast(`${done} page${done === 1 ? '' : 's'} compared: ${replaced} now use the new text, ${done - replaced} keep the website’s text`)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not compare', 'error')
+      void loadPages()
+    } finally {
+      setBuilding('')
+    }
+  }
   const buildPages = async (rowId?: string, rebuild = false) => {
     setBuilding(rowId ?? 'all')
     try {
@@ -111,12 +135,13 @@ export function HostingPanel({ businessId }: { businessId: string }) {
       // One page per call; keep going until none are left (the AI's limit per minute is waited out)
       const skip: string[] = []
       for (let round = 0; round < 40; round++) {
-        const r = await askAi<{ built: string[]; failed?: string[]; remaining?: number; message?: string; tried?: string[] }>('hosting', { action: 'pages-build', businessId, rowId, rebuild, skip }, setAiWait)
+        const r = await askAi<{ built: string[]; kept?: string[]; failed?: string[]; remaining?: number; message?: string; tried?: string[] }>('hosting', { action: 'pages-build', businessId, rowId, rebuild, skip }, setAiWait)
         skip.push(...(r.tried ?? []))
         if (r.built.length) void loadPages()
         made += r.built.length
         errors.push(...(r.failed ?? []))
         if (r.message && !made) toast(r.message)
+        if (r.kept?.length) toast('The page that is online is better, so it stays')
         if (rowId || !r.remaining || (!r.tried?.length && !r.built.length)) break
       }
       await loadPages()
@@ -403,7 +428,9 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                 <li key={pg.rowId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
                   <div className="min-w-0">
                     <p className="text-[15px] font-medium text-ink">{pg.service}</p>
-                    {pg.slug && !row.published ? (
+                    {pg.opens ? (
+                      <span className="text-sm text-ink/70">Same service: uses {pg.opens}</span>
+                    ) : pg.slug && !row.published ? (
                       <span className="text-sm text-ink/70">/{pg.slug} · goes live when the website is published</span>
                     ) : pg.slug ? (
                       <a href={`${live ? `https://${row.domain}` : preview}/${pg.slug}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm text-brand-800 hover:underline">
@@ -412,17 +439,23 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                     ) : (
                       <span className="text-sm text-amber-900">No page yet</span>
                     )}
+                    {pg.text && <span className="ml-2 text-sm text-ink/70">{pg.text === 'new' ? 'New text is better: used first' : pg.text === 'website' ? 'Website’s text is better: kept first' : 'Not compared yet'}</span>}
                   </div>
-                  <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : RefreshCw} disabled={!!building} onClick={() => buildPages(pg.rowId)}>
+                  {!pg.opens && <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : RefreshCw} disabled={!!building} onClick={() => buildPages(pg.rowId)}>
                     {building === pg.rowId && aiWait ? `Goes on in ${aiWait} s` : pg.slug ? 'Rewrite' : 'Write page'}
-                  </Button>
+                  </Button>}
                 </li>
               ))}
             </ul>
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              {pages.some((pg) => !pg.slug) && (
+              {pages.some((pg) => pg.text === 'check') && (
+                <Button variant="outline" icon={building === 'compare' ? Loader2 : RefreshCw} disabled={!!building} onClick={() => void comparePages()}>
+                  {building === 'compare' ? (aiWait ? `Goes on in ${aiWait} s` : 'Comparing…') : 'Compare and keep the better text'}
+                </Button>
+              )}
+              {pages.some((pg) => !pg.slug && !pg.opens) && (
                 <Button icon={building === 'all' ? Loader2 : FileText} disabled={!!building} onClick={() => buildPages()}>
-                  {building === 'all' ? (aiWait ? `AI limit per minute, goes on in ${aiWait} s` : 'Writing pages…') : `Write ${pages.filter((pg) => !pg.slug).length} missing page${pages.filter((pg) => !pg.slug).length === 1 ? '' : 's'}`}
+                  {building === 'all' ? (aiWait ? `AI limit per minute, goes on in ${aiWait} s` : 'Writing pages…') : `Write ${pages.filter((pg) => !pg.slug && !pg.opens).length} missing page${pages.filter((pg) => !pg.slug && !pg.opens).length === 1 ? '' : 's'}`}
                 </Button>
               )}
               <p className="text-sm text-ink/70">

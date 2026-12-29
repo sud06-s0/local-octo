@@ -3,7 +3,7 @@
 // (content.services.items) and as a page written from the Content Map (site_pages). They are matched here by name, so
 // each service has ONE address: the Content Map page's (/<slug>) when it has one, else /services/<slug>.
 // Pure functions: used by render.ts, the hosting function and the editor.
-import { norm, serviceWords } from '../../../supabase/functions/_shared/onboardingRules'
+import { norm, SERVICE_KINDS, serviceWords } from '../../../supabase/functions/_shared/onboardingRules'
 import type { Img, SiteContent } from './types'
 
 /** A page written from the Content Map, as the menus need it. */
@@ -27,6 +27,20 @@ const same = (a: string, b: string) => {
   const A = words(a)
   return A.length ? A.join(' ') === words(b).join(' ') : norm(a) === norm(b)
 }
+/** The same kind of service, the only difference being words of the business's own name: "Waldorf Day Care Programme" and
+ *  "Day Care Center" at a Waldorf kindergarten. */
+const sameKind = (a: string, b: string, brand: Set<string>) => {
+  const strip = (s: string) => words(s).filter((w) => SERVICE_KINDS.has(w) || !brand.has(w))
+  const A = strip(a)
+  return A.some((w) => SERVICE_KINDS.has(w)) && A.join(' ') === strip(b).join(' ')
+}
+/** Which text it is, to notice that it was changed: '' = no text. */
+export function textKey(d?: { intro: string; sections: { heading: string; body: string }[] } | null): string {
+  const t = d?.sections?.length ? JSON.stringify([d.intro, d.sections]) : ''
+  let h = 5381
+  for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0
+  return t ? h.toString(36) : ''
+}
 /** How alike two service names are (0 = not the same service). */
 const alike = (a: string, b: string) => {
   const A = words(a)
@@ -41,11 +55,19 @@ const alike = (a: string, b: string) => {
 export function serviceLinks(c: SiteContent, maps: MapPage[], itemSlugs: string[]): { links: ServiceLink[]; forward: Record<string, string> } {
   const items = c.hidden.includes('services') ? [] : (c.services?.items ?? [])
   const taken = new Set<string>()
+  const brand = new Set(serviceWords(c.brand?.name ?? ''))
   const forward: Record<string, string> = {}
   const found: (MapPage | null)[] = items.map((i) => {
     const m = maps.find((p) => !taken.has(p.slug) && same(p.service, i.title))
     if (m) taken.add(m.slug)
     return m ?? null
+  })
+  items.forEach((i, k) => {
+    const m = found[k] ? undefined : maps.find((p) => !taken.has(p.slug) && sameKind(p.service, i.title, brand))
+    if (m) {
+      found[k] = m
+      taken.add(m.slug)
+    }
   })
   // Close names ("Dental implants" / "Dental implant surgery"): one page for one card, the closest first
   const pairs = items
@@ -64,7 +86,7 @@ export function serviceLinks(c: SiteContent, maps: MapPage[], itemSlugs: string[
   for (const p of maps) {
     if (taken.has(p.slug)) continue
     // Two keywords of the same service: the first page stays
-    const first = links.find((l) => l.map && same(l.map.service, p.service))
+    const first = links.find((l) => l.map && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || (l.index >= 0 && sameKind(l.title, p.service, brand))))
     if (first) forward[`/${p.slug}`] = first.href
     else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p })
   }
