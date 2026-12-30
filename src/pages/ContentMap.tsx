@@ -1034,11 +1034,12 @@ export default function ContentMap() {
         const doing = one ? 'Creating the page…' : `Updating ${n + 1} of ${list.length}…`
         setSyncing(doing)
         try {
-          const r = await askAi<{ result: 'new' | 'updated' | 'same' | 'skipped'; rowId?: string; reason?: string }>('hosting', { action: 'map-page', businessId: activeBusinessId, rowIds: x.rowIds, anyway: !!one }, (left) =>
+          const r = await askAi<{ result: 'new' | 'updated' | 'same' | 'skipped' | 'empty'; rowId?: string; reason?: string }>('hosting', { action: 'map-page', businessId: activeBusinessId, rowIds: x.rowIds, anyway: !!one }, (left) =>
             setSyncing(left ? `Goes on in ${left} s` : doing),
           )
           if (r.rowId && r.result !== 'same') ready.push(r.rowId)
-          lines.push(r.result === 'skipped' ? { ...x, text: r.reason ?? 'No own page needed' } : { name: x.name, text: r.result === 'new' ? 'New page' : r.result === 'updated' ? 'Page updated' : 'No changes' })
+          if (r.result === 'empty') lines.push({ name: x.name, text: r.reason ?? 'Fill this card first' })
+          else lines.push(r.result === 'skipped' ? { ...x, text: r.reason ?? 'No own page needed' } : { name: x.name, text: r.result === 'new' ? 'New page' : r.result === 'updated' ? 'Page updated' : 'No changes' })
         } catch (e) {
           const text = e instanceof Error ? e.message : 'Could not update'
           if (text === 'Build the website first') throw e

@@ -299,7 +299,7 @@ var styleDefaults = {
 };
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: "" },
   videos: { perMonth: 3, hour: 10, instructions: "" },
   offer: { day: 5, hour: 10 },
   report: { day: 1, hour: 10 },
@@ -414,22 +414,6 @@ var GROUPS = [
       { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
       { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
-      {
-        key: "optimizeBatch",
-        label: "Automatic optimizing: photos at a time",
-        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
-        type: "number",
-        min: 1,
-        max: 5
-      },
-      {
-        key: "optimizeEverySec",
-        label: "Automatic optimizing: every (seconds)",
-        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
-        type: "number",
-        min: 15,
-        max: 60
-      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -673,6 +657,15 @@ function small(v) {
 // supabase/functions/_shared/onboardingRules.ts
 var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
 var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
+var SAME = [
+  ["playgroup", "toddler", "playschool"],
+  ["preschool", "nursery"],
+  ["daycare", "creche"],
+  ["kindergarten", "kindergarden", "lkg", "ukg"],
+  ["dentist", "dental"],
+  ["haircut", "hairstyling"]
+];
+var SERVICE_KINDS = new Set(SAME.map((g) => g[0]));
 
 // supabase/functions/_shared/onboarding.ts
 async function contentOpen(admin, businessId) {
@@ -789,6 +782,7 @@ async function pickBriefs(admin, businessId, kind, n, map) {
     const fact = leastUsed(facts);
     const proof = angle === "customer result" || kind !== "reply" ? leastUsed(proofs) : null;
     const question = angle === "customer question" || kind === "faq" ? leastUsed(answered) : null;
+    const more = kind === "post" || kind === "video" ? [...its].filter((i) => i.kind === "fact" && i.id !== fact?.id).sort((a, b) => String(a.last_used_at ?? "").localeCompare(String(b.last_used_at ?? ""))).slice(0, 3).map((i) => i.text) : [];
     if (fact) factTaken.add(fact.id);
     if (proof) proofTaken.add(proof.id);
     out.push({
@@ -800,6 +794,7 @@ async function pickBriefs(admin, businessId, kind, n, map) {
       fact,
       proof,
       question,
+      more,
       cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null,
       photoIds,
       rules: L.instructions.trim(),
@@ -815,6 +810,7 @@ function briefLines(b) {
     b.area ? `AREA: ${b.area}` : "",
     `ANGLE: ${b.angle}`,
     b.fact ? `FACT (true, use it): ${b.fact.text}` : "",
+    b.more.length ? `OTHER TRUE FACTS (background; use one only if it fits the ANGLE): ${b.more.join(" | ")}` : "",
     b.proof ? `PROOF (real, use it in your own words): ${b.proof.text}` : "",
     b.question ? `CUSTOMER QUESTION: ${b.question.text}
 ANSWER (from the business): ${b.question.answer}` : "",

@@ -8,12 +8,12 @@
 //   { action: 'service-blog', businessId }                          -> writes the next of the up-to-4 service articles (one per
 //        website service, first 4, written once — businesses.widget_settings.serviceBlogs lists the done ones);
 //        returns { post, left } or { done: true }. The app calls it after building the site.
-//   { action: 'pages', businessId, content }                        -> writes the extra text for the menu pages: each service's
-//        own page (/services/<slug>), a short intro per page and more About text; returns { pages } (PagesText) for the
+//   { action: 'pages', businessId, content }                        -> writes the extra text for the menu pages: a short intro
+//        per page and more About text (service pages come from the Content Map, see hosting 'map-page'); returns { pages } (PagesText) for the
 //        app to merge into its content (the app saves it). New builds get it straight away.
 // The AI works in phases because Groq limits the tokens per minute (_shared/groq.ts). With phases: true (src/lib/ai.ts):
 //   build → { home } first, then again with that home → { content } · edit 'all' → { content, targets }, then one edit per
-//   target · pages → 2 services at a time, { pages: { …, tried, more } }, again with skip = everything tried so far;
+//   target
 //   { wait: seconds } instead of an answer = the minute's limit is reached, ask the same again after that.
 // POST with x-cron-secret (planner, every hour): finishes page text that was left halfway.
 // Secrets: GROQ_API_KEY (optional GROQ_MODEL), CRON_SECRET. Uses the existing Google connection when there is one.
@@ -22,6 +22,7 @@ import { adminClient, getUser, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { accessTokenFor, gbp } from '../_shared/gbp.ts'
 import { DEFAULT_ORDER, mergePages, needsPages, type Img, type PagesText, type SectionId, type SiteContent, type TemplateId } from '../../../src/lib/site/types.ts'
+import { advise } from '../../../src/lib/site/advise.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { loadProfile, pickKeywords, profileLines } from '../_shared/profile.ts'
 import { chosenAreas } from '../_shared/chosenAreas.ts'
@@ -160,6 +161,25 @@ async function gather(admin: SupabaseClient, businessId: string) {
   const chosen = await chosenAreas(admin, businessId).catch((e) => (console.error('site areas', String(e)), [] as string[]))
   if (chosen.length) info.areas = chosen
 
+  // With a Content Map, the website has exactly its services: Sync with website then makes their pages
+  const { data: mapRows } = await admin.from('content_map_rows').select('id, keyword, gbp_service, target_areas').eq('business_id', businessId).order('position')
+  const mapped = ((mapRows ?? []) as Any[]).map((r) => ({ id: String(r.id), service: String(r.gbp_service || r.keyword), areas: (r.target_areas ?? []) as string[] }))
+  const none = { brand: { name: info.name, city: info.city }, areas: { places: info.areas }, hidden: [], services: { items: [] } } as unknown as SiteContent
+  const repeats = advise(none, [], mapped, [])
+  const mapServices = mapped.filter((r) => !repeats.has(r.id)).slice(0, 8).map((r) => ({ name: r.service, description: info.services.find((s) => s.name.trim().toLowerCase() === r.service.trim().toLowerCase())?.description ?? '' }))
+  if (mapServices.length) info.services = mapServices
+  // What the business told us there helps every other page too
+  const { data: mapItems } = mapped.length ? await admin.from('content_map_items').select('row_id, kind, text, answer').eq('business_id', businessId).in('kind', ['fact', 'question']).order('created_at') : { data: [] }
+  const told = mapped
+    .map((r) => {
+      const its = ((mapItems ?? []) as Any[]).filter((x) => x.row_id === r.id)
+      const parts = [...its.filter((x) => x.kind === 'fact').map((x) => String(x.text)), ...its.filter((x) => x.kind === 'question' && String(x.answer ?? '').trim()).map((x) => `${x.text} ${x.answer}`)]
+      return parts.length ? `${r.service}: ${parts.join('; ')}` : ''
+    })
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 3000)
+
   const library: Img[] = (photos ?? [])
     .filter((p: Any) => p.notes?.usable !== false)
     .map((p: Any) => ({ url: p.seo_url || p.url, alt: p.seo_description || p.notes?.caption || info.name }))
@@ -168,6 +188,8 @@ async function gather(admin: SupabaseClient, businessId: string) {
   return {
     info,
     imgs,
+    told: told ? `True facts from the business, per service (use them where they fit):\n${told}\n` : '',
+    fixed: mapServices.map((s) => s.name), // the services the website must have, from the Content Map
     keywords: pickKeywords(profile, audit?.keywords as string[] | null),
     extra: profileLines(profile, 'website', 'faqs'),
     reviews: (reviews ?? []).map((r: Any) => ({ author: r.author ?? 'Customer', photo: r.author_photo_url ?? '', rating: r.rating ?? 5, date: fmtDate(r.review_created_at), text: String(r.text).slice(0, 700) })),
@@ -180,8 +202,8 @@ async function gather(admin: SupabaseClient, businessId: string) {
 /* ---------------- build ---------------- */
 
 // Written in phases, each small enough for the AI plan's tokens per minute:
-//   1 = top of the home page, about, services · 2 = the other sections (then it is saved) · afterwards 'pages', a few
-//   services at a time. The app asks for each phase; without phases (or from the hourly run) they follow each other here.
+//   1 = top of the home page, about, services · 2 = the other sections (then it is saved) · afterwards 'pages'.
+//   The app asks for each phase; without phases (or from the hourly run) they follow each other here.
 
 /** half 1 or 2; the answers of both make the home page (homeContent). */
 async function writeHome(w: AiFor, g: Awaited<ReturnType<typeof gather>>, half: 1 | 2, until?: number): Promise<Any> {
@@ -195,7 +217,7 @@ City: ${i.city} · Address: ${i.address}
 Google profile description: ${i.description || '(none)'}
 Services on Google: ${svcSource.map((s: Any) => s.name + (s.description ? ` — ${s.description}` : '')).join(' | ') || '(none)'}
 Search keywords: ${g.keywords.join(', ') || '(none)'}
-${g.extra ? g.extra.slice(0, 3500) + '\n' : ''}Service areas: ${i.areas.join(', ') || '(none)'}
+${g.extra ? g.extra.slice(0, 3500) + '\n' : ''}${g.told}Service areas: ${i.areas.join(', ') || '(none)'}
 What customers say: ${g.reviews.slice(0, 5).map((r) => r.text.slice(0, 200)).join(' | ') || '(none)'}
 Recent Google posts: ${i.posts.map((p: Any) => p.summary.slice(0, 160)).join(' | ') || '(none)'}
 Existing FAQs (kept; never repeat them): ${g.faqs.map((f: Any) => f.q).join(' | ').slice(0, 1500) || 'none'}
@@ -205,7 +227,7 @@ ${half === 1 ? `{"seo":{"title":"under 60 chars, business type + city","descript
  "hero":{"eyebrow":"2-3 words · city","title":"H1, 6-10 words with main service and city","subtitle":"1-2 sentences","ctaLabel":"Call Now","badges":["3 short trust points from the facts, 2-4 words each"]},
  "about":{"eyebrow":"Our story","title":"About <short name>","paragraphs":["2 or 3 paragraphs, 50-90 words each"]},
  "services":{"eyebrow":"1-2 words","title":"heading","subtitle":"1 sentence","items":[{"title":"service name","text":"30-45 words"}]}}
-Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.length ? ' based on the Google services' : ''}.` : `{"gallery":{"eyebrow":"Gallery","title":"heading","subtitle":"1 sentence"},
+${g.fixed.length ? `Write one service item for EACH of these, titles word for word: ${g.fixed.map((n) => JSON.stringify(n)).join(', ')}.` : `Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.length ? ' based on the Google services' : ''}.`}` : `{"gallery":{"eyebrow":"Gallery","title":"heading","subtitle":"1 sentence"},
  "areas":{"eyebrow":"short","title":"heading with city","subtitle":"1 sentence","places":["${i.areas.length ? 'the service areas above' : 'up to 10 real, well-known localities near the address'}"]},
  "reviews":{"eyebrow":"short","title":"heading","subtitle":"1 sentence"},
  "faqs":{"eyebrow":"FAQs","title":"heading","items":[{"q":"question customers ask","a":"2-3 sentence answer from the facts"}]},
@@ -224,7 +246,10 @@ function homeContent(g: Awaited<ReturnType<typeof gather>>, template: TemplateId
   const take = () => pool.shift() ?? null
   const hero = take()
   const about = take()
-  const svcItems = (ai.services?.items ?? []).slice(0, 6).map((s: Any) => ({ title: String(s.title ?? ''), text: String(s.text ?? ''), image: take() }))
+  const wrote = (ai.services?.items ?? []) as Any[]
+  const low = (x: unknown) => String(x ?? '').trim().toLowerCase()
+  const items = g.fixed.length ? g.fixed.map((title) => ({ title, text: wrote.find((s) => low(s.title) === low(title))?.text ?? i.services.find((s) => s.name === title)?.description ?? '' })) : wrote.slice(0, 6)
+  const svcItems = items.map((s: Any) => ({ title: String(s.title ?? ''), text: String(s.text ?? ''), image: take() }))
   const areasImg = take()
   const gallery = [...g.imgs].slice(0, 24)
   const newsTitles: string[] = ai.news?.titles ?? []
@@ -272,15 +297,11 @@ function homeContent(g: Awaited<ReturnType<typeof gather>>, template: TemplateId
   }
 }
 
-/* ---------------- menu pages: service details, page intros, more About text ---------------- */
+/* ---------------- menu pages: page intros, more About text ---------------- */
 
-const PER_PHASE = 2 // services
-/** One phase of the extra text: the next services without text (skip: titles already tried), or, when there are none left, the
- *  page intros and the longer About text. more = there is another phase. */
-async function writePages(w: AiFor, g: Awaited<ReturnType<typeof gather>>, c: SiteContent, skip: string[], until?: number): Promise<PagesText & { tried: string[]; more: boolean }> {
+/** The page intros and the longer About text. */
+async function writePages(w: AiFor, g: Awaited<ReturnType<typeof gather>>, c: SiteContent, until?: number): Promise<PagesText> {
   const i = g.info
-  const open = c.services.items.filter((x) => !x.details?.intro && !skip.includes(x.title))
-  const todo = open.slice(0, PER_PHASE)
   const pageIds = c.order.filter((id) => id !== 'hero' && !c.hidden.includes(id))
   const prompt = `You write extra text for the inner pages of a local business website. The home page already has the short text shown below; the inner pages must say MORE, with new points, not repeat it. Use ONLY the facts below; do not invent prices, fees, awards, years, staff names, numbers or offers that are not given. Simple, warm Indian English. Use the city and the search keywords naturally.
 
@@ -290,39 +311,21 @@ City: ${i.city} · Address: ${i.address}
 Google profile description: ${i.description || '(none)'}
 Services on Google: ${i.services.map((s: Any) => s.name + (s.description ? ` — ${s.description}` : '')).join(' | ') || '(none)'}
 Search keywords: ${g.keywords.join(', ') || '(none)'}
-${g.extra ? g.extra.slice(0, 3500) + '\n' : ''}Service areas: ${c.areas.places.join(', ') || '(none)'}
+${g.extra ? g.extra.slice(0, 3500) + '\n' : ''}${g.told}Service areas: ${c.areas.places.join(', ') || '(none)'}
 What customers say: ${g.reviews.slice(0, 6).map((r) => r.text.slice(0, 220)).join(' | ') || '(none)'}
 Home page About text: ${c.about.paragraphs.join(' ')}
 Home page service cards: ${c.services.items.map((x) => `${x.title}: ${x.text}`).join(' | ')}
 
 Reply with JSON only, this exact shape:
-${
-  todo.length
-    ? `{"services":[{"title":"exact service title from the list","intro":"60-90 words","sections":[{"heading":"short heading","body":"70-110 words"}],"faqs":[{"q":"question","a":"2-3 sentences"}]}]}
-Write one services entry for EACH of these titles, word for word: ${todo.map((x) => JSON.stringify(x.title)).join(', ')}. Each has 3 sections (e.g. what it includes, how it works / a typical day, who it is for) and 3 FAQs.`
-    : `{"intro":{${pageIds.map((id) => `"${id}":"1-2 sentences introducing the ${id === 'areas' ? 'service areas' : id} page"`).join(',')}},
+{"intro":{${pageIds.map((id) => `"${id}":"1-2 sentences introducing the ${id === 'areas' ? 'service areas' : id} page"`).join(',')}},
  "aboutMore":["2 more About paragraphs, 60-90 words each, new points (approach, what a visit or a day looks like, why families/customers choose them) from the facts"]}`
-}`
-  const ai = await groqJson(w, prompt, todo.length ? 3800 : 2000, { until })
+  const ai = await groqJson(w, prompt, 2000, { until })
   const str = (v: Any) => String(v ?? '').trim()
   return {
-    services: (Array.isArray(ai.services) ? ai.services : [])
-      .map((s: Any, k: number) => ({
-        // The title as it is on the site, also when the AI changed a letter
-        title: todo.find((x) => x.title.trim().toLowerCase() === str(s.title).toLowerCase())?.title ?? todo[k]?.title ?? '',
-        details: {
-          intro: str(s.intro),
-          sections: (Array.isArray(s.sections) ? s.sections : []).map((x: Any) => ({ heading: str(x.heading), body: str(x.body) })).filter((x: Any) => x.heading && x.body).slice(0, 4),
-          faqs: (Array.isArray(s.faqs) ? s.faqs : []).map((f: Any) => ({ q: str(f.q), a: str(f.a) })).filter((f: Any) => f.q && f.a).slice(0, 4),
-        },
-      }))
-      .filter((s: Any) => s.title && s.details.intro),
-    tried: todo.map((x) => x.title),
-    more: todo.length > 0, // the intros come last
-    ...(todo.length ? {} : { pages: {
+    pages: {
       intro: Object.fromEntries(pageIds.map((id) => [id, str(ai.intro?.[id])]).filter(([, v]) => v)),
       aboutMore: (Array.isArray(ai.aboutMore) ? ai.aboutMore : []).map(str).filter(Boolean).slice(0, 3),
-    } }),
+    },
   }
 }
 
@@ -365,14 +368,14 @@ const sameKind = (a: unknown, b: unknown) => a == null || b == null || (Array.is
 /** Which parts of the site a request for the whole site touches, and the style when it asks for one. */
 async function planEdit(w: AiFor, content: SiteContent, instruction: string, until?: number): Promise<{ content: SiteContent; targets: string[] }> {
   // The services' own pages before the services list: a change there can move their numbers
-  const parts = ['header', ...content.services.items.map((_, k) => `service:${k}`), ...SECTIONS, 'footer']
+  const parts = ['header', ...content.services.items.flatMap((x, k) => (x.details?.intro ? [`service:${k}`] : [])), ...SECTIONS, 'footer']
   const out = await groqJson(
     w,
     `A local business website ("${content.brand.name}", ${content.brand.category}, ${content.brand.city}) gets this change request for the WHOLE site: "${instruction}"
 Its parts:
 - header: business name, phone, logo, search result title and description
 ${SECTIONS.map((id) => `- ${id}: ${String((content as Any)[id]?.title ?? '').slice(0, 80)}`).join('\n')}
-${content.services.items.map((x, k) => `- service:${k}: the longer text of the page "${x.title}"`).join('\n')}
+${content.services.items.flatMap((x, k) => (x.details?.intro ? [`- service:${k}: the longer text of the page "${x.title}"`] : [])).join('\n')}
 - footer: short about text, opening hours, social links, email, address
 Which parts must be rewritten? Only the ones the request really changes; none when it is only about colours or the overall style. For a new tone everywhere: every part with text.
 Reply with JSON only: {"parts":["..."],"template":one of ${JSON.stringify(TEMPLATES)} or null,"primary":"#rrggbb" or null} — template and primary only when the request is about colours or style.`,
@@ -468,16 +471,10 @@ async function finishPages(admin: SupabaseClient) {
     if (!c?.brand || !needsPages(c)) continue
     try {
       const g = await gather(admin, x.business_id)
-      for (let skip: string[] = [], more = true; more && Date.now() < until; ) {
-        const r = await writePages({ admin, businessId: x.business_id, work: 'Website pages' }, g, c, skip, until)
-        c = mergePages(c, r)
-        skip = [...skip, ...r.tried]
-        more = r.more
-        phases++
-        // Not over an edit made in the meantime
-        const { data: saved } = await admin.from('business_sites').update({ content: c }).eq('business_id', x.business_id).eq('updated_at', site!.updated_at).select('business_id')
-        if (!saved?.length) break
-      }
+      c = mergePages(c, await writePages({ admin, businessId: x.business_id, work: 'Website pages' }, g, c, until))
+      phases++
+      // Not over an edit made in the meantime
+      await admin.from('business_sites').update({ content: c }).eq('business_id', x.business_id).eq('updated_at', site!.updated_at)
     } catch (e) {
       if (e instanceof AiLimit && e.scope === 'client') continue // only this client is full today
       if (e instanceof AiBusy) return { phases, busy: e.wait }
@@ -546,7 +543,7 @@ Deno.serve(async (req) => {
     if (input.action === 'pages') {
       if (!input.content?.brand) return json({ error: 'content is required' }, 400)
       const g = await gather(admin, businessId)
-      return json({ pages: await writePages(w, g, input.content, (input.skip ?? []).map(String), until) })
+      return json({ pages: await writePages(w, g, input.content, until) })
     }
     // Up to 4 service articles (one per website service, first 4), written once each
     if (input.action === 'service-blog') {

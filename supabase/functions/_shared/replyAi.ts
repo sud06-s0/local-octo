@@ -103,6 +103,6 @@ export async function draftReplyStyled(admin: SupabaseClient, review: { id?: str
   if (!text) throw new Error('Empty reply from AI')
   await admin.from('businesses').update({ last_reply_style: style.id }).eq('id', review.business_id).then(() => null, () => null)
   if (row)
-    await recordUses(admin, review.business_id, 'reply', [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: '', angle: 'review reply', fact: null, proof: null, question: null, cta: null, photoIds: [], rules: '', overlap: 0.6 }], [review.id ?? null]).catch(() => null)
+    await recordUses(admin, review.business_id, 'reply', [{ row, keyword: row.keyword, service: row.gbp_service || row.keyword, area: '', angle: 'review reply', fact: null, proof: null, question: null, cta: null, more: [], photoIds: [], rules: '', overlap: 0.6 }], [review.id ?? null]).catch(() => null)
   return { text, style: style.id }
 }

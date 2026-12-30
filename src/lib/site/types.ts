@@ -87,7 +87,8 @@ export interface CustomPage {
   inMenu: boolean
 }
 
-/** A service card; it also has its own page at /services/<slug> with the details. */
+/** A service card. Its page comes from the Content Map (Sync with website); details = the page text of websites made
+ *  before that, at /services/<slug>. A card with neither has no page yet. */
 export interface ServiceItem {
   title: string
   text: string
@@ -95,20 +96,13 @@ export interface ServiceItem {
   details?: { intro: string; sections: { heading: string; body: string }[]; faqs: { q: string; a: string }[] }
 }
 
-/** Extra page text written by the site function ('pages'), merged into the content (by service title; existing text is kept). */
+/** Extra page text written by the site function ('pages'), merged into the content (existing text is kept). */
 export interface PagesText {
-  services: { title: string; details: NonNullable<ServiceItem['details']> }[]
-  /** Missing while only some services were written (it is written in phases) */
   pages?: { intro: Partial<Record<SectionId, string>>; aboutMore: string[] }
 }
 export function mergePages(c: SiteContent, p: PagesText): SiteContent {
-  const key = (t: string) => t.trim().toLowerCase()
   return {
     ...c,
-    services: {
-      ...c.services,
-      items: c.services.items.map((i) => (i.details?.intro ? i : { ...i, details: p.services.find((x) => key(x.title) === key(i.title))?.details })),
-    },
     ...(p.pages
       ? {
           pages: {
@@ -119,5 +113,5 @@ export function mergePages(c: SiteContent, p: PagesText): SiteContent {
       : {}),
   }
 }
-/** Some service or page text is still missing. */
-export const needsPages = (c: SiteContent) => !c.pages || c.services.items.some((i) => !i.details?.intro)
+/** The menu pages' text is still missing. Service pages aren't written here: they come from the Content Map. */
+export const needsPages = (c: SiteContent) => !c.pages

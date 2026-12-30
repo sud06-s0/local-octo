@@ -847,6 +847,7 @@ async function pickBriefs(admin, businessId, kind, n, map) {
     const fact = leastUsed(facts);
     const proof = angle === "customer result" || kind !== "reply" ? leastUsed(proofs) : null;
     const question = angle === "customer question" || kind === "faq" ? leastUsed(answered) : null;
+    const more = kind === "post" || kind === "video" ? [...its].filter((i) => i.kind === "fact" && i.id !== fact?.id).sort((a, b) => String(a.last_used_at ?? "").localeCompare(String(b.last_used_at ?? ""))).slice(0, 3).map((i) => i.text) : [];
     if (fact) factTaken.add(fact.id);
     if (proof) proofTaken.add(proof.id);
     out.push({
@@ -858,6 +859,7 @@ async function pickBriefs(admin, businessId, kind, n, map) {
       fact,
       proof,
       question,
+      more,
       cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null,
       photoIds,
       rules: L.instructions.trim(),
@@ -873,6 +875,7 @@ function briefLines(b) {
     b.area ? `AREA: ${b.area}` : "",
     `ANGLE: ${b.angle}`,
     b.fact ? `FACT (true, use it): ${b.fact.text}` : "",
+    b.more.length ? `OTHER TRUE FACTS (background; use one only if it fits the ANGLE): ${b.more.join(" | ")}` : "",
     b.proof ? `PROOF (real, use it in your own words): ${b.proof.text}` : "",
     b.question ? `CUSTOMER QUESTION: ${b.question.text}
 ANSWER (from the business): ${b.question.answer}` : "",
@@ -1134,6 +1137,15 @@ async function publishDueSocial(admin) {
 // supabase/functions/_shared/onboardingRules.ts
 var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
 var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
+var SAME = [
+  ["playgroup", "toddler", "playschool"],
+  ["preschool", "nursery"],
+  ["daycare", "creche"],
+  ["kindergarten", "kindergarden", "lkg", "ukg"],
+  ["dentist", "dental"],
+  ["haircut", "hairstyling"]
+];
+var SERVICE_KINDS = new Set(SAME.map((g) => g[0]));
 
 // supabase/functions/_shared/onboarding.ts
 async function contentOpen(admin, businessId) {

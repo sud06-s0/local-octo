@@ -114,13 +114,8 @@ async function gbp(token, url, init = {}) {
 // src/lib/site/types.ts
 var DEFAULT_ORDER = ["hero", "about", "services", "gallery", "areas", "reviews", "faqs", "news", "contact"];
 function mergePages(c, p) {
-  const key = (t) => t.trim().toLowerCase();
   return {
     ...c,
-    services: {
-      ...c.services,
-      items: c.services.items.map((i) => i.details?.intro ? i : { ...i, details: p.services.find((x) => key(x.title) === key(i.title))?.details })
-    },
     ...p.pages ? {
       pages: {
         intro: { ...p.pages.intro, ...c.pages?.intro ?? {} },
@@ -129,7 +124,148 @@ function mergePages(c, p) {
     } : {}
   };
 }
-var needsPages = (c) => !c.pages || c.services.items.some((i) => !i.details?.intro);
+var needsPages = (c) => !c.pages;
+
+// supabase/functions/_shared/onboardingRules.ts
+var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+var isNearMe = (k) => /\bnear (me|by)\b|\bnearby\b/i.test(k);
+var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
+var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
+var SAME = [
+  ["playgroup", "toddler", "playschool"],
+  ["preschool", "nursery"],
+  ["daycare", "creche"],
+  ["kindergarten", "kindergarden", "lkg", "ukg"],
+  ["dentist", "dental"],
+  ["haircut", "hairstyling"]
+];
+var SERVICE_KINDS = new Set(SAME.map((g) => g[0]));
+var glue = (s) => ` ${norm(s)} `.replace(/ play groups? /g, " playgroup ").replace(/ play schools? /g, " playschool ").replace(/ pre (school|kindergarten) /g, " pre$1 ").replace(/ day ?cares? /g, " daycare ").replace(/ toddlers /g, " toddler ").trim();
+function serviceWords(name) {
+  return [...new Set(glue(name).split(" ").filter((w) => w.length >= 3 && !FILLER.has(w)))].map((w) => SAME.find((g) => g.includes(w))?.[0] ?? w.replace(/(?<=\w{4})s$/, ""));
+}
+function sameService(a, b) {
+  const A = serviceWords(a);
+  const B = serviceWords(b);
+  if (!A.length || !B.length) return norm(a) === norm(b);
+  const syn = SAME.map((g) => g[0]);
+  if (A.some((w) => syn.includes(w) && B.includes(w))) return true;
+  const hit = A.filter((w) => B.includes(w)).length;
+  return hit === Math.min(A.length, B.length) && hit / Math.max(A.length, B.length) >= 0.6;
+}
+
+// src/lib/site/services.ts
+var words = (s) => [...serviceWords(s)].sort();
+var same = (a, b) => {
+  const A = words(a);
+  return A.length ? A.join(" ") === words(b).join(" ") : norm(a) === norm(b);
+};
+var sameKind = (a, b, brand) => {
+  const strip = (s) => words(s).filter((w) => SERVICE_KINDS.has(w) || !brand.has(w));
+  const A = strip(a);
+  return A.some((w) => SERVICE_KINDS.has(w)) && A.join(" ") === strip(b).join(" ");
+};
+var alike = (a, b) => {
+  const A = words(a);
+  const B = words(b);
+  const hit = A.filter((w) => B.includes(w)).length;
+  if (!hit || hit !== Math.min(A.length, B.length)) return 0;
+  const share = hit / Math.max(A.length, B.length);
+  return share >= 0.6 ? share : 0;
+};
+var hasPage = (l, c) => !!l.map || !!c.services.items[l.index]?.details?.intro || !!c.services.items[l.index]?.details?.sections?.length;
+function serviceLinks(c, every, itemSlugs) {
+  const maps = every.filter((p) => !p.apart);
+  const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
+  const taken = /* @__PURE__ */ new Set();
+  const brand = new Set(serviceWords(c.brand?.name ?? ""));
+  const forward = {};
+  const found = items.map((i) => {
+    const m = maps.find((p) => !taken.has(p.slug) && !!p.card && norm(p.card) === norm(i.title)) ?? maps.find((p) => !taken.has(p.slug) && same(p.service, i.title));
+    if (m) taken.add(m.slug);
+    return m ?? null;
+  });
+  items.forEach((i, k) => {
+    const m = found[k] ? void 0 : maps.find((p) => !taken.has(p.slug) && sameKind(p.service, i.title, brand));
+    if (m) {
+      found[k] = m;
+      taken.add(m.slug);
+    }
+  });
+  const pairs = items.flatMap((i, k) => found[k] ? [] : maps.filter((p) => !taken.has(p.slug)).map((p) => ({ k, p, s: alike(p.service, i.title) }))).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+  for (const x of pairs)
+    if (!found[x.k] && !taken.has(x.p.slug)) {
+      found[x.k] = x.p;
+      taken.add(x.p.slug);
+    }
+  const links = items.map((i, k) => ({ href: found[k] ? `/${found[k].slug}` : `/services/${itemSlugs[k]}`, title: i.title, index: k, map: found[k] }));
+  links.forEach((l, k) => {
+    if (l.map) forward[`/services/${itemSlugs[k]}`] = l.href;
+  });
+  for (const p of maps) {
+    if (taken.has(p.slug)) continue;
+    const first = links.find((l) => l.map && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || l.index >= 0 && sameKind(l.title, p.service, brand)));
+    if (first) forward[`/${p.slug}`] = first.href;
+    else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
+  }
+  for (const p of every) if (p.apart) links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
+  return { links: links.filter((l) => hasPage(l, c)), all: links, forward };
+}
+
+// src/lib/site/advise.ts
+var SCHOOL = ["playgroup", "preschool", "kindergarten"];
+var AGE_WORDS = new Set("year years yrs old olds age ages aged kid kids child children baby babies month months little young small".split(" "));
+var LABEL = { playgroup: "playgroup / toddler", preschool: "nursery / preschool", kindergarten: "kindergarten (LKG, UKG)" };
+function topicOf(name, brand, places) {
+  const all = serviceWords(name).filter((w) => SERVICE_KINDS.has(w) || !brand.has(w) && !places.has(w));
+  const forKids = all.some((w) => SCHOOL.includes(w) || w === "daycare");
+  let words2 = forKids ? all.filter((w) => !AGE_WORDS.has(w)) : all;
+  if (!words2.length) words2 = all;
+  let age = "";
+  const stages = words2.filter((w) => SCHOOL.includes(w));
+  if (stages.length > 1) words2 = words2.filter((w) => w !== "preschool");
+  else if (stages[0] === "preschool") {
+    const n = Number(name.match(/(\d+(?:\.\d+)?)\s*(?:\+|-|–|to\s*\d|years?|yrs?)/i)?.[1]);
+    if (n >= 1 && n <= 6) {
+      const stage = n < 3 ? "playgroup" : n < 4 ? "preschool" : "kindergarten";
+      age = String(n);
+      words2 = words2.map((w) => w === "preschool" ? stage : w);
+    }
+  }
+  words2 = [...new Set(words2)].sort();
+  return { key: words2.join(" "), age, about: words2.length === 1 ? LABEL[words2[0]] ?? "" : "" };
+}
+var METHOD = /\b(play|activity|project|inquiry|experience|child)[\s-]*(based|led|centred|centered)\b/i;
+function advise(c, itemSlugs, rows, pages) {
+  const out = /* @__PURE__ */ new Map();
+  const brand = new Set(serviceWords(c.brand?.name ?? ""));
+  const places = new Set([c.brand?.city ?? "", ...c.areas?.places ?? [], ...rows.flatMap((r) => r.areas ?? [])].flatMap((p) => serviceWords(p)));
+  const topic = (s) => topicOf(s, brand, places);
+  const { links, all } = serviceLinks(c, pages, itemSlugs);
+  const online = all.flatMap((l) => [.../* @__PURE__ */ new Set([l.title, l.map?.service ?? ""])].filter(Boolean).map((name) => ({ l, key: topic(name).key })));
+  const chosen = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    if (pages.some((p) => p.rowId === r.id)) continue;
+    const t = topic(r.service);
+    const age = t.age && t.about ? ` Age ${t.age} is the ${t.about} group.` : "";
+    const there = t.key ? online.find((x) => x.key === t.key)?.l : void 0;
+    if (there) {
+      out.set(r.id, { reason: `Already on the website: \u201C${there.title}\u201D is the page for this.${age} A second page would say the same and compete with it on Google.`, uses: links.includes(there) ? there.href : null, card: !there.map, title: there.title });
+      continue;
+    }
+    const first = t.key ? chosen.get(t.key) : void 0;
+    if (first) {
+      out.set(r.id, { reason: `Same service as \u201C${first}\u201D.${age} One page covers both; two alike would compete with each other on Google.`, uses: null, card: false });
+      continue;
+    }
+    if (METHOD.test(r.service)) {
+      out.set(r.id, { reason: "This is a way of teaching or working, not a service of its own. It fits better as a part of the other service pages.", uses: null, card: false });
+      continue;
+    }
+    if (t.key) chosen.set(t.key, r.service);
+  }
+  return out;
+}
 
 // supabase/functions/_shared/profile.ts
 var TRAINING_AREAS = {
@@ -387,7 +523,7 @@ var styleDefaults = {
 };
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: "" },
   videos: { perMonth: 3, hour: 10, instructions: "" },
   offer: { day: 5, hour: 10 },
   report: { day: 1, hour: 10 },
@@ -502,22 +638,6 @@ var GROUPS = [
       { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
       { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
-      {
-        key: "optimizeBatch",
-        label: "Automatic optimizing: photos at a time",
-        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
-        type: "number",
-        min: 1,
-        max: 5
-      },
-      {
-        key: "optimizeEverySec",
-        label: "Automatic optimizing: every (seconds)",
-        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
-        type: "number",
-        min: 15,
-        max: 60
-      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -762,6 +882,7 @@ async function pickBriefs(admin, businessId, kind, n, map) {
     const fact = leastUsed(facts);
     const proof = angle === "customer result" || kind !== "reply" ? leastUsed(proofs) : null;
     const question = angle === "customer question" || kind === "faq" ? leastUsed(answered) : null;
+    const more = kind === "post" || kind === "video" ? [...its].filter((i) => i.kind === "fact" && i.id !== fact?.id).sort((a, b) => String(a.last_used_at ?? "").localeCompare(String(b.last_used_at ?? ""))).slice(0, 3).map((i) => i.text) : [];
     if (fact) factTaken.add(fact.id);
     if (proof) proofTaken.add(proof.id);
     out.push({
@@ -773,6 +894,7 @@ async function pickBriefs(admin, businessId, kind, n, map) {
       fact,
       proof,
       question,
+      more,
       cta: row.cta_url ? { label: row.cta_label || "Learn more", url: row.cta_url } : row.page_url ? { label: row.cta_label || "Learn more", url: row.page_url } : null,
       photoIds,
       rules: L.instructions.trim(),
@@ -794,33 +916,6 @@ async function recordUses(admin, businessId, kind, briefs, refs = []) {
   await admin.from("content_map_uses").insert(rows);
   const used = [...new Set(briefs.flatMap((b) => b ? [b.fact?.id, b.proof?.id, b.question?.id] : []).filter(Boolean))];
   if (used.length) await admin.from("content_map_items").update({ last_used_at: (/* @__PURE__ */ new Date()).toISOString() }).in("id", used);
-}
-
-// supabase/functions/_shared/onboardingRules.ts
-var norm = (s) => s.toLowerCase().normalize("NFKD").replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
-var isNearMe = (k) => /\bnear (me|by)\b|\bnearby\b/i.test(k);
-var T = String.raw`(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)`;
-var FILLER = new Set("program programme programs programmes class classes service services school centre center for and the in of course courses community group near me best".split(" "));
-var SAME = [
-  ["playgroup", "toddler", "playschool"],
-  ["preschool", "nursery"],
-  ["daycare", "creche"],
-  ["kindergarten", "kindergarden", "lkg", "ukg"],
-  ["dentist", "dental"],
-  ["haircut", "hairstyling"]
-];
-var glue = (s) => ` ${norm(s)} `.replace(/ play groups? /g, " playgroup ").replace(/ play schools? /g, " playschool ").replace(/ pre (school|kindergarten) /g, " pre$1 ").replace(/ day ?cares? /g, " daycare ").replace(/ toddlers /g, " toddler ").trim();
-function serviceWords(name) {
-  return [...new Set(glue(name).split(" ").filter((w) => w.length >= 3 && !FILLER.has(w)))].map((w) => SAME.find((g) => g.includes(w))?.[0] ?? w.replace(/(?<=\w{4})s$/, ""));
-}
-function sameService(a, b) {
-  const A = serviceWords(a);
-  const B = serviceWords(b);
-  if (!A.length || !B.length) return norm(a) === norm(b);
-  const syn = SAME.map((g) => g[0]);
-  if (A.some((w) => syn.includes(w) && B.includes(w))) return true;
-  const hit = A.filter((w) => B.includes(w)).length;
-  return hit === Math.min(A.length, B.length) && hit / Math.max(A.length, B.length) >= 0.6;
 }
 
 // supabase/functions/_shared/onboarding.ts
@@ -1126,11 +1221,28 @@ async function gather(admin, businessId) {
   }
   const chosen = await chosenAreas(admin, businessId).catch((e) => (console.error("site areas", String(e)), []));
   if (chosen.length) info.areas = chosen;
+  const { data: mapRows } = await admin.from("content_map_rows").select("id, keyword, gbp_service, target_areas").eq("business_id", businessId).order("position");
+  const mapped = (mapRows ?? []).map((r) => ({ id: String(r.id), service: String(r.gbp_service || r.keyword), areas: r.target_areas ?? [] }));
+  const none = { brand: { name: info.name, city: info.city }, areas: { places: info.areas }, hidden: [], services: { items: [] } };
+  const repeats = advise(none, [], mapped, []);
+  const mapServices = mapped.filter((r) => !repeats.has(r.id)).slice(0, 8).map((r) => ({ name: r.service, description: info.services.find((s) => s.name.trim().toLowerCase() === r.service.trim().toLowerCase())?.description ?? "" }));
+  if (mapServices.length) info.services = mapServices;
+  const { data: mapItems } = mapped.length ? await admin.from("content_map_items").select("row_id, kind, text, answer").eq("business_id", businessId).in("kind", ["fact", "question"]).order("created_at") : { data: [] };
+  const told = mapped.map((r) => {
+    const its = (mapItems ?? []).filter((x) => x.row_id === r.id);
+    const parts = [...its.filter((x) => x.kind === "fact").map((x) => String(x.text)), ...its.filter((x) => x.kind === "question" && String(x.answer ?? "").trim()).map((x) => `${x.text} ${x.answer}`)];
+    return parts.length ? `${r.service}: ${parts.join("; ")}` : "";
+  }).filter(Boolean).join("\n").slice(0, 3e3);
   const library = (photos ?? []).filter((p) => p.notes?.usable !== false).map((p) => ({ url: p.seo_url || p.url, alt: p.seo_description || p.notes?.caption || info.name }));
   const imgs = [...library, ...info.gbpPhotos.filter((g) => !library.some((l) => l.url === g.url))];
   return {
     info,
     imgs,
+    told: told ? `True facts from the business, per service (use them where they fit):
+${told}
+` : "",
+    fixed: mapServices.map((s) => s.name),
+    // the services the website must have, from the Content Map
     keywords: pickKeywords(profile, audit?.keywords),
     extra: profileLines(profile, "website", "faqs"),
     reviews: (reviews ?? []).map((r) => ({ author: r.author ?? "Customer", photo: r.author_photo_url ?? "", rating: r.rating ?? 5, date: fmtDate(r.review_created_at), text: String(r.text).slice(0, 700) })),
@@ -1150,7 +1262,7 @@ City: ${i.city} \xB7 Address: ${i.address}
 Google profile description: ${i.description || "(none)"}
 Services on Google: ${svcSource.map((s) => s.name + (s.description ? ` \u2014 ${s.description}` : "")).join(" | ") || "(none)"}
 Search keywords: ${g.keywords.join(", ") || "(none)"}
-${g.extra ? g.extra.slice(0, 3500) + "\n" : ""}Service areas: ${i.areas.join(", ") || "(none)"}
+${g.extra ? g.extra.slice(0, 3500) + "\n" : ""}${g.told}Service areas: ${i.areas.join(", ") || "(none)"}
 What customers say: ${g.reviews.slice(0, 5).map((r) => r.text.slice(0, 200)).join(" | ") || "(none)"}
 Recent Google posts: ${i.posts.map((p) => p.summary.slice(0, 160)).join(" | ") || "(none)"}
 Existing FAQs (kept; never repeat them): ${g.faqs.map((f) => f.q).join(" | ").slice(0, 1500) || "none"}
@@ -1160,7 +1272,7 @@ ${half === 1 ? `{"seo":{"title":"under 60 chars, business type + city","descript
  "hero":{"eyebrow":"2-3 words \xB7 city","title":"H1, 6-10 words with main service and city","subtitle":"1-2 sentences","ctaLabel":"Call Now","badges":["3 short trust points from the facts, 2-4 words each"]},
  "about":{"eyebrow":"Our story","title":"About <short name>","paragraphs":["2 or 3 paragraphs, 50-90 words each"]},
  "services":{"eyebrow":"1-2 words","title":"heading","subtitle":"1 sentence","items":[{"title":"service name","text":"30-45 words"}]}}
-Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.length ? " based on the Google services" : ""}.` : `{"gallery":{"eyebrow":"Gallery","title":"heading","subtitle":"1 sentence"},
+${g.fixed.length ? `Write one service item for EACH of these, titles word for word: ${g.fixed.map((n) => JSON.stringify(n)).join(", ")}.` : `Write ${Math.min(6, Math.max(3, svcSource.length))} service items${svcSource.length ? " based on the Google services" : ""}.`}` : `{"gallery":{"eyebrow":"Gallery","title":"heading","subtitle":"1 sentence"},
  "areas":{"eyebrow":"short","title":"heading with city","subtitle":"1 sentence","places":["${i.areas.length ? "the service areas above" : "up to 10 real, well-known localities near the address"}"]},
  "reviews":{"eyebrow":"short","title":"heading","subtitle":"1 sentence"},
  "faqs":{"eyebrow":"FAQs","title":"heading","items":[{"q":"question customers ask","a":"2-3 sentence answer from the facts"}]},
@@ -1176,7 +1288,10 @@ function homeContent(g, template, ai) {
   const take = () => pool.shift() ?? null;
   const hero = take();
   const about = take();
-  const svcItems = (ai.services?.items ?? []).slice(0, 6).map((s2) => ({ title: String(s2.title ?? ""), text: String(s2.text ?? ""), image: take() }));
+  const wrote = ai.services?.items ?? [];
+  const low = (x) => String(x ?? "").trim().toLowerCase();
+  const items = g.fixed.length ? g.fixed.map((title) => ({ title, text: wrote.find((s2) => low(s2.title) === low(title))?.text ?? i.services.find((s2) => s2.name === title)?.description ?? "" })) : wrote.slice(0, 6);
+  const svcItems = items.map((s2) => ({ title: String(s2.title ?? ""), text: String(s2.text ?? ""), image: take() }));
   const areasImg = take();
   const gallery = [...g.imgs].slice(0, 24);
   const newsTitles = ai.news?.titles ?? [];
@@ -1222,11 +1337,8 @@ function homeContent(g, template, ai) {
     footer: { about: s(ai.footer, "about") }
   };
 }
-var PER_PHASE = 2;
-async function writePages(w, g, c, skip, until) {
+async function writePages(w, g, c, until) {
   const i = g.info;
-  const open = c.services.items.filter((x) => !x.details?.intro && !skip.includes(x.title));
-  const todo = open.slice(0, PER_PHASE);
   const pageIds = c.order.filter((id) => id !== "hero" && !c.hidden.includes(id));
   const prompt = `You write extra text for the inner pages of a local business website. The home page already has the short text shown below; the inner pages must say MORE, with new points, not repeat it. Use ONLY the facts below; do not invent prices, fees, awards, years, staff names, numbers or offers that are not given. Simple, warm Indian English. Use the city and the search keywords naturally.
 
@@ -1236,34 +1348,21 @@ City: ${i.city} \xB7 Address: ${i.address}
 Google profile description: ${i.description || "(none)"}
 Services on Google: ${i.services.map((s) => s.name + (s.description ? ` \u2014 ${s.description}` : "")).join(" | ") || "(none)"}
 Search keywords: ${g.keywords.join(", ") || "(none)"}
-${g.extra ? g.extra.slice(0, 3500) + "\n" : ""}Service areas: ${c.areas.places.join(", ") || "(none)"}
+${g.extra ? g.extra.slice(0, 3500) + "\n" : ""}${g.told}Service areas: ${c.areas.places.join(", ") || "(none)"}
 What customers say: ${g.reviews.slice(0, 6).map((r) => r.text.slice(0, 220)).join(" | ") || "(none)"}
 Home page About text: ${c.about.paragraphs.join(" ")}
 Home page service cards: ${c.services.items.map((x) => `${x.title}: ${x.text}`).join(" | ")}
 
 Reply with JSON only, this exact shape:
-${todo.length ? `{"services":[{"title":"exact service title from the list","intro":"60-90 words","sections":[{"heading":"short heading","body":"70-110 words"}],"faqs":[{"q":"question","a":"2-3 sentences"}]}]}
-Write one services entry for EACH of these titles, word for word: ${todo.map((x) => JSON.stringify(x.title)).join(", ")}. Each has 3 sections (e.g. what it includes, how it works / a typical day, who it is for) and 3 FAQs.` : `{"intro":{${pageIds.map((id) => `"${id}":"1-2 sentences introducing the ${id === "areas" ? "service areas" : id} page"`).join(",")}},
- "aboutMore":["2 more About paragraphs, 60-90 words each, new points (approach, what a visit or a day looks like, why families/customers choose them) from the facts"]}`}`;
-  const ai = await groqJson(w, prompt, todo.length ? 3800 : 2e3, { until });
+{"intro":{${pageIds.map((id) => `"${id}":"1-2 sentences introducing the ${id === "areas" ? "service areas" : id} page"`).join(",")}},
+ "aboutMore":["2 more About paragraphs, 60-90 words each, new points (approach, what a visit or a day looks like, why families/customers choose them) from the facts"]}`;
+  const ai = await groqJson(w, prompt, 2e3, { until });
   const str = (v) => String(v ?? "").trim();
   return {
-    services: (Array.isArray(ai.services) ? ai.services : []).map((s, k) => ({
-      // The title as it is on the site, also when the AI changed a letter
-      title: todo.find((x) => x.title.trim().toLowerCase() === str(s.title).toLowerCase())?.title ?? todo[k]?.title ?? "",
-      details: {
-        intro: str(s.intro),
-        sections: (Array.isArray(s.sections) ? s.sections : []).map((x) => ({ heading: str(x.heading), body: str(x.body) })).filter((x) => x.heading && x.body).slice(0, 4),
-        faqs: (Array.isArray(s.faqs) ? s.faqs : []).map((f) => ({ q: str(f.q), a: str(f.a) })).filter((f) => f.q && f.a).slice(0, 4)
-      }
-    })).filter((s) => s.title && s.details.intro),
-    tried: todo.map((x) => x.title),
-    more: todo.length > 0,
-    // the intros come last
-    ...todo.length ? {} : { pages: {
+    pages: {
       intro: Object.fromEntries(pageIds.map((id) => [id, str(ai.intro?.[id])]).filter(([, v]) => v)),
       aboutMore: (Array.isArray(ai.aboutMore) ? ai.aboutMore : []).map(str).filter(Boolean).slice(0, 3)
-    } }
+    }
   };
 }
 var SECTIONS = [...DEFAULT_ORDER];
@@ -1293,16 +1392,16 @@ var LISTS = {
   faqs: { key: "items", show: (x) => ({ q: x.q, a: x.a }), may: ["q", "a"] },
   news: { key: "items", show: (x) => ({ title: x.title, text: String(x.text ?? "").slice(0, 300) }), may: ["title", "text"] }
 };
-var sameKind = (a, b) => a == null || b == null || Array.isArray(a) === Array.isArray(b) && typeof a === typeof b;
+var sameKind2 = (a, b) => a == null || b == null || Array.isArray(a) === Array.isArray(b) && typeof a === typeof b;
 async function planEdit(w, content, instruction, until) {
-  const parts = ["header", ...content.services.items.map((_, k) => `service:${k}`), ...SECTIONS, "footer"];
+  const parts = ["header", ...content.services.items.flatMap((x, k) => x.details?.intro ? [`service:${k}`] : []), ...SECTIONS, "footer"];
   const out = await groqJson(
     w,
     `A local business website ("${content.brand.name}", ${content.brand.category}, ${content.brand.city}) gets this change request for the WHOLE site: "${instruction}"
 Its parts:
 - header: business name, phone, logo, search result title and description
 ${SECTIONS.map((id) => `- ${id}: ${String(content[id]?.title ?? "").slice(0, 80)}`).join("\n")}
-${content.services.items.map((x, k) => `- service:${k}: the longer text of the page "${x.title}"`).join("\n")}
+${content.services.items.flatMap((x, k) => x.details?.intro ? [`- service:${k}: the longer text of the page "${x.title}"`] : []).join("\n")}
 - footer: short about text, opening hours, social links, email, address
 Which parts must be rewritten? Only the ones the request really changes; none when it is only about colours or the overall style. For a new tone everywhere: every part with text.
 Reply with JSON only: {"parts":["..."],"template":one of ${JSON.stringify(TEMPLATES)} or null,"primary":"#rrggbb" or null} \u2014 template and primary only when the request is about colours or style.`,
@@ -1340,7 +1439,7 @@ Reply with JSON only, and only with what changes: {"set":{the changed fields of 
     { until }
   );
   const set = {};
-  for (const [k, v] of Object.entries(out.set ?? {})) if (k in part && sameKind(part[k], v) && v !== void 0) set[k] = keepImages(v, part[k], allowed);
+  for (const [k, v] of Object.entries(out.set ?? {})) if (k in part && sameKind2(part[k], v) && v !== void 0) set[k] = keepImages(v, part[k], allowed);
   if (target === "header") {
     if (typeof set.name === "string" && set.name.trim()) next.brand.name = set.name;
     if (typeof set.phone === "string") next.brand.phone = set.phone;
@@ -1384,15 +1483,9 @@ async function finishPages(admin) {
     if (!c?.brand || !needsPages(c)) continue;
     try {
       const g = await gather(admin, x.business_id);
-      for (let skip = [], more = true; more && Date.now() < until; ) {
-        const r = await writePages({ admin, businessId: x.business_id, work: "Website pages" }, g, c, skip, until);
-        c = mergePages(c, r);
-        skip = [...skip, ...r.tried];
-        more = r.more;
-        phases++;
-        const { data: saved } = await admin.from("business_sites").update({ content: c }).eq("business_id", x.business_id).eq("updated_at", site.updated_at).select("business_id");
-        if (!saved?.length) break;
-      }
+      c = mergePages(c, await writePages({ admin, businessId: x.business_id, work: "Website pages" }, g, c, until));
+      phases++;
+      await admin.from("business_sites").update({ content: c }).eq("business_id", x.business_id).eq("updated_at", site.updated_at);
     } catch (e) {
       if (e instanceof AiLimit && e.scope === "client") continue;
       if (e instanceof AiBusy) return { phases, busy: e.wait };
@@ -1452,7 +1545,7 @@ Deno.serve(async (req) => {
     if (input.action === "pages") {
       if (!input.content?.brand) return json({ error: "content is required" }, 400);
       const g = await gather(admin, businessId);
-      return json({ pages: await writePages(w, g, input.content, (input.skip ?? []).map(String), until) });
+      return json({ pages: await writePages(w, g, input.content, until) });
     }
     if (input.action === "service-blog") {
       const [{ data: site }, { data: biz }] = await Promise.all([

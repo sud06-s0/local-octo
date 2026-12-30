@@ -100,7 +100,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
   }
   const loadPages = () =>
     invokeFn<{ rows: PageRow[] }>('hosting', { action: 'pages', businessId })
-      .then((r) => setPages(r.rows))
+      .then((r) => setPages((r.rows ?? []).filter((x) => x.slug)))
       .catch(() => setPages([]))
   const deletePage = async (pg: PageRow, undo = false) => {
     if (!undo && !window.confirm(pg.state === 'new' ? `Delete the page "${pg.service}"? It was never on the website. This can't be undone.` : `Delete /${pg.slug}? It comes off the website when you click Sync with website in the Content Map. Until then you can undo it.`)) return

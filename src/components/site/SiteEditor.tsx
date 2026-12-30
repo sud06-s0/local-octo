@@ -187,7 +187,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     [businessId, toast],
   )
 
-  // The menu pages' extra text (each service's page, page intros, more About text): written once if missing
+  // The menu pages' extra text (page intros, more About text): written once if missing
   const pagesRan = useRef(false)
   const [writingPages, setWritingPages] = useState(false)
   const [pagesStep, setPagesStep] = useState('')
@@ -206,7 +206,7 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
       },
       setPagesStep,
     )
-      .then(() => toast('Service pages and page text written'))
+      .then(() => toast('Page text written'))
       .catch((e) => toast(e instanceof Error ? `Page text: ${e.message}` : 'Could not write the page text', 'error'))
       .finally(() => setWritingPages(false))
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -403,8 +403,8 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     ...content.order
       .filter((id) => id !== 'hero' && !content.hidden.includes(id))
       .map((id) => ({ key: id, label: SECTION_LABELS[id], header: !navCfg.hideHeader.includes(id), footer: !navCfg.hideFooter.includes(id) })),
-    ...(!content.hidden.includes('services') && content.services.items.length
-      ? [{ key: 'svc-pages', label: `Service pages (${content.services.items.length})`, header: !navCfg.hideHeader.includes('svc-pages'), footer: !navCfg.hideFooter.includes('svc-pages') }]
+    ...(!content.hidden.includes('services') && links.length
+      ? [{ key: 'svc-pages', label: `Service pages (${links.length})`, header: !navCfg.hideHeader.includes('svc-pages'), footer: !navCfg.hideFooter.includes('svc-pages') }]
       : []),
     ...(content.customPages ?? []).map((p) => ({
       key: `page:${p.slug}`,
@@ -483,9 +483,9 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
               </option>
             ))}
           {!content.hidden.includes('services') &&
-            serviceSlugs(content).map((slug, i) => (
-              <option key={`svc:${i}`} value={`svc:${i}`}>
-                Service: {content.services.items[i].title} ({links.find((l) => l.index === i)?.href ?? `/services/${slug}`})
+            links.filter((l) => l.index >= 0).map((l) => (
+              <option key={`svc:${l.index}`} value={`svc:${l.index}`}>
+                Service: {l.title} ({l.href})
               </option>
             ))}
           {links

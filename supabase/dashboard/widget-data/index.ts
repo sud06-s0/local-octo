@@ -100,6 +100,7 @@ var alike = (a, b) => {
   const share = hit / Math.max(A.length, B.length);
   return share >= 0.6 ? share : 0;
 };
+var hasPage = (l, c) => !!l.map || !!c.services.items[l.index]?.details?.intro || !!c.services.items[l.index]?.details?.sections?.length;
 function serviceLinks(c, every, itemSlugs) {
   const maps = every.filter((p) => !p.apart);
   const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
@@ -107,7 +108,7 @@ function serviceLinks(c, every, itemSlugs) {
   const brand = new Set(serviceWords(c.brand?.name ?? ""));
   const forward = {};
   const found = items.map((i) => {
-    const m = maps.find((p) => !taken.has(p.slug) && same(p.service, i.title));
+    const m = maps.find((p) => !taken.has(p.slug) && !!p.card && norm(p.card) === norm(i.title)) ?? maps.find((p) => !taken.has(p.slug) && same(p.service, i.title));
     if (m) taken.add(m.slug);
     return m ?? null;
   });
@@ -135,7 +136,7 @@ function serviceLinks(c, every, itemSlugs) {
     else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
   }
   for (const p of every) if (p.apart) links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
-  return { links, forward };
+  return { links: links.filter((l) => hasPage(l, c)), all: links, forward };
 }
 var stem = (w) => w.replace(/(?<=\w{4})(ings?|ers?|es|s)$/, "");
 var tokens = (t) => new Set(serviceWords(t).map(stem));
@@ -156,7 +157,7 @@ function aboutService(service, others, common) {
 // supabase/functions/_shared/servicePages.ts
 var mapPages = (pages) => (
   // Always in the same order: of several pages of one service it is always the same one that stays
-  pages.filter((p) => !p.content?.fresh).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? ""), ...p.content?.apart ? { apart: true } : {} }))
+  pages.filter((p) => !p.content?.fresh).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? ""), ...p.content?.apart ? { apart: true } : {}, ...p.content?.card ? { card: String(p.content.card) } : {} }))
 );
 async function library(admin, businessId) {
   const [{ data: photos }, { data: reviews }] = await Promise.all([
@@ -638,7 +639,7 @@ function buildPage(c, opts) {
   const callHref = b.phone ? `tel:${tel(b.phone)}` : to("contact");
   const slugs = serviceSlugs(c);
   const svcLinks = serviceLinks(c, opts.services ?? [], slugs).links;
-  const svcHref = (k) => svcLinks.find((l) => l.index === k)?.href ?? `/services/${slugs[k]}`;
+  const svcHref = (k) => svcLinks.find((l) => l.index === k)?.href ?? "";
   const mapOnly = svcLinks.filter((l) => l.index < 0);
   const homeUsed = new Set(
     [c.hero.image, c.about.image, ...c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...c.news.items.slice(0, 3).map((i) => i.image)].filter((i) => !!i?.url).map((i) => i.url)
@@ -700,7 +701,7 @@ function buildPage(c, opts) {
         "services",
         `<div class="wrap">${head(s)}<div class="grid3">${(short ? s.items.slice(0, 6) : s.items).map((i, k) => {
           const h = svcHref(k);
-          return `<article class="card svc">${img(pic(i.image), "", "lazy", 600)}<div class="body"><h3><a href="${h}">${esc(i.title)}</a></h3><p>${esc(i.text)}</p><a class="more" href="${h}">Learn more \u2192</a></div></article>`;
+          return `<article class="card svc">${img(pic(i.image), "", "lazy", 600)}<div class="body"><h3>${h ? `<a href="${h}">${esc(i.title)}</a>` : esc(i.title)}</h3><p>${esc(i.text)}</p>${h ? `<a class="more" href="${h}">Learn more \u2192</a>` : ""}</div></article>`;
         }).join("")}${// Services that came in through the Content Map later: on the Services page
         short ? "" : mapOnly.map((l) => `<article class="card svc">${img(l.map?.photo, "", "lazy", 600)}<div class="body"><h3><a href="${esc(l.href)}">${esc(l.title)}</a></h3>${l.map?.intro ? `<p>${esc(l.map.intro)}</p>` : ""}<a class="more" href="${esc(l.href)}">Learn more \u2192</a></div></article>`).join("")}</div>${seeAll("services", "See all services", s.items.length + mapOnly.length > 6)}</div>`
       );

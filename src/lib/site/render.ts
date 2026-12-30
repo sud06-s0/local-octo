@@ -427,7 +427,7 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
   const slugs = serviceSlugs(c)
   // Every service has one page, with one address
   const svcLinks = serviceLinks(c, opts.services ?? [], slugs).links
-  const svcHref = (k: number) => svcLinks.find((l) => l.index === k)?.href ?? `/services/${slugs[k]}`
+  const svcHref = (k: number) => svcLinks.find((l) => l.index === k)?.href ?? '' // '' = no page yet
   const mapOnly = svcLinks.filter((l) => l.index < 0)
 
   // Other pages don't repeat the home page's photos: they take photos the home page doesn't show
@@ -510,9 +510,9 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
         'services',
         `<div class="wrap">${head(s)}<div class="grid3">${(short ? s.items.slice(0, 6) : s.items)
           .map((i, k) => {
-          // Each service has its own page
+          // To its page, once it has one (Content Map → Sync with website)
           const h = svcHref(k)
-          return `<article class="card svc">${img(pic(i.image), '', 'lazy', 600)}<div class="body"><h3><a href="${h}">${esc(i.title)}</a></h3><p>${esc(i.text)}</p><a class="more" href="${h}">Learn more →</a></div></article>`
+          return `<article class="card svc">${img(pic(i.image), '', 'lazy', 600)}<div class="body"><h3>${h ? `<a href="${h}">${esc(i.title)}</a>` : esc(i.title)}</h3><p>${esc(i.text)}</p>${h ? `<a class="more" href="${h}">Learn more →</a>` : ''}</div></article>`
         })
           .join('')}${
           // Services that came in through the Content Map later: on the Services page

@@ -12,6 +12,8 @@ export interface Advice {
   uses: string | null
   /** The website's own service page covers it */
   card: boolean
+  /** Name of that service on the website */
+  title?: string
 }
 export interface AdviseRow {
   id: string
@@ -54,8 +56,8 @@ export function advise(c: SiteContent, itemSlugs: string[], rows: AdviseRow[], p
   const brand = new Set(serviceWords(c.brand?.name ?? ''))
   const places = new Set([c.brand?.city ?? '', ...(c.areas?.places ?? []), ...rows.flatMap((r) => r.areas ?? [])].flatMap((p) => serviceWords(p)))
   const topic = (s: string) => topicOf(s, brand, places)
-  const { links } = serviceLinks(c, pages, itemSlugs)
-  const online = links.flatMap((l) => [...new Set([l.title, l.map?.service ?? ''])].filter(Boolean).map((name) => ({ l, key: topic(name).key })))
+  const { links, all } = serviceLinks(c, pages, itemSlugs)
+  const online = all.flatMap((l) => [...new Set([l.title, l.map?.service ?? ''])].filter(Boolean).map((name) => ({ l, key: topic(name).key })))
   const chosen = new Map<string, string>() // topic → the row that gets the page
   for (const r of rows) {
     if (pages.some((p) => p.rowId === r.id)) continue
@@ -63,7 +65,7 @@ export function advise(c: SiteContent, itemSlugs: string[], rows: AdviseRow[], p
     const age = t.age && t.about ? ` Age ${t.age} is the ${t.about} group.` : ''
     const there = t.key ? online.find((x) => x.key === t.key)?.l : undefined
     if (there) {
-      out.set(r.id, { reason: `Already on the website: “${there.title}” is the page for this.${age} A second page would say the same and compete with it on Google.`, uses: there.href, card: !there.map })
+      out.set(r.id, { reason: `Already on the website: “${there.title}” is the page for this.${age} A second page would say the same and compete with it on Google.`, uses: links.includes(there) ? there.href : null, card: !there.map, title: there.title })
       continue
     }
     const first = t.key ? chosen.get(t.key) : undefined

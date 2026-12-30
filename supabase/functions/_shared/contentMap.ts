@@ -50,6 +50,7 @@ export interface Brief {
   proof: MapItem | null
   question: MapItem | null // with an answer
   cta: { label: string; url: string } | null
+  more: string[] // up to 3 other true facts of the service (posts and videos)
   photoIds: string[] // photos linked to this row (proof), used first
   rules: string // the agency's extra Content Map rules (Rules & Logic), '' when none
   overlap: number // rewrite a draft more than this share (0–1) the same as recent content
@@ -101,6 +102,7 @@ export async function pickBriefs(admin: SupabaseClient, businessId: string, kind
     const fact = leastUsed(facts)
     const proof = angle === 'customer result' || kind !== 'reply' ? leastUsed(proofs) : null
     const question = angle === 'customer question' || kind === 'faq' ? leastUsed(answered) : null
+    const more = kind === 'post' || kind === 'video' ? [...its].filter((i) => i.kind === 'fact' && i.id !== fact?.id).sort((a, b) => String(a.last_used_at ?? '').localeCompare(String(b.last_used_at ?? ''))).slice(0, 3).map((i) => i.text) : []
     if (fact) factTaken.add(fact.id)
     if (proof) proofTaken.add(proof.id)
     out.push({
@@ -112,6 +114,7 @@ export async function pickBriefs(admin: SupabaseClient, businessId: string, kind
       fact,
       proof,
       question,
+      more,
       cta: row.cta_url ? { label: row.cta_label || 'Learn more', url: row.cta_url } : row.page_url ? { label: row.cta_label || 'Learn more', url: row.page_url } : null,
       photoIds,
       rules: L.instructions.trim(),
@@ -130,6 +133,7 @@ export function briefLines(b: Brief): string {
     b.area ? `AREA: ${b.area}` : '',
     `ANGLE: ${b.angle}`,
     b.fact ? `FACT (true, use it): ${b.fact.text}` : '',
+    b.more.length ? `OTHER TRUE FACTS (background; use one only if it fits the ANGLE): ${b.more.join(' | ')}` : '',
     b.proof ? `PROOF (real, use it in your own words): ${b.proof.text}` : '',
     b.question ? `CUSTOMER QUESTION: ${b.question.text}\nANSWER (from the business): ${b.question.answer}` : '',
     b.rules ? `EXTRA RULES (from the agency): ${b.rules}` : '',

@@ -295,7 +295,8 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
   if (gone) {
     const x = serviceLinks(content, [...services, { slug: '-', service: String(gone), title: '' }], serviceSlugs(content))
     const card = x.links.find((l) => l.href === '/-' && l.index >= 0)
-    const to = card ? `/services/${serviceSlugs(content)[card.index]}` : x.forward['/-'] ?? (content.hidden.includes('services') ? '/' : '/services')
+    const own = card && content.services.items[card.index]?.details?.intro
+    const to = own ? `/services/${serviceSlugs(content)[card.index]}` : card ? '/services' : x.forward['/-'] ?? (content.hidden.includes('services') ? '/' : '/services')
     return { status: 301, location: `${origin}${to}` }
   }
   return html(renderSite(content, { ...opts, page: { kind: 'notfound' } }), 404, { 'x-robots-tag': 'noindex' })
@@ -359,8 +360,9 @@ function mapCopy(rows: Any[], items: Any[]): MapCopy {
 }
 
 /** Writes the page of one service card of the Content Map (card = its rows, row = the one the page belongs to). It has
- *  only what the card has, and waits for 'pages-sync'. apart: a page of its own, never joined with another service's. */
-async function writePage(admin: SupabaseClient, businessId: string, row: Any, site: Any, taken: Set<string>, card: Any[], items: Any[], apart = false): Promise<{ slug: string }> {
+ *  only what the card has, and waits for 'pages-sync'. apart: a page of its own, never joined with another service's.
+ *  onCard: title of the website's service card whose page it becomes. */
+async function writePage(admin: SupabaseClient, businessId: string, row: Any, site: Any, taken: Set<string>, card: Any[], items: Any[], apart = false, onCard = ''): Promise<{ slug: string }> {
   const { data: now } = await admin.from('site_pages').select('slug, content').eq('row_id', row.id).maybeSingle()
   const before = now ? ((now.content as Any).draft ?? now.content) : null
   const map = mapCopy(card, items)
@@ -422,6 +424,7 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
   }
   content.map = map
   if (apart || (before as Any)?.apart) content.apart = true
+  else if (onCard || (before as Any)?.card) content.card = onCard || (before as Any).card
   if (!content.sections.some((x: Any) => x.heading && x.body)) throw new Error(`"${service}": the AI gave no text. Try again.`)
   const saved = now ? { ...(now.content as Any), gone: false, draft: content } : { service, nav: content.nav, fresh: true, draft: content }
   const { error } = await admin.from('site_pages').upsert({ business_id: businessId, row_id: row.id, slug, content: saved, built_at: new Date().toISOString() }, { onConflict: 'row_id' })
@@ -666,40 +669,50 @@ Deno.serve(async (req) => {
       const all = nextPages(raw)
       const skip = (reason: string) => json({ result: 'skipped', reason })
       let apart = false
+      let onCard = ''
       const nameOf = (r: Any) => String(r.gbp_service || r.keyword)
       const mine = rows.filter((r) => raw.some((p) => p.row_id === r.id))
       const opens = opensAt(content, every ?? [], all)
       let row = mine.find((r) => all.some((p) => p.row_id === r.id) && !opens.has(r.id))
       // The website's own page of this service: its address and place in the menu go to the page from the map
-      const takes = (r: Any) => serviceLinks(content, [...mapPages(all), { slug: '-', service: nameOf(r), title: nameOf(r) }], serviceSlugs(content)).links.some((l) => l.map?.slug === '-' && l.index >= 0)
+      const takes = (r: Any, pages: typeof all) => serviceLinks(content, [...mapPages(pages), { slug: '-', service: nameOf(r), title: nameOf(r) }], serviceSlugs(content)).links.some((l) => l.map?.slug === '-' && l.index >= 0)
       // Asked for: a page of its own for a service like another one, or one that was deleted
       if (!row && input.anyway) {
         const advice = adviceFor(content, every ?? [], all)
         row = mine[0] ?? rows[0]
-        apart = opens.has(row.id) || (advice.has(row.id) && !(advice.get(row.id)!.card && takes(row)))
+        apart = opens.has(row.id) || (advice.has(row.id) && !advice.get(row.id)!.card)
       } else if (!row) {
         if (mine.some((r) => all.some((p) => p.row_id === r.id))) return skip(`Same service as the page ${opens.get(mine.find((r) => opens.has(r.id))!.id)}: visitors are sent there.`)
         const goneNames = Object.values(((cur?.live as Any)?.gonePages ?? {}) as Record<string, string>)
         if (mine.length || rows.some((r) => goneNames.includes(nameOf(r)))) return skip('Its page was deleted.')
         const advice = adviceFor(content, every ?? [], all)
-        row = rows.find((r) => !opens.has(r.id) && (!advice.has(r.id) || (advice.get(r.id)!.card && takes(r))))
+        row = rows.find((r) => !opens.has(r.id) && (!advice.has(r.id) || advice.get(r.id)!.card))
         if (!row) return skip(rows.map((r) => advice.get(r.id)?.reason).find(Boolean) ?? `Already on the website: ${opens.get(rows[0].id)} is the page for this.`)
       }
+      // The website has a page for this service already, under a name that only means the same: that page gets the card's
+      // content, no second one is made
+      const rest = all.filter((p) => p.row_id !== row!.id)
+      const own = adviceFor(content, every ?? [], rest).get(row.id)
+      const isApart = apart || !!all.find((p) => p.row_id === row!.id)?.content?.apart
+      if (own?.card && !isApart && !takes(row, rest)) onCard = serviceLinks(content, mapPages(rest), serviceSlugs(content)).all.find((l) => l.index >= 0 && l.title === own.title)?.title ?? ''
       const card = [row, ...rows.filter((r) => r !== row)]
       const { data: items } = await admin.from('content_map_items').select('row_id, kind, text, answer, photo_id, review_id').in('row_id', card.map((r) => r.id)).order('created_at')
       const next = mapCopy(card, (items ?? []) as Any[])
+      // A page only from a filled card
+      if (!next.facts.length && !next.faqs.length) return json({ result: 'empty', reason: 'Fill this card first: add a fact or answer a question. Its page is made after that.' })
       const there = raw.find((p) => p.row_id === row!.id)
       const text = there && ((there.content.draft ?? there.content) as Any)
       const was = text?.map as MapCopy | undefined
       if (there && was && was.key === next.key && !apart && !there.content.gone) {
-        if (sameCopy(was, next)) return json({ result: there.content.draft ? 'updated' : 'same', rowId: row.id, slug: there.slug })
+        const joins = !!onCard && text?.card !== onCard
+        if (sameCopy(was, next) && !joins) return json({ result: there.content.draft ? 'updated' : 'same', rowId: row.id, slug: there.slug })
         // Only photos or reviews changed: the text stays, no AI
-        const { error } = await admin.from('site_pages').update({ content: { ...there.content, draft: { ...text, map: next } } }).eq('row_id', row.id)
+        const { error } = await admin.from('site_pages').update({ content: { ...there.content, draft: { ...text, map: next, ...(joins ? { card: onCard } : {}) } } }).eq('row_id', row.id)
         if (error) throw new Error(error.message)
         return json({ result: 'updated', rowId: row.id, slug: there.slug })
       }
       try {
-        const done = await writePage(admin, businessId, row, site, new Set(raw.filter((p) => p.row_id !== row!.id).map((p) => p.slug)), card, (items ?? []) as Any[], apart)
+        const done = await writePage(admin, businessId, row, site, new Set(raw.filter((p) => p.row_id !== row!.id).map((p) => p.slug)), card, (items ?? []) as Any[], apart, onCard)
         return json({ result: there ? 'updated' : 'new', rowId: row.id, slug: done.slug })
       } catch (e) {
         const wait = waitReply(e, input.phases)
