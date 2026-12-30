@@ -26,6 +26,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -585,6 +593,7 @@ Deno.serve(async (req) => {
   const results = [];
   const one = async (c) => {
     const name = String(c.first_name ?? "");
+    if (!name.trim()) return void results.push({ contactId: String(c.id), name: String(c.phone || "Contact"), status: "failed", error: "No name yet. Add the name first" });
     if (c.do_not_contact) return void results.push({ contactId: String(c.id), name, status: "failed", error: "On the Do Not Contact list" });
     const row = {
       contact_id: String(c.id),

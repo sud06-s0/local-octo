@@ -13,6 +13,8 @@ export interface AiFor {
   businessId: string | null
   work: string
   free?: boolean
+  /** Ask only this AI, never the other one (contacts-read: customers' numbers go to Groq only) */
+  only?: 'openai' | 'groq'
 }
 
 export class AiBusy extends Error {
@@ -123,7 +125,8 @@ function forOpenAi(p: Payload, model: string): Payload {
 /** One chat call (payload as Groq wants it). A message with a picture counts as a photo. The first AI is asked; when it
  *  can't (no credit, its limit, down, too slow) the other one is. Returns the last answer, like fetch. */
 export async function aiFetch(w: AiFor, payload: Payload, timeoutMs: number): Promise<Response> {
-  const list = providers()
+  const list = providers().filter((p) => !w.only || p.name === w.only)
+  if (!list.length && w.only) throw new Error(`${w.only.toUpperCase()}_API_KEY is not set in Supabase secrets`)
   if (!list.length) throw new Error('OPENAI_API_KEY or GROQ_API_KEY is not set in Supabase secrets')
   const kind: Kind = JSON.stringify(payload.messages ?? '').includes('"image_url"') ? 'photo' : 'text'
   let first: AiBusy | null = null // how long the first AI is closed

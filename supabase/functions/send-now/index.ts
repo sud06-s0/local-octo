@@ -48,6 +48,8 @@ Deno.serve(async (req) => {
   const results: Array<{ contactId: string; name: string; status: string; error?: string }> = []
   const one = async (c: Record<string, unknown>) => {
     const name = String(c.first_name ?? '')
+    // Saved without a name (import from a photo or CSV): messages start with the name, so none goes out
+    if (!name.trim()) return void results.push({ contactId: String(c.id), name: String(c.phone || 'Contact'), status: 'failed', error: 'No name yet. Add the name first' })
     if (c.do_not_contact) return void results.push({ contactId: String(c.id), name, status: 'failed', error: 'On the Do Not Contact list' })
     const row: DueRow = {
       contact_id: String(c.id),

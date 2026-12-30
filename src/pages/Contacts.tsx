@@ -127,8 +127,13 @@ export default function Contacts() {
   /** Send the chosen message to several contacts now (skips Do Not Contact, stays within the monthly limit). */
   const sendMany = (list: Contact[], kind: 'initial' | 'follow_up') => {
     const what = kind === 'initial' ? 'first message' : 'follow-up'
-    const ok = list.filter((c) => !c.doNotContact)
-    const skippedDnc = list.length - ok.length
+    // Contacts without a name never get a message
+    const named = list.filter((c) => c.firstName.trim())
+    const noName = list.length - named.length
+    if (!named.length) return toast('Add a name first: contacts without a name get no message', 'error')
+    if (noName) toast(`${noName} without a name skipped`)
+    const ok = named.filter((c) => !c.doNotContact)
+    const skippedDnc = named.length - ok.length
     const left = monthLeft
     if (!left) return toast(limitMsg, 'error')
     const go = ok.slice(0, left)
@@ -147,9 +152,10 @@ export default function Contacts() {
   }
 
   const act = (c: Contact, action: 'send_initial' | 'send_second' | 'send_follow_up' | 'stop' | 'dnc' | 'delete') => {
-    const name = `${c.firstName} ${c.lastName}`.trim()
+    const name = `${c.firstName} ${c.lastName}`.trim() || c.phone
     if (action === 'send_initial' || action === 'send_second' || action === 'send_follow_up') {
       const what = action === 'send_initial' || action === 'send_second' ? 'first message' : 'follow-up'
+      if (!c.firstName.trim()) return toast('Add a name first: contacts without a name get no message', 'error')
       if (c.doNotContact) return toast(`${name} is on the Do Not Contact list`, 'error')
       if (!monthLeft) return toast(limitMsg, 'error')
       if (mode === 'live') {
@@ -305,7 +311,7 @@ export default function Contacts() {
                       <input type="checkbox" className="size-4 cursor-pointer accent-brand-700 align-middle" checked={selected.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Select ${c.firstName}`} />
                     </td>
                     <td className="px-2 py-3.5 text-sm text-muted">{i + 1}</td>
-                    <td className="px-5 py-3.5 font-medium">{c.firstName} {c.lastName}</td>
+                    <td className="px-5 py-3.5 font-medium">{c.firstName} {c.lastName}{!c.firstName.trim() && <Badge tone="amber">No name · gets no message</Badge>}</td>
                     <td className="px-5 py-3.5 text-sm text-muted">
                       <div>{c.email || '—'}</div>
                       <div>{c.phone || '—'}</div>
@@ -344,7 +350,7 @@ export default function Contacts() {
                 <li key={c.id} className={cn('flex items-start gap-3 p-4', selected.has(c.id) && 'bg-brand-50/60')}>
                   <input type="checkbox" className="mt-1 size-4 cursor-pointer accent-brand-700" checked={selected.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Select ${c.firstName}`} />
                   <div className="min-w-0 flex-1">
-                    <p className="font-medium"><span className="mr-1.5 text-sm text-muted">{i + 1}.</span>{c.firstName} {c.lastName}</p>
+                    <p className="font-medium"><span className="mr-1.5 text-sm text-muted">{i + 1}.</span>{c.firstName} {c.lastName}{!c.firstName.trim() && <Badge tone="amber">No name · gets no message</Badge>}</p>
                     <p className="truncate text-sm text-muted">{c.email || c.phone}</p>
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       <Badge tone={statusMeta[c.status].tone}>{statusMeta[c.status].label}</Badge>
@@ -421,7 +427,7 @@ export default function Contacts() {
             <p className="text-[15px]">
               {toDelete.length === 1 ? (
                 <>
-                  <b>{`${toDelete[0].firstName} ${toDelete[0].lastName}`.trim()}</b> will be removed from your contacts.
+                  <b>{`${toDelete[0].firstName} ${toDelete[0].lastName}`.trim() || toDelete[0].phone}</b> will be removed from your contacts.
                 </>
               ) : (
                 <>These {toDelete.length} contacts will be removed:</>
