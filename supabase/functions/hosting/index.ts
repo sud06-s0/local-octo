@@ -50,7 +50,7 @@ import { advise } from '../../../src/lib/site/advise.ts'
 import { FILL_NEEDED, fillOf } from '../../../src/lib/contentFill.ts'
 import { serviceLinks, serviceName, textKey } from '../../../src/lib/site/services.ts'
 import { hasPolicies, OLD_POLICY_SLUG, POLICY_SLUG } from '../../../src/lib/site/policy.ts'
-import { checkDraft } from '../_shared/contentMap.ts'
+import { inventedNumbers } from '../_shared/contentMap.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 
@@ -407,11 +407,37 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
       .join('\n')
   const w: AiFor = { admin, businessId, work: 'Website pages' }
   let j = (await groqJson(w, prompt(), 3500)) as Any
-  const text = (o: Any) => [o.title, o.meta, o.h1, o.intro, ...((o.sections ?? []) as Any[]).map((x) => `${x.heading} ${x.body}`)].join(' ')
-  if (checkDraft(text(j), allowed, []) === 'invented') {
+  // Numbers in the names, keywords and areas are given too; "4. " at the start of a line only counts the points
+  const given = [allowed, brand.name ?? '', brand.city ?? '', label, service, row.keyword, ...more, ...areas].join(' ')
+  const wrong = (x: unknown) => inventedNumbers(String(x ?? '').replace(/^\s*\d+[.)]\s+/gm, ''), given)
+  const all = (o: Any) => once([o.title, o.meta, o.h1, o.intro, o.nav, ...((o.sections ?? []) as Any[]).flatMap((x) => [x.heading, x.body])].flatMap(wrong))
+  const bad = all(j)
+  if (bad.length) {
     // The first draft is written already: this one waits for the minute limit itself
-    j = (await groqJson(w, prompt('The last draft used a number that was not given. Use only the numbers in the facts above.'), 3500, { until: Date.now() + 65_000 })) as Any
-    if (checkDraft(text(j), allowed, []) === 'invented') throw new Error(`"${service}": the AI kept adding details that aren't in the map. Add facts for it and try again.`)
+    j = (await groqJson(w, prompt(`The last draft used numbers that were not given: ${bad.join(', ')}. Use only the numbers in the facts above.`), 3500, { until: Date.now() + 65_000 })) as Any
+    const still = all(j)
+    if (still.length) {
+      // The page is made without the sentences that have a number nobody gave
+      const clean = (x: unknown) =>
+        String(x ?? '')
+          .split('\n')
+          .map((line) => (wrong(line).length ? line.split(/(?<=[.!?])\s+/).filter((q) => !wrong(q).length).join(' ') : line))
+          .join('\n')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim()
+      const name = `${label || service}${areas[0] || brand.city ? ` in ${areas[0] || brand.city}` : ''}`
+      const line = (x: unknown, other: string) => (wrong(x).length ? other : x)
+      j = {
+        ...j,
+        title: line(j.title, `${name} | ${brand.name}`),
+        h1: line(j.h1, name),
+        nav: line(j.nav, label || service),
+        meta: clean(j.meta) || `${name} at ${brand.name}. Call us for details.`,
+        intro: clean(j.intro) || `${name} at ${brand.name}.`,
+        sections: ((j.sections ?? []) as Any[]).map((x) => ({ heading: line(x.heading, label || service), body: clean(x.body) })).filter((x) => x.body.length > 80),
+      }
+      if (j.sections.length < 2) throw new Error(`"${service}": the AI used numbers that aren't on this card: ${still.slice(0, 5).join(', ')}. Add them as facts if they are right, then sync again.`)
+    }
   }
   const fromUrl = (() => {
     try {

@@ -151,7 +151,8 @@ function forOpenAi(p, model) {
   return { ...p, model, reasoning_effort: Deno.env.get("OPENAI_REASONING") || "none", store: false, ...(Deno.env.get("OPENAI_REASONING") || "none") !== "none" ? { temperature: void 0 } : {} };
 }
 async function aiFetch(w, payload, timeoutMs) {
-  const list = providers();
+  const list = providers().filter((p) => !w.only || p.name === w.only);
+  if (!list.length && w.only) throw new Error(`${w.only.toUpperCase()}_API_KEY is not set in Supabase secrets`);
   if (!list.length) throw new Error("OPENAI_API_KEY or GROQ_API_KEY is not set in Supabase secrets");
   const kind = JSON.stringify(payload.messages ?? "").includes('"image_url"') ? "photo" : "text";
   let first = null;
@@ -1812,23 +1813,13 @@ var BRIEF_RULES = [
   "Write for a customer in that area deciding whether to choose this business, not for Google.",
   "Follow the ANGLE."
 ].join("\n- ");
-function overlap(a, b) {
-  const A = new Set(a.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
-  const B = new Set(b.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
-  if (!A.size) return 0;
-  let same2 = 0;
-  for (const w of A) if (B.has(w)) same2++;
-  return same2 / A.size;
-}
-var numbers = (s) => [...s.matchAll(/(?:₹|rs\.?\s?)?\d[\d,.]*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, "").toLowerCase());
-function checkDraft(text2, allowed, recent, limit = 0.6) {
-  if (recent.some((r) => overlap(text2, r) > limit)) return "similar";
+var numbers = (s) => [...s.replace(/(\d)\.(\d\d)(?=\s?[ap]\.?m)/gi, "$1:$2").matchAll(/(?:₹|rs\.?\s?)?\d+(?:[.,]\d+)*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, "").toLowerCase());
+function inventedNumbers(text2, allowed) {
   const y = (/* @__PURE__ */ new Date()).getFullYear();
   const ok = /* @__PURE__ */ new Set([...numbers(allowed), String(y), String(y + 1)]);
-  const bare = (n) => n.replace(/[^\d.]/g, "");
+  const bare = (n) => n.replace(/^rs\./, "").replace(/[^\d.]/g, "");
   const okBare = new Set([...ok].map(bare));
-  if (numbers(text2).some((n) => !ok.has(n) && !okBare.has(bare(n)) && Number(bare(n)) > 3)) return "invented";
-  return "ok";
+  return [...new Set(numbers(text2).filter((n) => !ok.has(n) && !okBare.has(bare(n)) && Number(bare(n)) > 3))];
 }
 
 // supabase/functions/hosting/index.ts
@@ -2131,10 +2122,28 @@ async function writePage(admin, businessId, row, site, taken, card, items, apart
   ].filter(Boolean).join("\n");
   const w = { admin, businessId, work: "Website pages" };
   let j = await groqJson(w, prompt(), 3500);
-  const text2 = (o) => [o.title, o.meta, o.h1, o.intro, ...(o.sections ?? []).map((x) => `${x.heading} ${x.body}`)].join(" ");
-  if (checkDraft(text2(j), allowed, []) === "invented") {
-    j = await groqJson(w, prompt("The last draft used a number that was not given. Use only the numbers in the facts above."), 3500, { until: Date.now() + 65e3 });
-    if (checkDraft(text2(j), allowed, []) === "invented") throw new Error(`"${service}": the AI kept adding details that aren't in the map. Add facts for it and try again.`);
+  const given = [allowed, brand.name ?? "", brand.city ?? "", label, service, row.keyword, ...more, ...areas].join(" ");
+  const wrong = (x) => inventedNumbers(String(x ?? "").replace(/^\s*\d+[.)]\s+/gm, ""), given);
+  const all = (o) => once([o.title, o.meta, o.h1, o.intro, o.nav, ...(o.sections ?? []).flatMap((x) => [x.heading, x.body])].flatMap(wrong));
+  const bad = all(j);
+  if (bad.length) {
+    j = await groqJson(w, prompt(`The last draft used numbers that were not given: ${bad.join(", ")}. Use only the numbers in the facts above.`), 3500, { until: Date.now() + 65e3 });
+    const still = all(j);
+    if (still.length) {
+      const clean = (x) => String(x ?? "").split("\n").map((line2) => wrong(line2).length ? line2.split(/(?<=[.!?])\s+/).filter((q) => !wrong(q).length).join(" ") : line2).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+      const name = `${label || service}${areas[0] || brand.city ? ` in ${areas[0] || brand.city}` : ""}`;
+      const line = (x, other) => wrong(x).length ? other : x;
+      j = {
+        ...j,
+        title: line(j.title, `${name} | ${brand.name}`),
+        h1: line(j.h1, name),
+        nav: line(j.nav, label || service),
+        meta: clean(j.meta) || `${name} at ${brand.name}. Call us for details.`,
+        intro: clean(j.intro) || `${name} at ${brand.name}.`,
+        sections: (j.sections ?? []).map((x) => ({ heading: line(x.heading, label || service), body: clean(x.body) })).filter((x) => x.body.length > 80)
+      };
+      if (j.sections.length < 2) throw new Error(`"${service}": the AI used numbers that aren't on this card: ${still.slice(0, 5).join(", ")}. Add them as facts if they are right, then sync again.`);
+    }
   }
   const fromUrl = (() => {
     try {

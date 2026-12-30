@@ -191,15 +191,20 @@ function overlap(a: string, b: string) {
   for (const w of A) if (B.has(w)) same++
   return same / A.size
 }
-const numbers = (s: string) => [...s.matchAll(/(?:₹|rs\.?\s?)?\d[\d,.]*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, '').toLowerCase())
+// "9.30 am" is the same time as "9:30 am", and the full stop after "2 to 5." isn't part of the number
+const numbers = (s: string) => [...s.replace(/(\d)\.(\d\d)(?=\s?[ap]\.?m)/gi, '$1:$2').matchAll(/(?:₹|rs\.?\s?)?\d+(?:[.,]\d+)*\s?(?:%|kg|km|years?|yrs?|months?|days?|hours?|hrs?|am|pm|lakh|k)?/gi)].map((m) => m[0].replace(/[\s,]/g, '').toLowerCase())
+/** The numbers in a text that aren't in what it was given (this year, next year and 0–3 are fine). */
+export function inventedNumbers(text: string, allowed: string): string[] {
+  const y = new Date().getFullYear()
+  const ok = new Set([...numbers(allowed), String(y), String(y + 1)])
+  const bare = (n: string) => n.replace(/^rs\./, '').replace(/[^\d.]/g, '')
+  const okBare = new Set([...ok].map(bare))
+  return [...new Set(numbers(text).filter((n) => !ok.has(n) && !okBare.has(bare(n)) && Number(bare(n)) > 3))]
+}
 
 /** 'ok', 'similar' (over `limit` — default 60% — the same words as a recent piece) or 'invented' (a number that isn't in what it was given). */
 export function checkDraft(text: string, allowed: string, recent: string[], limit = 0.6): 'ok' | 'similar' | 'invented' {
   if (recent.some((r) => overlap(text, r) > limit)) return 'similar'
-  const y = new Date().getFullYear()
-  const ok = new Set([...numbers(allowed), String(y), String(y + 1)])
-  const bare = (n: string) => n.replace(/[^\d.]/g, '')
-  const okBare = new Set([...ok].map(bare))
-  if (numbers(text).some((n) => !ok.has(n) && !okBare.has(bare(n)) && Number(bare(n)) > 3)) return 'invented'
+  if (inventedNumbers(text, allowed).length) return 'invented'
   return 'ok'
 }
