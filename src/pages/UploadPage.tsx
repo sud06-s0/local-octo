@@ -7,10 +7,10 @@
 // A client login with "Optimize photos: View" only gets the upload box (no photo lists).
 // Agency, or a client login given "Optimize photos: Edit" in Settings → Users (signed in to the app in this browser,
 // e.g. review.localocto.com/upload/…): Optimize, select,
-// Delete and Sync from Google; their requests carry the agency's sign-in so the functions can check it.
+// Push to Google (optimized photos, 5 in one go), Delete and Sync from Google; their requests carry the agency's sign-in so the functions can check it.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Camera, Check, ChevronDown, ChevronUp, ImagePlus, Loader2, Lock, Play, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
+import { Camera, Check, ChevronDown, ChevronUp, CloudUpload, ImagePlus, Loader2, Lock, Play, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react'
 import { brand } from '../config/brand'
 import { toJpegWithSize } from '../lib/image'
 import { cn, formatDate } from '../lib/utils'
@@ -22,6 +22,7 @@ const SEO_API = API.replace(/photo-upload$/, 'image-seo')
 const DELETE_API = API.replace(/photo-upload$/, 'gbp-photo-delete')
 const CHUNK = 6 // photos per request while deleting
 const OPTIMIZE_MAX = 3 // AI work: at most 3 photos / videos per Optimize click
+const PUSH_MAX = 5 // photos per "Push to Google" click (gbp-photo-delete has the same limit)
 const FIRST = 10 // photos shown per section before "Show all"
 
 interface Item {
@@ -112,6 +113,9 @@ async function videoInfo(file: File): Promise<{ thumb: Blob; duration: number; w
     URL.revokeObjectURL(url)
   }
 }
+
+/** Waiting photos that can go to Google by hand: optimized ones (videos go up when they are optimized) */
+const canPush = (p: Photo) => !!p.optimized && !p.video && !p.googleAt
 
 interface Picking {
   ids: Set<string>
@@ -211,6 +215,7 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const [gDeleting, setGDeleting] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [pushing, setPushing] = useState<{ done: number; total: number } | null>(null)
   const [seoNote, setSeoNote] = useState<{ ok: boolean; text: string } | null>(null)
   const [syncNote, setSyncNote] = useState<{ ok: boolean; text: string } | null>(null)
   const camera = useRef<HTMLInputElement>(null)
@@ -395,6 +400,42 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
     setSeoNote(why ? { ok: false, text: `${did}${failed ? `, ${failed} failed` : ''}. ${why}${more}` } : { ok: true, text: `${did}.${more} Open a photo to see its description, file name and location.` })
   }
 
+  // Optimized photos → the Google Business Profile now, up to 5 per click (agency / "Optimize photos: Edit" only)
+  const push = async (list: Photo[]) => {
+    const todo = list.filter(canPush)
+    const now = todo.slice(0, PUSH_MAX)
+    if (!now.length || locked) return
+    if (!window.confirm(`Push ${now.length} photo${now.length === 1 ? '' : 's'} to the Google Business Profile now?`)) return
+    setPushing({ done: 0, total: now.length })
+    setSeoNote(null)
+    let pushed = 0
+    const errors: string[] = []
+    try {
+      for (const [i, p] of now.entries()) {
+        const res = await fetch(DELETE_API, {
+          method: 'POST',
+          headers: { apikey: KEY, 'Content-Type': 'application/json', ...authHeaders() },
+          body: JSON.stringify({ action: 'push', k: publicKey, key: agencyKey || undefined, pushIds: [p.id] }),
+        })
+        const out = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(out?.error === 'Pick photos to delete' ? 'Update the gbp-photo-delete function in Supabase first.' : (out?.error ?? 'Could not push to Google'))
+        pushed += Number(out.pushed ?? 0)
+        errors.push(...((out.errors ?? []) as string[]))
+        setPushing({ done: i + 1, total: now.length })
+      }
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : 'Could not push to Google')
+    }
+    setOpen(null)
+    // The rest stays ticked for the next click
+    setPicked((cur) => new Set([...cur].filter((id) => !now.some((p) => p.id === id))))
+    await loadLists(unlocked)
+    setPushing(null)
+    const why = [...new Set(errors)].join(' ')
+    const left = todo.length - now.length
+    setSeoNote({ ok: !why, text: `${pushed} photo${pushed === 1 ? '' : 's'} pushed to Google.${why ? ` ${why}` : ''}${left ? ` ${left} still ticked: click again for the next ${Math.min(PUSH_MAX, left)}.` : ''}` })
+  }
+
   // Delete from the Google Business Profile (gbp-photo-delete; agency / "Optimize photos: Edit" only)
   const removeFromGoogle = async (list: Photo[]) => {
     if (!list.length || !window.confirm(`Delete ${list.length} photo${list.length === 1 ? '' : 's'} from the Google Business Profile? They're removed from Google and from here. This can't be undone.`)) return
@@ -526,7 +567,8 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
   const todo = queued.filter((p) => !p.optimized)
   const selected = queued.filter((p) => picked.has(p.id))
   const selectedTodo = selected.filter((p) => !p.optimized)
-  const locked = !!progress || deleting
+  const selectedPush = selected.filter(canPush)
+  const locked = !!progress || deleting || !!pushing
   const working = items.some((i) => i.state === 'working')
   const justDone = items.length === 0 ? 0 : items.filter((i) => i.state === 'done').length
 
@@ -689,6 +731,13 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                                       {selectedTodo.length > OPTIMIZE_MAX && <span className="font-normal opacity-80">(max {OPTIMIZE_MAX} at a time)</span>}
                                     </button>
                                   )}
+                                  {agency && (
+                                    <button type="button" onClick={() => void push(selected)} disabled={locked || !selectedPush.length} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-700 px-3 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60">
+                                      {pushing ? <Loader2 className="size-4 animate-spin" /> : <CloudUpload className="size-4" />}
+                                      {pushing ? `Pushing ${Math.min(pushing.done + 1, pushing.total)} of ${pushing.total}…` : `Push ${Math.min(PUSH_MAX, selectedPush.length)} to Google`}
+                                      {!pushing && selectedPush.length > PUSH_MAX && <span className="font-normal opacity-90">(max {PUSH_MAX} at a time)</span>}
+                                    </button>
+                                  )}
                                   <button type="button" onClick={() => void remove(selected)} disabled={locked} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">
                                     <Trash2 className="size-4" /> Delete {selected.length}
                                   </button>
@@ -800,6 +849,11 @@ export default function UploadPage({ publicKey }: { publicKey: string }) {
                   ) : (
                     <button type="button" onClick={() => void optimize([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl bg-brand-700 px-5 text-[15px] font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
                       {progress ? <Loader2 className="size-5 animate-spin" /> : <Sparkles className="size-5" />} {progress ? 'Optimizing…' : open.video ? 'Optimize this video' : 'Optimize this photo'}
+                    </button>
+                  )}
+                  {agency && canPush(open) && (
+                    <button type="button" onClick={() => void push([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-700 px-5 text-[15px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-60">
+                      {pushing ? <Loader2 className="size-5 animate-spin" /> : <CloudUpload className="size-5" />} {pushing ? 'Pushing…' : 'Push to Google'}
                     </button>
                   )}
                   {<button type="button" onClick={() => void remove([open])} disabled={locked} className="inline-flex h-11 items-center gap-2 rounded-xl border border-red-200 bg-white px-4 text-[15px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60">

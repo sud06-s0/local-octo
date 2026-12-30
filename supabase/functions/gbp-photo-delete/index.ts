@@ -7,6 +7,10 @@
 // For each photo: DELETE the media item on Google, then remove our copy (row + file). Photos customers added to Google
 // can't be deleted by the owner; Google's error is returned for those.
 // → { deleted, failed, errors: string[] }
+// Push to Google by hand ("Waiting to go to your Google profile"): { action: 'push', k, pushIds } → { pushed, failed, errors }
+//   up to 5 optimized photos that aren't on Google yet, with their description. Same people as deleting. They count for
+//   the week's automatic uploads (image-seo dripUpload). pushIds, not photoIds: an older version of this function would
+//   take photoIds as photos to delete.
 // Agency key for the upload link page (so the tools show on give-review.com, where nobody is signed in):
 //   { action: 'mint', k } (signed in: agency or "Optimize photos: Edit") → { key, expires } — the app adds it to the
 //        link it opens (#a=<key>); valid 12 hours, for that business only (HMAC with the service role key)
@@ -16,7 +20,7 @@
 
 import { adminClient, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
-import { GoogleDisconnected } from '../_shared/gbp.ts'
+import { gbp, GoogleDisconnected } from '../_shared/gbp.ts'
 import { gbpBase } from '../_shared/gbpPhotos.ts'
 import { removeFiles } from '../_shared/storage.ts'
 
@@ -25,6 +29,7 @@ type Any = any
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+const PUSH_MAX = 5
 const HOURS = 12
 const b64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 async function sign(text: string) {
@@ -55,12 +60,50 @@ async function keyOk(businessId: string, key: string) {
   return diff === 0
 }
 
+/** Optimized photos → the profile's photos, one after the other. */
+async function push(admin: Any, businessId: string, token: string, base: string, ids: string[]) {
+  let pushed = 0
+  const errors: string[] = []
+  for (const id of ids) {
+    // Taken first, only when it isn't on Google: two clicks (or the automatic upload) never send the same photo twice
+    const { data: p, error } = await admin
+      .from('business_photos')
+      .update({ gbp_uploaded_at: new Date().toISOString() })
+      .eq('id', id)
+      .eq('business_id', businessId)
+      .neq('source', 'gbp')
+      .not('optimized_at', 'is', null)
+      .is('gbp_uploaded_at', null)
+      .is('gbp_uploaded_media', null)
+      .select('id, url, seo_url, seo_description')
+      .maybeSingle()
+    if (error || !p) {
+      errors.push(error?.message ?? 'A photo is not optimized yet, or is on Google already')
+      continue
+    }
+    try {
+      const m = await gbp(token, `${base}/media`, {
+        method: 'POST',
+        body: JSON.stringify({ mediaFormat: 'PHOTO', locationAssociation: { category: 'ADDITIONAL' }, sourceUrl: p.seo_url || p.url, description: p.seo_description ?? '' }),
+      })
+      const { error: e } = await admin.from('business_photos').update({ gbp_uploaded_media: m?.name ?? null, seo_error: null }).eq('id', id)
+      if (e) console.error('push saved', id, e.message)
+      pushed++
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      await admin.from('business_photos').update({ gbp_uploaded_at: null, seo_error: `Google upload failed: ${msg}`.slice(0, 400) }).eq('id', id)
+      errors.push(msg)
+    }
+  }
+  return { pushed, failed: ids.length - pushed, errors: [...new Set(errors)] }
+}
+
 Deno.serve(async (req) => {
   const pre = preflight(req)
   if (pre) return pre
   if (req.method !== 'POST') return json({ error: 'Use POST' }, 405)
   const admin = adminClient()
-  const body = (await req.json().catch(() => ({}))) as { action?: string; k?: string; key?: string; photoIds?: string[] }
+  const body = (await req.json().catch(() => ({}))) as { action?: string; k?: string; key?: string; photoIds?: string[]; pushIds?: string[] }
   const k = String(body.k ?? '').toLowerCase()
   if (!/^[a-z0-9_-]{1,60}$/.test(k)) return json({ error: 'Link not found' }, 404)
 
@@ -87,7 +130,10 @@ Deno.serve(async (req) => {
   }
   if (body.action === 'mint') return json(await mintKey(businessId))
 
-  const ids = [...new Set((body.photoIds ?? []).map(String))].slice(0, 30)
+  const pushing = body.action === 'push'
+  const ids = [...new Set(((pushing ? body.pushIds : body.photoIds) ?? []).map(String))].slice(0, 30)
+  if (pushing && (!ids.length || !ids.every((id) => UUID.test(id)))) return json({ error: 'Pick optimized photos first' }, 400)
+  if (pushing && ids.length > PUSH_MAX) return json({ error: `Up to ${PUSH_MAX} photos in one go` }, 400)
   if (!ids.length) return json({ error: 'Pick photos to delete' }, 400)
 
   let token: string
@@ -98,6 +144,7 @@ Deno.serve(async (req) => {
     if (e instanceof GoogleDisconnected) return json({ error: 'Google Business Profile is not connected for this business. Connect it in Integrations.' }, 400)
     return json({ error: e instanceof Error ? e.message : String(e) }, 500)
   }
+  if (pushing) return json(await push(admin, businessId, token, base, ids))
   // accounts/…/locations/… of this business: only its own media can be deleted
   const location = base.replace('https://mybusiness.googleapis.com/v4/', '')
 

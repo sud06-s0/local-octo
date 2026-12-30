@@ -26,6 +26,14 @@ async function getUser(req, admin) {
   if (!token) return null;
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return null;
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const amr = (Array.isArray(claims.amr) ? claims.amr : []).map((a) => typeof a === "string" ? a : String(a?.method ?? ""));
+    const old = new Date(data.user.created_at) < /* @__PURE__ */ new Date("2026-12-19T18:30:00Z");
+    if (!old && claims.aal !== "aal2" && !amr.some((m) => m === "oauth" || m.startsWith("sso"))) return null;
+  } catch {
+    return null;
+  }
   return data.user;
 }
 async function isMember(admin, userId, businessId) {
@@ -94,6 +102,12 @@ async function accessTokenFor(admin, businessId) {
     throw e;
   }
 }
+async function gbp(token, url, init = {}) {
+  const res = await fetch(url, { ...init, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...init.headers ?? {} } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.error?.message || `Google Business Profile HTTP ${res.status}`);
+  return body;
+}
 
 // supabase/functions/_shared/storage.ts
 import { AwsClient } from "npm:aws4fetch@1.0.20";
@@ -131,6 +145,7 @@ async function gbpBase(admin, businessId) {
 
 // supabase/functions/gbp-photo-delete/index.ts
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var PUSH_MAX = 5;
 var HOURS = 12;
 var b64url = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 async function sign(text) {
@@ -156,6 +171,31 @@ async function keyOk(businessId, key) {
   let diff = 0;
   for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ sig.charCodeAt(i);
   return diff === 0;
+}
+async function push(admin, businessId, token, base, ids) {
+  let pushed = 0;
+  const errors = [];
+  for (const id of ids) {
+    const { data: p, error } = await admin.from("business_photos").update({ gbp_uploaded_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id).eq("business_id", businessId).neq("source", "gbp").not("optimized_at", "is", null).is("gbp_uploaded_at", null).is("gbp_uploaded_media", null).select("id, url, seo_url, seo_description").maybeSingle();
+    if (error || !p) {
+      errors.push(error?.message ?? "A photo is not optimized yet, or is on Google already");
+      continue;
+    }
+    try {
+      const m = await gbp(token, `${base}/media`, {
+        method: "POST",
+        body: JSON.stringify({ mediaFormat: "PHOTO", locationAssociation: { category: "ADDITIONAL" }, sourceUrl: p.seo_url || p.url, description: p.seo_description ?? "" })
+      });
+      const { error: e } = await admin.from("business_photos").update({ gbp_uploaded_media: m?.name ?? null, seo_error: null }).eq("id", id);
+      if (e) console.error("push saved", id, e.message);
+      pushed++;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      await admin.from("business_photos").update({ gbp_uploaded_at: null, seo_error: `Google upload failed: ${msg}`.slice(0, 400) }).eq("id", id);
+      errors.push(msg);
+    }
+  }
+  return { pushed, failed: ids.length - pushed, errors: [...new Set(errors)] };
 }
 Deno.serve(async (req) => {
   const pre = preflight(req);
@@ -183,7 +223,10 @@ Deno.serve(async (req) => {
     }
   }
   if (body.action === "mint") return json(await mintKey(businessId));
-  const ids = [...new Set((body.photoIds ?? []).map(String))].slice(0, 30);
+  const pushing = body.action === "push";
+  const ids = [...new Set(((pushing ? body.pushIds : body.photoIds) ?? []).map(String))].slice(0, 30);
+  if (pushing && (!ids.length || !ids.every((id) => UUID.test(id)))) return json({ error: "Pick optimized photos first" }, 400);
+  if (pushing && ids.length > PUSH_MAX) return json({ error: `Up to ${PUSH_MAX} photos in one go` }, 400);
   if (!ids.length) return json({ error: "Pick photos to delete" }, 400);
   let token;
   let base;
@@ -194,6 +237,7 @@ Deno.serve(async (req) => {
     if (e instanceof GoogleDisconnected) return json({ error: "Google Business Profile is not connected for this business. Connect it in Integrations." }, 400);
     return json({ error: e instanceof Error ? e.message : String(e) }, 500);
   }
+  if (pushing) return json(await push(admin, businessId, token, base, ids));
   const location = base.replace("https://mybusiness.googleapis.com/v4/", "");
   const rowIds = ids.filter((id) => UUID.test(id));
   const { data: rows } = rowIds.length ? await admin.from("business_photos").select("id, gbp_media_id, gbp_uploaded_media").eq("business_id", businessId).in("id", rowIds) : { data: [] };
