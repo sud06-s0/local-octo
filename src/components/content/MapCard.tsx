@@ -21,10 +21,11 @@ export function MapCard(p: {
   onArea: (area: string, on: boolean) => void
   right?: ReactNode // next to the title
   addArea?: ReactNode // under the areas
+  className?: string
   children?: ReactNode // more of this service, under its details
 }) {
   return (
-    <Section title={p.title} right={p.right}>
+    <Section title={p.title} right={p.right} className={p.className}>
       <dl className="grid gap-x-8 gap-y-4 md:grid-cols-2">
         <div>
           <dt className="text-[15px] font-semibold text-ink">Keywords</dt>

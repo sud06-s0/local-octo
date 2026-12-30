@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { ArrowLeft, Check, CheckCircle2, ChevronDown, ImageIcon, ListChecks, Loader2, Map as MapIcon, MessageCircleQuestion, Pencil, Plus, Quote, Save, Search, Sparkles, Trash2, Upload, X } from 'lucide-react'
-import { Button, Card } from '../components/ui/primitives'
+import { Button, Card, Stars } from '../components/ui/primitives'
 import { useToast } from '../components/ui/Toast'
 import { Modal } from '../components/ui/Modal'
 import { toJpegWithSize } from '../lib/image'
@@ -55,6 +55,8 @@ interface Item {
   answer: string
   source: Source
   photo_id: string | null
+  /** The Google review this proof was taken from */
+  review_id?: string | null
   last_used_at: string | null
 }
 interface Options {
@@ -77,7 +79,7 @@ const SOURCE_CLS: Record<Source, string> = {
 }
 const ADD_SOURCES: Source[] = ['manual', 'call', 'whatsapp', 'review', 'onboarding']
 const ROW_COLS = '*'
-const ITEM_COLS = 'id, row_id, kind, text, answer, source, photo_id, last_used_at'
+const ITEM_COLS = 'id, row_id, kind, text, answer, source, photo_id, last_used_at, review_id'
 const field = 'w-full rounded-lg border border-line bg-white px-3 py-2.5 text-[15px] text-ink outline-none placeholder:text-ink/40 focus:border-brand-500 focus:ring-3 focus:ring-brand-100'
 const missingField = 'border-amber-400 bg-amber-50/40'
 
@@ -370,6 +372,90 @@ function PhotoProof({
   )
 }
 
+interface PickReview {
+  id: string
+  author: string | null
+  rating: number
+  text: string
+  review_created_at: string | null
+}
+/** The same words as "Find in reviews" writes (content-map function) */
+const proofText = (r: PickReview) => {
+  const text = r.text.replace(/\s+/g, ' ').trim()
+  return `${(r.author ?? '').split(/\s+/)[0] || 'A customer'} (${r.rating}★): "${text.length > 300 ? `${text.slice(0, 297)}…` : text}"`
+}
+/** Choose from the reviews the business has: tap to use one for this service, tap again to take it off. */
+function ReviewPicker({ businessId, rowId, linked, onLinked, onUnlinked }: { businessId: string; rowId: string; linked: Item[]; onLinked: (item: Item) => void; onUnlinked: (id: string) => void }) {
+  const toast = useToast()
+  const [open, setOpen] = useState(false)
+  const [list, setList] = useState<PickReview[] | null>(null)
+  const [find, setFind] = useState('')
+  const [busy, setBusy] = useState('')
+  const show = async () => {
+    setOpen(true)
+    setFind('')
+    setList(null)
+    const { data, error } = await db().from('reviews').select('id, author, rating, text, review_created_at').eq('business_id', businessId).gte('rating', 4).neq('text', '').order('review_created_at', { ascending: false }).limit(500)
+    if (error) toast(error.message, 'error')
+    setList((data ?? []) as PickReview[])
+  }
+  const itemOf = (r: PickReview) => linked.find((i) => i.review_id === r.id || i.text === proofText(r))
+  const tap = async (r: PickReview) => {
+    setBusy(r.id)
+    const on = itemOf(r)
+    if (on) {
+      const { error } = await db().from('content_map_items').delete().eq('id', on.id)
+      if (error) toast(error.message, 'error')
+      else onUnlinked(on.id)
+    } else {
+      const { data, error } = await db().from('content_map_items').insert({ row_id: rowId, business_id: businessId, kind: 'proof', text: proofText(r), source: 'review', review_id: r.id }).select(ITEM_COLS).single()
+      if (error) toast(error.message, 'error')
+      else onLinked(data as Item)
+    }
+    setBusy('')
+  }
+  const q = find.trim().toLowerCase()
+  const shown = (list ?? []).filter((r) => !q || `${r.author ?? ''} ${r.text}`.toLowerCase().includes(q))
+  const picked = (list ?? []).filter(itemOf).length
+  return (
+    <>
+      <Button size="sm" variant="outline" icon={Quote} onClick={() => void show()}>
+        Pick from reviews
+      </Button>
+      <Modal open={open} onClose={() => setOpen(false)} title="Reviews about this service" size="xl" footer={<Button onClick={() => setOpen(false)}>Done{picked ? ` (${picked} chosen)` : ''}</Button>}>
+        <p className="mb-3 text-[15px] text-ink/80">Tap a review to use it for this service; tap again to remove it. Reviews of 4 and 5 stars with text, newest first.</p>
+        <div className="relative mb-3">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink/50" />
+          <input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search a word or a name" aria-label="Search reviews" className={cn(field, 'pl-9')} />
+        </div>
+        <ul className="max-h-[55vh] space-y-2 overflow-y-auto p-0.5">
+          {list === null && <li className="flex justify-center py-10"><Loader2 className="size-6 animate-spin text-brand-700" /></li>}
+          {shown.map((r) => {
+            const on = !!itemOf(r)
+            return (
+              <li key={r.id}>
+                <button type="button" aria-pressed={on} disabled={!!busy} onClick={() => void tap(r)} className={cn('flex w-full items-start gap-3 rounded-lg border px-4 py-3 text-left', on ? 'border-brand-600 bg-brand-50 ring-1 ring-brand-600' : 'border-line bg-white hover:bg-canvas')}>
+                  <span className={cn('mt-0.5 flex size-5 shrink-0 items-center justify-center rounded border', on ? 'border-brand-700 bg-brand-700 text-white' : 'border-ink/40 bg-white')}>
+                    {busy === r.id ? <Loader2 className="size-3.5 animate-spin" /> : on && <Check className="size-3.5" />}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-center gap-x-2 text-[15px] font-semibold text-ink">
+                      {r.author || 'A customer'} <Stars rating={r.rating} size={15} />
+                      {r.review_created_at && <span className="text-sm font-normal text-ink/70">{new Date(r.review_created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>}
+                    </span>
+                    <span className="mt-1 block text-[15px] leading-relaxed whitespace-pre-line text-ink">{r.text}</span>
+                  </span>
+                </button>
+              </li>
+            )
+          })}
+          {list !== null && !shown.length && <li className="rounded-lg bg-canvas px-4 py-8 text-center text-[15px] text-ink/80">{q ? 'No review with this word' : 'No reviews of 4 or 5 stars with text yet'}</li>}
+        </ul>
+      </Modal>
+    </>
+  )
+}
+
 const BOX_TONE = {
   sky: { head: 'bg-sky-50 border-sky-200', icon: 'bg-sky-600', ring: 'border-sky-200' },
   violet: { head: 'bg-violet-50 border-violet-200', icon: 'bg-violet-600', ring: 'border-violet-200' },
@@ -561,7 +647,6 @@ function ServiceCard({
   setRows,
   setItems,
   reload,
-  defaultOpen,
   strict,
 }: {
   businessId: string
@@ -577,11 +662,10 @@ function ServiceCard({
   setRows: (change: (rows: Row[]) => Row[]) => void
   setItems: (change: (items: Item[]) => Item[]) => void
   reload: () => Promise<unknown>
-  defaultOpen: boolean
   strict: boolean // the keywords are chosen in the onboarding
 }) {
   const toast = useToast()
-  const [open, setOpen] = useState(defaultOpen)
+  const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState(false)
   const [area, setArea] = useState('')
   const [finding, setFinding] = useState(false)
@@ -653,9 +737,46 @@ function ServiceCard({
   ].filter(Boolean) as string[]
   const listId = `cmap-area-${main.id}`
 
+  const noKeyword = strict && !card.keywords.length
   return (
+    <section className="rounded-xl border border-line bg-white shadow-sm">
+      {/* Folded: the service, its keywords and what it has. The arrow opens everything below. */}
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${name}: ${open ? 'hide' : 'show'} details`} className={cn('flex w-full items-start gap-3 px-5 py-4 text-left hover:bg-canvas', open ? 'rounded-t-xl border-b border-line' : 'rounded-xl')}>
+        <ChevronDown className={cn('mt-0.5 size-6 shrink-0 text-ink transition', !open && '-rotate-90')} />
+        <span className="min-w-0 flex-1">
+          <span className="block text-[18px] font-semibold text-ink">{name}</span>
+          <span className="mt-0.5 block text-[15px] break-words text-ink">
+            <b className="font-semibold">Keywords:</b> {card.keywords.join(', ') || 'None chosen'}
+          </span>
+          <span className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[15px] text-ink">
+            <span>
+              <b>{facts.length}</b> fact{facts.length === 1 ? '' : 's'}
+            </span>
+            <span>
+              <b>{questions.length ? `${questions.length - unanswered}/${questions.length}` : 0}</b> question{questions.length === 1 ? '' : 's'} answered
+            </span>
+            <span>
+              <b>{proof.length}</b> review{proof.length === 1 ? '' : 's'} and proof
+            </span>
+            <span>
+              <b>{photoItems.length}</b> photo{photoItems.length === 1 ? '' : 's'}
+            </span>
+            {ask.length ? (
+              <span className="rounded-full bg-amber-50 px-3 py-1 text-sm font-semibold text-amber-900 ring-1 ring-amber-200">{ask.length} to add</span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-800 ring-1 ring-emerald-200">
+                <CheckCircle2 className="size-4" /> Complete
+              </span>
+            )}
+            {noKeyword && <span className="rounded-full bg-red-50 px-3 py-1 text-sm font-semibold text-red-800 ring-1 ring-red-200">No keyword chosen</span>}
+          </span>
+        </span>
+      </button>
+      {/* Stays in place when folded, so nothing typed is lost */}
+      <div hidden={!open} >
     <MapCard
-      title={name}
+      title="Details"
+      className="rounded-t-none border-0 shadow-none"
       keywords={card.keywords}
       services={card.services}
       category={category}
@@ -694,7 +815,7 @@ function ServiceCard({
         </form>
       }
     >
-      {strict && !card.keywords.length && (
+      {noKeyword && (
         <NoKeyword
           was={rows.map((r) => r.keyword)}
           onRemove={async () => {
@@ -727,31 +848,7 @@ function ServiceCard({
         ))}
       </div>
 
-      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="mt-5 flex w-full flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-line bg-canvas px-4 py-3 text-left text-[15px] text-ink hover:bg-brand-50">
-        <ChevronDown className={cn('size-5 shrink-0 transition', !open && '-rotate-90')} />
-        <span>
-          <b>{facts.length}</b> fact{facts.length === 1 ? '' : 's'}
-        </span>
-        <span>
-          <b>{questions.length ? `${questions.length - unanswered}/${questions.length}` : 0}</b> question{questions.length === 1 ? '' : 's'} answered
-        </span>
-        <span>
-          <b>{proof.length}</b> review{proof.length === 1 ? '' : 's'} and proof
-        </span>
-        <span>
-          <b>{photoItems.length}</b> photo{photoItems.length === 1 ? '' : 's'}
-        </span>
-        {ask.length ? (
-          <span className="ml-auto rounded-full bg-amber-50 px-3 py-1 text-sm font-semibold text-amber-900 ring-1 ring-amber-200">{ask.length} to add</span>
-        ) : (
-          <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-800 ring-1 ring-emerald-200">
-            <CheckCircle2 className="size-4" /> Complete
-          </span>
-        )}
-      </button>
-
-      {open && (
-        <div className="mt-4 space-y-4">
+      <div className="mt-5 space-y-4">
           {ask.length > 0 && (
             <div className="rounded-lg bg-amber-50 px-4 py-3 ring-1 ring-amber-200">
               <p className="mb-1.5 text-[15px] font-semibold text-amber-950">Still to add</p>
@@ -785,14 +882,18 @@ function ServiceCard({
               }
             >
               <ItemPanel kind="proof" items={proof} onAdd={addItem('proof')} onSave={saveItem} onDelete={deleteItem} />
+              <div className="mt-3">
+                <ReviewPicker businessId={businessId} rowId={main.id} linked={proof} onLinked={(item) => setItems((cur) => [...cur, item])} onUnlinked={(id) => setItems((cur) => cur.filter((i) => i.id !== id))} />
+              </div>
             </Box>
             <Box tone="amber" icon={ImageIcon} title="Photos" count={photoItems.length} what="Photos that show this service">
               <PhotoProof businessId={businessId} rowId={main.id} linked={photoItems} library={library} onLibrary={onLibrary} onLinked={(added) => setItems((cur) => [...cur, ...added])} onUnlinked={(id) => setItems((cur) => cur.filter((i) => i.id !== id))} />
             </Box>
           </div>
-        </div>
-      )}
+      </div>
     </MapCard>
+      </div>
+    </section>
   )
 }
 
@@ -953,15 +1054,6 @@ export default function ContentMap() {
     return { facts: n('fact'), questions: n('question'), answered, proof: n('proof'), complete, confirmedAt }
   }, [rows, items, cards])
 
-  // The first service that still needs something is open; the others stay folded
-  const firstOpen = useMemo(() => {
-    const x = cards.find((c) => {
-      const its = items.filter((i) => c.rows.some((r) => r.id === i.row_id))
-      const has = (k: Kind) => its.some((i) => i.kind === k)
-      return !has('fact') || !has('question') || !has('proof') || its.some((i) => i.kind === 'question' && !i.answer)
-    })
-    return (x ?? cards[0])?.rows[0].id
-  }, [rows === null]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -1055,7 +1147,6 @@ export default function ContentMap() {
               <ServiceCard
                 key={card.rows[0].id}
                 strict={strict}
-                defaultOpen={card.rows.some((r) => r.id === firstOpen)}
                 businessId={activeBusinessId!}
                 card={card}
                 items={items.filter((i) => card.rows.some((r) => r.id === i.row_id))}
