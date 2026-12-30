@@ -9,7 +9,7 @@
 import { adminClient } from '../_shared/supabase.ts'
 import { json, preflight } from '../_shared/http.ts'
 import { publicPageUrl } from '../_shared/widgetCheck.ts'
-import { library, mapPages, serviceData, servicePage } from '../_shared/servicePages.ts'
+import { cardPhotos, library, mapPages, servicePage } from '../_shared/servicePages.ts'
 import { renderPart } from '../../../src/lib/site/render.ts'
 import { pageLinks, pageOfCode } from '../../../src/lib/site/pageCodes.ts'
 import { serviceLinks } from '../../../src/lib/site/services.ts'
@@ -98,9 +98,8 @@ Deno.serve(async (req) => {
       found.page.page = await servicePage(admin, b.id, c, titles, found.link.title, row)
       // The service's page is on the website now: the Content Map gets its address when it has none
       if (row && firstSeen && theirs(page)) await admin.from('content_map_rows').update({ page_url: page }).eq('id', row.row_id).eq('page_url', '')
-    } else if (path === 'services' && links.some((l) => l.index < 0)) {
-      const lib = await library(admin, b.id)
-      for (const l of links) if (l.index < 0 && l.map) l.map.photo = serviceData(c, titles, l.title, lib).photos[0] ?? null
+    } else if (path === 'services' && links.some((l) => l.map)) {
+      cardPhotos(c, links, pages, await library(admin, b.id))
     }
     const part = renderPart(c, { page: found.page, services: maps, canonical: theirs(page) ? page : undefined, links: pageLinks(c, maps, at), siteFont: ((b.widget_settings as Any) ?? {}).pages?.font === 'site' })
     return json({ part }, 200, cache)

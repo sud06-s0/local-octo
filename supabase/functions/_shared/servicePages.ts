@@ -3,7 +3,7 @@
 // Used by hosting (our websites, the editor) and widget-data (page codes on clients' own websites).
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import type { ServicePage } from '../../../src/lib/site/render.ts'
-import { aboutService, type MapPage } from '../../../src/lib/site/services.ts'
+import { aboutService, serviceName, type MapPage, type ServiceLink } from '../../../src/lib/site/services.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -32,7 +32,7 @@ export const nextPages = <T extends PageRow>(pages: T[]): T[] => pages.filter((p
 /** site_pages as the menus and the matching with the website's own service cards need them: only pages that are online. */
 export const mapPages = (pages: PageRow[]): MapPage[] =>
   // Always in the same order: of several pages of one service it is always the same one that stays
-  pages.filter((p) => !p.content?.fresh).sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ''), intro: String(p.content?.intro ?? ''), ...(p.content?.apart ? { apart: true } : {}), ...(p.content?.card ? { card: String(p.content.card) } : {}) }))
+  pages.filter((p) => !p.content?.fresh).sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)).map((p) => ({ slug: p.slug, title: serviceName(String(p.content?.label || p.content?.service || p.content?.nav || p.slug)), service: String(p.content?.service ?? ''), intro: String(p.content?.intro ?? ''), ...(p.content?.map ? { synced: true, rows: (p.content.map.rows ?? []) as string[] } : {}), ...(p.content?.apart ? { apart: true } : {}), ...(p.content?.card ? { card: String(p.content.card) } : {}) }))
 
 /** The business's photos and good reviews, to find the ones about a service. */
 export async function library(admin: SupabaseClient, businessId: string) {
@@ -56,6 +56,21 @@ export function serviceData(content: SiteContent, all: string[], service: string
     photos: ofPhotos(pics, service),
     own: mine.length,
     reviews: ofReviews(revs),
+  }
+}
+
+/** The photo of each service's card: the first one chosen for it in the Content Map, else one about it; two cards don't
+ *  show the same one while there is another. */
+export function cardPhotos(content: SiteContent, links: ServiceLink[], pages: PageRow[], lib: Awaited<ReturnType<typeof library>>) {
+  const used = new Set<string>()
+  const all = links.map((l) => l.title)
+  for (const l of links) {
+    if (!l.map || (l.index >= 0 && !l.map.synced)) continue
+    const ids = ((pages.find((p) => p.slug === l.map!.slug)?.content?.map as MapCopy | undefined)?.photos ?? []).map(String)
+    const mine = ofPhotos(ids.map((id) => lib.photos.find((p) => p.id === id)).filter((x): x is Any => !!x), l.title)
+    const pics = [...mine, ...serviceData(content, all, l.title, lib).photos]
+    l.map.photo = pics.find((p) => !used.has(p.url)) ?? pics[0] ?? null
+    if (l.map.photo) used.add(l.map.photo.url)
   }
 }
 
@@ -87,7 +102,7 @@ export async function servicePage(admin: SupabaseClient, businessId: string, con
   const d = map ? await chosen(admin, businessId, map, service) : serviceData(content, all, service, lib ?? (await library(admin, businessId)), { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) })
   return {
     slug: p?.slug ?? '',
-    service: String(c.service || row?.gbp_service || service),
+    service: map ? service : String(c.service || row?.gbp_service || service),
     areas: map?.areas ?? ((row?.target_areas ?? []) as string[]),
     title: String(c.title ?? ''),
     meta: String(c.meta ?? ''),

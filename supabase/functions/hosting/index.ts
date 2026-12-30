@@ -41,13 +41,13 @@
 import { adminClient, functionsUrl, getUser, isAgency, isMember } from '../_shared/supabase.ts'
 import { json, preflight, safeEqual } from '../_shared/http.ts'
 import { AiBusy, type AiFor, AiLimit, groqJson, waitReply } from '../_shared/groq.ts'
-import { library, mapPages, serviceData, servicePage, nextPages, type MapCopy } from '../_shared/servicePages.ts'
+import { cardPhotos, library, mapPages, servicePage, nextPages, type MapCopy } from '../_shared/servicePages.ts'
 import { siteLiveSync, syncSite } from '../_shared/siteLive.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { PAGE_SLUG, renderSite, sectionForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
 import { advise } from '../../../src/lib/site/advise.ts'
 import { FILL_NEEDED, fillOf } from '../../../src/lib/contentFill.ts'
-import { serviceLinks, textKey } from '../../../src/lib/site/services.ts'
+import { serviceLinks, serviceName, textKey } from '../../../src/lib/site/services.ts'
 import { hasPolicies, OLD_POLICY_SLUG, POLICY_SLUG } from '../../../src/lib/site/policy.ts'
 import { checkDraft } from '../_shared/contentMap.ts'
 import type { SiteContent } from '../../../src/lib/site/types.ts'
@@ -265,11 +265,8 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
 
   const opts = { hasBlog, posts, noindex: preview, services, resize: Deno.env.get('SITES_IMAGE_RESIZING') === 'on' }
   const secId = sectionForPath(path)
-  if (secId === 'services' && links.some((l) => l.index < 0)) {
-    // Services that are only in the Content Map get a card with a photo
-    const lib = await library(admin, site.business_id)
-    for (const l of links) if (l.index < 0 && l.map) l.map.photo = serviceData(content, links.map((x) => x.title), l.title, lib).photos[0] ?? null
-  }
+  // The Content Map's services get a card with a photo, on the services page and the home page
+  if ((secId === 'services' || path === '/' || path === '/index.html') && links.some((l) => l.map)) cardPhotos(content, links, pages, await library(admin, site.business_id))
   if (secId && !content.hidden.includes(secId))
     return html(renderSite(content, { ...opts, page: { kind: 'section', id: secId }, canonical: `${origin}/${PAGE_SLUG[secId]}` }), 200, robotsHeader)
   const cp = (content.customPages ?? []).find((p) => path === `/${p.slug}` || path === `/${p.slug}/`)
@@ -366,8 +363,8 @@ function mapCopy(rows: Any[], items: Any[]): MapCopy {
 
 /** Writes the page of one service card of the Content Map (card = its rows, row = the one the page belongs to). It has
  *  only what the card has, and waits for 'pages-sync'. apart: a page of its own, never joined with another service's.
- *  onCard: title of the website's service card whose page it becomes. */
-async function writePage(admin: SupabaseClient, businessId: string, row: Any, site: Any, taken: Set<string>, card: Any[], items: Any[], apart = false, onCard = ''): Promise<{ slug: string }> {
+ *  onCard: title of the website's service card whose page it becomes. label: the card's name, shown on the website. */
+async function writePage(admin: SupabaseClient, businessId: string, row: Any, site: Any, taken: Set<string>, card: Any[], items: Any[], apart = false, onCard = '', label = ''): Promise<{ slug: string }> {
   const { data: now } = await admin.from('site_pages').select('slug, content').eq('row_id', row.id).maybeSingle()
   const before = now ? ((now.content as Any).draft ?? now.content) : null
   const map = mapCopy(card, items)
@@ -381,7 +378,7 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
   const allowed = [facts.join(' '), qa.join(' '), proof.join(' '), brand.address ?? '', brand.phone ?? '', (brand.hours ?? []).map((h: Any) => `${h.day} ${h.time}`).join(' ')].join(' ')
   const prompt = (note = '') =>
     [
-      `Write the website page for the service "${service}" of "${brand.name}"${brand.city ? ` in ${brand.city}` : ''}${brand.category ? ` (${brand.category})` : ''}.`,
+      `Write the website page for the service "${label || service}" of "${brand.name}"${brand.city ? ` in ${brand.city}` : ''}${brand.category ? ` (${brand.category})` : ''}.`,
       `Search it should rank for: "${row.keyword}"${more.length ? `, also: ${more.join(', ')}` : ''}. Areas served (main first): ${areas.join(', ') || brand.city || 'the local area'}.`,
       facts.length ? `True facts (use them; never invent other prices, numbers, names or claims): ${facts.join(' | ')}` : 'No facts are given: do not state prices, timings, numbers or results — say "call us for details" where needed.',
       qa.length ? `What customers ask: ${qa.join(' | ')}` : '',
@@ -423,11 +420,12 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
     nav: String(j.nav || service).slice(0, 40),
     title: String(j.title ?? '').slice(0, 90),
     meta: String(j.meta ?? '').slice(0, 300),
-    h1: String(j.h1 ?? service).slice(0, 140),
+    h1: String(j.h1 ?? (label || service)).slice(0, 140),
     intro: String(j.intro ?? '').slice(0, 600),
     sections: ((j.sections ?? []) as Any[]).slice(0, 6).map((x) => ({ heading: String(x.heading ?? '').slice(0, 140), body: String(x.body ?? '').replace(/\*\*(.+?)\*\*/g, '$1').slice(0, 3000) })),
   }
   content.map = map
+  if (label) content.label = label
   if (apart || (before as Any)?.apart) content.apart = true
   else if (onCard || (before as Any)?.card) content.card = onCard || (before as Any).card
   if (!content.sections.some((x: Any) => x.heading && x.body)) throw new Error(`"${service}": the AI gave no text. Try again.`)
@@ -615,7 +613,7 @@ Deno.serve(async (req) => {
       const all = links.map((l) => l.title)
       const data: Record<string, ServicePage> = {}
       for (const l of links) data[l.href] = await servicePage(admin, businessId, content, all, l.title, l.map ? pages.find((p) => p.slug === l.map!.slug) : undefined, lib)
-      for (const l of links) if (l.index < 0 && l.map) l.map.photo = data[l.href].photos[0] ?? null
+      cardPhotos(content, links, pages, lib)
       return json({ maps, data })
     }
     if (input.action === 'enquiry-emails') {
@@ -703,6 +701,8 @@ Deno.serve(async (req) => {
       const card = [row, ...rows.filter((r) => r !== row)]
       const { data: items } = await admin.from('content_map_items').select('row_id, kind, text, answer, photo_id, review_id').in('row_id', card.map((r) => r.id)).order('created_at')
       const next = mapCopy(card, (items ?? []) as Any[])
+      // The name the card has in the Content Map: the website shows the same one
+      const label = serviceName(String(input.name || nameOf(row)).slice(0, 80))
       // A page only from a filled card
       const fill = fillOf((items ?? []) as { kind: string }[])
       if (fill.percent < FILL_NEEDED) return json({ result: 'empty', percent: fill.percent, missing: fill.missing })
@@ -711,14 +711,14 @@ Deno.serve(async (req) => {
       const was = text?.map as MapCopy | undefined
       if (there && was && was.key === next.key && !apart && !there.content.gone) {
         const joins = !!onCard && text?.card !== onCard
-        if (sameCopy(was, next) && !joins) return json({ result: there.content.draft ? 'updated' : 'same', rowId: row.id, slug: there.slug })
-        // Only photos or reviews changed: the text stays, no AI
-        const { error } = await admin.from('site_pages').update({ content: { ...there.content, draft: { ...text, map: next, ...(joins ? { card: onCard } : {}) } } }).eq('row_id', row.id)
+        if (sameCopy(was, next) && !joins && text?.label === label) return json({ result: there.content.draft ? 'updated' : 'same', rowId: row.id, slug: there.slug })
+        // Only photos, reviews or the name changed: the text stays, no AI
+        const { error } = await admin.from('site_pages').update({ content: { ...there.content, draft: { ...text, map: next, label, ...(joins ? { card: onCard } : {}) } } }).eq('row_id', row.id)
         if (error) throw new Error(error.message)
         return json({ result: 'updated', rowId: row.id, slug: there.slug })
       }
       try {
-        const done = await writePage(admin, businessId, row, site, new Set(raw.filter((p) => p.row_id !== row!.id).map((p) => p.slug)), card, (items ?? []) as Any[], apart, onCard)
+        const done = await writePage(admin, businessId, row, site, new Set(raw.filter((p) => p.row_id !== row!.id).map((p) => p.slug)), card, (items ?? []) as Any[], apart, onCard, label)
         return json({ result: there ? 'updated' : 'new', rowId: row.id, slug: done.slug })
       } catch (e) {
         const wait = waitReply(e, input.phases)

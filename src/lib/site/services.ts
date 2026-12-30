@@ -17,6 +17,10 @@ export interface MapPage {
   apart?: boolean
   /** Title of the website's service card whose page it is, when the names alone don't tell (Content Map → Sync) */
   card?: string
+  /** Written by "Sync with website" from the Content Map: from then on the website shows only the map's services */
+  synced?: boolean
+  /** The rows of its card in the Content Map */
+  rows?: string[]
 }
 export interface ServiceLink {
   href: string
@@ -25,6 +29,12 @@ export interface ServiceLink {
   index: number
   map: MapPage | null
 }
+
+const SMALL = new Set('a an and at by for from in of on or the to with'.split(' '))
+const CAPS = new Set('ac ai cbse cctv ecg gst icse it lkg opd pg seo tv ukg usg vr'.split(' '))
+/** A service's name as people see it: "daycare in wakad" → "Daycare in Wakad". Words that have capitals already stay. */
+export const serviceName = (s: string) =>
+  s.trim().split(/\s+/).map((w, k) => (w !== w.toLowerCase() || (k && SMALL.has(w)) ? w : CAPS.has(w) ? w.toUpperCase() : w.replace(/(^|[-/(])(\p{L})/gu, (_, a: string, b: string) => a + b.toUpperCase()))).join(' ')
 
 const words = (s: string) => [...serviceWords(s)].sort()
 const same = (a: string, b: string) => {
@@ -55,11 +65,14 @@ const alike = (a: string, b: string) => {
   return share >= 0.6 ? share : 0
 }
 
+const otherCard = (a: MapPage, b: MapPage) => !!a.synced && !!b.synced && !(a.rows ?? []).some((r) => b.rows?.includes(r))
 /** A website card has its own page: written from the Content Map, or its text from before. */
 const hasPage = (l: ServiceLink, c: SiteContent) => !!l.map || !!c.services.items[l.index]?.details?.intro || !!c.services.items[l.index]?.details?.sections?.length
 /** Every service of the site once (the website's cards first, in their order), and old addresses → the one that stays. links = services
- *  with a page; all = also the website's cards that have none yet. */
-export function serviceLinks(c: SiteContent, every: MapPage[], itemSlugs: string[]): { links: ServiceLink[]; all: ServiceLink[]; forward: Record<string, string> } {
+ *  with a page; all = also the website's cards that have none yet. Once the Content Map is synced, a card from when the
+ *  website was made that is no service of the map is not shown any more (keepOld: codes already pasted on clients' own
+ *  websites still find it). */
+export function serviceLinks(c: SiteContent, every: MapPage[], itemSlugs: string[], keepOld = false): { links: ServiceLink[]; all: ServiceLink[]; forward: Record<string, string> } {
   const maps = every.filter((p) => !p.apart)
   const items = c.hidden.includes('services') ? [] : (c.services?.items ?? [])
   const taken = new Set<string>()
@@ -93,13 +106,16 @@ export function serviceLinks(c: SiteContent, every: MapPage[], itemSlugs: string
   })
   for (const p of maps) {
     if (taken.has(p.slug)) continue
-    // Two keywords of the same service: the first page stays
-    const first = links.find((l) => l.map && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || (l.index >= 0 && sameKind(l.title, p.service, brand))))
+    // Two keywords of the same service: the first page stays. Two synced pages are two cards of the Content Map: both stay
+    const first = links.find((l) => l.map && !otherCard(l.map, p) && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || (l.index >= 0 && sameKind(l.title, p.service, brand))))
     if (first) forward[`/${p.slug}`] = first.href
     else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p })
   }
   for (const p of every) if (p.apart) links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p })
-  return { links: links.filter((l) => hasPage(l, c)), all: links, forward }
+  const synced = every.some((p) => p.synced)
+  // Names only now: the matching above goes by the names as they are saved
+  for (const l of links) l.title = serviceName(l.map?.synced ? l.map.title : l.title)
+  return { links: links.filter((l) => hasPage(l, c) && (l.map || keepOld || !synced)), all: links, forward }
 }
 
 /* ---------------- which reviews and photos are about a service ---------------- */

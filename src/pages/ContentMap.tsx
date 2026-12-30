@@ -1046,7 +1046,7 @@ export default function ContentMap() {
         const doing = one ? 'Creating the page…' : `Updating ${n + 1} of ${list.length}…`
         setSyncing(doing)
         try {
-          const r = await askAi<{ result: 'new' | 'updated' | 'same' | 'skipped' | 'empty'; rowId?: string; reason?: string; percent?: number; missing?: string[] }>('hosting', { action: 'map-page', businessId: activeBusinessId, rowIds: x.rowIds, anyway: !!one }, (left) =>
+          const r = await askAi<{ result: 'new' | 'updated' | 'same' | 'skipped' | 'empty'; rowId?: string; reason?: string; percent?: number; missing?: string[] }>('hosting', { action: 'map-page', businessId: activeBusinessId, rowIds: x.rowIds, name: x.name, anyway: !!one }, (left) =>
             setSyncing(left ? `Goes on in ${left} s` : doing),
           )
           if (r.rowId && r.result !== 'same') ready.push(r.rowId)

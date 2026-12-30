@@ -3,6 +3,7 @@
 // clients from before it) and by the Content Map page (Activation → Fill Content Map), so both always look the same.
 import { groupKeywords } from '../../supabase/functions/_shared/blogKeywords'
 import { cores, isNearMe, norm, serviceWords, type OnbData, type SvcItem } from '../../supabase/functions/_shared/onboardingRules'
+import { serviceName } from './site/services'
 import { db, invokeFn } from './supabase'
 
 export interface MapRow {
@@ -60,7 +61,7 @@ export function mapCards<R extends MapRow>(rows: R[], all: SvcItem[], chosen: Ch
   }
   const cards = [...groups].map(([key, mine]) => {
     const core = services.find((s) => norm(s.name) === key)
-    const name = core?.name ?? (mine[0].gbp_service || mine[0].keyword)
+    const name = serviceName(core?.name ?? (mine[0].gbp_service || mine[0].keyword))
     return {
       key,
       name,

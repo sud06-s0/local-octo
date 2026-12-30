@@ -155,6 +155,9 @@ function sameService(a, b) {
 }
 
 // src/lib/site/services.ts
+var SMALL = new Set("a an and at by for from in of on or the to with".split(" "));
+var CAPS = new Set("ac ai cbse cctv ecg gst icse it lkg opd pg seo tv ukg usg vr".split(" "));
+var serviceName = (s) => s.trim().split(/\s+/).map((w, k) => w !== w.toLowerCase() || k && SMALL.has(w) ? w : CAPS.has(w) ? w.toUpperCase() : w.replace(/(^|[-/(])(\p{L})/gu, (_, a, b) => a + b.toUpperCase())).join(" ");
 var words = (s) => [...serviceWords(s)].sort();
 var same = (a, b) => {
   const A = words(a);
@@ -173,8 +176,9 @@ var alike = (a, b) => {
   const share = hit / Math.max(A.length, B.length);
   return share >= 0.6 ? share : 0;
 };
+var otherCard = (a, b) => !!a.synced && !!b.synced && !(a.rows ?? []).some((r) => b.rows?.includes(r));
 var hasPage = (l, c) => !!l.map || !!c.services.items[l.index]?.details?.intro || !!c.services.items[l.index]?.details?.sections?.length;
-function serviceLinks(c, every, itemSlugs) {
+function serviceLinks(c, every, itemSlugs, keepOld = false) {
   const maps = every.filter((p) => !p.apart);
   const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
   const taken = /* @__PURE__ */ new Set();
@@ -204,12 +208,14 @@ function serviceLinks(c, every, itemSlugs) {
   });
   for (const p of maps) {
     if (taken.has(p.slug)) continue;
-    const first = links.find((l) => l.map && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || l.index >= 0 && sameKind(l.title, p.service, brand)));
+    const first = links.find((l) => l.map && !otherCard(l.map, p) && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || l.index >= 0 && sameKind(l.title, p.service, brand)));
     if (first) forward[`/${p.slug}`] = first.href;
     else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
   }
   for (const p of every) if (p.apart) links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
-  return { links: links.filter((l) => hasPage(l, c)), all: links, forward };
+  const synced = every.some((p) => p.synced);
+  for (const l of links) l.title = serviceName(l.map?.synced ? l.map.title : l.title);
+  return { links: links.filter((l) => hasPage(l, c) && (l.map || keepOld || !synced)), all: links, forward };
 }
 
 // src/lib/site/advise.ts
@@ -958,12 +964,12 @@ function writtenKeywords(list) {
   }
   return out;
 }
-var SMALL = "(?: (?:in|at|for|of|the|a|and|to|near))?";
+var SMALL2 = "(?: (?:in|at|for|of|the|a|and|to|near))?";
 function missingKeywords(text, keywords) {
   const t = ` ${norm(text)} `;
   return keywords.filter((k) => {
     const w = norm(k).split(" ").filter(Boolean);
-    return w.length > 0 && !new RegExp(` ${w.join(`${SMALL} `)}s? `, "u").test(t);
+    return w.length > 0 && !new RegExp(` ${w.join(`${SMALL2} `)}s? `, "u").test(t);
   });
 }
 

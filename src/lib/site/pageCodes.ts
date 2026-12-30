@@ -35,7 +35,7 @@ export function pageOfCode(c: SiteContent, maps: MapPage[], path: string): { pag
   if (id) return { page: { kind: 'section', id } }
   if ((c.customPages ?? []).some((p) => p.slug === at)) return { page: { kind: 'custom', slug: at } }
   if (at === POLICY_SLUG || at === OLD_POLICY_SLUG) return { page: { kind: 'policy' } }
-  const { links, forward } = serviceLinks(c, maps, serviceSlugs(c))
+  const { links, forward } = serviceLinks(c, maps, serviceSlugs(c), true)
   const href = forward[`/${at}`] ?? `/${at}`
   // A service renamed a little after its code was pasted: found again by its words
   const w = serviceWords(at.replace(/^services\//, '').replace(/-/g, ' '))

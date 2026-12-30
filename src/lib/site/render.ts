@@ -8,7 +8,7 @@ import type { Img, SectionId, SiteContent } from './types'
 import { SECTION_LABELS } from './types'
 import { THEMES, type Theme } from './themes'
 import { hasPolicies, policiesOf, POLICY_LABEL, POLICY_SLUG } from './policy'
-import { serviceLinks, textKey, type MapPage } from './services'
+import { serviceLinks, serviceName, textKey, type MapPage } from './services'
 
 const esc = (s: unknown) =>
   String(s ?? '')
@@ -437,10 +437,12 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
   const svcLinks = serviceLinks(c, opts.services ?? [], slugs).links
   const svcHref = (k: number) => svcLinks.find((l) => l.index === k)?.href ?? '' // '' = no page yet
   const mapOnly = svcLinks.filter((l) => l.index < 0)
+  // Synced from the Content Map: its services are the cards, here and on the home page. Before that: the website's own
+  const synced = svcLinks.some((l) => l.map?.synced)
 
   // Other pages don't repeat the home page's photos: they take photos the home page doesn't show
   const homeUsed = new Set(
-    [c.hero.image, c.about.image, ...c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...newestFirst(c.news.items).slice(0, HOME_ROW).map((i) => i.image)]
+    [c.hero.image, c.about.image, ...(synced ? svcLinks.map((l) => l.map?.photo) : c.services.items.map((i) => i.image)), c.areas.image, ...c.gallery.images.slice(0, 8), ...newestFirst(c.news.items).slice(0, HOME_ROW).map((i) => i.image)]
       .filter((i): i is Img => !!i?.url)
       .map((i) => i.url),
   )
@@ -511,6 +513,17 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
     },
     services: () => {
       const s = c.services
+      if (synced)
+        return sec(
+          'services',
+          `<div class="wrap">${head(s)}<div class="grid3">${(short ? svcLinks.slice(0, 6) : svcLinks)
+            .map((l) => {
+              const i = s.items[l.index]
+              const text = l.map?.intro || i?.text
+              return `<article class="card svc">${img(l.map?.photo ?? i?.image, '', 'lazy', 600)}<div class="body"><h3><a href="${esc(l.href)}">${esc(l.title)}</a></h3>${text ? `<p>${esc(text)}</p>` : ''}<a class="more" href="${esc(l.href)}">Learn more →</a></div></article>`
+            })
+            .join('')}</div>${seeAll('services', 'See all services', svcLinks.length > 6)}</div>`,
+        )
       if (!s.items.length && (short || !mapOnly.length)) return ''
       return sec(
         'services',
@@ -518,7 +531,7 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
           .map((i, k) => {
           // To its page, once it has one (Content Map → Sync with website)
           const h = svcHref(k)
-          return `<article class="card svc">${img(pic(i.image), '', 'lazy', 600)}<div class="body"><h3>${h ? `<a href="${h}">${esc(i.title)}</a>` : esc(i.title)}</h3><p>${esc(i.text)}</p>${h ? `<a class="more" href="${h}">Learn more →</a>` : ''}</div></article>`
+          return `<article class="card svc">${img(pic(i.image), '', 'lazy', 600)}<div class="body"><h3>${h ? `<a href="${h}">${esc(serviceName(i.title))}</a>` : esc(serviceName(i.title))}</h3><p>${esc(i.text)}</p>${h ? `<a class="more" href="${h}">Learn more →</a>` : ''}</div></article>`
         })
           .join('')}${
           // Services that came in through the Content Map later: on the Services page
@@ -676,7 +689,7 @@ ${
     const it = page.index >= 0 ? c.services.items[page.index] : undefined
     const m = page.page
     const d = it?.details
-    const name = it?.title || m?.service || 'Service'
+    const name = svcLinks.find((l) => (it ? l.index === page.index : l.map?.slug === m?.slug))?.title || it?.title || m?.service || 'Service'
     const written = !!m?.sections.length
     const h1 = (written && m?.h1) || name
     const only = !!m?.only && !!m.sections.length

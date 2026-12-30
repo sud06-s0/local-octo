@@ -256,6 +256,9 @@ function serviceWords(name) {
 }
 
 // src/lib/site/services.ts
+var SMALL = new Set("a an and at by for from in of on or the to with".split(" "));
+var CAPS = new Set("ac ai cbse cctv ecg gst icse it lkg opd pg seo tv ukg usg vr".split(" "));
+var serviceName = (s) => s.trim().split(/\s+/).map((w, k) => w !== w.toLowerCase() || k && SMALL.has(w) ? w : CAPS.has(w) ? w.toUpperCase() : w.replace(/(^|[-/(])(\p{L})/gu, (_, a, b) => a + b.toUpperCase())).join(" ");
 var words = (s) => [...serviceWords(s)].sort();
 var same = (a, b) => {
   const A = words(a);
@@ -280,8 +283,9 @@ var alike = (a, b) => {
   const share = hit / Math.max(A.length, B.length);
   return share >= 0.6 ? share : 0;
 };
+var otherCard = (a, b) => !!a.synced && !!b.synced && !(a.rows ?? []).some((r) => b.rows?.includes(r));
 var hasPage = (l, c) => !!l.map || !!c.services.items[l.index]?.details?.intro || !!c.services.items[l.index]?.details?.sections?.length;
-function serviceLinks(c, every, itemSlugs) {
+function serviceLinks(c, every, itemSlugs, keepOld = false) {
   const maps = every.filter((p) => !p.apart);
   const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
   const taken = /* @__PURE__ */ new Set();
@@ -311,12 +315,14 @@ function serviceLinks(c, every, itemSlugs) {
   });
   for (const p of maps) {
     if (taken.has(p.slug)) continue;
-    const first = links.find((l) => l.map && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || l.index >= 0 && sameKind(l.title, p.service, brand)));
+    const first = links.find((l) => l.map && !otherCard(l.map, p) && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || l.index >= 0 && sameKind(l.title, p.service, brand)));
     if (first) forward[`/${p.slug}`] = first.href;
     else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
   }
   for (const p of every) if (p.apart) links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
-  return { links: links.filter((l) => hasPage(l, c)), all: links, forward };
+  const synced = every.some((p) => p.synced);
+  for (const l of links) l.title = serviceName(l.map?.synced ? l.map.title : l.title);
+  return { links: links.filter((l) => hasPage(l, c) && (l.map || keepOld || !synced)), all: links, forward };
 }
 var stem = (w) => w.replace(/(?<=\w{4})(ings?|ers?|es|s)$/, "");
 var tokens = (t) => new Set(serviceWords(t).map(stem));
@@ -342,7 +348,7 @@ var plain = (c) => {
 var nextPages = (pages) => pages.filter((p) => !p.content?.gone).map((p) => ({ ...p, content: p.content?.draft ? plain(p.content.draft) : plain(p.content ?? {}) }));
 var mapPages = (pages) => (
   // Always in the same order: of several pages of one service it is always the same one that stays
-  pages.filter((p) => !p.content?.fresh).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? ""), ...p.content?.apart ? { apart: true } : {}, ...p.content?.card ? { card: String(p.content.card) } : {} }))
+  pages.filter((p) => !p.content?.fresh).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0).map((p) => ({ slug: p.slug, title: serviceName(String(p.content?.label || p.content?.service || p.content?.nav || p.slug)), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? ""), ...p.content?.map ? { synced: true, rows: p.content.map.rows ?? [] } : {}, ...p.content?.apart ? { apart: true } : {}, ...p.content?.card ? { card: String(p.content.card) } : {} }))
 );
 async function library(admin, businessId) {
   const [{ data: photos }, { data: reviews }] = await Promise.all([
@@ -364,6 +370,18 @@ function serviceData(content, all, service, lib, linked = { photos: /* @__PURE__
     own: mine.length,
     reviews: ofReviews(revs)
   };
+}
+function cardPhotos(content, links, pages, lib) {
+  const used = /* @__PURE__ */ new Set();
+  const all = links.map((l) => l.title);
+  for (const l of links) {
+    if (!l.map || l.index >= 0 && !l.map.synced) continue;
+    const ids = (pages.find((p) => p.slug === l.map.slug)?.content?.map?.photos ?? []).map(String);
+    const mine = ofPhotos(ids.map((id) => lib.photos.find((p) => p.id === id)).filter((x) => !!x), l.title);
+    const pics = [...mine, ...serviceData(content, all, l.title, lib).photos];
+    l.map.photo = pics.find((p) => !used.has(p.url)) ?? pics[0] ?? null;
+    if (l.map.photo) used.add(l.map.photo.url);
+  }
 }
 var ofReviews = (list) => list.map((r) => ({ author: String(r.author ?? "Customer"), photo: String(r.author_photo_url ?? ""), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) }));
 var ofPhotos = (list, service) => list.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) }));
@@ -387,7 +405,7 @@ async function servicePage(admin, businessId, content, all, service, p, lib) {
   const d = map ? await chosen(admin, businessId, map, service) : serviceData(content, all, service, lib ?? await library(admin, businessId), { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) });
   return {
     slug: p?.slug ?? "",
-    service: String(c.service || row?.gbp_service || service),
+    service: map ? service : String(c.service || row?.gbp_service || service),
     areas: map?.areas ?? (row?.target_areas ?? []),
     title: String(c.title ?? ""),
     meta: String(c.meta ?? ""),
@@ -1134,8 +1152,9 @@ function buildPage(c, opts) {
   const svcLinks = serviceLinks(c, opts.services ?? [], slugs).links;
   const svcHref = (k) => svcLinks.find((l) => l.index === k)?.href ?? "";
   const mapOnly = svcLinks.filter((l) => l.index < 0);
+  const synced = svcLinks.some((l) => l.map?.synced);
   const homeUsed = new Set(
-    [c.hero.image, c.about.image, ...c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...newestFirst(c.news.items).slice(0, HOME_ROW).map((i) => i.image)].filter((i) => !!i?.url).map((i) => i.url)
+    [c.hero.image, c.about.image, ...synced ? svcLinks.map((l) => l.map?.photo) : c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...newestFirst(c.news.items).slice(0, HOME_ROW).map((i) => i.image)].filter((i) => !!i?.url).map((i) => i.url)
   );
   const allPics = [];
   for (const i of [...c.gallery.images, ...c.services.items.map((x) => x.image), c.about.image, c.areas.image, c.hero.image, ...c.news.items.map((x) => x.image)])
@@ -1188,12 +1207,21 @@ function buildPage(c, opts) {
     },
     services: () => {
       const s = c.services;
+      if (synced)
+        return sec(
+          "services",
+          `<div class="wrap">${head(s)}<div class="grid3">${(short ? svcLinks.slice(0, 6) : svcLinks).map((l) => {
+            const i = s.items[l.index];
+            const text2 = l.map?.intro || i?.text;
+            return `<article class="card svc">${img(l.map?.photo ?? i?.image, "", "lazy", 600)}<div class="body"><h3><a href="${esc(l.href)}">${esc(l.title)}</a></h3>${text2 ? `<p>${esc(text2)}</p>` : ""}<a class="more" href="${esc(l.href)}">Learn more \u2192</a></div></article>`;
+          }).join("")}</div>${seeAll("services", "See all services", svcLinks.length > 6)}</div>`
+        );
       if (!s.items.length && (short || !mapOnly.length)) return "";
       return sec(
         "services",
         `<div class="wrap">${head(s)}<div class="grid3">${(short ? s.items.slice(0, 6) : s.items).map((i, k) => {
           const h = svcHref(k);
-          return `<article class="card svc">${img(pic(i.image), "", "lazy", 600)}<div class="body"><h3>${h ? `<a href="${h}">${esc(i.title)}</a>` : esc(i.title)}</h3><p>${esc(i.text)}</p>${h ? `<a class="more" href="${h}">Learn more \u2192</a>` : ""}</div></article>`;
+          return `<article class="card svc">${img(pic(i.image), "", "lazy", 600)}<div class="body"><h3>${h ? `<a href="${h}">${esc(serviceName(i.title))}</a>` : esc(serviceName(i.title))}</h3><p>${esc(i.text)}</p>${h ? `<a class="more" href="${h}">Learn more \u2192</a>` : ""}</div></article>`;
         }).join("")}${// Services that came in through the Content Map later: on the Services page
         short ? "" : mapOnly.map((l) => `<article class="card svc">${img(l.map?.photo, "", "lazy", 600)}<div class="body"><h3><a href="${esc(l.href)}">${esc(l.title)}</a></h3>${l.map?.intro ? `<p>${esc(l.map.intro)}</p>` : ""}<a class="more" href="${esc(l.href)}">Learn more \u2192</a></div></article>`).join("")}</div>${seeAll("services", "See all services", s.items.length + mapOnly.length > 6)}</div>`
       );
@@ -1310,7 +1338,7 @@ ${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc
     const it = page.index >= 0 ? c.services.items[page.index] : void 0;
     const m = page.page;
     const d = it?.details;
-    const name = it?.title || m?.service || "Service";
+    const name = svcLinks.find((l) => it ? l.index === page.index : l.map?.slug === m?.slug)?.title || it?.title || m?.service || "Service";
     const written = !!m?.sections.length;
     const h1 = written && m?.h1 || name;
     const only = !!m?.only && !!m.sections.length;
@@ -1986,10 +2014,7 @@ Sitemap: ${origin}/sitemap.xml
   }
   const opts = { hasBlog, posts, noindex: preview, services, resize: Deno.env.get("SITES_IMAGE_RESIZING") === "on" };
   const secId = sectionForPath(path);
-  if (secId === "services" && links.some((l) => l.index < 0)) {
-    const lib = await library(admin, site.business_id);
-    for (const l of links) if (l.index < 0 && l.map) l.map.photo = serviceData(content, links.map((x) => x.title), l.title, lib).photos[0] ?? null;
-  }
+  if ((secId === "services" || path === "/" || path === "/index.html") && links.some((l) => l.map)) cardPhotos(content, links, pages, await library(admin, site.business_id));
   if (secId && !content.hidden.includes(secId))
     return html(renderSite(content, { ...opts, page: { kind: "section", id: secId }, canonical: `${origin}/${PAGE_SLUG[secId]}` }), 200, robotsHeader);
   const cp = (content.customPages ?? []).find((p) => path === `/${p.slug}` || path === `/${p.slug}/`);
@@ -2070,7 +2095,7 @@ function mapCopy(rows, items) {
     reviews: once(its.filter((i) => i.review_id).map((i) => String(i.review_id))).slice(0, 24)
   };
 }
-async function writePage(admin, businessId, row, site, taken, card, items, apart = false, onCard = "") {
+async function writePage(admin, businessId, row, site, taken, card, items, apart = false, onCard = "", label = "") {
   const { data: now } = await admin.from("site_pages").select("slug, content").eq("row_id", row.id).maybeSingle();
   const before = now ? now.content.draft ?? now.content : null;
   const map = mapCopy(card, items);
@@ -2083,7 +2108,7 @@ async function writePage(admin, businessId, row, site, taken, card, items, apart
   const proof = its.filter((i) => i.kind === "proof" && !i.photo_id && !i.review_id).map((i) => i.text);
   const allowed = [facts.join(" "), qa.join(" "), proof.join(" "), brand.address ?? "", brand.phone ?? "", (brand.hours ?? []).map((h) => `${h.day} ${h.time}`).join(" ")].join(" ");
   const prompt = (note = "") => [
-    `Write the website page for the service "${service}" of "${brand.name}"${brand.city ? ` in ${brand.city}` : ""}${brand.category ? ` (${brand.category})` : ""}.`,
+    `Write the website page for the service "${label || service}" of "${brand.name}"${brand.city ? ` in ${brand.city}` : ""}${brand.category ? ` (${brand.category})` : ""}.`,
     `Search it should rank for: "${row.keyword}"${more.length ? `, also: ${more.join(", ")}` : ""}. Areas served (main first): ${areas.join(", ") || brand.city || "the local area"}.`,
     facts.length ? `True facts (use them; never invent other prices, numbers, names or claims): ${facts.join(" | ")}` : 'No facts are given: do not state prices, timings, numbers or results \u2014 say "call us for details" where needed.',
     qa.length ? `What customers ask: ${qa.join(" | ")}` : "",
@@ -2120,11 +2145,12 @@ async function writePage(admin, businessId, row, site, taken, card, items, apart
     nav: String(j.nav || service).slice(0, 40),
     title: String(j.title ?? "").slice(0, 90),
     meta: String(j.meta ?? "").slice(0, 300),
-    h1: String(j.h1 ?? service).slice(0, 140),
+    h1: String(j.h1 ?? (label || service)).slice(0, 140),
     intro: String(j.intro ?? "").slice(0, 600),
     sections: (j.sections ?? []).slice(0, 6).map((x) => ({ heading: String(x.heading ?? "").slice(0, 140), body: String(x.body ?? "").replace(/\*\*(.+?)\*\*/g, "$1").slice(0, 3e3) }))
   };
   content.map = map;
+  if (label) content.label = label;
   if (apart || before?.apart) content.apart = true;
   else if (onCard || before?.card) content.card = onCard || before.card;
   if (!content.sections.some((x) => x.heading && x.body)) throw new Error(`"${service}": the AI gave no text. Try again.`);
@@ -2268,7 +2294,7 @@ Deno.serve(async (req) => {
       const all = links.map((l) => l.title);
       const data = {};
       for (const l of links) data[l.href] = await servicePage(admin, businessId, content, all, l.title, l.map ? pages.find((p) => p.slug === l.map.slug) : void 0, lib);
-      for (const l of links) if (l.index < 0 && l.map) l.map.photo = data[l.href].photos[0] ?? null;
+      cardPhotos(content, links, pages, lib);
       return json({ maps, data });
     }
     if (input.action === "enquiry-emails") {
@@ -2353,6 +2379,7 @@ Deno.serve(async (req) => {
       const card = [row, ...rows.filter((r) => r !== row)];
       const { data: items } = await admin.from("content_map_items").select("row_id, kind, text, answer, photo_id, review_id").in("row_id", card.map((r) => r.id)).order("created_at");
       const next = mapCopy(card, items ?? []);
+      const label = serviceName(String(input.name || nameOf(row)).slice(0, 80));
       const fill = fillOf(items ?? []);
       if (fill.percent < FILL_NEEDED) return json({ result: "empty", percent: fill.percent, missing: fill.missing });
       const there = raw.find((p) => p.row_id === row.id);
@@ -2360,13 +2387,13 @@ Deno.serve(async (req) => {
       const was = text2?.map;
       if (there && was && was.key === next.key && !apart && !there.content.gone) {
         const joins = !!onCard && text2?.card !== onCard;
-        if (sameCopy(was, next) && !joins) return json({ result: there.content.draft ? "updated" : "same", rowId: row.id, slug: there.slug });
-        const { error } = await admin.from("site_pages").update({ content: { ...there.content, draft: { ...text2, map: next, ...joins ? { card: onCard } : {} } } }).eq("row_id", row.id);
+        if (sameCopy(was, next) && !joins && text2?.label === label) return json({ result: there.content.draft ? "updated" : "same", rowId: row.id, slug: there.slug });
+        const { error } = await admin.from("site_pages").update({ content: { ...there.content, draft: { ...text2, map: next, label, ...joins ? { card: onCard } : {} } } }).eq("row_id", row.id);
         if (error) throw new Error(error.message);
         return json({ result: "updated", rowId: row.id, slug: there.slug });
       }
       try {
-        const done = await writePage(admin, businessId, row, site, new Set(raw.filter((p) => p.row_id !== row.id).map((p) => p.slug)), card, items ?? [], apart, onCard);
+        const done = await writePage(admin, businessId, row, site, new Set(raw.filter((p) => p.row_id !== row.id).map((p) => p.slug)), card, items ?? [], apart, onCard, label);
         return json({ result: there ? "updated" : "new", rowId: row.id, slug: done.slug });
       } catch (e) {
         const wait = waitReply(e, input.phases);

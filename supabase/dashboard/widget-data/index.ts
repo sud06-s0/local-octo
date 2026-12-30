@@ -76,6 +76,9 @@ function serviceWords(name) {
 }
 
 // src/lib/site/services.ts
+var SMALL = new Set("a an and at by for from in of on or the to with".split(" "));
+var CAPS = new Set("ac ai cbse cctv ecg gst icse it lkg opd pg seo tv ukg usg vr".split(" "));
+var serviceName = (s) => s.trim().split(/\s+/).map((w, k) => w !== w.toLowerCase() || k && SMALL.has(w) ? w : CAPS.has(w) ? w.toUpperCase() : w.replace(/(^|[-/(])(\p{L})/gu, (_, a, b) => a + b.toUpperCase())).join(" ");
 var words = (s) => [...serviceWords(s)].sort();
 var same = (a, b) => {
   const A = words(a);
@@ -100,8 +103,9 @@ var alike = (a, b) => {
   const share = hit / Math.max(A.length, B.length);
   return share >= 0.6 ? share : 0;
 };
+var otherCard = (a, b) => !!a.synced && !!b.synced && !(a.rows ?? []).some((r) => b.rows?.includes(r));
 var hasPage = (l, c) => !!l.map || !!c.services.items[l.index]?.details?.intro || !!c.services.items[l.index]?.details?.sections?.length;
-function serviceLinks(c, every, itemSlugs) {
+function serviceLinks(c, every, itemSlugs, keepOld = false) {
   const maps = every.filter((p) => !p.apart);
   const items = c.hidden.includes("services") ? [] : c.services?.items ?? [];
   const taken = /* @__PURE__ */ new Set();
@@ -131,12 +135,14 @@ function serviceLinks(c, every, itemSlugs) {
   });
   for (const p of maps) {
     if (taken.has(p.slug)) continue;
-    const first = links.find((l) => l.map && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || l.index >= 0 && sameKind(l.title, p.service, brand)));
+    const first = links.find((l) => l.map && !otherCard(l.map, p) && (same(l.map.service, p.service) || sameKind(l.map.service, p.service, brand) || l.index >= 0 && sameKind(l.title, p.service, brand)));
     if (first) forward[`/${p.slug}`] = first.href;
     else links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
   }
   for (const p of every) if (p.apart) links.push({ href: `/${p.slug}`, title: p.title || p.service, index: -1, map: p });
-  return { links: links.filter((l) => hasPage(l, c)), all: links, forward };
+  const synced = every.some((p) => p.synced);
+  for (const l of links) l.title = serviceName(l.map?.synced ? l.map.title : l.title);
+  return { links: links.filter((l) => hasPage(l, c) && (l.map || keepOld || !synced)), all: links, forward };
 }
 var stem = (w) => w.replace(/(?<=\w{4})(ings?|ers?|es|s)$/, "");
 var tokens = (t) => new Set(serviceWords(t).map(stem));
@@ -157,7 +163,7 @@ function aboutService(service, others, common) {
 // supabase/functions/_shared/servicePages.ts
 var mapPages = (pages) => (
   // Always in the same order: of several pages of one service it is always the same one that stays
-  pages.filter((p) => !p.content?.fresh).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0).map((p) => ({ slug: p.slug, title: String(p.content?.service || p.content?.nav || p.slug), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? ""), ...p.content?.apart ? { apart: true } : {}, ...p.content?.card ? { card: String(p.content.card) } : {} }))
+  pages.filter((p) => !p.content?.fresh).sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0).map((p) => ({ slug: p.slug, title: serviceName(String(p.content?.label || p.content?.service || p.content?.nav || p.slug)), service: String(p.content?.service ?? ""), intro: String(p.content?.intro ?? ""), ...p.content?.map ? { synced: true, rows: p.content.map.rows ?? [] } : {}, ...p.content?.apart ? { apart: true } : {}, ...p.content?.card ? { card: String(p.content.card) } : {} }))
 );
 async function library(admin, businessId) {
   const [{ data: photos }, { data: reviews }] = await Promise.all([
@@ -179,6 +185,18 @@ function serviceData(content, all, service, lib, linked = { photos: /* @__PURE__
     own: mine.length,
     reviews: ofReviews(revs)
   };
+}
+function cardPhotos(content, links, pages, lib) {
+  const used = /* @__PURE__ */ new Set();
+  const all = links.map((l) => l.title);
+  for (const l of links) {
+    if (!l.map || l.index >= 0 && !l.map.synced) continue;
+    const ids = (pages.find((p) => p.slug === l.map.slug)?.content?.map?.photos ?? []).map(String);
+    const mine = ofPhotos(ids.map((id) => lib.photos.find((p) => p.id === id)).filter((x) => !!x), l.title);
+    const pics = [...mine, ...serviceData(content, all, l.title, lib).photos];
+    l.map.photo = pics.find((p) => !used.has(p.url)) ?? pics[0] ?? null;
+    if (l.map.photo) used.add(l.map.photo.url);
+  }
 }
 var ofReviews = (list) => list.map((r) => ({ author: String(r.author ?? "Customer"), photo: String(r.author_photo_url ?? ""), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) }));
 var ofPhotos = (list, service) => list.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) }));
@@ -202,7 +220,7 @@ async function servicePage(admin, businessId, content, all, service, p, lib) {
   const d = map ? await chosen(admin, businessId, map, service) : serviceData(content, all, service, lib ?? await library(admin, businessId), { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) });
   return {
     slug: p?.slug ?? "",
-    service: String(c.service || row?.gbp_service || service),
+    service: map ? service : String(c.service || row?.gbp_service || service),
     areas: map?.areas ?? (row?.target_areas ?? []),
     title: String(c.title ?? ""),
     meta: String(c.meta ?? ""),
@@ -647,8 +665,9 @@ function buildPage(c, opts) {
   const svcLinks = serviceLinks(c, opts.services ?? [], slugs).links;
   const svcHref = (k) => svcLinks.find((l) => l.index === k)?.href ?? "";
   const mapOnly = svcLinks.filter((l) => l.index < 0);
+  const synced = svcLinks.some((l) => l.map?.synced);
   const homeUsed = new Set(
-    [c.hero.image, c.about.image, ...c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...newestFirst(c.news.items).slice(0, HOME_ROW).map((i) => i.image)].filter((i) => !!i?.url).map((i) => i.url)
+    [c.hero.image, c.about.image, ...synced ? svcLinks.map((l) => l.map?.photo) : c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...newestFirst(c.news.items).slice(0, HOME_ROW).map((i) => i.image)].filter((i) => !!i?.url).map((i) => i.url)
   );
   const allPics = [];
   for (const i of [...c.gallery.images, ...c.services.items.map((x) => x.image), c.about.image, c.areas.image, c.hero.image, ...c.news.items.map((x) => x.image)])
@@ -701,12 +720,21 @@ function buildPage(c, opts) {
     },
     services: () => {
       const s = c.services;
+      if (synced)
+        return sec(
+          "services",
+          `<div class="wrap">${head(s)}<div class="grid3">${(short ? svcLinks.slice(0, 6) : svcLinks).map((l) => {
+            const i = s.items[l.index];
+            const text = l.map?.intro || i?.text;
+            return `<article class="card svc">${img(l.map?.photo ?? i?.image, "", "lazy", 600)}<div class="body"><h3><a href="${esc(l.href)}">${esc(l.title)}</a></h3>${text ? `<p>${esc(text)}</p>` : ""}<a class="more" href="${esc(l.href)}">Learn more \u2192</a></div></article>`;
+          }).join("")}</div>${seeAll("services", "See all services", svcLinks.length > 6)}</div>`
+        );
       if (!s.items.length && (short || !mapOnly.length)) return "";
       return sec(
         "services",
         `<div class="wrap">${head(s)}<div class="grid3">${(short ? s.items.slice(0, 6) : s.items).map((i, k) => {
           const h = svcHref(k);
-          return `<article class="card svc">${img(pic(i.image), "", "lazy", 600)}<div class="body"><h3>${h ? `<a href="${h}">${esc(i.title)}</a>` : esc(i.title)}</h3><p>${esc(i.text)}</p>${h ? `<a class="more" href="${h}">Learn more \u2192</a>` : ""}</div></article>`;
+          return `<article class="card svc">${img(pic(i.image), "", "lazy", 600)}<div class="body"><h3>${h ? `<a href="${h}">${esc(serviceName(i.title))}</a>` : esc(serviceName(i.title))}</h3><p>${esc(i.text)}</p>${h ? `<a class="more" href="${h}">Learn more \u2192</a>` : ""}</div></article>`;
         }).join("")}${// Services that came in through the Content Map later: on the Services page
         short ? "" : mapOnly.map((l) => `<article class="card svc">${img(l.map?.photo, "", "lazy", 600)}<div class="body"><h3><a href="${esc(l.href)}">${esc(l.title)}</a></h3>${l.map?.intro ? `<p>${esc(l.map.intro)}</p>` : ""}<a class="more" href="${esc(l.href)}">Learn more \u2192</a></div></article>`).join("")}</div>${seeAll("services", "See all services", s.items.length + mapOnly.length > 6)}</div>`
       );
@@ -823,7 +851,7 @@ ${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc
     const it = page.index >= 0 ? c.services.items[page.index] : void 0;
     const m = page.page;
     const d = it?.details;
-    const name = it?.title || m?.service || "Service";
+    const name = svcLinks.find((l) => it ? l.index === page.index : l.map?.slug === m?.slug)?.title || it?.title || m?.service || "Service";
     const written = !!m?.sections.length;
     const h1 = written && m?.h1 || name;
     const only = !!m?.only && !!m.sections.length;
@@ -989,7 +1017,7 @@ function pageOfCode(c, maps, path) {
   if (id) return { page: { kind: "section", id } };
   if ((c.customPages ?? []).some((p) => p.slug === at)) return { page: { kind: "custom", slug: at } };
   if (at === POLICY_SLUG || at === OLD_POLICY_SLUG) return { page: { kind: "policy" } };
-  const { links, forward } = serviceLinks(c, maps, serviceSlugs(c));
+  const { links, forward } = serviceLinks(c, maps, serviceSlugs(c), true);
   const href = forward[`/${at}`] ?? `/${at}`;
   const w = serviceWords(at.replace(/^services\//, "").replace(/-/g, " "));
   const link = links.find((l) => l.href === href) ?? (at.startsWith("services/") ? links.find((l) => norm(l.title) !== "" && w.length > 0 && w.every((x) => serviceWords(l.title).includes(x))) : void 0);
@@ -1077,9 +1105,8 @@ Deno.serve(async (req) => {
       const row = found.link.map ? pages.find((p) => p.slug === found.link.map.slug) : void 0;
       found.page.page = await servicePage(admin, b.id, c, titles, found.link.title, row);
       if (row && firstSeen && theirs(page)) await admin.from("content_map_rows").update({ page_url: page }).eq("id", row.row_id).eq("page_url", "");
-    } else if (path === "services" && links.some((l) => l.index < 0)) {
-      const lib = await library(admin, b.id);
-      for (const l of links) if (l.index < 0 && l.map) l.map.photo = serviceData(c, titles, l.title, lib).photos[0] ?? null;
+    } else if (path === "services" && links.some((l) => l.map)) {
+      cardPhotos(c, links, pages, await library(admin, b.id));
     }
     const part = renderPart(c, { page: found.page, services: maps, canonical: theirs(page) ? page : void 0, links: pageLinks(c, maps, at), siteFont: (b.widget_settings ?? {}).pages?.font === "site" });
     return json({ part }, 200, cache);
