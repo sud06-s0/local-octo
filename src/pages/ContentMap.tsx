@@ -1060,7 +1060,7 @@ export default function ContentMap() {
       }
       const failed = lines.some((l) => l.bad)
       const toFill = lines.filter((l) => l.fill).length
-      // Also takes the pages deleted in Website → Service pages off the website
+      // Also takes pages marked for deletion off the website
       setSyncing('Putting online…')
       const x = await invokeFn<{ online: number; removed: number; published?: boolean }>('hosting', { action: 'pages-sync', businessId: activeBusinessId, only: ready })
       const did = [x.online && `${x.online} service page${x.online === 1 ? '' : 's'} updated`, x.removed && `${x.removed} removed`].filter(Boolean).join(', ')

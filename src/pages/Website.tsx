@@ -6,7 +6,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { ArrowDown, ArrowUp, Check, Copy, ExternalLink, Loader2, Pencil, Plus, RefreshCw, Save, Search, Sparkles, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, ExternalLink, Loader2, Pencil, Plus, RefreshCw, Save, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { WebsiteSection, fmtDate, type WebsiteReport } from '../components/audit/AuditReport'
 import { SpeedPanel, type SpeedReport } from '../components/website/SpeedPanel'
 import { Button, Card, Input, PageHeader } from '../components/ui/primitives'
@@ -112,6 +112,8 @@ export default function Website() {
   const [siteUrl, setSiteUrl] = useState('')
   const [check, setCheck] = useState<{ checkedAt: string; keywords: string[]; report: WebsiteReport } | null>(null)
   const [checking, setChecking] = useState(false)
+  const [checkOpen, setCheckOpen] = useState(false) // the check and its results show on click
+  useEffect(() => setCheckOpen(false), [activeBusinessId])
   // Mobile page speed: its own test (Check now), saved into site_check
   const [speedRunning, setSpeedRunning] = useState(false)
   const [speedError, setSpeedError] = useState('')
@@ -450,7 +452,14 @@ export default function Website() {
       )}
 
       <Card className="mb-5 p-5">
-        <p className="mb-1 font-medium text-ink">Website & AI SEO check</p>
+        <button type="button" onClick={() => setCheckOpen(!checkOpen)} aria-expanded={checkOpen} className="flex w-full items-center gap-3 text-left">
+          <ChevronDown className={cn('size-6 shrink-0 text-ink transition', !checkOpen && '-rotate-90')} />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[17px] font-semibold text-ink">Website & AI SEO check</span>
+            <span className="block text-[15px] text-ink/75">{checking ? 'Checking…' : check ? `${check.report.reachable ? `${check.report.score}% · ` : ""}Last checked ${fmtDate(check.checkedAt)}` : 'Not checked yet'}</span>
+          </span>
+        </button>
+        <div hidden={!checkOpen} className="mt-4">
         <p className="mb-3 text-sm text-muted">Checks the homepage and key pages for Google SEO, and whether AI tools like ChatGPT, Gemini and Perplexity are allowed to read the site. Gives ready-to-paste fixes, including the new title and description to use.</p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <div className="relative flex-1">
@@ -480,8 +489,9 @@ export default function Website() {
             Last checked {fmtDate(check.checkedAt)} · keywords: {check.keywords.join(', ') || '—'} (from the latest audit)
           </p>
         )}
+        </div>
       </Card>
-      {check && (
+      {checkOpen && check && (
         <div className={cn('mb-8', checking && 'pointer-events-none opacity-40')}>
           <WebsiteSection
             w={check.report}
@@ -492,7 +502,7 @@ export default function Website() {
           />
         </div>
       )}
-      {(check?.report.reachable || siteUrl.trim()) && (
+      {checkOpen && (check?.report.reachable || siteUrl.trim()) && (
         <SpeedPanel speed={check?.report.pagespeed ?? looseSpeed} running={speedRunning} error={speedError} onCheck={runSpeed} disabled={checking} />
       )}
 

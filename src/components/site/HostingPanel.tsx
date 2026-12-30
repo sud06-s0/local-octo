@@ -6,8 +6,7 @@
 // (set any time — while building, at publishing or later), plus the latest ones received.
 // Agency: "Set up hosting" uploads the Cloudflare Worker (once, and again after Worker changes).
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Copy, ExternalLink, FileText, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, Wrench, X } from 'lucide-react'
-import { Link } from 'react-router'
+import { CheckCircle2, Copy, ExternalLink, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, Wrench, X } from 'lucide-react'
 import { Button, Input } from '../ui/primitives'
 import { useToast } from '../ui/Toast'
 import { db, invokeFn } from '../../lib/supabase'
@@ -30,15 +29,6 @@ interface Enquiry {
   message: string
   emailed_to: string[]
   created_at: string
-}
-interface PageRow {
-  rowId: string
-  service: string
-  slug: string
-  /** Another page is the page of this service */
-  reason: string | null
-  /** live = as on the website; the others wait for Content Map → Sync with website */
-  state: 'live' | 'new' | 'changed' | 'removing'
 }
 interface HostInfo {
   hostname: string
@@ -68,8 +58,6 @@ export function HostingPanel({ businessId }: { businessId: string }) {
   const [emails, setEmails] = useState<string[]>([])
   const [draft, setDraft] = useState('')
   const [enquiries, setEnquiries] = useState<Enquiry[]>([])
-  const [pages, setPages] = useState<PageRow[] | null>(null)
-  const [deleting, setDeleting] = useState('') // rowId
 
   const load = async () => {
     const { data, error } = await db().from('business_sites').select('slug, published, domain, apex, domain_status, enquiry_emails').eq('business_id', businessId).maybeSingle()
@@ -98,26 +86,8 @@ export function HostingPanel({ businessId }: { businessId: string }) {
       setBusy('')
     }
   }
-  const loadPages = () =>
-    invokeFn<{ rows: PageRow[] }>('hosting', { action: 'pages', businessId })
-      .then((r) => setPages((r.rows ?? []).filter((x) => x.slug)))
-      .catch(() => setPages([]))
-  const deletePage = async (pg: PageRow, undo = false) => {
-    if (!undo && !window.confirm(pg.state === 'new' ? `Delete the page "${pg.service}"? It was never on the website. This can't be undone.` : `Delete /${pg.slug}? It comes off the website when you click Sync with website in the Content Map. Until then you can undo it.`)) return
-    setDeleting(pg.rowId)
-    try {
-      await invokeFn('hosting', { action: 'page-delete', businessId, rowId: pg.rowId, undo })
-      await loadPages()
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not delete', 'error')
-    } finally {
-      setDeleting('')
-    }
-  }
   useEffect(() => {
     setSt(null)
-    setPages(null)
-    void loadPages()
     void load().then((r) => {
       if (r?.domain) void check(true)
     })
@@ -372,64 +342,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
         </section>
       )}
 
-      {/* 3. Service pages (one per service) */}
-      <section className="rounded-xl border border-line p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="flex items-center gap-2 text-[17px] font-semibold text-ink">
-            <FileText className="size-5 text-brand-700" /> Service pages
-          </p>
-          <Link to="/business/content-map" className="inline-flex h-10 items-center rounded-lg border border-line bg-white px-4 text-[15px] font-medium text-ink hover:bg-canvas">
-            Open Content Map
-          </Link>
-        </div>
-        <p className="mt-1 text-[15px] text-ink/80">
-          These pages come only from the Content Map. Change a service there, then click <b>Sync with website</b> there: it creates and updates the pages and puts them on the website.
-        </p>
-        {pages === null ? (
-          <Loader2 className="mt-3 size-5 animate-spin text-brand-700" />
-        ) : !pages.length ? (
-          <p className="mt-3 text-[15px] text-ink">No service pages yet.</p>
-        ) : (
-          <>
-            <ul className="mt-3 divide-y divide-line rounded-lg border border-line">
-              {pages.map((pg) => (
-                <li key={pg.rowId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="text-[15px] font-medium text-ink">{pg.service}</p>
-                    {pg.state === 'removing' ? (
-                      <span className="text-sm text-ink/70 line-through">/{pg.slug}</span>
-                    ) : pg.state === 'new' ? (
-                      <span className="text-sm text-ink/70">/{pg.slug}</span>
-                    ) : !row.published ? (
-                      <span className="text-sm text-ink/70">/{pg.slug} · goes live when the website is published</span>
-                    ) : (
-                      <a href={`${live ? `https://${row.domain}` : preview}/${pg.slug}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm text-brand-800 hover:underline">
-                        /{pg.slug} <ExternalLink className="size-3.5" />
-                      </a>
-                    )}
-                    {pg.state !== 'live' && (
-                      <span className={`ml-2 inline-block rounded-md px-2 py-0.5 text-sm font-medium ${pg.state === 'removing' ? 'bg-red-50 text-red-800' : 'bg-canvas text-ink'}`}>{pg.state === 'removing' ? 'Deleted at the next sync' : 'Waits for the sync'}</span>
-                    )}
-                    {pg.reason && <p className="text-[15px] text-ink/80">{pg.reason}</p>}
-                  </div>
-                  {pg.state === 'removing' ? (
-                    <Button size="sm" variant="outline" disabled={!!deleting} onClick={() => void deletePage(pg, true)}>Undo</Button>
-                  ) : (
-                    <button onClick={() => void deletePage(pg)} disabled={!!deleting} aria-label={`Delete the page ${pg.service} /${pg.slug}`} title="Delete page" className="rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-40">
-                      <Trash2 className="size-4" />
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-            <p className="mt-3 text-sm text-ink/70">
-              {live ? 'Each keyword’s website page and post buttons point to its page.' : 'Once the client’s domain is live, each keyword’s website page and post buttons switch to its page.'} A deleted page’s old address leads to the page of that service, or to Services.
-            </p>
-          </>
-        )}
-      </section>
-
-      {/* 4. Enquiries */}
+      {/* 3. Enquiries */}
       <section className="rounded-xl border border-line p-4">
         <p className="flex items-center gap-2 text-[17px] font-semibold text-ink">
           <Mail className="size-5 text-brand-700" /> Contact form enquiries
