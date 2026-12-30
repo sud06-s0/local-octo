@@ -721,6 +721,32 @@ export function chosenServices(d: OnbData, p: ProfileCopy): { label: string; cur
   }
   return out
 }
+/* WhatsApp and text messages: people enter the 10 digits, Google gets the link it wants (attributes/url_whatsapp:
+ * https://wa.me/919876543210, attributes/url_text_messaging: sms:+919876543210). */
+export type PhoneKind = 'whatsapp' | 'sms'
+export const phoneKind = (id: string): PhoneKind | null => (/url_whatsapp$/.test(id) ? 'whatsapp' : /url_text_messaging$/.test(id) ? 'sms' : null)
+/** The number as it is typed: "https://wa.me/919663373111", "sms:+919663373111", "096633 73111" → "9663373111" (a number of
+ *  another country keeps its country code). */
+export function phoneDigits(v: string): string {
+  const link = v.match(/(?:wa\.me\/|[?&]phone=|^sms:)\D*([\d\s()-]+)/i)
+  const n = (link ? link[1] : v).replace(/\D/g, '')
+  if (n.length === 12 && n.startsWith('91')) return n.slice(2)
+  if (n.length === 11 && n.startsWith('0')) return n.slice(1)
+  return n
+}
+/** null: this isn't a full number yet (10 digits, not starting with 0). A number of another country that is on Google already is fine. */
+export function phoneLink(kind: PhoneKind, v: string, current = ''): string | null {
+  const n = phoneDigits(v)
+  if (!n) return v.trim() ? null : ''
+  const full = /^[1-9]\d{9}$/.test(n) ? `91${n}` : n.length > 10 && n === phoneDigits(current) ? n : ''
+  return full ? (kind === 'sms' ? `sms:+${full}` : `https://wa.me/${full}`) : null
+}
+/** What a profile link becomes on Google. A number that isn't complete changes nothing. */
+export function linkFor(l: { id: string; value: string; current: string }): string {
+  const kind = phoneKind(l.id)
+  return kind ? phoneLink(kind, l.value, l.current) ?? l.current.trim() : l.value.trim()
+}
+
 export function buildChanges(d: OnbData, p: ProfileCopy): Change[] {
   const out: Change[] = []
   const h = d.health ?? {}
@@ -751,7 +777,7 @@ export function buildChanges(d: OnbData, p: ProfileCopy): Change[] {
   for (const a of d.text?.attributes ?? []) if (a.value != null && a.value !== a.current) out.push({ id: `attr:${a.id}`, group: 'attributes', label: a.label, before: yes(a.current), after: yes(a.value) })
   const t = d.text?.description
   if (t?.use && t.value.trim() && t.value.trim() !== p.description.trim()) out.push({ id: 'description', group: 'description', label: 'Description', before: p.description || 'No description', after: t.value.trim() })
-  for (const l of d.text?.links ?? []) if (l.value.trim() !== l.current.trim()) out.push({ id: `link:${l.id}`, group: 'links', label: l.label, before: l.current || 'Not set', after: l.value.trim() || 'Remove' })
+  for (const l of d.text?.links ?? []) if (linkFor(l) !== l.current.trim()) out.push({ id: `link:${l.id}`, group: 'links', label: l.label, before: l.current || 'Not set', after: linkFor(l) || 'Remove' })
   const site = (h.newWebsite ?? '').trim()
   if (site && site !== p.website && h.decisions?.website?.decision === 'fix') out.push({ id: 'website', group: 'website', label: 'Website link', before: p.website || 'Not set', after: site })
   return out

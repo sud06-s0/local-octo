@@ -9,7 +9,7 @@
 //   followUp        — hourly: carries on with changes that are still waiting, and opens blogs for pages that went live
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { accessTokenFor, gbp, GoogleDisconnected } from './gbp.ts'
-import { buildChanges, finalCategories, norm, type Approval, type Change, type OnbData, type ProfileCopy, sameHours, type Hour, WEEK } from './onboardingRules.ts'
+import { buildChanges, finalCategories, norm, type Approval, type Change, type OnbData, type ProfileCopy, sameHours, type Hour, WEEK, linkFor, phoneDigits, phoneKind, phoneLink } from './onboardingRules.ts'
 
 type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 export const INFO = 'https://mybusinessbusinessinformation.googleapis.com/v1'
@@ -136,7 +136,7 @@ export async function startChanges(admin: SupabaseClient, businessId: string, d:
     }
     if (g === 'description') row('Description', p.description, mine[0].after, { text: mine[0].after })
     if (g === 'attributes') row('Attributes', mine.map((c) => `${c.label}: ${c.before}`).join(' · '), mine.map((c) => `${c.label}: ${c.after}`).join(' · '), { values: Object.fromEntries((d.text?.attributes ?? []).filter((a) => mine.some((c) => c.id === `attr:${a.id}`)).map((a) => [a.id, a.value])) })
-    if (g === 'links') row('Links', mine.map((c) => `${c.label}: ${c.before}`).join(' · '), mine.map((c) => `${c.label}: ${c.after}`).join(' · '), { values: Object.fromEntries((d.text?.links ?? []).filter((l) => mine.some((c) => c.id === `link:${l.id}`)).map((l) => [l.id, l.value.trim()])) })
+    if (g === 'links') row('Links', mine.map((c) => `${c.label}: ${c.before}`).join(' · '), mine.map((c) => `${c.label}: ${c.after}`).join(' · '), { values: Object.fromEntries((d.text?.links ?? []).filter((l) => mine.some((c) => c.id === `link:${l.id}`)).map((l) => [l.id, linkFor(l)])) })
     if (g === 'website') row('Website link', p.website, mine[0].after, { url: mine[0].after })
   }
   if (rows.length) {
@@ -174,11 +174,16 @@ export function isLive(r: Pick<ChangeRow, 'field' | 'payload'>, l: Any, links: A
   }
   if (r.field === 'links') {
     const now = new Map(links.map((a) => [String(a.name), String(a.uriValues?.[0]?.uri ?? '')]))
-    return Object.entries(r.payload.values as Record<string, string>).every(([k, v]) => (now.get(k) ?? '').replace(/\/$/, '') === withHttp(v).replace(/\/$/, ''))
+    return Object.entries(r.payload.values as Record<string, string>).every(([k, v]) => (now.get(k) ?? '').replace(/\/$/, '') === uriOf(k, v).replace(/\/$/, '') || (!!phoneKind(k) && !!v && /^(sms:|https?:\/\/(wa\.me|api\.whatsapp\.com)\/)/i.test(now.get(k) ?? '') && phoneDigits(now.get(k) ?? '') === phoneDigits(v)))
   }
   return false
 }
 const withHttp = (u: string) => (u && !/^https?:\/\//i.test(u) ? `https://${u}` : u)
+/** A link the way Google takes it; WhatsApp and text numbers approved as plain numbers too. */
+const uriOf = (id: string, v: string) => {
+  const kind = phoneKind(id)
+  return kind ? phoneLink(kind, v, v) ?? v : withHttp(v)
+}
 
 type Cat = { id: string; name: string }
 const toCats = (r: Any): Cat[] => ((r.categories ?? []) as Any[]).map((c) => ({ id: String(c.name), name: String(c.displayName ?? '') })).filter((c) => c.name)
@@ -280,7 +285,7 @@ async function send(loc: { token: string; name: string }, r: ChangeRow, l: Any) 
     const names = Object.keys(values).filter((k) => /^attributes\/[a-z0-9_]+$/i.test(k))
     await gbp(loc.token, `${INFO}/${loc.name}/attributes?attributeMask=${encodeURIComponent(names.join(','))}`, {
       method: 'PATCH',
-      body: JSON.stringify({ name: `${loc.name}/attributes`, attributes: names.filter((n) => values[n]).map((n) => ({ name: n, valueType: 'URL', uriValues: [{ uri: withHttp(values[n]) }] })) }),
+      body: JSON.stringify({ name: `${loc.name}/attributes`, attributes: names.filter((n) => values[n]).map((n) => ({ name: n, valueType: 'URL', uriValues: [{ uri: uriOf(n, values[n]) }] })) }),
     })
   }
 }

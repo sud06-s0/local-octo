@@ -257,7 +257,7 @@ var styleDefaults = {
 };
 var DEFAULT_LOGIC = {
   posts: { perWeek: 3, weekMix: "random", minPerWeek: 1, maxPerWeek: 3, hour: 11, minWords: 90, maxWords: 160, aheadWeeks: 2, reviewEvery: 4, instructions: "" },
-  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, optimizeBatch: 3, optimizeEverySec: 30, instructions: "" },
+  photos: { perWeek: 1, weekMix: "fixed", minPerWeek: 1, maxPerWeek: 3, hour: 12, instructions: "" },
   videos: { perMonth: 3, hour: 10, instructions: "" },
   offer: { day: 5, hour: 10 },
   report: { day: 1, hour: 10 },
@@ -372,22 +372,6 @@ var GROUPS = [
       { key: "maxPerWeek", label: "Random: most a week", type: "number", min: 1, max: 7 },
       { key: "perWeek", label: "Same number: uploads a week", help: 'When "Same number every week" is picked.', type: "number", min: 1, max: 7 },
       hour("hour", "Upload from"),
-      {
-        key: "optimizeBatch",
-        label: "Automatic optimizing: photos at a time",
-        help: 'With "optimize them for me" on, this many new photos (across all businesses, oldest first) are optimized together. Applies to every business.',
-        type: "number",
-        min: 1,
-        max: 5
-      },
-      {
-        key: "optimizeEverySec",
-        label: "Automatic optimizing: every (seconds)",
-        help: "Time between two batches. The image-seo cron runs every minute and does as many batches as fit in that minute (30 \u2192 2 batches a minute).",
-        type: "number",
-        min: 15,
-        max: 60
-      },
       notes("Added when the AI describes a photo, e.g. \u201CName the treatment if you can see it\u201D.")
     ]
   },
@@ -1039,6 +1023,7 @@ var SAME = [
   ["dentist", "dental"],
   ["haircut", "hairstyling"]
 ];
+var SERVICE_KINDS = new Set(SAME.map((g) => g[0]));
 var glue = (s) => ` ${norm(s)} `.replace(/ play groups? /g, " playgroup ").replace(/ play schools? /g, " playschool ").replace(/ pre (school|kindergarten) /g, " pre$1 ").replace(/ day ?cares? /g, " daycare ").replace(/ toddlers /g, " toddler ").trim();
 function serviceWords(name) {
   return [...new Set(glue(name).split(" ").filter((w) => w.length >= 3 && !FILLER.has(w)))].map((w) => SAME.find((g) => g.includes(w))?.[0] ?? w.replace(/(?<=\w{4})s$/, ""));
@@ -1217,6 +1202,24 @@ function chosenServices(d, p) {
   }
   return out;
 }
+var phoneKind = (id2) => /url_whatsapp$/.test(id2) ? "whatsapp" : /url_text_messaging$/.test(id2) ? "sms" : null;
+function phoneDigits(v) {
+  const link = v.match(/(?:wa\.me\/|[?&]phone=|^sms:)\D*([\d\s()-]+)/i);
+  const n = (link ? link[1] : v).replace(/\D/g, "");
+  if (n.length === 12 && n.startsWith("91")) return n.slice(2);
+  if (n.length === 11 && n.startsWith("0")) return n.slice(1);
+  return n;
+}
+function phoneLink(kind, v, current = "") {
+  const n = phoneDigits(v);
+  if (!n) return v.trim() ? null : "";
+  const full = /^[1-9]\d{9}$/.test(n) ? `91${n}` : n.length > 10 && n === phoneDigits(current) ? n : "";
+  return full ? kind === "sms" ? `sms:+${full}` : `https://wa.me/${full}` : null;
+}
+function linkFor(l) {
+  const kind = phoneKind(l.id);
+  return kind ? phoneLink(kind, l.value, l.current) ?? l.current.trim() : l.value.trim();
+}
 function buildChanges(d, p) {
   const out = [];
   const h = d.health ?? {};
@@ -1248,7 +1251,7 @@ ${text2}`;
   for (const a of d.text?.attributes ?? []) if (a.value != null && a.value !== a.current) out.push({ id: `attr:${a.id}`, group: "attributes", label: a.label, before: yes(a.current), after: yes(a.value) });
   const t = d.text?.description;
   if (t?.use && t.value.trim() && t.value.trim() !== p.description.trim()) out.push({ id: "description", group: "description", label: "Description", before: p.description || "No description", after: t.value.trim() });
-  for (const l of d.text?.links ?? []) if (l.value.trim() !== l.current.trim()) out.push({ id: `link:${l.id}`, group: "links", label: l.label, before: l.current || "Not set", after: l.value.trim() || "Remove" });
+  for (const l of d.text?.links ?? []) if (linkFor(l) !== l.current.trim()) out.push({ id: `link:${l.id}`, group: "links", label: l.label, before: l.current || "Not set", after: linkFor(l) || "Remove" });
   const site = (h.newWebsite ?? "").trim();
   if (site && site !== p.website && h.decisions?.website?.decision === "fix") out.push({ id: "website", group: "website", label: "Website link", before: p.website || "Not set", after: site });
   return out;
@@ -1434,7 +1437,7 @@ async function startChanges(admin, businessId, d, p, approval) {
     }
     if (g === "description") row("Description", p.description, mine[0].after, { text: mine[0].after });
     if (g === "attributes") row("Attributes", mine.map((c) => `${c.label}: ${c.before}`).join(" \xB7 "), mine.map((c) => `${c.label}: ${c.after}`).join(" \xB7 "), { values: Object.fromEntries((d.text?.attributes ?? []).filter((a) => mine.some((c) => c.id === `attr:${a.id}`)).map((a) => [a.id, a.value])) });
-    if (g === "links") row("Links", mine.map((c) => `${c.label}: ${c.before}`).join(" \xB7 "), mine.map((c) => `${c.label}: ${c.after}`).join(" \xB7 "), { values: Object.fromEntries((d.text?.links ?? []).filter((l) => mine.some((c) => c.id === `link:${l.id}`)).map((l) => [l.id, l.value.trim()])) });
+    if (g === "links") row("Links", mine.map((c) => `${c.label}: ${c.before}`).join(" \xB7 "), mine.map((c) => `${c.label}: ${c.after}`).join(" \xB7 "), { values: Object.fromEntries((d.text?.links ?? []).filter((l) => mine.some((c) => c.id === `link:${l.id}`)).map((l) => [l.id, linkFor(l)])) });
     if (g === "website") row("Website link", p.website, mine[0].after, { url: mine[0].after });
   }
   if (rows.length) {
@@ -1469,11 +1472,15 @@ function isLive(r, l, links = []) {
   }
   if (r.field === "links") {
     const now = new Map(links.map((a) => [String(a.name), String(a.uriValues?.[0]?.uri ?? "")]));
-    return Object.entries(r.payload.values).every(([k, v]) => (now.get(k) ?? "").replace(/\/$/, "") === withHttp(v).replace(/\/$/, ""));
+    return Object.entries(r.payload.values).every(([k, v]) => (now.get(k) ?? "").replace(/\/$/, "") === uriOf(k, v).replace(/\/$/, "") || !!phoneKind(k) && !!v && /^(sms:|https?:\/\/(wa\.me|api\.whatsapp\.com)\/)/i.test(now.get(k) ?? "") && phoneDigits(now.get(k) ?? "") === phoneDigits(v));
   }
   return false;
 }
 var withHttp = (u) => u && !/^https?:\/\//i.test(u) ? `https://${u}` : u;
+var uriOf = (id2, v) => {
+  const kind = phoneKind(id2);
+  return kind ? phoneLink(kind, v, v) ?? v : withHttp(v);
+};
 var toCats = (r) => (r.categories ?? []).map((c) => ({ id: String(c.name), name: String(c.displayName ?? "") })).filter((c) => c.name);
 var FORMS = [(q) => `displayName=${q}`, (q) => `displayName="${q}"`];
 var form = 0;
@@ -1566,7 +1573,7 @@ async function send(loc, r, l) {
     const names = Object.keys(values).filter((k) => /^attributes\/[a-z0-9_]+$/i.test(k));
     await gbp(loc.token, `${INFO}/${loc.name}/attributes?attributeMask=${encodeURIComponent(names.join(","))}`, {
       method: "PATCH",
-      body: JSON.stringify({ name: `${loc.name}/attributes`, attributes: names.filter((n) => values[n]).map((n) => ({ name: n, valueType: "URL", uriValues: [{ uri: withHttp(values[n]) }] })) })
+      body: JSON.stringify({ name: `${loc.name}/attributes`, attributes: names.filter((n) => values[n]).map((n) => ({ name: n, valueType: "URL", uriValues: [{ uri: uriOf(n, values[n]) }] })) })
     });
   }
 }

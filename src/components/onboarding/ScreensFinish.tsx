@@ -10,7 +10,7 @@ import { GreatWork } from '../GreatWork'
 import { WebsiteQuestion, type WebsiteMode } from '../website/WebsiteChoice'
 import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
-import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, isNearMe, missing, norm, scoreKeywords, type AreaItem, type KwItem, type MapGroup, type OnbData, type ScreenKey } from '../../../supabase/functions/_shared/onboardingRules'
+import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, isNearMe, missing, norm, scoreKeywords, type AreaItem, type KwItem, type MapGroup, type OnbData, type ScreenKey, linkFor, phoneDigits, phoneKind, phoneLink } from '../../../supabase/functions/_shared/onboardingRules'
 import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, withArea, type MapRow } from '../../lib/contentMap'
 import { MapCard, NoKeyword } from '../content/MapCard'
 import { useAuth } from '../../store/AuthProvider'
@@ -765,7 +765,7 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
   const kws = (v.data.keywords?.items ?? []).filter((k) => k.selected).map((k) => k.text)
   const areas = (v.data.areas?.items ?? []).map((x) => x.name)
   const n = (k: number, one: string, many: string) => (k === 1 ? `1 ${one} is` : `${k} ${many} are`)
-  const links = (t?.links ?? []).filter((l) => l.value.trim())
+  const links = (t?.links ?? []).filter((l) => linkFor(l))
   const picks = chosen.map((x) => ({ ...x, description: textOf(x.label)?.description ?? '' }))
   const attrs = t?.attributes ?? []
   const editText = (x: Partial<NonNullable<typeof t>>) => t && c.edit('text', { ...t, ...x })
@@ -925,20 +925,20 @@ export function ApprovalScreen({ c }: { c: Ctx }) {
             (editing === 'links' ? (
               <Section title="Social and booking links">
                 <div className="grid gap-3 md:grid-cols-2">
-                  {t.links.map((l) => (
+                  {t.links.map((l) => phoneKind(l.id) ? <PhoneField key={l.id} l={l} onChange={(value) => c.edit('text', { ...t, links: t.links!.map((x) => (x.id === l.id ? { ...x, value } : x)) })} /> : (
                     <label key={l.id} className="block text-[15px] font-medium text-ink">
                       {l.label}
                       <Input className="mt-1" type="url" value={l.value} placeholder="https://" onChange={(e) => c.edit('text', { ...t, links: t.links!.map((x) => (x.id === l.id ? { ...x, value: e.target.value } : x)) })} />
                     </label>
                   ))}
                 </div>
-                <Button className="mt-4" icon={Check} onClick={() => setEditing('')}>
+                <Button className="mt-4" icon={Check} disabled={t.links.some((l) => badPhone(l))} onClick={() => setEditing('')}>
                   Done
                 </Button>
               </Section>
             ) : links.length || of('links').length ? (
               <Done title="Social and booking links" text="your links are ready!" edit="Edit Links" onEdit={() => setEditing('links')}>
-                {links.map((l) => <p key={l.id} className="break-words"><b>{l.label}:</b> {l.value}</p>)}
+                {links.map((l) => <p key={l.id} className="break-words"><b>{l.label}:</b> {phoneKind(l.id) ? showPhone(linkFor(l)) : l.value}</p>)}
                 {of('links').filter((x) => x.after === 'Remove').map((x) => <p key={x.id} className="text-red-800"><b>Removing from Google:</b> {x.label}</p>)}
               </Done>
             ) : (
@@ -1179,5 +1179,30 @@ export function Launch({ c }: { c: Ctx }) {
         </>
       )}
     </>
+  )
+}
+
+type ProfileLink = { id: string; label: string; current: string; value: string }
+const badPhone = (l: ProfileLink) => {
+  const kind = phoneKind(l.id)
+  return !!kind && phoneLink(kind, l.value, l.current) == null
+}
+const showPhone = (link: string) => {
+  const n = phoneDigits(link)
+  return n.length === 10 ? `+91 ${n.slice(0, 5)} ${n.slice(5)}` : n && `+${n}`
+}
+/** WhatsApp or text messages: only the 10 digits are typed, the link for Google is made from them. */
+function PhoneField({ l, onChange }: { l: ProfileLink; onChange: (value: string) => void }) {
+  const n = phoneDigits(l.value)
+  const abroad = n.length > 10 && !badPhone(l)
+  return (
+    <label className="block text-[15px] font-medium text-ink">
+      {phoneKind(l.id) === 'sms' ? 'SMS number' : 'WhatsApp number'}
+      <span className="mt-1 flex">
+        <span className="flex items-center rounded-l-lg border border-r-0 border-line bg-canvas px-3 text-[15px] text-ink">{abroad ? '+' : '+91'}</span>
+        <Input className="rounded-l-none" type="tel" inputMode="numeric" autoComplete="off" value={n} placeholder="10-digit number" aria-invalid={badPhone(l)} onChange={(e) => { const d = phoneDigits(e.target.value); onChange(d.length > 10 && !abroad ? d.slice(0, 10) : d) }} />
+      </span>
+      {badPhone(l) && <span className="mt-1 block text-[14px] font-normal text-red-700">Enter all 10 digits, or leave it empty</span>}
+    </label>
   )
 }
