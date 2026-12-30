@@ -1,7 +1,8 @@
 // src/components/contacts/ImportContacts.tsx
 // Contacts → Add Contacts → Photo or CSV. AI (Groq) reads first name, gender and phone number; the people show one by
 // one under a progress bar. Then what is missing is asked for: without a name a contact is saved but gets no message,
-// without a number it is left out. Nothing is saved before Submit.
+// without a number it is left out. Nothing is saved before Submit, which asks "Send now" (off: only saved, sent later from
+// All Contacts; on: the first messages go out right away, like "Send first message" there).
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { AlertCircle, Download, Loader2, RefreshCw, ScanText, Trash2, UserPlus, X } from 'lucide-react'
@@ -9,7 +10,8 @@ import { Button, Card, Checkbox, Input, Toggle } from '../ui/primitives'
 import { Modal } from '../ui/Modal'
 import { useToast } from '../ui/Toast'
 import { useStore } from '../../store/AppStore'
-import { db } from '../../lib/supabase'
+import { brand } from '../../config/brand'
+import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { partsOf, phoneKey, phoneOk, readPart, type Part, type ReadContact } from '../../lib/readContacts'
 import type { Gender } from '../../types'
@@ -20,7 +22,7 @@ interface Person extends ReadContact {
 const s = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 export function ImportContacts() {
-  const { addContacts, mode, activeBusinessId, refreshContacts } = useStore()
+  const { addContacts, mode, activeBusinessId, refreshContacts, state, requestsThisMonth } = useStore()
   const toast = useToast()
   const navigate = useNavigate()
   const input = useRef<HTMLInputElement>(null)
@@ -36,6 +38,7 @@ export function ImportContacts() {
   const [consent, setConsent] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [sending, setSending] = useState<{ done: number; total: number } | null>(null)
   const run = useRef(0) // another run (or leaving the page) ends the one before
   const list = useRef<Person[]>([])
   const nextId = useRef(1)
@@ -128,10 +131,45 @@ export function ImportContacts() {
   const noName = people.filter((p) => phoneOk(p.phone) && !p.name.trim())
   const ready = people.filter((p) => phoneOk(p.phone) && p.name.trim())
   const saving = ready.length + noName.length
+  const missing = noName.length + noNumber.length > 0
   const onTop = people.filter((p) => asked.has(p.id))
   const others = people.filter((p) => !asked.has(p.id))
 
+  // Who gets a message with "Send now": not those asked in the last 30 days, who left a review or said no, and no more
+  // than the month has room for (the most open channel that is on)
+  const known = new Map(state.contacts.filter((c) => c.phone).map((c) => [phoneKey(c.phone), c]))
+  const canGet = ready.filter((p) => {
+    const c = known.get(phoneKey(p.phone))
+    return !c || (!c.doNotContact && c.status !== 'reviewed' && !(c.lastSentAt && Date.now() - new Date(c.lastSentAt).getTime() < 30 * 86_400_000))
+  })
+  const on = state.settings.messaging.channels ?? { whatsapp: true, sms: false, email: false }
+  const room = Math.max(0, ...(['whatsapp', 'sms', 'email'] as const).filter((ch) => on[ch]).map((ch) => brand.monthlyLimits[ch] - requestsThisMonth[ch]))
+  const toSend = canGet.slice(0, room)
+
+  const sendFirst = async (phones: string[]) => {
+    let sent = 0
+    const errors: string[] = []
+    const kind = state.settings.messaging.personalizedImage ? 'second' : 'initial'
+    setSending({ done: 0, total: phones.length })
+    for (let i = 0; i < phones.length; i += 10) {
+      try {
+        const r = await invokeFn<{ results: { status: string; error?: string }[] }>('send-now', { businessId: activeBusinessId, phones: phones.slice(i, i + 10), kind })
+        sent += r.results.filter((x) => x.status === 'sent').length
+        errors.push(...r.results.filter((x) => x.status !== 'sent').map((x) => x.error ?? 'unknown error'))
+      } catch (e) {
+        // Not tried again: some of these may have gone out
+        errors.push(e instanceof Error ? e.message : 'unknown error')
+        break
+      }
+      setSending({ done: Math.min(i + 10, phones.length), total: phones.length })
+    }
+    setSending(null)
+    if (sent) toast(`First message sent to ${s(sent, 'contact')}`)
+    if (sent < phones.length) toast(`${phones.length - sent} saved but not sent: ${[...new Set(errors)].slice(0, 2).join(' · ')}`, 'error')
+  }
+
   const submit = async () => {
+    const phones = send ? toSend.map((p) => p.phone.trim()) : []
     setConfirm(false)
     setBusy(true)
     const sum = { added: 0, updated: 0, cooldown: 0, invalid: 0 }
@@ -143,9 +181,13 @@ export function ImportContacts() {
         if (error) throw new Error(/add_contacts_no_name/.test(error.message) ? 'Contacts without a name can be saved once 20261230000001_contacts_without_name.sql has been run in Supabase' : error.message)
         count(data as typeof sum)
       }
-      if (ready.length) count(await addContacts(ready.map((p) => ({ firstName: p.name.trim(), lastName: '', gender: p.gender, email: '', phone: p.phone.trim(), doNotContact: false, noSend: !send })), 'csv'))
+      if (ready.length) count(await addContacts(ready.map((p) => ({ firstName: p.name.trim(), lastName: '', gender: p.gender, email: '', phone: p.phone.trim(), doNotContact: false, noSend: true })), 'csv'))
       else void refreshContacts()
-      toast([`${sum.added} added`, sum.updated && `${sum.updated} updated`, sum.cooldown && `${sum.cooldown} asked in the last 30 days, not sent again`, sum.invalid && `${sum.invalid} not saved`, noNumber.length && `${noNumber.length} without a number left out`].filter(Boolean).join(' · '))
+      toast([`${sum.added} added`, sum.updated && `${sum.updated} updated`, sum.cooldown && `${sum.cooldown} asked in the last 30 days`, sum.invalid && `${sum.invalid} not saved`, noNumber.length && `${noNumber.length} without a number left out`].filter(Boolean).join(' · '))
+      if (phones.length) {
+        await sendFirst(phones)
+        void refreshContacts()
+      }
       reset()
       navigate('/contacts')
     } catch (e) {
@@ -291,18 +333,11 @@ export function ImportContacts() {
                 </section>
               )}
 
-              <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-canvas px-4 py-3">
-                <div>
-                  <p className="text-[15px] font-medium text-ink">Send messages</p>
-                  <p className="text-sm text-ink/70">{send ? 'On: first messages and follow-ups go out as per your schedule settings.' : 'Off: the contacts are only saved. You can send later from All Contacts.'}</p>
-                </div>
-                <Toggle checked={send} onChange={setSend} label="Send messages" />
-              </div>
               <div className="rounded-xl border border-line px-4 py-4">
                 <Checkbox checked={consent} onChange={setConsent} label="I have the required consent to message these customers" />
               </div>
-              <Button size="lg" className="w-full" icon={busy ? Loader2 : UserPlus} disabled={!consent || !saving || busy} onClick={() => (noName.length || noNumber.length ? setConfirm(true) : void submit())}>
-                {busy ? 'Saving…' : saving ? `Submit ${s(saving, 'contact')}` : 'Add a number first'}
+              <Button size="lg" className="w-full" icon={busy ? Loader2 : UserPlus} disabled={!consent || !saving || busy} onClick={() => { setSend(false); setConfirm(true) }}>
+                {sending ? `Sending ${sending.done} of ${sending.total}… keep this page open` : busy ? 'Saving…' : saving ? `Submit ${s(saving, 'contact')}` : 'Add a number first'}
               </Button>
             </>
           )}
@@ -312,18 +347,39 @@ export function ImportContacts() {
       <Modal
         open={confirm}
         onClose={() => setConfirm(false)}
-        title="Some details are missing"
+        title={`Submit ${s(saving, 'contact')}?`}
         footer={
           <>
-            <Button variant="outline" onClick={() => void submit()}>Submit without them</Button>
-            <Button onClick={() => setConfirm(false)}>Fill them in</Button>
+            <Button variant="outline" onClick={() => setConfirm(false)}>{missing ? 'Fill them in' : 'Back'}</Button>
+            <Button icon={UserPlus} onClick={() => void submit()}>{send && toSend.length ? `Submit and send ${toSend.length}` : missing ? 'Submit without them' : 'Submit'}</Button>
           </>
         }
       >
-        <ul className="list-disc space-y-2 pl-5 text-[16px] text-ink">
-          {noName.length > 0 && <li><b>{s(noName.length, 'contact')} without a name:</b> saved with number and gender, but {noName.length === 1 ? 'gets' : 'get'} no message.</li>}
-          {noNumber.length > 0 && <li><b>{s(noNumber.length, 'contact')} without a full number:</b> left out.</li>}
-        </ul>
+        {missing && (
+          <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-[16px] text-amber-950">
+            <p className="font-semibold">Some details are missing</p>
+            <ul className="mt-1 list-disc space-y-1 pl-5">
+              {noName.length > 0 && <li>{s(noName.length, 'contact')} without a name: saved, but {noName.length === 1 ? 'gets' : 'get'} no message</li>}
+              {noNumber.length > 0 && <li>{s(noNumber.length, 'contact')} without a full number: left out</li>}
+            </ul>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-canvas px-4 py-4">
+          <div>
+            <p className="text-[17px] font-semibold text-ink">Send now</p>
+            <p className="mt-0.5 text-[15px] text-ink/75">
+              {!send
+                ? 'Off: only saved, no message goes out. Send later from All Contacts.'
+                : toSend.length
+                  ? `On: the first message goes to ${s(toSend.length, 'contact')} right after Submit.`
+                  : room
+                    ? 'Nobody to send to: no name, or asked in the last 30 days.'
+                    : "This month's messages are used up: the contacts are only saved."}
+              {send && toSend.length > 0 && canGet.length > toSend.length && ` ${canGet.length - toSend.length} more are only saved (monthly limit).`}
+            </p>
+          </div>
+          <Toggle checked={send} onChange={setSend} label="Send now" />
+        </div>
       </Modal>
 
       <input ref={input} type="file" accept="image/*,.csv,text/csv" multiple hidden onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ''; void choose(f) }} />
