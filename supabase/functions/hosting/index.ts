@@ -18,7 +18,8 @@
 //   POST { action: 'live-sync' } with x-cron-secret (the planner calls it every hour): websites update by themselves —
 //     new Google photos, posts and reviews and Content Map answers go into the saved website (src/lib/site/live.ts).
 //     Service pages are only made by Content Map → Sync with website. Replies at once and works in the background.
-//   The Worker turns the JSON into the response (Supabase functions can't send HTML themselves) and caches it 5 minutes.
+//   The Worker turns the JSON into the response (Supabase functions can't send HTML themselves) and caches it 5 minutes
+//   ('pages-sync' clears those copies: CLOUDFLARE_API_TOKEN needs Zone → Cache Purge for that).
 //
 // Signed in (member of the business):
 //   { action: 'publish', businessId }          → gives the site its preview address and puts it online
@@ -80,6 +81,20 @@ const zone = () => {
   const z = Deno.env.get('CLOUDFLARE_ZONE_ID')
   if (!z) throw new Error('CLOUDFLARE_ZONE_ID is not set')
   return z
+}
+
+/** Throws away the copies Cloudflare keeps of one website's pages (everywhere), so a change shows at once. The token needs
+ *  Zone → Cache Purge. '' = done, else what went wrong: the copies then expire by themselves within 5 minutes. */
+async function clearCopies(site: Any): Promise<string> {
+  const hosts = [site.domain, site.apex, site.slug && `${site.slug}.${BASE}`].filter(Boolean)
+  try {
+    await cf(`/zones/${zone()}/purge_cache`, { method: 'POST', body: JSON.stringify({ hosts }) })
+    return ''
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e)
+    console.error('hosting clear copies', hosts.join(', '), why)
+    return why
+  }
 }
 
 /* ---------------- the Worker ---------------- */
@@ -772,7 +787,8 @@ Deno.serve(async (req) => {
           await admin.from('content_map_rows').update({ cta_url: `${to}#contact` }).eq('id', p.row_id).like('cta_url', `${old}%`)
         }
       }
-      return json({ online: online.length, removed: removed.length, published: !!site.published })
+      const notCleared = site.published ? await clearCopies(site) : ''
+      return json({ online: online.length, removed: removed.length, published: !!site.published, cleared: !!site.published && !notCleared, notCleared })
     }
     if (input.action === 'unpublish') {
       await admin.from('business_sites').update({ published: false }).eq('business_id', businessId)

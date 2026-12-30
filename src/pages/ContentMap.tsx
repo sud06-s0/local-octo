@@ -1062,9 +1062,9 @@ export default function ContentMap() {
       const toFill = lines.filter((l) => l.fill).length
       // Also takes pages marked for deletion off the website
       setSyncing('Putting online…')
-      const x = await invokeFn<{ online: number; removed: number; published?: boolean }>('hosting', { action: 'pages-sync', businessId: activeBusinessId, only: ready })
+      const x = await invokeFn<{ online: number; removed: number; published?: boolean; cleared?: boolean; notCleared?: string }>('hosting', { action: 'pages-sync', businessId: activeBusinessId, only: ready })
       const did = [x.online && `${x.online} service page${x.online === 1 ? '' : 's'} updated`, x.removed && `${x.removed} removed`].filter(Boolean).join(', ')
-      if (did) toast(`${did}. ${x.published === false ? 'Shown once the website is published' : 'The website shows it within 5 minutes'}`)
+      if (did) toast(`${did}. ${x.published === false ? 'Shown once the website is published' : x.cleared ? 'The website shows it now' : `The website shows it within 5 minutes${x.notCleared ? ` (Cloudflare: ${x.notCleared})` : ''}`}`)
       else if (!toFill) toast(failed ? 'Some pages could not be updated' : 'The website is up to date', failed ? 'error' : undefined)
       if (toFill) toast(`Fill ${toFill} service${toFill === 1 ? '' : 's'} first: at least ${FILL_NEEDED}% each, then sync again`, 'error')
       setNote((cur) => (one ? cur.map((l) => (l === one ? lines[0] : l)) : lines))

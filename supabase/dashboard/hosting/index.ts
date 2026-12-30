@@ -1856,6 +1856,17 @@ var zone = () => {
   if (!z) throw new Error("CLOUDFLARE_ZONE_ID is not set");
   return z;
 };
+async function clearCopies(site) {
+  const hosts = [site.domain, site.apex, site.slug && `${site.slug}.${BASE}`].filter(Boolean);
+  try {
+    await cf(`/zones/${zone()}/purge_cache`, { method: "POST", body: JSON.stringify({ hosts }) });
+    return "";
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    console.error("hosting clear copies", hosts.join(", "), why);
+    return why;
+  }
+}
 var WORKER_JS = `// localocto-sites \u2014 uploaded by the Local Octo hosting function (action 'setup'). Do not edit in the dashboard.
 export default {
   async fetch(request, env, ctx) {
@@ -2443,7 +2454,8 @@ Deno.serve(async (req) => {
           await admin.from("content_map_rows").update({ cta_url: `${to}#contact` }).eq("id", p.row_id).like("cta_url", `${old}%`);
         }
       }
-      return json({ online: online.length, removed: removed.length, published: !!site.published });
+      const notCleared = site.published ? await clearCopies(site) : "";
+      return json({ online: online.length, removed: removed.length, published: !!site.published, cleared: !!site.published && !notCleared, notCleared });
     }
     if (input.action === "unpublish") {
       await admin.from("business_sites").update({ published: false }).eq("business_id", businessId);
