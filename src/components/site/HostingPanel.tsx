@@ -6,12 +6,10 @@
 // (set any time — while building, at publishing or later), plus the latest ones received.
 // Agency: "Set up hosting" uploads the Cloudflare Worker (once, and again after Worker changes).
 import { useEffect, useState } from 'react'
-import { CheckCircle2, Copy, ExternalLink, Eye, FileText, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, UploadCloud, Wrench, X, Plus } from 'lucide-react'
+import { CheckCircle2, Copy, ExternalLink, FileText, Globe, Loader2, Mail, RefreshCw, Rocket, Save, Trash2, Wrench, X } from 'lucide-react'
 import { Link } from 'react-router'
 import { Button, Input } from '../ui/primitives'
-import { Modal } from '../ui/Modal'
 import { useToast } from '../ui/Toast'
-import { askAi } from '../../lib/ai'
 import { db, invokeFn } from '../../lib/supabase'
 import { useAuth } from '../../store/AuthProvider'
 import { cn } from '../../lib/utils'
@@ -35,20 +33,12 @@ interface Enquiry {
 }
 interface PageRow {
   rowId: string
-  keyword: string
   service: string
-  slug: string | null
-  /** The service has its page at this address already (another keyword of it) */
-  opens?: string | null
-  /** Why it needs no page of its own (null: it has or should get one), and the page that covers it */
-  reason?: string | null
-  uses?: string | null
-  /** Which text goes first on the page; check = not compared yet; null = there is only this one */
-  text?: 'new' | 'website' | 'check' | null
-  /** live = as on the website; the others wait for "Sync with website" */
-  state?: 'live' | 'new' | 'changed' | 'removing' | null
-  title: string
-  builtAt: string | null
+  slug: string
+  /** Another page is the page of this service */
+  reason: string | null
+  /** live = as on the website; the others wait for Content Map → Sync with website */
+  state: 'live' | 'new' | 'changed' | 'removing'
 }
 interface HostInfo {
   hostname: string
@@ -79,9 +69,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
   const [draft, setDraft] = useState('')
   const [enquiries, setEnquiries] = useState<Enquiry[]>([])
   const [pages, setPages] = useState<PageRow[] | null>(null)
-  const [building, setBuilding] = useState('') // '' | 'all' | 'compare' | 'sync' | rowId | del-<rowId> | see-<rowId>
-  const [shown, setShown] = useState<{ title: string; html: string } | null>(null) // a page before the sync
-  const [aiWait, setAiWait] = useState(0) // seconds until the AI's minute limit opens again
+  const [deleting, setDeleting] = useState('') // rowId
 
   const load = async () => {
     const { data, error } = await db().from('business_sites').select('slug, published, domain, apex, domain_status, enquiry_emails').eq('business_id', businessId).maybeSingle()
@@ -114,100 +102,16 @@ export function HostingPanel({ businessId }: { businessId: string }) {
     invokeFn<{ rows: PageRow[] }>('hosting', { action: 'pages', businessId })
       .then((r) => setPages(r.rows))
       .catch(() => setPages([]))
-  const syncPages = async () => {
-    setBuilding('sync')
-    try {
-      const x = await invokeFn<{ online: number; removed: number }>('hosting', { action: 'pages-sync', businessId })
-      await loadPages()
-      toast(`Website updated: ${[x.online && `${x.online} page${x.online === 1 ? '' : 's'} put online`, x.removed && `${x.removed} removed`].filter(Boolean).join(', ') || 'nothing had changed'}. It shows within 5 minutes`)
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not sync', 'error')
-      void loadPages()
-    } finally {
-      setBuilding('')
-    }
-  }
   const deletePage = async (pg: PageRow, undo = false) => {
-    if (!undo && !window.confirm(pg.state === 'new' ? `Delete the page "${pg.service}"? It was never on the website. This can't be undone.` : `Delete /${pg.slug}? It comes off the website when you click Sync with website. Until then you can undo it.`)) return
-    setBuilding(`del-${pg.rowId}`)
+    if (!undo && !window.confirm(pg.state === 'new' ? `Delete the page "${pg.service}"? It was never on the website. This can't be undone.` : `Delete /${pg.slug}? It comes off the website when you click Sync with website in the Content Map. Until then you can undo it.`)) return
+    setDeleting(pg.rowId)
     try {
       await invokeFn('hosting', { action: 'page-delete', businessId, rowId: pg.rowId, undo })
       await loadPages()
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not delete', 'error')
     } finally {
-      setBuilding('')
-    }
-  }
-  const previewPage = async (pg: PageRow) => {
-    setBuilding(`see-${pg.rowId}`)
-    try {
-      const x = await invokeFn<{ html: string }>('hosting', { action: 'page-preview', businessId, rowId: pg.rowId })
-      setShown({ title: pg.service, html: x.html })
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not open the preview', 'error')
-    } finally {
-      setBuilding('')
-    }
-  }
-  const comparePages = async () => {
-    setBuilding('compare')
-    try {
-      let replaced = 0
-      let done = 0
-      for (let n = 0; n < 40; n++) {
-        const r = await askAi<{ slug?: string; replaced?: boolean; remaining: number }>('hosting', { action: 'pages-compare', businessId }, setAiWait)
-        if (r.slug) done++
-        if (r.replaced) replaced++
-        if (!r.remaining) break
-      }
-      await loadPages()
-      toast(`${done} page${done === 1 ? '' : 's'} compared: ${replaced} now use the new text, ${done - replaced} keep the website’s text`)
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not compare', 'error')
-      void loadPages()
-    } finally {
-      setBuilding('')
-    }
-  }
-  /** A page of its own for a service that is like another one. Its text is there already → no AI, else it is written. */
-  const createAnyway = async (pg: PageRow) => {
-    if (!pg.slug) return buildPages(pg.rowId, false, true)
-    setBuilding(pg.rowId)
-    try {
-      await invokeFn('hosting', { action: 'page-apart', businessId, rowId: pg.rowId })
-      await loadPages()
-      toast('It gets its own page. Click Sync with website to put it online')
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not create the page', 'error')
-    } finally {
-      setBuilding('')
-    }
-  }
-  const buildPages = async (rowId?: string, rebuild = false, anyway = false) => {
-    setBuilding(rowId ?? 'all')
-    try {
-      let made = 0
-      const errors: string[] = []
-      // One page per call; keep going until none are left (the AI's limit per minute is waited out)
-      const skip: string[] = []
-      for (let round = 0; round < 40; round++) {
-        const r = await askAi<{ built: string[]; kept?: string[]; failed?: string[]; remaining?: number; message?: string; tried?: string[] }>('hosting', { action: 'pages-build', businessId, rowId, rebuild, anyway, skip }, setAiWait)
-        skip.push(...(r.tried ?? []))
-        if (r.built.length) void loadPages()
-        made += r.built.length
-        errors.push(...(r.failed ?? []))
-        if (r.message && !made) toast(r.message)
-        if (r.kept?.length) toast('The page that is online is better, so it stays')
-        if (rowId || !r.remaining || (!r.tried?.length && !r.built.length)) break
-      }
-      await loadPages()
-      if (made) toast(`${made} service page${made === 1 ? '' : 's'} ready. Click Sync with website to put ${made === 1 ? 'it' : 'them'} online`)
-      if (errors.length) toast(errors[0], 'error')
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not write the pages', 'error')
-    } finally {
-      setBuilding('')
+      setDeleting('')
     }
   }
   useEffect(() => {
@@ -282,9 +186,6 @@ export function HostingPanel({ businessId }: { businessId: string }) {
   const spin = (a: string) => (busy === a ? Loader2 : undefined)
 
   // Services like another one are listed below, with the reason (a page being deleted stays above, with its Undo)
-  const notNeeded = (pages ?? []).filter((pg) => pg.reason && pg.state !== 'removing')
-  const wanted = (pages ?? []).filter((pg) => !notNeeded.includes(pg))
-  const waiting = (pages ?? []).filter((pg) => pg.state && pg.state !== 'live').length
 
   return (
     <div className="mt-5 space-y-4 border-t border-line pt-5">
@@ -477,23 +378,21 @@ export function HostingPanel({ businessId }: { businessId: string }) {
           <p className="flex items-center gap-2 text-[17px] font-semibold text-ink">
             <FileText className="size-5 text-brand-700" /> Service pages
           </p>
-          {!!pages?.length && (
-            <Button icon={building === 'sync' ? Loader2 : UploadCloud} disabled={!!building || !waiting} onClick={() => void syncPages()}>
-              {building === 'sync' ? 'Syncing…' : waiting ? `Sync with website (${waiting})` : 'Website is up to date'}
-            </Button>
-          )}
+          <Link to="/business/content-map" className="inline-flex h-10 items-center rounded-lg border border-line bg-white px-4 text-[15px] font-medium text-ink hover:bg-canvas">
+            Open Content Map
+          </Link>
         </div>
         <p className="mt-1 text-[15px] text-ink/80">
-          One page per service of the <Link to="/business/content-map" className="font-medium text-brand-800 hover:underline">Content Map</Link>, with its description, basic info, photos, questions, areas and reviews. New, rewritten and deleted pages change on the website only when you click <b>Sync with website</b>.
+          These pages come only from the Content Map. Change a service there, then click <b>Sync with website</b> there: it creates and updates the pages and puts them on the website.
         </p>
         {pages === null ? (
           <Loader2 className="mt-3 size-5 animate-spin text-brand-700" />
         ) : !pages.length ? (
-          <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">No keywords in the Content Map yet — add them there first.</p>
+          <p className="mt-3 text-[15px] text-ink">No service pages yet.</p>
         ) : (
           <>
-            {!!wanted.length && <ul className="mt-3 divide-y divide-line rounded-lg border border-line">
-              {wanted.map((pg) => (
+            <ul className="mt-3 divide-y divide-line rounded-lg border border-line">
+              {pages.map((pg) => (
                 <li key={pg.rowId} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
                   <div className="min-w-0">
                     <p className="text-[15px] font-medium text-ink">{pg.service}</p>
@@ -501,92 +400,34 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                       <span className="text-sm text-ink/70 line-through">/{pg.slug}</span>
                     ) : pg.state === 'new' ? (
                       <span className="text-sm text-ink/70">/{pg.slug}</span>
-                    ) : pg.slug && !row.published ? (
+                    ) : !row.published ? (
                       <span className="text-sm text-ink/70">/{pg.slug} · goes live when the website is published</span>
-                    ) : pg.slug ? (
+                    ) : (
                       <a href={`${live ? `https://${row.domain}` : preview}/${pg.slug}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm text-brand-800 hover:underline">
                         /{pg.slug} <ExternalLink className="size-3.5" />
                       </a>
-                    ) : (
-                      <span className="text-sm text-amber-900">No page yet</span>
                     )}
-                    {pg.state && pg.state !== 'live' && (
-                      <span className={`ml-2 inline-block rounded-md px-2 py-0.5 text-sm font-medium ${pg.state === 'removing' ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-950'}`}>{pg.state === 'removing' ? 'Deleted at the next sync' : pg.state === 'new' ? 'Not on the website yet' : 'New text waits for the sync'}</span>
+                    {pg.state !== 'live' && (
+                      <span className={`ml-2 inline-block rounded-md px-2 py-0.5 text-sm font-medium ${pg.state === 'removing' ? 'bg-red-50 text-red-800' : 'bg-canvas text-ink'}`}>{pg.state === 'removing' ? 'Deleted at the next sync' : 'Waits for the sync'}</span>
                     )}
-                    {pg.text && pg.state !== 'removing' && <span className="ml-2 text-sm text-ink/70">{pg.text === 'new' ? 'New text is better: used first' : pg.text === 'website' ? 'Website’s text is better: kept first' : 'Not compared yet'}</span>}
+                    {pg.reason && <p className="text-[15px] text-ink/80">{pg.reason}</p>}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {pg.state === 'removing' ? (
-                      <Button size="sm" variant="outline" disabled={!!building} onClick={() => void deletePage(pg, true)}>Undo</Button>
-                    ) : (
-                      <>
-                        {(pg.state === 'new' || pg.state === 'changed') && (
-                          <Button size="sm" variant="outline" icon={building === `see-${pg.rowId}` ? Loader2 : Eye} disabled={!!building} onClick={() => void previewPage(pg)}>Preview</Button>
-                        )}
-                        <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : RefreshCw} disabled={!!building} onClick={() => buildPages(pg.rowId)}>
-                          {building === pg.rowId && aiWait ? `Goes on in ${aiWait} s` : pg.slug ? 'Rewrite' : 'Write page'}
-                        </Button>
-                        {pg.slug && (
-                          <button onClick={() => void deletePage(pg)} disabled={!!building} aria-label={`Delete the page ${pg.service} /${pg.slug}`} title="Delete page" className="rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-40">
-                            <Trash2 className="size-4" />
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
+                  {pg.state === 'removing' ? (
+                    <Button size="sm" variant="outline" disabled={!!deleting} onClick={() => void deletePage(pg, true)}>Undo</Button>
+                  ) : (
+                    <button onClick={() => void deletePage(pg)} disabled={!!deleting} aria-label={`Delete the page ${pg.service} /${pg.slug}`} title="Delete page" className="rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-40">
+                      <Trash2 className="size-4" />
+                    </button>
+                  )}
                 </li>
               ))}
-            </ul>}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              {pages.some((pg) => pg.text === 'check') && (
-                <Button variant="outline" icon={building === 'compare' ? Loader2 : RefreshCw} disabled={!!building} onClick={() => void comparePages()}>
-                  {building === 'compare' ? (aiWait ? `Goes on in ${aiWait} s` : 'Comparing…') : 'Compare and keep the better text'}
-                </Button>
-              )}
-              {wanted.some((pg) => !pg.slug) && (
-                <Button icon={building === 'all' ? Loader2 : FileText} disabled={!!building} onClick={() => buildPages()}>
-                  {building === 'all' ? (aiWait ? `AI limit per minute, goes on in ${aiWait} s` : 'Writing pages…') : `Write ${wanted.filter((pg) => !pg.slug).length} missing page${wanted.filter((pg) => !pg.slug).length === 1 ? '' : 's'}`}
-                </Button>
-              )}
-              <p className="text-sm text-ink/70">
-                {live ? 'Each keyword’s website page and post buttons point to its page.' : 'Once the client’s domain is live, each keyword’s website page and post buttons switch to its page.'} To bring changes of the Content Map to these pages, click Sync with website on the Content Map. A deleted page’s old address leads to the page of that service, or to Services.
-              </p>
-            </div>
-            {!!notNeeded.length && (
-              <div className="mt-5">
-                <p className="text-[16px] font-semibold text-ink">No own page needed ({notNeeded.length})</p>
-                <p className="mt-0.5 text-[15px] text-ink/80">Not written, so no AI is used for them. You can still create one.</p>
-                <ul className="mt-2 divide-y divide-line rounded-lg border border-line bg-canvas">
-                  {notNeeded.map((pg) => (
-                    <li key={pg.rowId} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2.5">
-                      <div className="min-w-0 flex-1 basis-64">
-                        <p className="text-[15px] font-medium text-ink">{pg.service}</p>
-                        <p className="text-[15px] text-ink/80">{pg.reason}</p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Button size="sm" variant="outline" icon={building === pg.rowId ? Loader2 : Plus} disabled={!!building} onClick={() => void createAnyway(pg)}>
-                          {building === pg.rowId && aiWait ? `Goes on in ${aiWait} s` : 'Create anyway'}
-                        </Button>
-                        {pg.slug && (
-                          <button onClick={() => void deletePage(pg)} disabled={!!building} aria-label={`Delete the page ${pg.service} /${pg.slug}`} title="Delete page" className="rounded-lg p-2 text-red-700 hover:bg-red-50 disabled:opacity-40">
-                            <Trash2 className="size-4" />
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            </ul>
+            <p className="mt-3 text-sm text-ink/70">
+              {live ? 'Each keyword’s website page and post buttons point to its page.' : 'Once the client’s domain is live, each keyword’s website page and post buttons switch to its page.'} A deleted page’s old address leads to the page of that service, or to Services.
+            </p>
           </>
         )}
       </section>
-
-      {shown && (
-        <Modal open size="xl" onClose={() => setShown(null)} title={`${shown.title}: before the sync`}>
-          <iframe title={`Preview of ${shown.title}`} srcDoc={shown.html} sandbox="" className="h-[70vh] w-full rounded-lg border border-line bg-white" />
-        </Modal>
-      )}
 
       {/* 4. Enquiries */}
       <section className="rounded-xl border border-line p-4">

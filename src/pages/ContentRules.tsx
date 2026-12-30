@@ -296,7 +296,7 @@ export default function ContentRules() {
           'FAQ answers use only answers and facts the business gave.',
           'Each blog article targets a keyword no earlier article used, then the least-used one.',
           `Blog articles are ${L.blog.minWords}–${L.blog.maxWords} words with subheadings and a “Get in touch” ending.`,
-          'Articles appear in the website Blog widget and on the hosted site; service pages are written when you click Write in Hosting.',
+          'Articles appear in the website Blog widget and on the hosted site; service pages are made when you click Sync with website in the Content Map.',
           ...(L.faq.instructions ? [<b key="f">FAQ extra: {L.faq.instructions}</b>] : []),
           ...(L.blog.instructions ? [<b key="b">Blog extra: {L.blog.instructions}</b>] : []),
         ]}

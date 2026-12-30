@@ -1990,41 +1990,6 @@ Sitemap: ${origin}/sitemap.xml
   }
   return html(renderSite(content, { ...opts, page: { kind: "notfound" } }), 404, { "x-robots-tag": "noindex" });
 }
-async function better(w, service, facts, now, next) {
-  if (!next.sections?.length) return false;
-  if (!now.sections?.length) return true;
-  const show = (t) => `${t.intro ?? ""}
-${(t.sections ?? []).map((x) => `## ${x.heading}
-${x.body}`).join("\n")}`.slice(0, 6e3);
-  try {
-    const j = await groqJson(
-      w,
-      `Two texts for the page of the service "${service}" on a local business website. NOW is online, NEW could take its place.
-True facts: ${facts.slice(0, 2500) || "(none given)"}
-
-NOW:
-${show(now)}
-
-NEW:
-${show(next)}
-
-Which one helps a customer more to choose? Count: concrete, useful details (ages, what is included, how a day or visit goes, food, timings); clear and natural sentences; really about this service. Against a text: claims that contradict the true facts, empty praise, repeating itself, search phrases stuffed in, and sentences that only say details are missing or to contact the business for them. Longer is not better.
-Answer NEW only when it is clearly better. Reply with JSON only: {"better":"NOW" or "NEW"}`,
-      300,
-      { temperature: 0, until: Date.now() + 65e3 }
-    );
-    return String(j?.better ?? "").trim().toUpperCase() === "NEW";
-  } catch (e) {
-    console.error("hosting compare", service, String(e));
-    return false;
-  }
-}
-function ownText(content, pages, slug) {
-  if (pages.find((p) => p.slug === slug)?.content?.map) return void 0;
-  const l = serviceLinks(content, mapPages(pages), serviceSlugs(content)).links.find((x) => x.map?.slug === slug);
-  const d = l && l.index >= 0 ? content.services.items[l.index]?.details : void 0;
-  return d?.sections?.length ? d : void 0;
-}
 function opensAt(content, rows, pages) {
   const out = /* @__PURE__ */ new Map();
   const { forward } = serviceLinks(content, mapPages(pages), serviceSlugs(content));
@@ -2072,25 +2037,17 @@ function mapCopy(rows, items) {
     reviews: once(its.filter((i) => i.review_id).map((i) => String(i.review_id))).slice(0, 24)
   };
 }
-async function writePage(admin, businessId, row, site, taken, until, direct = false, apart = false, card) {
+async function writePage(admin, businessId, row, site, taken, card, items, apart = false) {
   const { data: now } = await admin.from("site_pages").select("slug, content").eq("row_id", row.id).maybeSingle();
   const before = now ? now.content.draft ?? now.content : null;
-  const wasMap = before?.map;
-  let rows = card ?? [row];
-  if (!card && wasMap) {
-    const { data } = await admin.from("content_map_rows").select("*").eq("business_id", businessId).in("id", wasMap.rows).order("position");
-    rows = [row, ...(data ?? []).filter((r) => r.id !== row.id)];
-  }
-  const { data: items } = await admin.from("content_map_items").select("row_id, kind, text, answer, photo_id, review_id").in("row_id", rows.map((r) => r.id)).order("created_at");
-  const map = card || wasMap ? mapCopy(rows, items ?? []) : void 0;
+  const map = mapCopy(card, items);
   const its = items ?? [];
   const brand = site.content?.brand ?? {};
   const service = String(row.gbp_service || row.keyword);
-  const areas = map?.areas ?? (row.target_areas ?? []);
-  const facts = map?.facts ?? its.filter((i) => i.kind === "fact").map((i) => i.text);
-  const more = map ? once(rows.flatMap((r) => [r.keyword, ...r.keywords ?? []])).filter((k) => k !== row.keyword).slice(0, 5) : [];
+  const { areas, facts } = map;
+  const more = once(card.flatMap((r) => [r.keyword, ...r.keywords ?? []])).filter((k) => k !== row.keyword).slice(0, 5);
   const qa = its.filter((i) => i.kind === "question").map((i) => i.answer ? `Q: ${i.text} A: ${i.answer}` : `Q: ${i.text}`);
-  const proof = its.filter((i) => i.kind === "proof" && !i.photo_id && !(map && i.review_id)).map((i) => i.text);
+  const proof = its.filter((i) => i.kind === "proof" && !i.photo_id && !i.review_id).map((i) => i.text);
   const allowed = [facts.join(" "), qa.join(" "), proof.join(" "), brand.address ?? "", brand.phone ?? "", (brand.hours ?? []).map((h) => `${h.day} ${h.time}`).join(" ")].join(" ");
   const prompt = (note = "") => [
     `Write the website page for the service "${service}" of "${brand.name}"${brand.city ? ` in ${brand.city}` : ""}${brand.category ? ` (${brand.category})` : ""}.`,
@@ -2098,17 +2055,16 @@ async function writePage(admin, businessId, row, site, taken, until, direct = fa
     facts.length ? `True facts (use them; never invent other prices, numbers, names or claims): ${facts.join(" | ")}` : 'No facts are given: do not state prices, timings, numbers or results \u2014 say "call us for details" where needed.',
     qa.length ? `What customers ask: ${qa.join(" | ")}` : "",
     proof.length ? `Real proof (may mention in your own words): ${proof.join(" | ")}` : "",
-    !map && site.content?.about?.paragraphs?.length ? `About the business: ${site.content.about.paragraphs.join(" ").slice(0, 700)}` : "",
     "Write for a customer in that area deciding whether to choose this business, in simple Indian English. Mention the service name 3\u20134 times in the whole page and the main area 2\u20133 times \u2014 never stuff the keyword phrase.",
     'Sections (each 80\u2013150 words, short paragraphs separated by a blank line, "- " bullets allowed, no other markdown): 1) what the service is and what the customer gets, 2) who it is for, 3) how it works / what to expect, 4) why choose this business here.',
     note,
     'Reply with JSON only: {"title":"max 60 chars: service + main area + business name","meta":"max 155 chars, ends with a call to action","h1":"service + main area","intro":"2 sentences","nav":"short menu label, 1\u20133 words","sections":[{"heading":"","body":""}]}'
   ].filter(Boolean).join("\n");
   const w = { admin, businessId, work: "Website pages" };
-  let j = await groqJson(w, prompt(), 3500, { until });
+  let j = await groqJson(w, prompt(), 3500);
   const text2 = (o) => [o.title, o.meta, o.h1, o.intro, ...(o.sections ?? []).map((x) => `${x.heading} ${x.body}`)].join(" ");
   if (checkDraft(text2(j), allowed, []) === "invented") {
-    j = await groqJson(w, prompt("The last draft used a number that was not given. Use only the numbers in the facts above."), 3500, { until: Math.max(until ?? 0, Date.now() + 65e3) });
+    j = await groqJson(w, prompt("The last draft used a number that was not given. Use only the numbers in the facts above."), 3500, { until: Date.now() + 65e3 });
     if (checkDraft(text2(j), allowed, []) === "invented") throw new Error(`"${service}": the AI kept adding details that aren't in the map. Add facts for it and try again.`);
   }
   const fromUrl = (() => {
@@ -2135,20 +2091,13 @@ async function writePage(admin, businessId, row, site, taken, until, direct = fa
     intro: String(j.intro ?? "").slice(0, 600),
     sections: (j.sections ?? []).slice(0, 6).map((x) => ({ heading: String(x.heading ?? "").slice(0, 140), body: String(x.body ?? "").replace(/\*\*(.+?)\*\*/g, "$1").slice(0, 3e3) }))
   };
-  if (map) content.map = map;
+  content.map = map;
   if (apart || before?.apart) content.apart = true;
-  if (card && !content.sections.some((x) => x.heading && x.body)) throw new Error(`"${service}": the AI gave no text. Try again.`);
-  if (!card && now && !now.content.gone && !await better(w, service, allowed, before, content)) return { slug, kept: true };
-  const { data: others } = await admin.from("site_pages").select("slug, content").eq("business_id", businessId).neq("row_id", row.id);
-  const own = ownText(site.content, [...nextPages(others ?? []), { slug, content }], slug);
-  if (own) {
-    content.seen = textKey(own);
-    if (await better(w, service, allowed, own, content)) content.beats = content.seen;
-  }
-  const saved = direct ? content : now ? { ...now.content, gone: false, draft: content } : { service, nav: content.nav, fresh: true, draft: content };
+  if (!content.sections.some((x) => x.heading && x.body)) throw new Error(`"${service}": the AI gave no text. Try again.`);
+  const saved = now ? { ...now.content, gone: false, draft: content } : { service, nav: content.nav, fresh: true, draft: content };
   const { error } = await admin.from("site_pages").upsert({ business_id: businessId, row_id: row.id, slug, content: saved, built_at: (/* @__PURE__ */ new Date()).toISOString() }, { onConflict: "row_id" });
   if (error) throw new Error(error.message);
-  return { slug, kept: false };
+  return { slug };
 }
 async function linkRows(admin, businessId, domain, only) {
   const [{ data }, { data: site }] = await Promise.all([
@@ -2162,56 +2111,9 @@ async function linkRows(admin, businessId, domain, only) {
     await admin.from("content_map_rows").update({ page_url: url2, cta_url: `${url2}#contact`, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", p.row_id);
   }
 }
-var PAGES_PER_RUN = 3;
-async function newPages(admin, until) {
-  const { data: rows } = await admin.from("content_map_rows").select("*").not("confirmed_at", "is", null).order("position").limit(1e3);
-  const ids = [...new Set((rows ?? []).map((r) => String(r.business_id)))];
-  if (!ids.length) return { built: 0 };
-  const [{ data: sites }, { data: pages }, { data: biz }] = await Promise.all([
-    admin.from("business_sites").select("business_id, content, slug, published, domain, domain_status, live").in("business_id", ids),
-    admin.from("site_pages").select("business_id, row_id, slug, content").in("business_id", ids).limit(1e3),
-    admin.from("businesses").select("id, widget_settings").in("id", ids)
-  ]);
-  const own = new Set((biz ?? []).filter((b) => b.widget_settings?.websiteMode === "own").map((b) => b.id));
-  let built = 0;
-  let tries = 0;
-  for (const site of sites ?? []) {
-    const isOwn = own.has(site.business_id);
-    if (!isOwn) continue;
-    const have = (pages ?? []).filter((p) => p.business_id === site.business_id);
-    const fails = { ...site.live?.pageFails ?? {} };
-    for (const row of (rows ?? []).filter((r) => r.business_id === site.business_id && !have.some((p) => p.row_id === r.id))) {
-      if (tries >= PAGES_PER_RUN) return { built };
-      const service = String(row.gbp_service || row.keyword);
-      if (serviceLinks({ ...site.content, hidden: ["services"] }, [...mapPages(have), { slug: "-", service, title: service }], []).forward["/-"]) continue;
-      const mine = (rows ?? []).filter((r) => r.business_id === site.business_id);
-      if (adviceFor({ ...site.content, hidden: ["services"] }, mine, have).has(String(row.id))) continue;
-      const ownPage = String(row.page_url ?? "").replace(/^https?:\/\/[^/]+/, "").replace(/^\/+|[/?#].*$/g, "");
-      if (ownPage && [...Object.values(PAGE_SLUG), ...(site.content.customPages ?? []).map((p) => p.slug)].includes(ownPage)) continue;
-      if (fails[row.id] && Date.now() - new Date(fails[row.id]).getTime() < 864e5) continue;
-      tries++;
-      try {
-        const { slug } = await writePage(admin, site.business_id, row, site, new Set(have.map((p) => p.slug)), until, true);
-        have.push({ business_id: site.business_id, row_id: row.id, slug, content: { service } });
-        delete fails[row.id];
-        built++;
-      } catch (e) {
-        if (e instanceof AiLimit && e.scope === "client") break;
-        if (e instanceof AiBusy) return { built, busy: e.wait };
-        console.error("hosting new page", site.business_id, service, String(e));
-        fails[row.id] = (/* @__PURE__ */ new Date()).toISOString();
-      }
-      const { data: cur } = await admin.from("business_sites").select("live").eq("business_id", site.business_id).maybeSingle();
-      await admin.from("business_sites").update({ live: { ...cur?.live ?? {}, pageFails: fails } }).eq("business_id", site.business_id);
-    }
-  }
-  return { built };
-}
 async function liveSync(admin) {
-  const until = Date.now() + 12e4;
   const lists = await siteLiveSync(admin).catch((e) => ({ error: String(e) }));
-  const pages = await newPages(admin, until).catch((e) => ({ error: String(e) }));
-  return { lists, pages };
+  return { lists };
 }
 var slugify2 = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "site";
 async function uniqueSlug(admin, base, businessId) {
@@ -2345,58 +2247,30 @@ Deno.serve(async (req) => {
     }
     if (input.action === "pages") {
       const [{ data: rows }, { data: pages }] = await Promise.all([
-        admin.from("content_map_rows").select("id, keyword, gbp_service, target_areas").eq("business_id", businessId).order("position"),
-        admin.from("site_pages").select("row_id, slug, built_at, content").eq("business_id", businessId)
+        admin.from("content_map_rows").select("id, keyword, gbp_service").eq("business_id", businessId).order("position"),
+        admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId)
       ]);
       const content = site.content;
       const all = nextPages(pages ?? []);
       const opens = opensAt(content, rows ?? [], all);
-      const advice = adviceFor(content, rows ?? [], all);
       const names = serviceLinks(content, mapPages(all), serviceSlugs(content)).links;
       return json({
-        rows: (rows ?? []).map((r) => {
+        rows: (rows ?? []).flatMap((r) => {
           const pg = (pages ?? []).find((x) => x.row_id === r.id);
-          const own = pg && !opens.has(r.id) ? ownText(content, all, pg.slug) : void 0;
-          const raw = pg?.content ?? {};
-          const c = raw.draft ?? raw;
-          return {
+          if (!pg) return [];
+          const raw = pg.content;
+          const to = raw.gone ? void 0 : opens.get(r.id);
+          return [{
             // Compared with the website: waits for the sync, or is the same
-            state: !pg ? null : raw.gone ? "removing" : raw.fresh ? "new" : raw.draft ? "changed" : "live",
+            state: raw.gone ? "removing" : raw.fresh ? "new" : raw.draft ? "changed" : "live",
             // Another page is the page of this service
-            opens: opens.get(r.id) ?? null,
-            // No page of its own needed, and why
-            reason: pg && !raw.gone ? opens.has(r.id) ? `Same service as \u201C${names.find((l) => l.href === opens.get(r.id))?.title ?? opens.get(r.id)}\u201D: visitors are sent to that page.` : null : advice.get(r.id)?.reason ?? (opens.has(r.id) ? `Already on the website: ${opens.get(r.id)} is the page for this.` : null),
-            uses: opens.get(r.id) ?? advice.get(r.id)?.uses ?? null,
-            // Which text goes first: the website's own, or this page's; 'check' = not compared yet
-            text: !own ? null : c.beats === textKey(own) ? "new" : c.seen === textKey(own) ? "website" : "check",
+            reason: to ? `Same service as \u201C${names.find((l) => l.href === to)?.title ?? to}\u201D: visitors are sent to that page.` : null,
             rowId: r.id,
-            keyword: r.keyword,
             service: r.gbp_service || r.keyword,
-            slug: pg?.slug ?? null,
-            title: String(c.title ?? ""),
-            builtAt: pg?.built_at ?? null
-          };
+            slug: pg.slug
+          }];
         })
       });
-    }
-    if (input.action === "pages-compare") {
-      const { data } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
-      const raw = data ?? [];
-      const all = nextPages(raw);
-      const content = site.content;
-      const { forward } = serviceLinks(content, mapPages(all), serviceSlugs(content));
-      const todo = all.filter((p) => !forward[`/${p.slug}`]).map((p) => ({ p, own: ownText(content, all, p.slug) })).filter((x2) => x2.own && x2.p.content?.seen !== textKey(x2.own) && x2.p.content?.beats !== textKey(x2.own));
-      const x = todo[0];
-      if (!x) return json({ remaining: 0 });
-      const { data: items } = await admin.from("content_map_items").select("kind, text, answer").eq("row_id", x.p.row_id);
-      const facts = (items ?? []).filter((i) => i.kind === "fact" || i.answer).map((i) => `${i.text} ${i.answer ?? ""}`).join(" | ");
-      const seen = textKey(x.own);
-      const win = await better({ admin, businessId, work: "Website pages" }, String(x.p.content?.service ?? ""), facts, x.own, x.p.content);
-      const was = raw.find((p) => p.row_id === x.p.row_id).content;
-      const next = { ...x.p.content, seen, beats: win ? seen : "" };
-      const { error } = await admin.from("site_pages").update({ content: was.draft || win ? { ...was, draft: next } : { ...was, seen, beats: "" } }).eq("row_id", x.p.row_id);
-      if (error) throw new Error(error.message);
-      return json({ slug: x.p.slug, replaced: win, remaining: todo.length - 1 });
     }
     if (input.action === "page-delete") {
       const { data: p } = await admin.from("site_pages").select("row_id, content").eq("business_id", businessId).eq("row_id", String(input.rowId ?? "")).maybeSingle();
@@ -2405,18 +2279,6 @@ Deno.serve(async (req) => {
       const { error } = c.fresh ? await admin.from("site_pages").delete().eq("row_id", p.row_id) : await admin.from("site_pages").update({ content: { ...c, gone: !input.undo } }).eq("row_id", p.row_id);
       if (error) throw new Error(error.message);
       return json({ ok: true });
-    }
-    if (input.action === "page-preview") {
-      const { data } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
-      const all = nextPages(data ?? []);
-      const content = site.content;
-      const maps = mapPages(all);
-      const { links } = serviceLinks(content, maps, serviceSlugs(content));
-      const p = all.find((x) => x.row_id === input.rowId);
-      const link = p && links.find((l) => l.map?.slug === p.slug);
-      if (!p || !link) return json({ error: "This page is not there any more" }, 404);
-      const page = await servicePage(admin, businessId, content, links.map((l) => l.title), link.title, p);
-      return json({ html: renderSite(content, { services: maps, noindex: true, page: { kind: "service", index: link.index, page } }) });
     }
     if (input.action === "map-page") {
       const ids = (input.rowIds ?? []).map(String).filter((x) => /^[0-9a-f-]{36}$/i.test(x)).slice(0, 20);
@@ -2431,16 +2293,21 @@ Deno.serve(async (req) => {
       const raw = pg ?? [];
       const all = nextPages(raw);
       const skip = (reason) => json({ result: "skipped", reason });
+      let apart = false;
       const nameOf = (r) => String(r.gbp_service || r.keyword);
       const mine = rows.filter((r) => raw.some((p) => p.row_id === r.id));
       const opens = opensAt(content, every ?? [], all);
       let row = mine.find((r) => all.some((p) => p.row_id === r.id) && !opens.has(r.id));
-      if (!row) {
+      const takes = (r) => serviceLinks(content, [...mapPages(all), { slug: "-", service: nameOf(r), title: nameOf(r) }], serviceSlugs(content)).links.some((l) => l.map?.slug === "-" && l.index >= 0);
+      if (!row && input.anyway) {
+        const advice = adviceFor(content, every ?? [], all);
+        row = mine[0] ?? rows[0];
+        apart = opens.has(row.id) || advice.has(row.id) && !(advice.get(row.id).card && takes(row));
+      } else if (!row) {
         if (mine.some((r) => all.some((p) => p.row_id === r.id))) return skip(`Same service as the page ${opens.get(mine.find((r) => opens.has(r.id)).id)}: visitors are sent there.`);
         const goneNames = Object.values(cur?.live?.gonePages ?? {});
-        if (mine.length || rows.some((r) => goneNames.includes(nameOf(r)))) return skip("Its page was deleted. To have it again, click Write page in Website \u2192 Service pages.");
+        if (mine.length || rows.some((r) => goneNames.includes(nameOf(r)))) return skip("Its page was deleted.");
         const advice = adviceFor(content, every ?? [], all);
-        const takes = (r) => serviceLinks(content, [...mapPages(all), { slug: "-", service: nameOf(r), title: nameOf(r) }], serviceSlugs(content)).links.some((l) => l.map?.slug === "-" && l.index >= 0);
         row = rows.find((r) => !opens.has(r.id) && (!advice.has(r.id) || advice.get(r.id).card && takes(r)));
         if (!row) return skip(rows.map((r) => advice.get(r.id)?.reason).find(Boolean) ?? `Already on the website: ${opens.get(rows[0].id)} is the page for this.`);
       }
@@ -2450,14 +2317,14 @@ Deno.serve(async (req) => {
       const there = raw.find((p) => p.row_id === row.id);
       const text2 = there && (there.content.draft ?? there.content);
       const was = text2?.map;
-      if (there && was && was.key === next.key) {
+      if (there && was && was.key === next.key && !apart && !there.content.gone) {
         if (sameCopy(was, next)) return json({ result: there.content.draft ? "updated" : "same", rowId: row.id, slug: there.slug });
         const { error } = await admin.from("site_pages").update({ content: { ...there.content, draft: { ...text2, map: next } } }).eq("row_id", row.id);
         if (error) throw new Error(error.message);
         return json({ result: "updated", rowId: row.id, slug: there.slug });
       }
       try {
-        const done = await writePage(admin, businessId, row, site, new Set(raw.filter((p) => p.row_id !== row.id).map((p) => p.slug)), void 0, false, false, card);
+        const done = await writePage(admin, businessId, row, site, new Set(raw.filter((p) => p.row_id !== row.id).map((p) => p.slug)), card, items ?? [], apart);
         return json({ result: there ? "updated" : "new", rowId: row.id, slug: done.slug });
       } catch (e) {
         const wait = waitReply(e, input.phases);
@@ -2468,10 +2335,10 @@ Deno.serve(async (req) => {
     if (input.action === "pages-sync") {
       const { data } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
       const only = Array.isArray(input.only) ? input.only.map(String) : null;
-      const all = (data ?? []).filter((p) => !only || only.includes(p.row_id));
+      const all = (data ?? []).filter((p) => !only || only.includes(p.row_id) || p.content?.gone);
       const { data: cur } = await admin.from("business_sites").select("live").eq("business_id", businessId).maybeSingle();
       const goneList = { ...cur?.live?.gonePages ?? {} };
-      const removed = only ? [] : all.filter((p) => p.content?.gone);
+      const removed = all.filter((p) => p.content?.gone);
       const online = nextPages(all).filter((p) => all.find((x) => x.row_id === p.row_id).content?.draft);
       for (const p of removed) goneList[p.slug] = String(p.content.service ?? p.slug);
       for (const p of online) delete goneList[p.slug];
@@ -2508,42 +2375,6 @@ Deno.serve(async (req) => {
         }
       }
       return json({ online: online.length, removed: removed.length, published: !!site.published });
-    }
-    if (input.action === "page-apart") {
-      const { data: p } = await admin.from("site_pages").select("row_id, content").eq("business_id", businessId).eq("row_id", String(input.rowId ?? "")).maybeSingle();
-      if (!p) return json({ error: "This page is not there any more" }, 404);
-      const c = p.content;
-      const { draft: _d, fresh: _f, gone: _g, ...now } = c.draft ?? c;
-      const { error } = await admin.from("site_pages").update({ content: { ...c, gone: false, draft: { ...now, apart: true } } }).eq("row_id", p.row_id);
-      if (error) throw new Error(error.message);
-      return json({ ok: true });
-    }
-    if (input.action === "pages-build") {
-      const { data: rows } = await admin.from("content_map_rows").select("*").eq("business_id", businessId).order("position");
-      const { data: pages } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
-      const have = new Map((pages ?? []).map((p) => [p.row_id, p.slug]));
-      const opens = opensAt(site.content, rows ?? [], nextPages(pages ?? []));
-      const advice = adviceFor(site.content, rows ?? [], nextPages(pages ?? []));
-      for (const id of advice.keys()) if (!opens.has(id)) opens.set(id, "");
-      const todo = (rows ?? []).filter((r) => input.rowId ? r.id === input.rowId : !opens.has(r.id) && (input.rebuild || !have.has(r.id))).filter((r) => !(input.skip ?? []).includes(r.id)).slice(0, input.phases ? 1 : 4);
-      if (!todo.length) return json({ built: [], message: (rows ?? []).length ? "Every service that needs a page has one" : "Add keywords in the Content Map first" });
-      const taken = new Set((pages ?? []).filter((p) => !todo.some((t) => t.id === p.row_id)).map((p) => p.slug));
-      const built = [];
-      const failed = [];
-      const kept = [];
-      const until = input.phases ? void 0 : Date.now() + 6e4;
-      for (const r of todo) {
-        try {
-          const done = await writePage(admin, businessId, r, site, taken, until, false, !!input.anyway && !advice.get(r.id)?.card);
-          (done.kept ? kept : built).push(done.slug);
-        } catch (e) {
-          const wait = waitReply(e, input.phases);
-          if (wait) return json(wait);
-          failed.push(e instanceof Error ? e.message : String(e));
-        }
-      }
-      const remaining = (rows ?? []).filter((r) => !input.rowId && !input.rebuild && !have.has(r.id) && !opens.has(r.id) && !todo.includes(r) && !(input.skip ?? []).includes(r.id)).length;
-      return json({ built, kept, failed, remaining, tried: todo.map((r) => r.id) });
     }
     if (input.action === "unpublish") {
       await admin.from("business_sites").update({ published: false }).eq("business_id", businessId);

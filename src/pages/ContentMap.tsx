@@ -889,6 +889,14 @@ function ServiceCard({
   )
 }
 
+interface SyncLine {
+  name: string
+  text: string
+  bad?: boolean
+  /** Has no page, but can get one: "Create page" */
+  rowIds?: string[]
+}
+
 export default function ContentMap() {
   const { activeBusinessId } = useStore()
   const toast = useToast()
@@ -899,7 +907,7 @@ export default function ContentMap() {
   const [drafting, setDrafting] = useState(false)
   const [filling, setFilling] = useState<string[]>([]) // row ids being filled
   const [syncing, setSyncing] = useState('') // what the sync with the website is doing
-  const [note, setNote] = useState<{ name: string; text: string; bad?: boolean }[]>([]) // what it did, per service
+  const [note, setNote] = useState<SyncLine[]>([]) // what it did, per service
   const autoDrafted = useRef<string | null>(null)
   const inStep = useLocation().pathname.startsWith('/business/steps/')
   // What the onboarding knows: main services and duplicates, the service of each keyword, the chosen areas
@@ -1014,33 +1022,37 @@ export default function ContentMap() {
   const fillAll = async (list: Row[]) => {
     for (const r of list) await fill(r.id)
   }
-  /** Every card → its service page, then all of them online at once. The page has only what the card has. */
-  const syncSite = async () => {
-    setNote([])
-    const lines: { name: string; text: string; bad?: boolean }[] = []
+  /** Every card → its service page, then all of them online at once. The page has only what the card has.
+   *  one = "Create page" for a service that got none. */
+  const syncSite = async (one?: SyncLine) => {
+    const lines: SyncLine[] = []
     const ready: string[] = []
+    const list = one ? [{ name: one.name, rowIds: one.rowIds! }] : cards.map((x) => ({ name: x.name, rowIds: x.rows.map((r) => r.id) }))
+    if (!one) setNote([])
     try {
-      for (const [n, card] of cards.entries()) {
-        setSyncing(`Updating ${n + 1} of ${cards.length}…`)
+      for (const [n, x] of list.entries()) {
+        const doing = one ? 'Creating the page…' : `Updating ${n + 1} of ${list.length}…`
+        setSyncing(doing)
         try {
-          const r = await askAi<{ result: 'new' | 'updated' | 'same' | 'skipped'; rowId?: string; reason?: string }>('hosting', { action: 'map-page', businessId: activeBusinessId, rowIds: card.rows.map((x) => x.id) }, (left) =>
-            setSyncing(left ? `Goes on in ${left} s` : `Updating ${n + 1} of ${cards.length}…`),
+          const r = await askAi<{ result: 'new' | 'updated' | 'same' | 'skipped'; rowId?: string; reason?: string }>('hosting', { action: 'map-page', businessId: activeBusinessId, rowIds: x.rowIds, anyway: !!one }, (left) =>
+            setSyncing(left ? `Goes on in ${left} s` : doing),
           )
           if (r.rowId && r.result !== 'same') ready.push(r.rowId)
-          lines.push({ name: card.name, text: r.result === 'new' ? 'New page' : r.result === 'updated' ? 'Page updated' : r.result === 'same' ? 'No changes' : (r.reason ?? 'No own page needed') })
+          lines.push(r.result === 'skipped' ? { ...x, text: r.reason ?? 'No own page needed' } : { name: x.name, text: r.result === 'new' ? 'New page' : r.result === 'updated' ? 'Page updated' : 'No changes' })
         } catch (e) {
           const text = e instanceof Error ? e.message : 'Could not update'
           if (text === 'Build the website first') throw e
-          lines.push({ name: card.name, text, bad: true })
+          lines.push({ ...(one ? x : { name: x.name }), text, bad: true })
         }
       }
-      if (!ready.length) toast(lines.some((l) => l.bad) ? 'Some pages could not be updated' : 'The website is up to date', lines.some((l) => l.bad) ? 'error' : undefined)
-      else {
-        setSyncing('Putting online…')
-        const x = await invokeFn<{ online: number; published?: boolean }>('hosting', { action: 'pages-sync', businessId: activeBusinessId, only: ready })
-        toast(`${x.online} service page${x.online === 1 ? '' : 's'} updated. ${x.published === false ? 'Shown once the website is published' : 'The website shows it within 5 minutes'}`)
-      }
-      setNote(lines)
+      const failed = lines.some((l) => l.bad)
+      // Also takes the pages deleted in Website → Service pages off the website
+      setSyncing('Putting online…')
+      const x = await invokeFn<{ online: number; removed: number; published?: boolean }>('hosting', { action: 'pages-sync', businessId: activeBusinessId, only: ready })
+      const did = [x.online && `${x.online} service page${x.online === 1 ? '' : 's'} updated`, x.removed && `${x.removed} removed`].filter(Boolean).join(', ')
+      if (did) toast(`${did}. ${x.published === false ? 'Shown once the website is published' : 'The website shows it within 5 minutes'}`)
+      else toast(failed ? 'Some pages could not be updated' : 'The website is up to date', failed ? 'error' : undefined)
+      setNote((cur) => (one ? cur.map((l) => (l === one ? lines[0] : l)) : lines))
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not sync', 'error')
     } finally {
@@ -1141,8 +1153,15 @@ export default function ContentMap() {
               </div>
               <ul className="mt-2 divide-y divide-line">
                 {note.map((l) => (
-                  <li key={l.name} className="py-2 text-[15px] text-ink">
-                    <b>{l.name}:</b> <span className={l.bad ? 'text-red-800' : ''}>{l.text}</span>
+                  <li key={l.name} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2 text-[15px] text-ink">
+                    <p className="min-w-0 flex-1 basis-64">
+                      <b>{l.name}:</b> <span className={l.bad ? 'text-red-800' : ''}>{l.text}</span>
+                    </p>
+                    {l.rowIds && (
+                      <Button size="sm" variant="outline" icon={Plus} disabled={!!syncing} onClick={() => void syncSite(l)}>
+                        Create page
+                      </Button>
+                    )}
                   </li>
                 ))}
               </ul>

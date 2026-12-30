@@ -159,7 +159,7 @@ export function SiteBuilder({ businessId }: { businessId: string }) {
         <p className="text-sm text-muted">
           Template <b className="text-ink">{THEMES[site.content.template]?.name}</b> · built {fmt(site.built_at)} · last edited {fmt(site.updated_at)}
           <br />
-          Gallery, Reviews, News and FAQs update by themselves every hour from Google and the Content Map. New service pages go online when you click Sync with website. What you edited or deleted stays that way.
+          Gallery, Reviews, News and FAQs update by themselves every hour from Google and the Content Map. Service pages come from the Content Map when you click Sync with website there. What you edited or deleted stays that way.
         </p>
       ) : (
         <>
