@@ -618,7 +618,7 @@ async function syncSite(admin, businessId) {
   if (!site?.content) return 0;
   const content = site.content;
   const prev = site.live ?? {};
-  const state = prev.builtAt === site.built_at ? prev : { pageFails: prev.pageFails, builtAt: site.built_at };
+  const state = prev.builtAt === site.built_at ? prev : { gonePages: prev.gonePages, movedPages: prev.movedPages, builtAt: site.built_at };
   const builtAt = new Date(site.built_at).toISOString();
   const listOf = (p) => (content[p]?.[LIVE[p].list] ?? []).filter(Boolean);
   const since = Object.fromEntries(Object.keys(LIVE).map((p) => [p, state.since?.[p] ?? (listOf(p).length ? builtAt : "")]));
@@ -1509,6 +1509,21 @@ function advise(c, itemSlugs, rows, pages) {
   return out;
 }
 
+// src/lib/contentFill.ts
+var FILL_NEEDED = 60;
+function fillOf(items) {
+  const parts = [
+    ["fact", "facts", items.filter((i) => i.kind === "fact").length, 3],
+    ["answered question", "answered questions", items.filter((i) => i.kind === "question" && !!i.answer?.trim()).length, 3],
+    ["review", "reviews", items.filter((i) => i.kind === "proof" && !i.photo_id).length, 2],
+    ["photo", "photos", items.filter((i) => i.kind === "proof" && !!i.photo_id).length, 2]
+  ];
+  return {
+    percent: parts.reduce((n, [, , have, need]) => n + Math.min(have, need) * 10, 0),
+    missing: parts.filter(([, , have, need]) => have < need).map(([one, many, have, need]) => `${need - have} ${need - have === 1 ? one : many}`)
+  };
+}
+
 // supabase/functions/_shared/logicSchema.ts
 var STYLES = [
   { id: "short", name: "Short & simple", text: "1 or 2 short sentences. Plain, everyday words." },
@@ -1982,14 +1997,16 @@ Sitemap: ${origin}/sitemap.xml
     const { data: post } = await admin.from("blog_posts").select("slug, title, meta_description, body, image_url, published_at").eq("business_id", site.business_id).eq("slug", m[1]).lte("published_at", (/* @__PURE__ */ new Date()).toISOString()).maybeSingle();
     if (post) return html(renderSite(content, { ...opts, page: { kind: "post", post }, canonical: `${origin}/blog/${m[1]}` }), 200, robotsHeader);
   }
-  const gone = (site.live?.gonePages ?? {})[at.slice(1)];
+  const deleted = (site.live?.gonePages ?? {})[at.slice(1)];
+  const gone = deleted ?? (site.live?.movedPages ?? {})[at.slice(1)];
   if (gone) {
     const x = serviceLinks(content, [...services, { slug: "-", service: String(gone), title: "" }], serviceSlugs(content));
     const card = x.links.find((l) => l.href === "/-" && l.index >= 0);
     const own = card && content.services.items[card.index]?.details?.intro;
     const to = own ? `/services/${serviceSlugs(content)[card.index]}` : card ? "/services" : x.forward["/-"] ?? (content.hidden.includes("services") ? "/" : "/services");
-    return { status: 301, location: `${origin}${to}` };
+    return { status: deleted ? 301 : 302, location: `${origin}${to}` };
   }
+  if (serviceSlugs(content).some((x) => at === `/services/${x}`)) return { status: 302, location: `${origin}${content.hidden.includes("services") ? "/" : "/services"}` };
   return html(renderSite(content, { ...opts, page: { kind: "notfound" } }), 404, { "x-robots-tag": "noindex" });
 }
 function opensAt(content, rows, pages) {
@@ -2078,7 +2095,7 @@ async function writePage(admin, businessId, row, site, taken, card, items, apart
   })();
   for (const x of site.content?.customPages ?? []) taken.add(x.slug);
   const { data: was } = await admin.from("business_sites").select("live").eq("business_id", businessId).maybeSingle();
-  const old = Object.entries(was?.live?.gonePages ?? {}).find(([k, v]) => v === service && !taken.has(k))?.[0];
+  const old = Object.entries({ ...was?.live?.movedPages ?? {}, ...was?.live?.gonePages ?? {} }).find(([k, v]) => v === service && !taken.has(k))?.[0];
   const wish = !apart && fromUrl && !Object.values(PAGE_SLUG).includes(fromUrl) ? fromUrl : service;
   let slug = now?.slug || old || slugify2(wish).slice(0, 60) || "service";
   if (["blog", "robots-txt", "sitemap-xml", "enquiry", POLICY_SLUG, ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`;
@@ -2322,7 +2339,8 @@ Deno.serve(async (req) => {
       const card = [row, ...rows.filter((r) => r !== row)];
       const { data: items } = await admin.from("content_map_items").select("row_id, kind, text, answer, photo_id, review_id").in("row_id", card.map((r) => r.id)).order("created_at");
       const next = mapCopy(card, items ?? []);
-      if (!next.facts.length && !next.faqs.length) return json({ result: "empty", reason: "Fill this card first: add a fact or answer a question. Its page is made after that." });
+      const fill = fillOf(items ?? []);
+      if (fill.percent < FILL_NEEDED) return json({ result: "empty", percent: fill.percent, missing: fill.missing });
       const there = raw.find((p) => p.row_id === row.id);
       const text2 = there && (there.content.draft ?? there.content);
       const was = text2?.map;

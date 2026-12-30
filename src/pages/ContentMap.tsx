@@ -19,6 +19,7 @@ import { uploadFile } from '../lib/storage'
 import { useStore } from '../store/AppStore'
 import { db, invokeFn } from '../lib/supabase'
 import { askAi } from '../lib/ai'
+import { FILL_NEEDED, fillOf } from '../lib/contentFill'
 import { cn } from '../lib/utils'
 import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, withArea, type MapCardData } from '../lib/contentMap'
 import { FoldCard, MapCard, NoKeyword } from '../components/content/MapCard'
@@ -739,12 +740,14 @@ function ServiceCard({
   const listId = `cmap-area-${main.id}`
 
   const noKeyword = strict && !card.keywords.length
+  const fill = fillOf(items)
   return (
     <FoldCard
       name={name}
       keywords={card.keywords}
       summary={
         <>
+          <span className={cn('rounded-full px-3 py-1 text-sm font-semibold ring-1', fill.percent >= FILL_NEEDED ? 'bg-emerald-50 text-emerald-800 ring-emerald-200' : 'bg-red-50 text-red-800 ring-red-200')}>{fill.percent}% filled</span>
           <span>
             <b>{facts.length}</b> fact{facts.length === 1 ? '' : 's'}
           </span>
@@ -889,12 +892,21 @@ function ServiceCard({
   )
 }
 
+/** Scrolls to a service card and unfolds it. */
+function openCard(rowId: string) {
+  const card = document.getElementById(`card-${rowId}`)
+  card?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')?.click()
+  card?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
 interface SyncLine {
   name: string
   text: string
   bad?: boolean
   /** Has no page, but can get one: "Create page" */
   rowIds?: string[]
+  /** Not filled enough for a page: "Fill now" opens this card (its first row) */
+  fill?: string
 }
 
 export default function ContentMap() {
@@ -1034,11 +1046,11 @@ export default function ContentMap() {
         const doing = one ? 'Creating the page…' : `Updating ${n + 1} of ${list.length}…`
         setSyncing(doing)
         try {
-          const r = await askAi<{ result: 'new' | 'updated' | 'same' | 'skipped' | 'empty'; rowId?: string; reason?: string }>('hosting', { action: 'map-page', businessId: activeBusinessId, rowIds: x.rowIds, anyway: !!one }, (left) =>
+          const r = await askAi<{ result: 'new' | 'updated' | 'same' | 'skipped' | 'empty'; rowId?: string; reason?: string; percent?: number; missing?: string[] }>('hosting', { action: 'map-page', businessId: activeBusinessId, rowIds: x.rowIds, anyway: !!one }, (left) =>
             setSyncing(left ? `Goes on in ${left} s` : doing),
           )
           if (r.rowId && r.result !== 'same') ready.push(r.rowId)
-          if (r.result === 'empty') lines.push({ name: x.name, text: r.reason ?? 'Fill this card first' })
+          if (r.result === 'empty') lines.push({ name: x.name, fill: x.rowIds[0], text: `${r.percent ?? 0}% filled, needs ${FILL_NEEDED}% for a page. Still to add: ${(r.missing ?? []).join(', ')}` })
           else lines.push(r.result === 'skipped' ? { ...x, text: r.reason ?? 'No own page needed' } : { name: x.name, text: r.result === 'new' ? 'New page' : r.result === 'updated' ? 'Page updated' : 'No changes' })
         } catch (e) {
           const text = e instanceof Error ? e.message : 'Could not update'
@@ -1047,12 +1059,14 @@ export default function ContentMap() {
         }
       }
       const failed = lines.some((l) => l.bad)
+      const toFill = lines.filter((l) => l.fill).length
       // Also takes the pages deleted in Website → Service pages off the website
       setSyncing('Putting online…')
       const x = await invokeFn<{ online: number; removed: number; published?: boolean }>('hosting', { action: 'pages-sync', businessId: activeBusinessId, only: ready })
       const did = [x.online && `${x.online} service page${x.online === 1 ? '' : 's'} updated`, x.removed && `${x.removed} removed`].filter(Boolean).join(', ')
       if (did) toast(`${did}. ${x.published === false ? 'Shown once the website is published' : 'The website shows it within 5 minutes'}`)
-      else toast(failed ? 'Some pages could not be updated' : 'The website is up to date', failed ? 'error' : undefined)
+      else if (!toFill) toast(failed ? 'Some pages could not be updated' : 'The website is up to date', failed ? 'error' : undefined)
+      if (toFill) toast(`Fill ${toFill} service${toFill === 1 ? '' : 's'} first: at least ${FILL_NEEDED}% each, then sync again`, 'error')
       setNote((cur) => (one ? cur.map((l) => (l === one ? lines[0] : l)) : lines))
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not sync', 'error')
@@ -1163,6 +1177,11 @@ export default function ContentMap() {
                         Create page
                       </Button>
                     )}
+                    {l.fill && (
+                      <Button size="sm" variant="outline" icon={Pencil} onClick={() => openCard(l.fill!)}>
+                        Fill now
+                      </Button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -1170,8 +1189,8 @@ export default function ContentMap() {
           )}
           <div className="space-y-4">
             {cards.map((card) => (
+              <div key={card.rows[0].id} id={`card-${card.rows[0].id}`} className="scroll-mt-24">
               <ServiceCard
-                key={card.rows[0].id}
                 strict={strict}
                 businessId={activeBusinessId!}
                 card={card}
@@ -1187,6 +1206,7 @@ export default function ContentMap() {
                 setItems={setItems}
                 reload={load}
               />
+              </div>
             ))}
             {!!onb && unplaced.length > 0 && (
               <Section title="Keywords not in the content map">

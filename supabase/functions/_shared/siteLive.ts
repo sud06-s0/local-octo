@@ -130,7 +130,7 @@ export async function syncSite(admin: SupabaseClient, businessId: string): Promi
   const content = site.content as SiteContent
   // Built again from Google: start over from the new website
   const prev = (site.live ?? {}) as LiveState & Any
-  const state: LiveState & Any = prev.builtAt === site.built_at ? prev : { pageFails: prev.pageFails, builtAt: site.built_at }
+  const state: LiveState & Any = prev.builtAt === site.built_at ? prev : { gonePages: prev.gonePages, movedPages: prev.movedPages, builtAt: site.built_at } // old addresses keep leading somewhere
   const builtAt = new Date(site.built_at).toISOString()
   const listOf = (p: LivePart) => (((content as Any)[p]?.[LIVE[p].list] ?? []) as Any[]).filter(Boolean)
   // What came before the website was built and isn't on it was left out; an empty part takes everything

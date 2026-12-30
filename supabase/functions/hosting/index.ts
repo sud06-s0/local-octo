@@ -46,6 +46,7 @@ import { siteLiveSync, syncSite } from '../_shared/siteLive.ts'
 import { sendGmail } from '../_shared/email.ts'
 import { PAGE_SLUG, renderSite, sectionForPath, serviceSlugs, type BlogArticle, type BlogCard, type ServicePage } from '../../../src/lib/site/render.ts'
 import { advise } from '../../../src/lib/site/advise.ts'
+import { FILL_NEEDED, fillOf } from '../../../src/lib/contentFill.ts'
 import { serviceLinks, textKey } from '../../../src/lib/site/services.ts'
 import { hasPolicies, OLD_POLICY_SLUG, POLICY_SLUG } from '../../../src/lib/site/policy.ts'
 import { checkDraft } from '../_shared/contentMap.ts'
@@ -290,15 +291,19 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
     const { data: post } = await admin.from('blog_posts').select('slug, title, meta_description, body, image_url, published_at').eq('business_id', site.business_id).eq('slug', m[1]).lte('published_at', new Date().toISOString()).maybeSingle()
     if (post) return html(renderSite(content, { ...opts, page: { kind: 'post', post: post as BlogArticle }, canonical: `${origin}/blog/${m[1]}` }), 200, robotsHeader)
   }
-  // A page that was deleted: its visitors go to the page of that service, else to the services
-  const gone = ((site.live as Any)?.gonePages ?? {})[at.slice(1)]
+  // A page that was deleted: its visitors go to the page of that service, else to the services. movedPages = taken off all
+  // at once, to be made again from the Content Map (302: the address comes back)
+  const deleted = ((site.live as Any)?.gonePages ?? {})[at.slice(1)]
+  const gone = deleted ?? ((site.live as Any)?.movedPages ?? {})[at.slice(1)]
   if (gone) {
     const x = serviceLinks(content, [...services, { slug: '-', service: String(gone), title: '' }], serviceSlugs(content))
     const card = x.links.find((l) => l.href === '/-' && l.index >= 0)
     const own = card && content.services.items[card.index]?.details?.intro
     const to = own ? `/services/${serviceSlugs(content)[card.index]}` : card ? '/services' : x.forward['/-'] ?? (content.hidden.includes('services') ? '/' : '/services')
-    return { status: 301, location: `${origin}${to}` }
+    return { status: deleted ? 301 : 302, location: `${origin}${to}` }
   }
+  // The address of a service card without a page (yet)
+  if (serviceSlugs(content).some((x) => at === `/services/${x}`)) return { status: 302, location: `${origin}${content.hidden.includes('services') ? '/' : '/services'}` }
   return html(renderSite(content, { ...opts, page: { kind: 'notfound' } }), 404, { 'x-robots-tag': 'noindex' })
 }
 
@@ -407,7 +412,7 @@ async function writePage(admin: SupabaseClient, businessId: string, row: Any, si
   // An existing page keeps its address when it is written again
   // Deleted before: it gets its old address back. The address of a menu page (/services) is not a service's own
   const { data: was } = await admin.from('business_sites').select('live').eq('business_id', businessId).maybeSingle()
-  const old = Object.entries(((was?.live as Any)?.gonePages ?? {}) as Record<string, string>).find(([k, v]) => v === service && !taken.has(k))?.[0]
+  const old = Object.entries({ ...((was?.live as Any)?.movedPages ?? {}), ...((was?.live as Any)?.gonePages ?? {}) } as Record<string, string>).find(([k, v]) => v === service && !taken.has(k))?.[0]
   const wish = !apart && fromUrl && !(Object.values(PAGE_SLUG) as string[]).includes(fromUrl) ? fromUrl : service
   let slug = now?.slug || old || slugify(wish).slice(0, 60) || 'service'
   if (['blog', 'robots-txt', 'sitemap-xml', 'enquiry', POLICY_SLUG, ...Object.values(PAGE_SLUG)].includes(slug)) slug = `${slug}-service`
@@ -699,7 +704,8 @@ Deno.serve(async (req) => {
       const { data: items } = await admin.from('content_map_items').select('row_id, kind, text, answer, photo_id, review_id').in('row_id', card.map((r) => r.id)).order('created_at')
       const next = mapCopy(card, (items ?? []) as Any[])
       // A page only from a filled card
-      if (!next.facts.length && !next.faqs.length) return json({ result: 'empty', reason: 'Fill this card first: add a fact or answer a question. Its page is made after that.' })
+      const fill = fillOf((items ?? []) as { kind: string }[])
+      if (fill.percent < FILL_NEEDED) return json({ result: 'empty', percent: fill.percent, missing: fill.missing })
       const there = raw.find((p) => p.row_id === row!.id)
       const text = there && ((there.content.draft ?? there.content) as Any)
       const was = text?.map as MapCopy | undefined
