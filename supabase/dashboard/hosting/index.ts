@@ -359,33 +359,45 @@ function serviceData(content, all, service, lib, linked = { photos: /* @__PURE__
   const pics = mine.length < 5 ? [...mine, ...lib.photos.filter((p) => !mine.includes(p)).slice(0, 5 - mine.length)] : mine;
   const revs = [...lib.reviews.filter((r) => linked.reviews.has(r.id)), ...lib.reviews.filter((r) => !linked.reviews.has(r.id) && about(String(r.text)))].slice(0, 8);
   return {
-    photos: pics.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) })),
+    photos: ofPhotos(pics, service),
     own: mine.length,
-    reviews: revs.map((r) => ({ author: String(r.author ?? "Customer"), photo: String(r.author_photo_url ?? ""), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) }))
+    reviews: ofReviews(revs)
   };
 }
+var ofReviews = (list) => list.map((r) => ({ author: String(r.author ?? "Customer"), photo: String(r.author_photo_url ?? ""), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) }));
+var ofPhotos = (list, service) => list.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) }));
+async function chosen(admin, businessId, m, service) {
+  const [{ data: ph }, { data: rv }] = await Promise.all([
+    m.photos.length ? admin.from("business_photos").select("id, url, seo_url, seo_description, notes").eq("business_id", businessId).in("id", m.photos) : Promise.resolve({ data: [] }),
+    m.reviews.length ? admin.from("reviews").select("id, author, author_photo_url, rating, text, review_created_at").eq("business_id", businessId).in("id", m.reviews) : Promise.resolve({ data: [] })
+  ]);
+  const order = (ids, list) => ids.map((id) => list.find((x) => x.id === id)).filter((x) => !!x);
+  const photos = ofPhotos(order(m.photos, ph ?? []), service);
+  return { photos, own: photos.length, reviews: ofReviews(order(m.reviews, rv ?? [])) };
+}
 async function servicePage(admin, businessId, content, all, service, p, lib) {
-  const L = lib ?? await library(admin, businessId);
+  const map = p?.content?.map;
   const [{ data: row }, { data: items }] = p ? await Promise.all([
     admin.from("content_map_rows").select("keyword, gbp_service, target_areas, cta_label, cta_url").eq("id", p.row_id).maybeSingle(),
     admin.from("content_map_items").select("kind, text, answer, review_id, photo_id").eq("row_id", p.row_id)
   ]) : [{ data: null }, { data: [] }];
   const c = p?.content ?? {};
   const its = items ?? [];
-  const d = serviceData(content, all, service, L, { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) });
+  const d = map ? await chosen(admin, businessId, map, service) : serviceData(content, all, service, lib ?? await library(admin, businessId), { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) });
   return {
     slug: p?.slug ?? "",
     service: String(c.service || row?.gbp_service || service),
-    areas: row?.target_areas ?? [],
+    areas: map?.areas ?? (row?.target_areas ?? []),
     title: String(c.title ?? ""),
     meta: String(c.meta ?? ""),
     h1: String(c.h1 ?? ""),
     intro: String(c.intro ?? ""),
     sections: (c.sections ?? []).map((x) => ({ heading: String(x.heading ?? ""), body: String(x.body ?? "") })).filter((x) => x.heading && x.body),
     beats: String(c.beats ?? ""),
-    facts: its.filter((i) => i.kind === "fact").map((i) => String(i.text)),
-    faqs: its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
+    facts: map?.facts ?? its.filter((i) => i.kind === "fact").map((i) => String(i.text)),
+    faqs: map?.faqs ?? its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
     ...d,
+    ...map ? { only: true } : {},
     cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || "Enquire now"), url: String(row?.cta_url ?? "") } : null
   };
 }
@@ -445,10 +457,10 @@ async function chosenAreas(admin, businessId) {
 }
 
 // src/lib/site/live.ts
-function syncAreas(places, chosen, seen) {
+function syncAreas(places, chosen2, seen) {
   const is = (list, x) => list.some((y) => norm(y) === norm(x));
-  const kept = places.filter((p) => !is(seen, p) || is(chosen, p));
-  return [...chosen.filter((c) => !is(seen, c) && !is(kept, c)), ...kept];
+  const kept = places.filter((p) => !is(seen, p) || is(chosen2, p));
+  return [...chosen2.filter((c) => !is(seen, c) && !is(kept, c)), ...kept];
 }
 var LIVE = {
   gallery: { list: "images", home: 8, cap: 80 },
@@ -641,10 +653,10 @@ async function syncSite(admin, businessId) {
       next[p] = { ...next[p], [LIVE[p].list]: r.items };
     }
   }
-  const chosen = await chosenAreas(admin, businessId).catch((e) => (console.error("site live areas", businessId, String(e)), null));
+  const chosen2 = await chosenAreas(admin, businessId).catch((e) => (console.error("site live areas", businessId, String(e)), null));
   const places = content.areas?.places ?? [];
-  if (chosen && content.areas) {
-    const list = syncAreas(places, chosen, state.areas ?? []);
+  if (chosen2 && content.areas) {
+    const list = syncAreas(places, chosen2, state.areas ?? []);
     if (JSON.stringify(list) !== JSON.stringify(places)) {
       next.areas = { ...next.areas, places: list };
       changed++;
@@ -654,7 +666,7 @@ async function syncSite(admin, businessId) {
     next.reviews = { ...next.reviews, rating: Number(b.google_rating), count: b.google_review_count };
     changed++;
   }
-  const { data: saved, error: e2 } = await admin.from("business_sites").update({ ...changed ? { content: next } : {}, live: { ...state, builtAt: site.built_at, since, seen, faqOrder, areas: chosen ?? state.areas ?? [] }, live_synced_at: now }).eq("business_id", businessId).eq("updated_at", site.updated_at).select("business_id");
+  const { data: saved, error: e2 } = await admin.from("business_sites").update({ ...changed ? { content: next } : {}, live: { ...state, builtAt: site.built_at, since, seen, faqOrder, areas: chosen2 ?? state.areas ?? [] }, live_synced_at: now }).eq("business_id", businessId).eq("updated_at", site.updated_at).select("business_id");
   if (e2) throw new Error(e2.message);
   return saved?.length ? changed : null;
 }
@@ -1284,19 +1296,21 @@ ${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc
     const name = it?.title || m?.service || "Service";
     const written = !!m?.sections.length;
     const h1 = written && m?.h1 || name;
-    const newer = !!m?.sections.length && !!m.beats && m.beats === textKey(d);
+    const only = !!m?.only && !!m.sections.length;
+    const newer = only || !!m?.sections.length && !!m.beats && m.beats === textKey(d);
     const intro = newer && m?.intro || d?.intro || m?.intro || it?.text || "";
     const link = svcLinks.find((l) => it ? l.index === page.index : l.map?.slug === m?.slug);
     title = written && m?.title || `${name}${b.city ? ` in ${b.city}` : ""} | ${b.name}`;
     description = written && m?.meta || intro.slice(0, 155);
     const own = (newer ? m?.sections : d?.sections) ?? [];
     const topics = new Set(own.map((x) => topicOf(x.heading)).filter(Boolean));
-    const sections = [...own, ...((newer ? d?.sections : m?.sections) ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))];
+    const sections = only ? own : [...own, ...((newer ? d?.sections : m?.sections) ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))];
     const key = (q) => q.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    const faqs = [...d?.faqs ?? [], ...m?.faqs ?? []].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k);
+    const faqs = [...!only && d?.faqs || [], ...m?.faqs ?? []].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k);
     let photos;
     let ownPhotos = m?.own ?? 0;
-    if (m?.photos.length) {
+    if (only) photos = m?.photos ?? [];
+    else if (m?.photos.length) {
       photos = m.photos;
       if (!ownPhotos && it?.image) {
         photos = [it.image, ...photos.filter((x) => x.url !== it.image.url)];
@@ -1309,7 +1323,7 @@ ${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc
     ogImage = main?.url ?? ogImage;
     const areas = m?.areas.length ? m.areas : c.areas.places.slice(0, 12);
     const about = m?.reviews ?? [];
-    const revs = about.length ? about : c.reviews.items.slice(0, 3);
+    const revs = about.length || only ? about : c.reviews.items.slice(0, 3);
     const others = svcLinks.filter((l) => l !== link);
     const ctaHref = m?.cta?.url && !/^https?:\/\/[^/]+\/?$/.test(m.cta.url) && !m.cta.url.includes(`/${m.slug}`) ? m.cta.url : "#contact";
     const row = (label, v) => v ? `<li><b>${label}:</b> ${v}</li>` : "";
@@ -1470,7 +1484,7 @@ function advise(c, itemSlugs, rows, pages) {
   const topic = (s) => topicOf2(s, brand, places);
   const { links } = serviceLinks(c, pages, itemSlugs);
   const online = links.flatMap((l) => [.../* @__PURE__ */ new Set([l.title, l.map?.service ?? ""])].filter(Boolean).map((name) => ({ l, key: topic(name).key })));
-  const chosen = /* @__PURE__ */ new Map();
+  const chosen2 = /* @__PURE__ */ new Map();
   for (const r of rows) {
     if (pages.some((p) => p.rowId === r.id)) continue;
     const t = topic(r.service);
@@ -1480,7 +1494,7 @@ function advise(c, itemSlugs, rows, pages) {
       out.set(r.id, { reason: `Already on the website: \u201C${there.title}\u201D is the page for this.${age} A second page would say the same and compete with it on Google.`, uses: there.href, card: !there.map });
       continue;
     }
-    const first = t.key ? chosen.get(t.key) : void 0;
+    const first = t.key ? chosen2.get(t.key) : void 0;
     if (first) {
       out.set(r.id, { reason: `Same service as \u201C${first}\u201D.${age} One page covers both; two alike would compete with each other on Google.`, uses: null, card: false });
       continue;
@@ -1489,7 +1503,7 @@ function advise(c, itemSlugs, rows, pages) {
       out.set(r.id, { reason: "This is a way of teaching or working, not a service of its own. It fits better as a part of the other service pages.", uses: null, card: false });
       continue;
     }
-    if (t.key) chosen.set(t.key, r.service);
+    if (t.key) chosen2.set(t.key, r.service);
   }
   return out;
 }
@@ -2006,6 +2020,7 @@ Answer NEW only when it is clearly better. Reply with JSON only: {"better":"NOW"
   }
 }
 function ownText(content, pages, slug) {
+  if (pages.find((p) => p.slug === slug)?.content?.map) return void 0;
   const l = serviceLinks(content, mapPages(pages), serviceSlugs(content)).links.find((x) => x.map?.slug === slug);
   const d = l && l.index >= 0 ? content.services.items[l.index]?.details : void 0;
   return d?.sections?.length ? d : void 0;
@@ -2036,23 +2051,54 @@ var adviceFor = (content, rows, pages) => {
     maps.map((m) => ({ ...m, rowId: online.find((p) => p.slug === m.slug).row_id }))
   );
 };
-async function writePage(admin, businessId, row, site, taken, until, direct = false, apart = false) {
-  const { data: items } = await admin.from("content_map_items").select("kind, text, answer, photo_id").eq("row_id", row.id);
+var sameCopy = (a, b) => {
+  const flat = (m) => JSON.stringify([m.key, m.facts, m.faqs.map((f) => [f.q, f.a]), m.areas, m.photos, m.reviews]);
+  return flat(a) === flat(b);
+};
+var once = (list) => [...new Set(list.map((x) => x.trim()).filter(Boolean))];
+function mapCopy(rows, items) {
+  const ids = rows.map((r) => String(r.id));
+  const its = ids.flatMap((id) => items.filter((i) => i.row_id === id));
+  const facts = once(its.filter((i) => i.kind === "fact").map((i) => String(i.text)));
+  const areas = once(rows.flatMap((r) => r.target_areas ?? []));
+  const made = [String(rows[0].gbp_service || rows[0].keyword), once(rows.flatMap((r) => [r.keyword, ...r.keywords ?? []])), areas, facts, its.filter((i) => i.kind === "question").map((i) => [i.text, i.answer ?? ""]), its.filter((i) => i.kind === "proof" && !i.photo_id && !i.review_id).map((i) => i.text)];
+  return {
+    rows: ids,
+    key: textKey({ intro: "", sections: [{ heading: "", body: JSON.stringify(made) }] }),
+    facts,
+    faqs: its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
+    areas,
+    photos: once(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))).slice(0, 24),
+    reviews: once(its.filter((i) => i.review_id).map((i) => String(i.review_id))).slice(0, 24)
+  };
+}
+async function writePage(admin, businessId, row, site, taken, until, direct = false, apart = false, card) {
+  const { data: now } = await admin.from("site_pages").select("slug, content").eq("row_id", row.id).maybeSingle();
+  const before = now ? now.content.draft ?? now.content : null;
+  const wasMap = before?.map;
+  let rows = card ?? [row];
+  if (!card && wasMap) {
+    const { data } = await admin.from("content_map_rows").select("*").eq("business_id", businessId).in("id", wasMap.rows).order("position");
+    rows = [row, ...(data ?? []).filter((r) => r.id !== row.id)];
+  }
+  const { data: items } = await admin.from("content_map_items").select("row_id, kind, text, answer, photo_id, review_id").in("row_id", rows.map((r) => r.id)).order("created_at");
+  const map = card || wasMap ? mapCopy(rows, items ?? []) : void 0;
   const its = items ?? [];
   const brand = site.content?.brand ?? {};
   const service = String(row.gbp_service || row.keyword);
-  const areas = row.target_areas ?? [];
-  const facts = its.filter((i) => i.kind === "fact").map((i) => i.text);
+  const areas = map?.areas ?? (row.target_areas ?? []);
+  const facts = map?.facts ?? its.filter((i) => i.kind === "fact").map((i) => i.text);
+  const more = map ? once(rows.flatMap((r) => [r.keyword, ...r.keywords ?? []])).filter((k) => k !== row.keyword).slice(0, 5) : [];
   const qa = its.filter((i) => i.kind === "question").map((i) => i.answer ? `Q: ${i.text} A: ${i.answer}` : `Q: ${i.text}`);
-  const proof = its.filter((i) => i.kind === "proof" && !i.photo_id).map((i) => i.text);
+  const proof = its.filter((i) => i.kind === "proof" && !i.photo_id && !(map && i.review_id)).map((i) => i.text);
   const allowed = [facts.join(" "), qa.join(" "), proof.join(" "), brand.address ?? "", brand.phone ?? "", (brand.hours ?? []).map((h) => `${h.day} ${h.time}`).join(" ")].join(" ");
   const prompt = (note = "") => [
     `Write the website page for the service "${service}" of "${brand.name}"${brand.city ? ` in ${brand.city}` : ""}${brand.category ? ` (${brand.category})` : ""}.`,
-    `Search it should rank for: "${row.keyword}". Areas served (main first): ${areas.join(", ") || brand.city || "the local area"}.`,
+    `Search it should rank for: "${row.keyword}"${more.length ? `, also: ${more.join(", ")}` : ""}. Areas served (main first): ${areas.join(", ") || brand.city || "the local area"}.`,
     facts.length ? `True facts (use them; never invent other prices, numbers, names or claims): ${facts.join(" | ")}` : 'No facts are given: do not state prices, timings, numbers or results \u2014 say "call us for details" where needed.',
     qa.length ? `What customers ask: ${qa.join(" | ")}` : "",
     proof.length ? `Real proof (may mention in your own words): ${proof.join(" | ")}` : "",
-    site.content?.about?.paragraphs?.length ? `About the business: ${site.content.about.paragraphs.join(" ").slice(0, 700)}` : "",
+    !map && site.content?.about?.paragraphs?.length ? `About the business: ${site.content.about.paragraphs.join(" ").slice(0, 700)}` : "",
     "Write for a customer in that area deciding whether to choose this business, in simple Indian English. Mention the service name 3\u20134 times in the whole page and the main area 2\u20133 times \u2014 never stuff the keyword phrase.",
     'Sections (each 80\u2013150 words, short paragraphs separated by a blank line, "- " bullets allowed, no other markdown): 1) what the service is and what the customer gets, 2) who it is for, 3) how it works / what to expect, 4) why choose this business here.',
     note,
@@ -2073,7 +2119,6 @@ async function writePage(admin, businessId, row, site, taken, until, direct = fa
     }
   })();
   for (const x of site.content?.customPages ?? []) taken.add(x.slug);
-  const { data: now } = await admin.from("site_pages").select("slug, content").eq("row_id", row.id).maybeSingle();
   const { data: was } = await admin.from("business_sites").select("live").eq("business_id", businessId).maybeSingle();
   const old = Object.entries(was?.live?.gonePages ?? {}).find(([k, v]) => v === service && !taken.has(k))?.[0];
   const wish = !apart && fromUrl && !Object.values(PAGE_SLUG).includes(fromUrl) ? fromUrl : service;
@@ -2090,9 +2135,10 @@ async function writePage(admin, businessId, row, site, taken, until, direct = fa
     intro: String(j.intro ?? "").slice(0, 600),
     sections: (j.sections ?? []).slice(0, 6).map((x) => ({ heading: String(x.heading ?? "").slice(0, 140), body: String(x.body ?? "").replace(/\*\*(.+?)\*\*/g, "$1").slice(0, 3e3) }))
   };
-  const before = now ? now.content.draft ?? now.content : null;
+  if (map) content.map = map;
   if (apart || before?.apart) content.apart = true;
-  if (now && !now.content.gone && !await better(w, service, allowed, before, content)) return { slug, kept: true };
+  if (card && !content.sections.some((x) => x.heading && x.body)) throw new Error(`"${service}": the AI gave no text. Try again.`);
+  if (!card && now && !now.content.gone && !await better(w, service, allowed, before, content)) return { slug, kept: true };
   const { data: others } = await admin.from("site_pages").select("slug, content").eq("business_id", businessId).neq("row_id", row.id);
   const own = ownText(site.content, [...nextPages(others ?? []), { slug, content }], slug);
   if (own) {
@@ -2372,12 +2418,60 @@ Deno.serve(async (req) => {
       const page = await servicePage(admin, businessId, content, links.map((l) => l.title), link.title, p);
       return json({ html: renderSite(content, { services: maps, noindex: true, page: { kind: "service", index: link.index, page } }) });
     }
+    if (input.action === "map-page") {
+      const ids = (input.rowIds ?? []).map(String).filter((x) => /^[0-9a-f-]{36}$/i.test(x)).slice(0, 20);
+      const [{ data: every }, { data: pg }, { data: cur }] = await Promise.all([
+        admin.from("content_map_rows").select("*").eq("business_id", businessId).order("position"),
+        admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId),
+        admin.from("business_sites").select("live").eq("business_id", businessId).maybeSingle()
+      ]);
+      const rows = (every ?? []).filter((r) => ids.includes(r.id));
+      if (!rows.length) return json({ error: "This service is not in the Content Map any more" }, 404);
+      const content = site.content;
+      const raw = pg ?? [];
+      const all = nextPages(raw);
+      const skip = (reason) => json({ result: "skipped", reason });
+      const nameOf = (r) => String(r.gbp_service || r.keyword);
+      const mine = rows.filter((r) => raw.some((p) => p.row_id === r.id));
+      const opens = opensAt(content, every ?? [], all);
+      let row = mine.find((r) => all.some((p) => p.row_id === r.id) && !opens.has(r.id));
+      if (!row) {
+        if (mine.some((r) => all.some((p) => p.row_id === r.id))) return skip(`Same service as the page ${opens.get(mine.find((r) => opens.has(r.id)).id)}: visitors are sent there.`);
+        const goneNames = Object.values(cur?.live?.gonePages ?? {});
+        if (mine.length || rows.some((r) => goneNames.includes(nameOf(r)))) return skip("Its page was deleted. To have it again, click Write page in Website \u2192 Service pages.");
+        const advice = adviceFor(content, every ?? [], all);
+        const takes = (r) => serviceLinks(content, [...mapPages(all), { slug: "-", service: nameOf(r), title: nameOf(r) }], serviceSlugs(content)).links.some((l) => l.map?.slug === "-" && l.index >= 0);
+        row = rows.find((r) => !opens.has(r.id) && (!advice.has(r.id) || advice.get(r.id).card && takes(r)));
+        if (!row) return skip(rows.map((r) => advice.get(r.id)?.reason).find(Boolean) ?? `Already on the website: ${opens.get(rows[0].id)} is the page for this.`);
+      }
+      const card = [row, ...rows.filter((r) => r !== row)];
+      const { data: items } = await admin.from("content_map_items").select("row_id, kind, text, answer, photo_id, review_id").in("row_id", card.map((r) => r.id)).order("created_at");
+      const next = mapCopy(card, items ?? []);
+      const there = raw.find((p) => p.row_id === row.id);
+      const text2 = there && (there.content.draft ?? there.content);
+      const was = text2?.map;
+      if (there && was && was.key === next.key) {
+        if (sameCopy(was, next)) return json({ result: there.content.draft ? "updated" : "same", rowId: row.id, slug: there.slug });
+        const { error } = await admin.from("site_pages").update({ content: { ...there.content, draft: { ...text2, map: next } } }).eq("row_id", row.id);
+        if (error) throw new Error(error.message);
+        return json({ result: "updated", rowId: row.id, slug: there.slug });
+      }
+      try {
+        const done = await writePage(admin, businessId, row, site, new Set(raw.filter((p) => p.row_id !== row.id).map((p) => p.slug)), void 0, false, false, card);
+        return json({ result: there ? "updated" : "new", rowId: row.id, slug: done.slug });
+      } catch (e) {
+        const wait = waitReply(e, input.phases);
+        if (wait) return json(wait);
+        throw e;
+      }
+    }
     if (input.action === "pages-sync") {
       const { data } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
-      const all = data ?? [];
+      const only = Array.isArray(input.only) ? input.only.map(String) : null;
+      const all = (data ?? []).filter((p) => !only || only.includes(p.row_id));
       const { data: cur } = await admin.from("business_sites").select("live").eq("business_id", businessId).maybeSingle();
       const goneList = { ...cur?.live?.gonePages ?? {} };
-      const removed = all.filter((p) => p.content?.gone);
+      const removed = only ? [] : all.filter((p) => p.content?.gone);
       const online = nextPages(all).filter((p) => all.find((x) => x.row_id === p.row_id).content?.draft);
       for (const p of removed) goneList[p.slug] = String(p.content.service ?? p.slug);
       for (const p of online) delete goneList[p.slug];
@@ -2394,7 +2488,8 @@ Deno.serve(async (req) => {
       if (site.domain && site.domain_status === "active") {
         await linkRows(admin, businessId, site.domain);
         const { data: rows } = await admin.from("content_map_rows").select("id, keyword, gbp_service, target_areas, page_url, cta_url").eq("business_id", businessId).order("position");
-        const now = nextPages(all);
+        const { data: after } = await admin.from("site_pages").select("row_id, slug, content").eq("business_id", businessId);
+        const now = (after ?? []).filter((p) => !p.content?.fresh);
         const advice = adviceFor(site.content, rows ?? [], now);
         for (const r of rows ?? []) {
           const uses = advice.get(r.id)?.uses;
@@ -2412,7 +2507,7 @@ Deno.serve(async (req) => {
           await admin.from("content_map_rows").update({ cta_url: `${to}#contact` }).eq("id", p.row_id).like("cta_url", `${old}%`);
         }
       }
-      return json({ online: online.length, removed: removed.length });
+      return json({ online: online.length, removed: removed.length, published: !!site.published });
     }
     if (input.action === "page-apart") {
       const { data: p } = await admin.from("site_pages").select("row_id, content").eq("business_id", businessId).eq("row_id", String(input.rowId ?? "")).maybeSingle();

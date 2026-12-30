@@ -144,16 +144,6 @@ export function syncKeywords(businessId: string, d: OnbData | null | undefined, 
   queue = p.catch(() => {})
   return p
 }
-/** A keyword added in the map is a keyword in use: it goes on the Business page's list too. '' = done, else why not */
-export async function addKeywordToBusiness(businessId: string, keyword: string): Promise<string> {
-  const { data, error } = await db().from('businesses').select('profile_settings').eq('id', businessId).maybeSingle()
-  if (error) return error.message
-  const s = (data?.profile_settings ?? {}) as { keywords?: string[]; trackKeywords?: string[] }
-  if ([...(s.keywords ?? []), ...(s.trackKeywords ?? [])].some((k) => norm(k) === norm(keyword))) return ''
-  const key = isNearMe(keyword) ? 'trackKeywords' : 'keywords'
-  const r = await db().from('businesses').update({ profile_settings: { ...s, [key]: [...(s[key] ?? []), keyword] } }).eq('id', businessId)
-  return r.error?.message ?? ''
-}
 export const hasArea = (r: MapRow, a: string) => (r.target_areas ?? []).some((x) => norm(x) === norm(a))
 /** The row's areas after ticking / unticking one */
 export const withArea = (r: MapRow, a: string, on: boolean) => (on ? (hasArea(r, a) ? (r.target_areas ?? []) : [...(r.target_areas ?? []), a]) : (r.target_areas ?? []).filter((x) => norm(x) !== norm(a)))

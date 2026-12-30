@@ -221,6 +221,8 @@ export interface ServicePage {
   photos: Img[]
   /** The first n photos show this service; the rest are the business's other photos. */
   own: number
+  /** Synced from the Content Map: the page shows only what is chosen there (text, photos, reviews, questions) */
+  only?: boolean
   cta: { label: string; url: string } | null
 }
 export type SitePage =
@@ -651,7 +653,8 @@ ${
     const name = it?.title || m?.service || 'Service'
     const written = !!m?.sections.length
     const h1 = (written && m?.h1) || name
-    const newer = !!m?.sections.length && !!m.beats && m.beats === textKey(d)
+    const only = !!m?.only && !!m.sections.length
+    const newer = only || (!!m?.sections.length && !!m.beats && m.beats === textKey(d))
     const intro = (newer && m?.intro) || d?.intro || m?.intro || it?.text || ''
     const link = svcLinks.find((l) => (it ? l.index === page.index : l.map?.slug === m?.slug))
     title = (written && m?.title) || `${name}${b.city ? ` in ${b.city}` : ''} | ${b.name}`
@@ -659,13 +662,14 @@ ${
     // Two texts about one service: a section on a subject the website's own text already covers is left out
     const own = (newer ? m?.sections : d?.sections) ?? []
     const topics = new Set(own.map((x) => topicOf(x.heading)).filter(Boolean))
-    const sections = [...own, ...((newer ? d?.sections : m?.sections) ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))]
+    const sections = only ? own : [...own, ...((newer ? d?.sections : m?.sections) ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))]
     const key = (q: string) => q.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-    const faqs = [...(d?.faqs ?? []), ...(m?.faqs ?? [])].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k)
+    const faqs = [...((!only && d?.faqs) || []), ...(m?.faqs ?? [])].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k)
     // Photos of this service first; without any, the site's other photos
     let photos: Img[]
     let ownPhotos = m?.own ?? 0
-    if (m?.photos.length) {
+    if (only) photos = m?.photos ?? []
+    else if (m?.photos.length) {
       photos = m.photos
       if (!ownPhotos && it?.image) {
         photos = [it.image, ...photos.filter((x) => x.url !== it.image!.url)]
@@ -678,7 +682,7 @@ ${
     ogImage = main?.url ?? ogImage
     const areas = m?.areas.length ? m.areas : c.areas.places.slice(0, 12)
     const about = m?.reviews ?? []
-    const revs = about.length ? about : c.reviews.items.slice(0, 3)
+    const revs = about.length || only ? about : c.reviews.items.slice(0, 3)
     const others = svcLinks.filter((l) => l !== link)
     const ctaHref = m?.cta?.url && !/^https?:\/\/[^/]+\/?$/.test(m.cta.url) && !m.cta.url.includes(`/${m.slug}`) ? m.cta.url : '#contact'
     const row = (label: string, v: string) => (v ? `<li><b>${label}:</b> ${v}</li>` : '')

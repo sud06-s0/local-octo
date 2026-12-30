@@ -549,7 +549,7 @@ export function HostingPanel({ businessId }: { businessId: string }) {
                 </Button>
               )}
               <p className="text-sm text-ink/70">
-                {live ? 'Each keyword’s website page and post buttons point to its page.' : 'Once the client’s domain is live, each keyword’s website page and post buttons switch to its page.'} Facts, answers and reviews added to the map show on the page within about 5 minutes; rewrite to refresh the text. A deleted page’s old address leads to the page of that service, or to Services.
+                {live ? 'Each keyword’s website page and post buttons point to its page.' : 'Once the client’s domain is live, each keyword’s website page and post buttons switch to its page.'} To bring changes of the Content Map to these pages, click Sync with website on the Content Map. A deleted page’s old address leads to the page of that service, or to Services.
               </p>
             </div>
             {!!notNeeded.length && (

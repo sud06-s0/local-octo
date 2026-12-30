@@ -174,33 +174,45 @@ function serviceData(content, all, service, lib, linked = { photos: /* @__PURE__
   const pics = mine.length < 5 ? [...mine, ...lib.photos.filter((p) => !mine.includes(p)).slice(0, 5 - mine.length)] : mine;
   const revs = [...lib.reviews.filter((r) => linked.reviews.has(r.id)), ...lib.reviews.filter((r) => !linked.reviews.has(r.id) && about(String(r.text)))].slice(0, 8);
   return {
-    photos: pics.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) })),
+    photos: ofPhotos(pics, service),
     own: mine.length,
-    reviews: revs.map((r) => ({ author: String(r.author ?? "Customer"), photo: String(r.author_photo_url ?? ""), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) }))
+    reviews: ofReviews(revs)
   };
 }
+var ofReviews = (list) => list.map((r) => ({ author: String(r.author ?? "Customer"), photo: String(r.author_photo_url ?? ""), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) }));
+var ofPhotos = (list, service) => list.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) }));
+async function chosen(admin, businessId, m, service) {
+  const [{ data: ph }, { data: rv }] = await Promise.all([
+    m.photos.length ? admin.from("business_photos").select("id, url, seo_url, seo_description, notes").eq("business_id", businessId).in("id", m.photos) : Promise.resolve({ data: [] }),
+    m.reviews.length ? admin.from("reviews").select("id, author, author_photo_url, rating, text, review_created_at").eq("business_id", businessId).in("id", m.reviews) : Promise.resolve({ data: [] })
+  ]);
+  const order = (ids, list) => ids.map((id) => list.find((x) => x.id === id)).filter((x) => !!x);
+  const photos = ofPhotos(order(m.photos, ph ?? []), service);
+  return { photos, own: photos.length, reviews: ofReviews(order(m.reviews, rv ?? [])) };
+}
 async function servicePage(admin, businessId, content, all, service, p, lib) {
-  const L = lib ?? await library(admin, businessId);
+  const map = p?.content?.map;
   const [{ data: row }, { data: items }] = p ? await Promise.all([
     admin.from("content_map_rows").select("keyword, gbp_service, target_areas, cta_label, cta_url").eq("id", p.row_id).maybeSingle(),
     admin.from("content_map_items").select("kind, text, answer, review_id, photo_id").eq("row_id", p.row_id)
   ]) : [{ data: null }, { data: [] }];
   const c = p?.content ?? {};
   const its = items ?? [];
-  const d = serviceData(content, all, service, L, { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) });
+  const d = map ? await chosen(admin, businessId, map, service) : serviceData(content, all, service, lib ?? await library(admin, businessId), { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) });
   return {
     slug: p?.slug ?? "",
     service: String(c.service || row?.gbp_service || service),
-    areas: row?.target_areas ?? [],
+    areas: map?.areas ?? (row?.target_areas ?? []),
     title: String(c.title ?? ""),
     meta: String(c.meta ?? ""),
     h1: String(c.h1 ?? ""),
     intro: String(c.intro ?? ""),
     sections: (c.sections ?? []).map((x) => ({ heading: String(x.heading ?? ""), body: String(x.body ?? "") })).filter((x) => x.heading && x.body),
     beats: String(c.beats ?? ""),
-    facts: its.filter((i) => i.kind === "fact").map((i) => String(i.text)),
-    faqs: its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
+    facts: map?.facts ?? its.filter((i) => i.kind === "fact").map((i) => String(i.text)),
+    faqs: map?.faqs ?? its.filter((i) => i.kind === "question" && String(i.answer ?? "").trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
     ...d,
+    ...map ? { only: true } : {},
     cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || "Enquire now"), url: String(row?.cta_url ?? "") } : null
   };
 }
@@ -797,19 +809,21 @@ ${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc
     const name = it?.title || m?.service || "Service";
     const written = !!m?.sections.length;
     const h1 = written && m?.h1 || name;
-    const newer = !!m?.sections.length && !!m.beats && m.beats === textKey(d);
+    const only = !!m?.only && !!m.sections.length;
+    const newer = only || !!m?.sections.length && !!m.beats && m.beats === textKey(d);
     const intro = newer && m?.intro || d?.intro || m?.intro || it?.text || "";
     const link = svcLinks.find((l) => it ? l.index === page.index : l.map?.slug === m?.slug);
     title = written && m?.title || `${name}${b.city ? ` in ${b.city}` : ""} | ${b.name}`;
     description = written && m?.meta || intro.slice(0, 155);
     const own = (newer ? m?.sections : d?.sections) ?? [];
     const topics = new Set(own.map((x) => topicOf(x.heading)).filter(Boolean));
-    const sections = [...own, ...((newer ? d?.sections : m?.sections) ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))];
+    const sections = only ? own : [...own, ...((newer ? d?.sections : m?.sections) ?? []).filter((x) => !topics.has(topicOf(x.heading)) && !own.some((o) => o.heading.trim().toLowerCase() === x.heading.trim().toLowerCase()))];
     const key = (q) => q.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    const faqs = [...d?.faqs ?? [], ...m?.faqs ?? []].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k);
+    const faqs = [...!only && d?.faqs || [], ...m?.faqs ?? []].filter((f, k, all) => all.findIndex((x) => key(x.q) === key(f.q)) === k);
     let photos;
     let ownPhotos = m?.own ?? 0;
-    if (m?.photos.length) {
+    if (only) photos = m?.photos ?? [];
+    else if (m?.photos.length) {
       photos = m.photos;
       if (!ownPhotos && it?.image) {
         photos = [it.image, ...photos.filter((x) => x.url !== it.image.url)];
@@ -822,7 +836,7 @@ ${id === "contact" ? "" : `<section class="cta-band"><div class="wrap"><h2>${esc
     ogImage = main?.url ?? ogImage;
     const areas = m?.areas.length ? m.areas : c.areas.places.slice(0, 12);
     const about = m?.reviews ?? [];
-    const revs = about.length ? about : c.reviews.items.slice(0, 3);
+    const revs = about.length || only ? about : c.reviews.items.slice(0, 3);
     const others = svcLinks.filter((l) => l !== link);
     const ctaHref = m?.cta?.url && !/^https?:\/\/[^/]+\/?$/.test(m.cta.url) && !m.cta.url.includes(`/${m.slug}`) ? m.cta.url : "#contact";
     const row = (label, v) => v ? `<li><b>${label}:</b> ${v}</li>` : "";

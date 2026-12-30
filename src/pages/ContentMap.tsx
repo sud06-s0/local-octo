@@ -4,12 +4,13 @@
 // Data: one row per target keyword (5–8), each tied to a Google category, a Google service, a website
 // page, target areas and a call to action, with the facts, customer questions and proof that make content specific.
 // Everything that can be found is filled in automatically (content-map function): an empty map is drafted on first
-// open from the keywords, the Google profile and reviews; a row added by hand is filled from its keyword. Whatever is
+// open from the keywords, the Google profile and reviews. Whatever is
 // still empty shows as "Missing" — that's what to ask the client (facts, answers). Edited here (tables
-// content_map_rows / content_map_items, members' RLS). Confirm map = the sign-off (confirmed_at on every row).
+// content_map_rows / content_map_items, members' RLS). Sync with website = every card's page on the website gets exactly
+// what the card has (hosting: map-page, then pages-sync). Confirm map = the sign-off (confirmed_at on every row).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
-import { ArrowLeft, Check, CheckCircle2, ImageIcon, ListChecks, Loader2, Map as MapIcon, MessageCircleQuestion, Pencil, Plus, Quote, Save, Search, Sparkles, Trash2, Upload, X } from 'lucide-react'
+import { ArrowLeft, Check, CheckCircle2, ImageIcon, ListChecks, Loader2, Map as MapIcon, MessageCircleQuestion, Pencil, Plus, Quote, Save, Search, Sparkles, Trash2, Upload, UploadCloud, X } from 'lucide-react'
 import { Button, Card, Stars } from '../components/ui/primitives'
 import { useToast } from '../components/ui/Toast'
 import { Modal } from '../components/ui/Modal'
@@ -17,8 +18,9 @@ import { toJpegWithSize } from '../lib/image'
 import { uploadFile } from '../lib/storage'
 import { useStore } from '../store/AppStore'
 import { db, invokeFn } from '../lib/supabase'
+import { askAi } from '../lib/ai'
 import { cn } from '../lib/utils'
-import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, addKeywordToBusiness, withArea, type MapCardData } from '../lib/contentMap'
+import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, withArea, type MapCardData } from '../lib/contentMap'
 import { FoldCard, MapCard, NoKeyword } from '../components/content/MapCard'
 import { useAuth } from '../store/AuthProvider'
 import { Section } from '../components/onboarding/ui'
@@ -896,7 +898,8 @@ export default function ContentMap() {
   const [library, setLibrary] = useState<LibPhoto[]>([])
   const [drafting, setDrafting] = useState(false)
   const [filling, setFilling] = useState<string[]>([]) // row ids being filled
-  const [newKw, setNewKw] = useState<string | null>(null) // Add row: the keyword being typed
+  const [syncing, setSyncing] = useState('') // what the sync with the website is doing
+  const [note, setNote] = useState<{ name: string; text: string; bad?: boolean }[]>([]) // what it did, per service
   const autoDrafted = useRef<string | null>(null)
   const inStep = useLocation().pathname.startsWith('/business/steps/')
   // What the onboarding knows: main services and duplicates, the service of each keyword, the chosen areas
@@ -970,6 +973,7 @@ export default function ContentMap() {
   }
   useEffect(() => {
     setRows(null)
+    setNote([])
     setOptions(null)
     void load().then((list) => {
       // An empty map is drafted straight away, once per visit
@@ -1010,24 +1014,38 @@ export default function ContentMap() {
   const fillAll = async (list: Row[]) => {
     for (const r of list) await fill(r.id)
   }
-  const addRow = async () => {
-    const keyword = (newKw ?? '').trim()
-    if (!keyword) return
-    if (rows?.some((r) => r.keyword.toLowerCase() === keyword.toLowerCase())) return toast('That keyword is already in the map', 'error')
-    const { data, error } = await db()
-      .from('content_map_rows')
-      .insert({ business_id: activeBusinessId, keyword, position: (rows?.length ?? 0) + 1 })
-      .select(ROW_COLS)
-      .single()
-    if (error) return toast(error.message, 'error')
-    setNewKw(null)
-    setRows([...(rows ?? []), data as Row])
-    if (onb?.old) {
-      const bad = await addKeywordToBusiness(activeBusinessId!, keyword)
-      if (bad) toast(`Not added to the Business page: ${bad}`, 'error')
-      else setUsed((cur) => unique([...cur, keyword]))
+  /** Every card → its service page, then all of them online at once. The page has only what the card has. */
+  const syncSite = async () => {
+    setNote([])
+    const lines: { name: string; text: string; bad?: boolean }[] = []
+    const ready: string[] = []
+    try {
+      for (const [n, card] of cards.entries()) {
+        setSyncing(`Updating ${n + 1} of ${cards.length}…`)
+        try {
+          const r = await askAi<{ result: 'new' | 'updated' | 'same' | 'skipped'; rowId?: string; reason?: string }>('hosting', { action: 'map-page', businessId: activeBusinessId, rowIds: card.rows.map((x) => x.id) }, (left) =>
+            setSyncing(left ? `Goes on in ${left} s` : `Updating ${n + 1} of ${cards.length}…`),
+          )
+          if (r.rowId && r.result !== 'same') ready.push(r.rowId)
+          lines.push({ name: card.name, text: r.result === 'new' ? 'New page' : r.result === 'updated' ? 'Page updated' : r.result === 'same' ? 'No changes' : (r.reason ?? 'No own page needed') })
+        } catch (e) {
+          const text = e instanceof Error ? e.message : 'Could not update'
+          if (text === 'Build the website first') throw e
+          lines.push({ name: card.name, text, bad: true })
+        }
+      }
+      if (!ready.length) toast(lines.some((l) => l.bad) ? 'Some pages could not be updated' : 'The website is up to date', lines.some((l) => l.bad) ? 'error' : undefined)
+      else {
+        setSyncing('Putting online…')
+        const x = await invokeFn<{ online: number; published?: boolean }>('hosting', { action: 'pages-sync', businessId: activeBusinessId, only: ready })
+        toast(`${x.online} service page${x.online === 1 ? '' : 's'} updated. ${x.published === false ? 'Shown once the website is published' : 'The website shows it within 5 minutes'}`)
+      }
+      setNote(lines)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not sync', 'error')
+    } finally {
+      setSyncing('')
     }
-    void fill((data as Row).id)
   }
   const confirm = async () => {
     const { error } = await db().from('content_map_rows').update({ confirmed_at: new Date().toISOString() }).eq('business_id', activeBusinessId)
@@ -1062,30 +1080,11 @@ export default function ContentMap() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {newKw === null ? (
-            <Button variant="outline" icon={Plus} onClick={() => setNewKw('')} disabled={!rows || rows.length >= 8}>
-              Add keyword
+          {!!rows?.length && canEdit && (
+            <Button icon={syncing ? Loader2 : UploadCloud} onClick={() => void syncSite()} disabled={!!syncing || filling.length > 0}>
+              {syncing || 'Sync with website'}
             </Button>
-          ) : (
-            <form
-              className="flex gap-2"
-              onSubmit={(e) => {
-                e.preventDefault()
-                void addRow()
-              }}
-            >
-              <input autoFocus value={newKw} onChange={(e) => setNewKw(e.target.value)} maxLength={120} placeholder="Keyword, e.g. dentist in JP Nagar" className={cn(field, 'w-72')} />
-              <Button type="submit" icon={Plus} disabled={!newKw.trim()}>
-                Add
-              </Button>
-              <Button type="button" variant="ghost" icon={X} onClick={() => setNewKw(null)}>
-                Cancel
-              </Button>
-            </form>
           )}
-          <Button icon={drafting ? Loader2 : Sparkles} onClick={draft} disabled={drafting || !rows || rows.length >= 8}>
-            {drafting ? 'Drafting… (up to a minute)' : rows?.length ? 'Draft more from keywords' : 'Draft from keywords & Google'}
-          </Button>
         </div>
       </div>
 
@@ -1132,6 +1131,23 @@ export default function ContentMap() {
               </Button>
             )}
           </Card>
+          {!!note.length && (
+            <Card className="mb-6 p-5">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[17px] font-semibold text-ink">Last sync</p>
+                <button type="button" onClick={() => setNote([])} aria-label="Close" className="rounded-lg p-2 text-ink hover:bg-canvas">
+                  <X className="size-5" />
+                </button>
+              </div>
+              <ul className="mt-2 divide-y divide-line">
+                {note.map((l) => (
+                  <li key={l.name} className="py-2 text-[15px] text-ink">
+                    <b>{l.name}:</b> <span className={l.bad ? 'text-red-800' : ''}>{l.text}</span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
           <div className="space-y-4">
             {cards.map((card) => (
               <ServiceCard

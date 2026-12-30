@@ -11,6 +11,17 @@ type Any = Record<string, any> // eslint-disable-line @typescript-eslint/no-expl
 /* What is written, rewritten or deleted waits in the page's row until "Sync with website":
  *   content.draft = the text that waits · content.fresh = was never on the website · content.gone = is taken off by the sync */
 type PageRow = { slug: string; content: Any }
+/** content.map = the page was synced from the Content Map ("Sync with website" there) and shows only this: what the
+ *  service's card had at that sync. rows = the card's rows, key = what the text was written from. */
+export interface MapCopy {
+  rows: string[]
+  key: string
+  facts: string[]
+  faqs: { q: string; a: string }[]
+  areas: string[]
+  photos: string[]
+  reviews: string[]
+}
 const plain = (c: Any): Any => {
   const { draft: _d, fresh: _f, gone: _g, ...rest } = c
   return rest
@@ -42,16 +53,29 @@ export function serviceData(content: SiteContent, all: string[], service: string
   const pics = mine.length < 5 ? [...mine, ...lib.photos.filter((p) => !mine.includes(p)).slice(0, 5 - mine.length)] : mine
   const revs = [...lib.reviews.filter((r) => linked.reviews.has(r.id)), ...lib.reviews.filter((r) => !linked.reviews.has(r.id) && about(String(r.text)))].slice(0, 8)
   return {
-    photos: pics.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) })),
+    photos: ofPhotos(pics, service),
     own: mine.length,
-    reviews: revs.map((r) => ({ author: String(r.author ?? 'Customer'), photo: String(r.author_photo_url ?? ''), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) })),
+    reviews: ofReviews(revs),
   }
+}
+
+const ofReviews = (list: Any[]) => list.map((r) => ({ author: String(r.author ?? 'Customer'), photo: String(r.author_photo_url ?? ''), date: dayOf(r.review_created_at), rating: Number(r.rating) || 5, text: String(r.text) }))
+const ofPhotos = (list: Any[], service: string) => list.map((p) => ({ url: String(p.seo_url || p.url), alt: String(p.seo_description || p.notes?.caption || service) }))
+/** The photos and reviews chosen in the Content Map, in that order. */
+async function chosen(admin: SupabaseClient, businessId: string, m: MapCopy, service: string) {
+  const [{ data: ph }, { data: rv }] = await Promise.all([
+    m.photos.length ? admin.from('business_photos').select('id, url, seo_url, seo_description, notes').eq('business_id', businessId).in('id', m.photos) : Promise.resolve({ data: [] }),
+    m.reviews.length ? admin.from('reviews').select('id, author, author_photo_url, rating, text, review_created_at').eq('business_id', businessId).in('id', m.reviews) : Promise.resolve({ data: [] }),
+  ])
+  const order = (ids: string[], list: Any[]) => ids.map((id) => list.find((x) => x.id === id)).filter((x): x is Any => !!x)
+  const photos = ofPhotos(order(m.photos, (ph ?? []) as Any[]), service)
+  return { photos, own: photos.length, reviews: ofReviews(order(m.reviews, (rv ?? []) as Any[])) }
 }
 
 /** What one service's page adds to the website's own text: the Content Map row's written page, facts, answers and areas,
  *  and the photos and reviews about it. p = its page from the Content Map (undefined: it has none yet). */
 export async function servicePage(admin: SupabaseClient, businessId: string, content: SiteContent, all: string[], service: string, p?: { slug: string; row_id: string; content: Any }, lib?: Awaited<ReturnType<typeof library>>): Promise<ServicePage> {
-  const L = lib ?? (await library(admin, businessId))
+  const map = p?.content?.map as MapCopy | undefined
   const [{ data: row }, { data: items }] = p
     ? await Promise.all([
         admin.from('content_map_rows').select('keyword, gbp_service, target_areas, cta_label, cta_url').eq('id', p.row_id).maybeSingle(),
@@ -60,20 +84,21 @@ export async function servicePage(admin: SupabaseClient, businessId: string, con
     : [{ data: null }, { data: [] }]
   const c = p?.content ?? {}
   const its = (items ?? []) as Any[]
-  const d = serviceData(content, all, service, L, { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) })
+  const d = map ? await chosen(admin, businessId, map, service) : serviceData(content, all, service, lib ?? (await library(admin, businessId)), { photos: new Set(its.filter((i) => i.photo_id).map((i) => String(i.photo_id))), reviews: new Set(its.filter((i) => i.review_id).map((i) => String(i.review_id))) })
   return {
     slug: p?.slug ?? '',
     service: String(c.service || row?.gbp_service || service),
-    areas: (row?.target_areas ?? []) as string[],
+    areas: map?.areas ?? ((row?.target_areas ?? []) as string[]),
     title: String(c.title ?? ''),
     meta: String(c.meta ?? ''),
     h1: String(c.h1 ?? ''),
     intro: String(c.intro ?? ''),
     sections: ((c.sections ?? []) as Any[]).map((x) => ({ heading: String(x.heading ?? ''), body: String(x.body ?? '') })).filter((x) => x.heading && x.body),
     beats: String(c.beats ?? ''),
-    facts: its.filter((i) => i.kind === 'fact').map((i) => String(i.text)),
-    faqs: its.filter((i) => i.kind === 'question' && String(i.answer ?? '').trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
+    facts: map?.facts ?? its.filter((i) => i.kind === 'fact').map((i) => String(i.text)),
+    faqs: map?.faqs ?? its.filter((i) => i.kind === 'question' && String(i.answer ?? '').trim()).map((i) => ({ q: String(i.text), a: String(i.answer) })),
     ...d,
+    ...(map ? { only: true } : {}),
     cta: row?.cta_url || row?.cta_label ? { label: String(row?.cta_label || 'Enquire now'), url: String(row?.cta_url ?? '') } : null,
   }
 }
