@@ -12,7 +12,7 @@ import { db, invokeFn } from '../../lib/supabase'
 import { cn } from '../../lib/utils'
 import { approvedCats, buildChanges, catKey, chosenServices, cores, isChopped, isNearMe, missing, norm, scoreKeywords, type AreaItem, type KwItem, type MapGroup, type OnbData, type ScreenKey, linkFor, phoneDigits, phoneKind, phoneLink } from '../../../supabase/functions/_shared/onboardingRules'
 import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, withArea, type MapRow } from '../../lib/contentMap'
-import { MapCard, NoKeyword } from '../content/MapCard'
+import { FoldCard, MapCard, mapSummary, NoKeyword } from '../content/MapCard'
 import { useAuth } from '../../store/AuthProvider'
 import { Categories, Health, Services } from './ScreensStart'
 import { Inline, Note, rankLabel, Section, Table, Td, Th, Title, Working, type Ctx, usePlainToast } from './ui'
@@ -511,8 +511,8 @@ function OldMap({ c }: { c: Ctx }) {
         cards.map(({ key, name, keywords, services: names, rows: mine }) => {
           const category = mine.find((r) => r.category)?.category ?? ''
           return (
+            <FoldCard key={key} name={name} keywords={keywords} startOpen={strict && !keywords.length} summary={mapSummary(category, mine.some((r) => r.priority === 'high') ? 'high' : 'normal', areas.filter((a) => mine.some((r) => hasArea(r, a))).length)}>
             <MapCard
-              key={key}
               title={name}
               keywords={keywords}
               services={names}
@@ -546,6 +546,7 @@ function OldMap({ c }: { c: Ctx }) {
                 </NoKeyword>
               )}
             </MapCard>
+            </FoldCard>
           )
         })
       )}
@@ -606,21 +607,22 @@ function NewMap({ c }: { c: Ctx }) {
       ) : (
         <>
           {groups.map((g) => (
-            <MapCard
-              key={g.serviceId}
-              title={g.service}
-              keywords={g.keywords}
-              services={g.services}
-              category={g.category}
-              categories={cats.map((x) => x.name)}
-              priority={g.priority}
-              areas={(c.v.data.areas?.items ?? []).map((a) => a.name)}
-              picked={g.areas}
-              locked={c.locked}
-              onCategory={(category) => put(g.serviceId, { category })}
-              onPriority={(priority) => put(g.serviceId, { priority })}
-              onArea={(a, on) => put(g.serviceId, { areas: on ? [...g.areas, a] : g.areas.filter((x) => x !== a) })}
-            />
+            <FoldCard key={g.serviceId} name={g.service} keywords={g.keywords} summary={mapSummary(g.category, g.priority, g.areas.length)}>
+              <MapCard
+                title={g.service}
+                keywords={g.keywords}
+                services={g.services}
+                category={g.category}
+                categories={cats.map((x) => x.name)}
+                priority={g.priority}
+                areas={(c.v.data.areas?.items ?? []).map((a) => a.name)}
+                picked={g.areas}
+                locked={c.locked}
+                onCategory={(category) => put(g.serviceId, { category })}
+                onPriority={(priority) => put(g.serviceId, { priority })}
+                onArea={(a, on) => put(g.serviceId, { areas: on ? [...g.areas, a] : g.areas.filter((x) => x !== a) })}
+              />
+            </FoldCard>
           ))}
           <Button variant="outline" icon={RefreshCw} disabled={!!c.busy || c.locked} onClick={() => c.run('map')}>
             Build the map again

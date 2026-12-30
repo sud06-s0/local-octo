@@ -1,13 +1,44 @@
 // src/components/content/MapCard.tsx
 // One service of the content map: its keywords, services, Google category, priority and areas. The same card in the
 // onboarding (screen 7) and on the Content Map page.
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
+import { ChevronDown } from 'lucide-react'
+import { cn } from '../../lib/utils'
 import { Button, Checkbox } from '../ui/primitives'
 import { Choice, Section } from '../onboarding/ui'
 
-/** One service of the content map */
+/** A service folded to its name, keywords and a short summary; the arrow opens everything below. */
+export function FoldCard({ name, keywords, summary, startOpen = false, children }: { name: string; keywords: string[]; summary: ReactNode; startOpen?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(startOpen)
+  return (
+    <section className="rounded-xl border border-line bg-white shadow-sm">
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${name}: ${open ? 'hide' : 'show'} details`} className={cn('flex w-full items-start gap-3 px-5 py-4 text-left hover:bg-canvas', open ? 'rounded-t-xl border-b border-line' : 'rounded-xl')}>
+        <ChevronDown className={cn('mt-0.5 size-6 shrink-0 text-ink transition', !open && '-rotate-90')} />
+        <span className="min-w-0 flex-1">
+          <span className="block text-[18px] font-semibold text-ink">{name}</span>
+          <span className="mt-0.5 block text-[15px] break-words text-ink">
+            <b className="font-semibold">Keywords:</b> {keywords.join(', ') || 'None chosen'}
+          </span>
+          <span className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[15px] text-ink">{summary}</span>
+        </span>
+      </button>
+      {/* Stays in place when folded, so nothing typed is lost */}
+      <div hidden={!open}>{children}</div>
+    </section>
+  )
+}
+/** The summary in the onboarding */
+export const mapSummary = (category: string, priority: string, areas: number) => (
+  <>
+    <span>{category || 'No category yet'}</span>
+    <span><b>{priority === 'high' ? 'High' : 'Normal'}</b> priority</span>
+    <span><b>{areas}</b> area{areas === 1 ? '' : 's'}</span>
+  </>
+)
+
+/** One service of the content map: what the arrow of its FoldCard opens */
 export function MapCard(p: {
-  title: string
+  title: string // the service, for screen readers: FoldCard shows it
   keywords: string[]
   services: string[]
   category: string
@@ -21,11 +52,10 @@ export function MapCard(p: {
   onArea: (area: string, on: boolean) => void
   right?: ReactNode // next to the title
   addArea?: ReactNode // under the areas
-  className?: string
   children?: ReactNode // more of this service, under its details
 }) {
   return (
-    <Section title={p.title} right={p.right} className={p.className}>
+    <Section title="Details" right={p.right} className="rounded-t-none border-0 shadow-none">
       <dl className="grid gap-x-8 gap-y-4 md:grid-cols-2">
         <div>
           <dt className="text-[15px] font-semibold text-ink">Keywords</dt>

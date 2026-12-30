@@ -9,7 +9,7 @@
 // content_map_rows / content_map_items, members' RLS). Confirm map = the sign-off (confirmed_at on every row).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
-import { ArrowLeft, Check, CheckCircle2, ChevronDown, ImageIcon, ListChecks, Loader2, Map as MapIcon, MessageCircleQuestion, Pencil, Plus, Quote, Save, Search, Sparkles, Trash2, Upload, X } from 'lucide-react'
+import { ArrowLeft, Check, CheckCircle2, ImageIcon, ListChecks, Loader2, Map as MapIcon, MessageCircleQuestion, Pencil, Plus, Quote, Save, Search, Sparkles, Trash2, Upload, X } from 'lucide-react'
 import { Button, Card, Stars } from '../components/ui/primitives'
 import { useToast } from '../components/ui/Toast'
 import { Modal } from '../components/ui/Modal'
@@ -19,7 +19,7 @@ import { useStore } from '../store/AppStore'
 import { db, invokeFn } from '../lib/supabase'
 import { cn } from '../lib/utils'
 import { deletedAreas, dropAreas, hasArea, keywordsDecide, mapCards, syncKeywords, unique, addKeywordToBusiness, withArea, type MapCardData } from '../lib/contentMap'
-import { MapCard, NoKeyword } from '../components/content/MapCard'
+import { FoldCard, MapCard, NoKeyword } from '../components/content/MapCard'
 import { useAuth } from '../store/AuthProvider'
 import { Section } from '../components/onboarding/ui'
 import { catOn, norm, type OnbData } from '../../supabase/functions/_shared/onboardingRules'
@@ -665,7 +665,6 @@ function ServiceCard({
   strict: boolean // the keywords are chosen in the onboarding
 }) {
   const toast = useToast()
-  const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState(false)
   const [area, setArea] = useState('')
   const [finding, setFinding] = useState(false)
@@ -739,44 +738,36 @@ function ServiceCard({
 
   const noKeyword = strict && !card.keywords.length
   return (
-    <section className="rounded-xl border border-line bg-white shadow-sm">
-      {/* Folded: the service, its keywords and what it has. The arrow opens everything below. */}
-      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${name}: ${open ? 'hide' : 'show'} details`} className={cn('flex w-full items-start gap-3 px-5 py-4 text-left hover:bg-canvas', open ? 'rounded-t-xl border-b border-line' : 'rounded-xl')}>
-        <ChevronDown className={cn('mt-0.5 size-6 shrink-0 text-ink transition', !open && '-rotate-90')} />
-        <span className="min-w-0 flex-1">
-          <span className="block text-[18px] font-semibold text-ink">{name}</span>
-          <span className="mt-0.5 block text-[15px] break-words text-ink">
-            <b className="font-semibold">Keywords:</b> {card.keywords.join(', ') || 'None chosen'}
+    <FoldCard
+      name={name}
+      keywords={card.keywords}
+      summary={
+        <>
+          <span>
+            <b>{facts.length}</b> fact{facts.length === 1 ? '' : 's'}
           </span>
-          <span className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[15px] text-ink">
-            <span>
-              <b>{facts.length}</b> fact{facts.length === 1 ? '' : 's'}
-            </span>
-            <span>
-              <b>{questions.length ? `${questions.length - unanswered}/${questions.length}` : 0}</b> question{questions.length === 1 ? '' : 's'} answered
-            </span>
-            <span>
-              <b>{proof.length}</b> review{proof.length === 1 ? '' : 's'} and proof
-            </span>
-            <span>
-              <b>{photoItems.length}</b> photo{photoItems.length === 1 ? '' : 's'}
-            </span>
-            {ask.length ? (
-              <span className="rounded-full bg-amber-50 px-3 py-1 text-sm font-semibold text-amber-900 ring-1 ring-amber-200">{ask.length} to add</span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-800 ring-1 ring-emerald-200">
-                <CheckCircle2 className="size-4" /> Complete
-              </span>
-            )}
-            {noKeyword && <span className="rounded-full bg-red-50 px-3 py-1 text-sm font-semibold text-red-800 ring-1 ring-red-200">No keyword chosen</span>}
+          <span>
+            <b>{questions.length ? `${questions.length - unanswered}/${questions.length}` : 0}</b> question{questions.length === 1 ? '' : 's'} answered
           </span>
-        </span>
-      </button>
-      {/* Stays in place when folded, so nothing typed is lost */}
-      <div hidden={!open} >
+          <span>
+            <b>{proof.length}</b> review{proof.length === 1 ? '' : 's'} and proof
+          </span>
+          <span>
+            <b>{photoItems.length}</b> photo{photoItems.length === 1 ? '' : 's'}
+          </span>
+          {ask.length ? (
+            <span className="rounded-full bg-amber-50 px-3 py-1 text-sm font-semibold text-amber-900 ring-1 ring-amber-200">{ask.length} to add</span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-800 ring-1 ring-emerald-200">
+              <CheckCircle2 className="size-4" /> Complete
+            </span>
+          )}
+          {noKeyword && <span className="rounded-full bg-red-50 px-3 py-1 text-sm font-semibold text-red-800 ring-1 ring-red-200">No keyword chosen</span>}
+        </>
+      }
+    >
     <MapCard
-      title="Details"
-      className="rounded-t-none border-0 shadow-none"
+      title={name}
       keywords={card.keywords}
       services={card.services}
       category={category}
@@ -892,8 +883,7 @@ function ServiceCard({
           </div>
       </div>
     </MapCard>
-      </div>
-    </section>
+    </FoldCard>
   )
 }
 
