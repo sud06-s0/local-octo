@@ -114,8 +114,9 @@ section{padding:clamp(56px,8vw,96px) 0;position:relative}section.alt{background:
 .chips li{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:.5em 1em;font-weight:600;font-size:.95rem}
 .chips li::before{content:"📍 ";font-size:.85em}
 /* reviews */
-.rv{display:flex;gap:20px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:14px}
-.rv .card{flex:0 0 min(340px,85%);scroll-snap-align:start;padding:22px}
+.row4,.rv{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(230px,calc((100% - 60px)/4)),1fr));gap:20px}
+.rv .card{padding:22px}
+@media(max-width:640px){.rv{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:14px}.rv .card{flex:0 0 85%;scroll-snap-align:start}}
 .rv .who{display:flex;gap:12px;align-items:center;margin-bottom:10px}
 .rv .av{width:44px;height:44px;border-radius:999px;object-fit:cover;background:var(--p);color:var(--onp);display:flex;align-items:center;justify-content:center;font-weight:700}
 .rv small{color:var(--muted)}.rv .st{color:#f5a524;letter-spacing:2px;margin-bottom:8px}
@@ -301,13 +302,20 @@ export interface RenderOpts {
   /** Preview address: keep it out of Google. */
   noindex?: boolean
   /** Latest articles (Blog menu). */
-  posts?: { slug: string; title: string }[]
+  posts?: BlogCard[]
   /** Pages written from the Content Map: a service's page has their address (services.ts). */
   services?: MapPage[]
   /** Cloudflare image resizing is on for this site: smaller, modern-format photos. */
   resize?: boolean
 }
 
+/** Newest first by the date shown on the item ("30 Nov 2026"); without a date: at the end, in their order. */
+const newestFirst = <T extends { date?: string }>(xs: T[]): T[] => {
+  const at = (x: T) => Date.parse(String(x.date ?? '').replace(/,/g, '').replace(/([a-z]{3})[a-z]*/i, '$1')) || 0
+  return [...xs].sort((a, b) => at(b) - at(a))
+}
+/** How many reviews, updates and articles the home page shows: one row */
+const HOME_ROW = 4
 const dayLabel = (iso: string) => {
   const d = new Date(iso)
   return isNaN(+d) ? '' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -432,7 +440,7 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
 
   // Other pages don't repeat the home page's photos: they take photos the home page doesn't show
   const homeUsed = new Set(
-    [c.hero.image, c.about.image, ...c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...c.news.items.slice(0, 3).map((i) => i.image)]
+    [c.hero.image, c.about.image, ...c.services.items.map((i) => i.image), c.areas.image, ...c.gallery.images.slice(0, 8), ...newestFirst(c.news.items).slice(0, HOME_ROW).map((i) => i.image)]
       .filter((i): i is Img => !!i?.url)
       .map((i) => i.url),
   )
@@ -466,8 +474,6 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
     return x
   }
 
-  // On their own pages, items that came in by themselves lead (they are kept behind the ones the home page shows)
-  const newestFirst = <T extends { added?: string }>(xs: T[]) => [...xs.filter((x) => x.added), ...xs.filter((x) => !x.added)]
   const dd = (href: string, label: string, links: { href: string; label: string }[]) =>
     links.length ? `<div class="dd"><a href="${href}">${esc(label)}</a><div class="dd-m">${links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}</div></div>` : `<a href="${href}">${esc(label)}</a>`
   // Which links the header menu and the footer show (the pages exist either way)
@@ -546,13 +552,13 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
       const score = r.rating ? `<div class="score"><b>${esc(r.rating.toFixed(1))}</b><div><div style="color:#f5a524;letter-spacing:2px">${stars(r.rating)}</div><small class="muted">${r.count ? `${esc(r.count)} Google reviews` : 'Google reviews'}</small></div></div>` : ''
       return sec(
         'reviews',
-        `<div class="wrap">${head(r)}${score}<div class="rv">${(short ? r.items.slice(0, 3) : newestFirst(r.items))
+        `<div class="wrap">${head(r)}${score}<div class="rv">${newestFirst(r.items).slice(0, short ? HOME_ROW : undefined)
           .map(
             (i) =>
               `<article class="card"><div class="who">${i.photo ? `<img class="av" src="${url(i.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="av">${initial(i.author)}</span>`}<div><b>${esc(i.author)}</b><br><small>${esc(i.date)}</small></div></div><div class="st">${stars(i.rating)}</div><p>${esc(i.text)}</p><small>Google review</small></article>`,
           )
           .join('')}</div>${
-          short && r.items.length > 3
+          short && r.items.length > HOME_ROW
             ? seeAll('reviews', 'Read more reviews', true)
             : b.reviewUrl
               ? `<p style="margin-top:22px"><a class="btn ghost" href="${url(b.reviewUrl)}" target="_blank" rel="noopener">See all reviews on Google</a></p>`
@@ -570,12 +576,12 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
       if (!n.items.length) return ''
       return sec(
         'news',
-        `<div class="wrap">${head(n)}<div class="grid3">${(short ? n.items.slice(0, 3) : newestFirst(n.items))
+        `<div class="wrap">${head(n)}<div class="row4">${newestFirst(n.items).slice(0, short ? HOME_ROW : undefined)
           .map(
             (i) =>
               `<article class="card news">${img(pic(i.image))}<div class="body">${i.date ? `<small>${esc(i.date)}</small>` : ''}<h3>${esc(i.title)}</h3><p>${esc(i.text)}</p>${i.url ? `<a class="more" href="${url(i.url)}" target="_blank" rel="noopener">Learn more →</a>` : ''}</div></article>`,
           )
-          .join('')}</div>${seeAll('news', 'All news', n.items.length > 3)}</div>`,
+          .join('')}</div>${seeAll('news', 'All news', n.items.length > HOME_ROW)}</div>`,
       )
     },
     contact: () => {
@@ -596,12 +602,32 @@ ${
     },
   }
 
+  const blogCards = (list: BlogCard[], max?: number) =>
+    `<div class="row4">${[...list]
+      .sort((a, z) => z.published_at.localeCompare(a.published_at))
+      .slice(0, max)
+      .map(
+        (p) =>
+          `<a class="card news post-card" href="/blog/${esc(p.slug)}">${p.image_url ? `<img src="${url(p.image_url)}" alt="${esc(p.title)}" loading="lazy" decoding="async">` : ''}<div class="body"><small>${esc(dayLabel(p.published_at))}</small><h3>${esc(p.title)}</h3><p>${esc(p.excerpt)}</p><span class="more">Read more →</span></div></a>`,
+      )
+      .join('')}</div>`
+
   let body = ''
   let title = c.seo.title || b.name
   let description = c.seo.description
   let ogImage = c.hero.image?.url ?? ''
   const extraLd: unknown[] = []
-  if (page.kind === 'home') body = c.order.filter(visible).map((id) => parts[id]?.() ?? '').join('\n')
+  if (page.kind === 'home') {
+    // The newest articles: after the updates, else before the contact part
+    const ids = c.order.filter(visible)
+    const at = ids.includes('news') ? ids.indexOf('news') + 1 : ids.includes('contact') ? ids.indexOf('contact') : ids.length
+    const latest = () => {
+      if (!opts.posts?.length) return ''
+      altToggle = !altToggle
+      return `<section id="blog"${altToggle ? ' class="alt"' : ''}><div class="wrap">${head({ eyebrow: 'Blog', title: 'Latest articles' })}${blogCards(opts.posts, HOME_ROW)}<p class="seeall"><a class="btn ghost" href="/blog">All articles →</a></p></div></section>`
+    }
+    body = [...ids.slice(0, at).map((id) => parts[id]?.() ?? ''), latest(), ...ids.slice(at).map((id) => parts[id]?.() ?? '')].join('\n')
+  }
   else if (page.kind === 'section') {
     // One menu item's own page: a heading with the way back home, the full section, then a call / enquiry block
     const id = page.id
@@ -682,7 +708,7 @@ ${
     ogImage = main?.url ?? ogImage
     const areas = m?.areas.length ? m.areas : c.areas.places.slice(0, 12)
     const about = m?.reviews ?? []
-    const revs = about.length || only ? about : c.reviews.items.slice(0, 3)
+    const revs = newestFirst<{ author: string; photo?: string; date?: string; rating: number; text: string }>(about.length || only ? about : c.reviews.items).slice(0, about.length || only ? undefined : HOME_ROW)
     const others = svcLinks.filter((l) => l !== link)
     const ctaHref = m?.cta?.url && !/^https?:\/\/[^/]+\/?$/.test(m.cta.url) && !m.cta.url.includes(`/${m.slug}`) ? m.cta.url : '#contact'
     const row = (label: string, v: string) => (v ? `<li><b>${label}:</b> ${v}</li>` : '')
@@ -756,12 +782,7 @@ ${others.length ? block(`${head({ title: 'Our other services' })}<ul class="chip
     description = `Guides, tips and news from ${b.name}${b.city ? ` in ${b.city}` : ''}.`
     body = `<section class="blogpage"><div class="wrap">${head({ eyebrow: b.name, title: 'Blog' }).replace(/h2>/g, 'h1>')}${
       page.posts.length
-        ? `<div class="grid3">${page.posts
-            .map(
-              (p) =>
-                `<a class="card news post-card" href="/blog/${esc(p.slug)}">${p.image_url ? `<img src="${url(p.image_url)}" alt="${esc(p.title)}" loading="lazy" decoding="async">` : ''}<div class="body"><small>${esc(dayLabel(p.published_at))}</small><h3>${esc(p.title)}</h3><p>${esc(p.excerpt)}</p><span class="more">Read more →</span></div></a>`,
-            )
-            .join('')}</div>`
+        ? blogCards(page.posts)
         : '<p class="muted">No articles yet.</p>'
     }</div></section>`
   } else if (page.kind === 'post') {

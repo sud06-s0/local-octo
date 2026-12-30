@@ -263,7 +263,7 @@ async function serve(admin: SupabaseClient, rawHost: string, rawPath: string) {
     )
   }
 
-  const opts = { hasBlog, posts: posts.map((p) => ({ slug: p.slug, title: p.title })), noindex: preview, services, resize: Deno.env.get('SITES_IMAGE_RESIZING') === 'on' }
+  const opts = { hasBlog, posts, noindex: preview, services, resize: Deno.env.get('SITES_IMAGE_RESIZING') === 'on' }
   const secId = sectionForPath(path)
   if (secId === 'services' && links.some((l) => l.index < 0)) {
     // Services that are only in the Content Map get a card with a photo
