@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.0",
+    "@vercel/functions": "^4.0.10",
     "jspdf": "^4.2.1",
     "lucide-react": "^1.72.0",
     "qrcode": "^1.5.4",
