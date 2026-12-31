@@ -4,7 +4,7 @@
 // each service has ONE address: the Content Map page's (/<slug>) when it has one, else /services/<slug>.
 // Pure functions: used by render.ts, the hosting function and the editor.
 import { norm, SERVICE_KINDS, serviceWords } from '../../../supabase/functions/_shared/onboardingRules'
-import type { Img, SiteContent } from './types'
+import type { CardEdit, Img, SiteContent } from './types'
 
 /** A page written from the Content Map, as the menus need it. */
 export interface MapPage {
@@ -116,6 +116,38 @@ export function serviceLinks(c: SiteContent, every: MapPage[], itemSlugs: string
   // Names only now: the matching above goes by the names as they are saved
   for (const l of links) l.title = serviceName(l.map?.synced ? l.map.title : l.title)
   return { links: links.filter((l) => hasPage(l, c) && (l.map || keepOld || !synced)), all: links, forward }
+}
+
+/* ---------------- the cards of a website that is synced from the Content Map ---------------- */
+
+export interface ServiceCard extends ServiceLink {
+  text: string
+  image: Img | null
+}
+/** What each service card shows: the Content Map's title, text and photo, unless they were changed by hand (services.cards).
+ *  A website that was never synced keeps its own cards. */
+export function serviceCards(c: SiteContent, links: ServiceLink[], edited = true): ServiceCard[] {
+  const synced = links.some((l) => l.map?.synced)
+  const order = (synced && edited && c.services?.cardOrder) || []
+  const cards = links.map((l): ServiceCard => {
+    const i = c.services?.items?.[l.index]
+    const e = (synced && edited && l.map && c.services.cards?.[l.map.slug]) || {}
+    return { ...l, title: e.title?.trim() || l.title, text: e.text ?? (l.map?.intro || i?.text || ''), image: e.image !== undefined ? e.image : (l.map?.photo ?? i?.image ?? null) }
+  })
+  // Cards that came later than the chosen order: at the end
+  const at = (l: ServiceLink) => (l.map && order.includes(l.map.slug) ? order.indexOf(l.map.slug) : order.length)
+  return order.length ? cards.map((l, k) => ({ l, k })).sort((a, b) => at(a.l) - at(b.l) || a.k - b.k).map((x) => x.l) : cards
+}
+/** Saves a change on one card. A field that is the Content Map's own again follows the map again. */
+export function editCard(c: SiteContent, links: ServiceLink[], slug: string, change: CardEdit): SiteContent {
+  const own = serviceCards(c, links, false).find((l) => l.map?.slug === slug)
+  if (!own) return c
+  const next: CardEdit = { ...c.services.cards?.[slug], ...change }
+  if (next.title === own.title) delete next.title
+  if (next.text === own.text) delete next.text
+  if (next.image !== undefined && (next.image?.url ?? '') === (own.image?.url ?? '')) delete next.image
+  const { [slug]: _old, ...rest } = c.services.cards ?? {}
+  return { ...c, services: { ...c.services, cards: Object.keys(next).length ? { ...rest, [slug]: next } : rest } }
 }
 
 /* ---------------- which reviews and photos are about a service ---------------- */

@@ -164,7 +164,7 @@ export function FieldEditor({ value, onChange, library, k = '' }: { value: Any; 
     return (
       <div className="space-y-3">
         {Object.entries(value).map(([key, v]) => {
-          if (key === 'lat' || key === 'lng' || key === 'src' || key === 'added') return null // src / added: items that update by themselves
+          if (key === 'lat' || key === 'lng' || key === 'src' || key === 'added' || key === 'cards' || key === 'cardOrder') return null // src / added: items that update by themselves
           const field = <FieldEditor value={v} k={key} library={library} onChange={(nv) => onChange({ ...value, [key]: nv })} />
           return (
             <div key={key}>

@@ -22,8 +22,9 @@ import { writePageText } from '../../lib/site/write'
 import { mergeLive } from '../../lib/site/live'
 import { hasPolicies, OLD_POLICY_SLUG, policiesOf, POLICY_LABEL, POLICY_SLUG, policyTaken } from '../../lib/site/policy'
 import { PolicyModal } from './PolicyModal'
-import { serviceLinks, type MapPage } from '../../lib/site/services'
+import { editCard, serviceCards, serviceLinks, type MapPage } from '../../lib/site/services'
 import { FieldEditor, ImagePicker } from './FieldEditor'
+import { ServiceCardsEditor } from './ServiceCardsEditor'
 import { cn } from '../../lib/utils'
 
 type Target = SectionId | 'header' | 'footer'
@@ -82,7 +83,10 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
   }, [businessId, view]) // fresh list when a page is opened (service articles are written in the background)
   // Service pages: what the Content Map, photos and reviews add to them (by address)
   const [svc, setSvc] = useState<{ maps: MapPage[]; data: Record<string, ServicePage> }>({ maps: [], data: {} })
-  const links = useMemo(() => serviceLinks(content, svc.maps, serviceSlugs(content)).links, [content, svc.maps])
+  const [svcState, setSvcState] = useState<'loading' | 'ready' | 'failed'>(isLive ? 'loading' : 'ready')
+  const links = useMemo(() => serviceCards(content, serviceLinks(content, svc.maps, serviceSlugs(content)).links), [content, svc.maps])
+  // Synced from the Content Map: the cards are the map's, with what was changed on them here
+  const synced = links.some((l) => l.map?.synced)
   const pageFor = useCallback(
     (v: string): SitePage => {
       if (v === 'blog') return { kind: 'blog', posts }
@@ -115,8 +119,12 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
   useEffect(() => {
     if (!isLive) return
     invokeFn<{ maps?: MapPage[]; data?: Record<string, ServicePage> }>('hosting', { action: 'service-data', businessId })
-      .then((r) => r.maps && r.data && setSvc({ maps: r.maps, data: r.data }))
-      .catch(() => undefined) // the preview then shows the website's own text only
+      .then((r) => {
+        if (!r.maps || !r.data) throw new Error('No service data')
+        setSvc({ maps: r.maps, data: r.data })
+        setSvcState('ready')
+      })
+      .catch(() => setSvcState('failed')) // the preview then shows the website's own text only
       .then(() => db().from('business_sites').select('content, live_synced_at').eq('business_id', businessId).maybeSingle())
       .then(({ data }) => {
         if (!data || data.live_synced_at === syncedAt.current) return
@@ -304,6 +312,29 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
     highlight(selected, false)
   }
 
+  // Synced service cards: the AI gets what the cards show, and its changes are saved on those cards
+  const mapLinks = (c: SiteContent) => serviceLinks(c, svc.maps, serviceSlugs(c)).links
+  const cardsForAi = (c: SiteContent): SiteContent => {
+    const { cards: _c, cardOrder: _o, ...head } = c.services
+    return { ...c, services: { ...head, items: serviceCards(c, mapLinks(c)).map((l) => ({ slug: l.map?.slug, title: l.title, text: l.text, image: l.image })) } }
+  }
+  const cardsFromAi = (cur: SiteContent, sent: SiteContent, got: SiteContent): SiteContent['services'] => {
+    const was = sent.services.items as Any[]
+    const now = got.services.items as Any[]
+    let next = cur
+    for (const n of now) {
+      const o = was.find((x) => x.slug && x.slug === n.slug)
+      if (!o) continue
+      const change = Object.fromEntries((['title', 'text', 'image'] as const).filter((k) => JSON.stringify(n[k]) !== JSON.stringify(o[k])).map((k) => [k, n[k]]))
+      if (Object.keys(change).length) next = editCard(next, mapLinks(next), o.slug, change)
+    }
+    const { items: _i, cards: _c, cardOrder: _o, ...head } = got.services
+    const order = now.map((x) => x.slug).filter(Boolean) as string[]
+    const before = was.map((x) => x.slug) as string[]
+    if (now.length !== was.length || order.length !== now.length) toast('Services are added and removed in the Content Map', 'error')
+    return { ...next.services, ...head, ...(order.length === before.length && order.join() !== before.join() ? { cardOrder: order } : {}) }
+  }
+
   const runAi = async () => {
     const instruction = ai.trim()
     if (!instruction) return
@@ -315,14 +346,14 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
       const take = (sent: SiteContent, got: SiteContent) => {
         const cur = contentRef.current as Any
         const next = { ...cur }
-        for (const k of Object.keys(got) as (keyof SiteContent)[]) if (JSON.stringify(got[k]) !== JSON.stringify(sent[k])) next[k] = got[k]
+        for (const k of Object.keys(got) as (keyof SiteContent)[]) if (JSON.stringify(got[k]) !== JSON.stringify(sent[k])) next[k] = k === 'services' && synced ? cardsFromAi(cur, sent, got) : got[k]
         contentRef.current = next
         setContent(next)
         persist(next)
       }
       const ask = async (t: string, label: string) => {
         setAiStep(label)
-        const sent = contentRef.current
+        const sent = synced ? cardsForAi(contentRef.current) : contentRef.current
         const r = await askAi<{ content: SiteContent; targets?: string[] }>('site', { action: 'edit', businessId, target: t, instruction, content: sent }, (left) => setAiStep(left ? `AI limit per minute, goes on in ${left} s` : label))
         take(sent, r.content)
         return r.targets ?? []
@@ -628,7 +659,17 @@ export function SiteEditor({ businessId, initial, onClose }: { businessId: strin
 
             {selected && tab === 'edit' && (
               <>
-                <FieldEditor value={partOf(content, selected)} library={allImages} onChange={(v) => change(withPart(content, selected, v))} />
+                {selected === 'services' && svcState === 'loading' ? (
+                  <p className="flex items-center gap-1.5 text-sm text-muted">
+                    <Loader2 className="size-4 animate-spin" /> Loading the service cards…
+                  </p>
+                ) : selected === 'services' && svcState === 'failed' ? (
+                  <p className="text-sm text-red-700">The service cards could not be loaded. Close the editor and open it again.</p>
+                ) : selected === 'services' && synced ? (
+                  <ServiceCardsEditor content={content} links={serviceLinks(content, svc.maps, serviceSlugs(content)).links} library={allImages} onChange={change} />
+                ) : (
+                  <FieldEditor value={partOf(content, selected)} library={allImages} onChange={(v) => change(withPart(content, selected, v))} />
+                )}
                 {(selected === 'header' || selected === 'footer') && menuBlock}
                 {selected !== 'header' && selected !== 'footer' && (
                   <button onClick={() => toggleSection(selected)} className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-ink">

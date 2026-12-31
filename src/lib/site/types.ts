@@ -56,7 +56,9 @@ export interface SiteContent {
   hidden: SectionId[]
   hero: { eyebrow: string; title: string; subtitle: string; ctaLabel: string; image: Img | null; badges: string[] }
   about: { eyebrow: string; title: string; paragraphs: string[]; image: Img | null }
-  services: { eyebrow: string; title: string; subtitle: string; items: ServiceItem[] }
+  /** items = the website's own cards. After a Content Map sync the cards show the map's title, text and photo instead:
+   *  cards = what was changed on them by hand (by page slug), cardOrder = their order when it was changed. */
+  services: { eyebrow: string; title: string; subtitle: string; items: ServiceItem[]; cards?: Record<string, CardEdit>; cardOrder?: string[] }
   gallery: { eyebrow: string; title: string; subtitle: string; images: Img[] }
   areas: { eyebrow: string; title: string; subtitle: string; image: Img | null; places: string[] }
   reviews: { eyebrow: string; title: string; subtitle: string; rating: number | null; count: number | null; items: ({ author: string; photo: string; rating: number; date: string; text: string } & Live)[] }
@@ -85,6 +87,13 @@ export interface CustomPage {
   body: string
   image: Img | null
   inMenu: boolean
+}
+
+/** Changed by hand on a card that comes from the Content Map. A field that isn't here follows the map. */
+export interface CardEdit {
+  title?: string
+  text?: string
+  image?: Img | null
 }
 
 /** A service card. Its page comes from the Content Map (Sync with website); details = the page text of websites made

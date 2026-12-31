@@ -8,7 +8,7 @@ import type { Img, SectionId, SiteContent } from './types'
 import { SECTION_LABELS } from './types'
 import { THEMES, type Theme } from './themes'
 import { hasPolicies, policiesOf, POLICY_LABEL, POLICY_SLUG } from './policy'
-import { serviceLinks, serviceName, textKey, type MapPage } from './services'
+import { serviceCards, serviceLinks, serviceName, textKey, type MapPage } from './services'
 
 const esc = (s: unknown) =>
   String(s ?? '')
@@ -434,7 +434,7 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
   const callHref = b.phone ? `tel:${tel(b.phone)}` : to('contact')
   const slugs = serviceSlugs(c)
   // Every service has one page, with one address
-  const svcLinks = serviceLinks(c, opts.services ?? [], slugs).links
+  const svcLinks = serviceCards(c, serviceLinks(c, opts.services ?? [], slugs).links)
   const svcHref = (k: number) => svcLinks.find((l) => l.index === k)?.href ?? '' // '' = no page yet
   const mapOnly = svcLinks.filter((l) => l.index < 0)
   // Synced from the Content Map: its services are the cards, here and on the home page. Before that: the website's own
@@ -442,7 +442,7 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
 
   // Other pages don't repeat the home page's photos: they take photos the home page doesn't show
   const homeUsed = new Set(
-    [c.hero.image, c.about.image, ...(synced ? svcLinks.map((l) => l.map?.photo) : c.services.items.map((i) => i.image)), c.areas.image, ...c.gallery.images.slice(0, 8), ...newestFirst(c.news.items).slice(0, HOME_ROW).map((i) => i.image)]
+    [c.hero.image, c.about.image, ...(synced ? svcLinks.map((l) => l.image) : c.services.items.map((i) => i.image)), c.areas.image, ...c.gallery.images.slice(0, 8), ...newestFirst(c.news.items).slice(0, HOME_ROW).map((i) => i.image)]
       .filter((i): i is Img => !!i?.url)
       .map((i) => i.url),
   )
@@ -517,11 +517,7 @@ function buildPage(c: SiteContent, opts: RenderOpts): { html: string; part: Page
         return sec(
           'services',
           `<div class="wrap">${head(s)}<div class="grid3">${(short ? svcLinks.slice(0, 6) : svcLinks)
-            .map((l) => {
-              const i = s.items[l.index]
-              const text = l.map?.intro || i?.text
-              return `<article class="card svc">${img(l.map?.photo ?? i?.image, '', 'lazy', 600)}<div class="body"><h3><a href="${esc(l.href)}">${esc(l.title)}</a></h3>${text ? `<p>${esc(text)}</p>` : ''}<a class="more" href="${esc(l.href)}">Learn more →</a></div></article>`
-            })
+            .map((l) => `<article class="card svc">${img(l.image, '', 'lazy', 600)}<div class="body"><h3><a href="${esc(l.href)}">${esc(l.title)}</a></h3>${l.text ? `<p>${esc(l.text)}</p>` : ''}<a class="more" href="${esc(l.href)}">Learn more →</a></div></article>`)
             .join('')}</div>${seeAll('services', 'See all services', svcLinks.length > 6)}</div>`,
         )
       if (!s.items.length && (short || !mapOnly.length)) return ''
